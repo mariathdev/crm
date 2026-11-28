@@ -9,7 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=openbao /usr/bin/bao /usr/local/bin/bao
 COPY contact-normalization.js ./
-COPY storage/postgres.js storage/contact-identifiers.js storage/contact-messages.js storage/record-encryption.js storage/transit-key-provider.js ./storage/
+COPY storage/postgres.js storage/contact-identifiers.js storage/contact-messages.js storage/record-encryption.js storage/transit-key-provider.js storage/import-batches.js ./storage/
 COPY tests/openbao-key-check.mjs ./tests/
 USER node
 CMD ["node", "tests/openbao-key-check.mjs"]
