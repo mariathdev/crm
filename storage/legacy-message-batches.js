@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { inspectLegacyInboxBatch } from './legacy-inbox-batches.js';
+import { inspectLegacyInboxBatch, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
 import { legacyId, utcTimestamp } from './legacy-snapshot.js';
+import { readSelectedLegacyMessages } from './legacy-history.js';
 
 const maximumPageSize = 80;
 const formatVersion = 1;
@@ -75,17 +76,45 @@ function readMessagePages(database, batch, pageSize) {
   return { messageCount: messages.toString(), attachmentCount: attachments.toString(), contacts };
 }
 
-/** Planeja páginas da conversa a partir de um lote conferido, sem ler conteúdo ou bytes da mídia. */
-export async function planLegacyMessageBatches(directory, inventory, selection, { pageSize = maximumPageSize } = {}) {
+function messagePlanScope(selection, pageSize) {
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > maximumPageSize) {
     throw new TypeError('Informe um tamanho de página entre 1 e 80.');
   }
-  const selected = { ...selection };
-  const result = await inspectLegacyInboxBatch(directory, inventory, selected,
-    (database, batch) => readMessagePages(database, batch, pageSize));
-  const { workspaceId, batchNumber, planSha256: inboxPlanSha256 } = selected;
+  const { workspaceId, batchNumber, planSha256: inboxPlanSha256 } = selection;
   const planSha256 = createHash('sha256').update(JSON.stringify([
     'follow-leadz.crm.message-batches', formatVersion, inboxPlanSha256, workspaceId, batchNumber, pageSize
   ])).digest('hex');
-  return { formatVersion, workspaceId, batchNumber, inboxPlanSha256, planSha256, pageSize, ...result };
+  return { formatVersion, workspaceId, batchNumber, inboxPlanSha256, planSha256, pageSize };
+}
+
+/** Planeja páginas da conversa a partir de um lote conferido, sem ler conteúdo ou bytes da mídia. */
+export async function planLegacyMessageBatches(directory, inventory, selection, { pageSize = maximumPageSize } = {}) {
+  const selected = { ...selection };
+  const scope = messagePlanScope(selected, pageSize);
+  const result = await inspectLegacyInboxBatch(directory, inventory, selected,
+    (database, batch) => readMessagePages(database, batch, pageSize));
+  return { ...scope, ...result };
+}
+
+/** Seleciona uma página aceita e projeta seu conteúdo na mesma leitura imutável. */
+export function readLegacyMessagePage(directory, inventory, selection, {
+  contactId, pageNumber, historyPlanSha256, pageSize = maximumPageSize
+} = {}) {
+  const selected = { ...selection };
+  const id = legacyId(contactId);
+  const scope = messagePlanScope(selected, pageSize);
+  if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || historyPlanSha256 !== scope.planSha256) {
+    throw invalidHistory('A posição da página diverge do plano aceito do histórico.');
+  }
+  return inspectLegacyInboxBatch(directory, inventory, selected, (database, batch) => {
+    const { contacts } = readMessagePages(database, batch, pageSize);
+    const page = contacts.find(item => item.contactId === id)?.pages[pageNumber - 1];
+    if (!page) throw invalidHistory('A página do contato não consta no plano verificado do histórico.');
+    const [contact] = readSelectedLegacyContacts(database, [id]);
+    const messages = readSelectedLegacyMessages(database, scope.workspaceId, id, page.messageIds);
+    if (messages.filter(message => message.attachment.status !== 'none').length !== page.attachmentCount) {
+      throw invalidHistory('As referências de mídia da página divergem do plano do histórico.');
+    }
+    return { scope, contact, pageNumber, messages };
+  });
 }

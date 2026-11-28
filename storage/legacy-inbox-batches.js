@@ -102,18 +102,21 @@ export async function inspectLegacyInboxBatch(directory, expectedInventory, {
   return selection.result;
 }
 
+export function readSelectedLegacyContacts(database, leadIds) {
+  const columns = database.prepare('PRAGMA main.table_info(leads)').all();
+  const email = columns.some(column => column.name === 'email') ? 'email' : 'NULL AS email';
+  const select = database.prepare(`SELECT id, channel, name, address, ${email} FROM main.leads
+    WHERE id IN (${leadIds.map(() => '?').join(', ')}) ORDER BY id`);
+  select.setReadBigInts(true);
+  const contacts = select.all(...leadIds.map(id => BigInt(id))).map(row => ({ ...row, id: legacyId(row.id) }));
+  if (contacts.length !== leadIds.length || contacts.some((contact, index) => contact.id !== leadIds[index])) {
+    throw invalidInbox('Os contatos encontrados divergem da posição prevista no lote.');
+  }
+  return contacts;
+}
+
 /** Lê apenas a projeção de contatos de um lote aceito, dentro da mesma conferência da cópia. */
 export function readLegacyInboxContactBatch(directory, expectedInventory, selection) {
-  return inspectLegacyInboxBatch(directory, expectedInventory, selection, (database, { leadIds }) => {
-    const columns = database.prepare('PRAGMA main.table_info(leads)').all();
-    const email = columns.some(column => column.name === 'email') ? 'email' : 'NULL AS email';
-    const select = database.prepare(`SELECT id, channel, name, address, ${email} FROM main.leads
-      WHERE id IN (${leadIds.map(() => '?').join(', ')}) ORDER BY id`);
-    select.setReadBigInts(true);
-    const contacts = select.all(...leadIds.map(id => BigInt(id))).map(row => ({ ...row, id: legacyId(row.id) }));
-    if (contacts.length !== leadIds.length || contacts.some((contact, index) => contact.id !== leadIds[index])) {
-      throw invalidInbox('Os contatos encontrados divergem da posição prevista no lote.');
-    }
-    return contacts;
-  });
+  return inspectLegacyInboxBatch(directory, expectedInventory, selection,
+    (database, { leadIds }) => readSelectedLegacyContacts(database, leadIds));
 }

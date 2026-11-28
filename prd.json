@@ -442,8 +442,21 @@
         "Conferir o backup pela ausência de conteúdo legível."
       ],
       "priority": 34,
+      "passes": true,
+      "notes": "Plano 04-09 aprovado no PostgreSQL descartável e em revisão independente. O contato é confirmado pelo lote de origem e pelo envelope. Histórico, mídia referenciada, atomicidade e reaplicação verificados."
+    },
+    {
+      "id": "MIG-09",
+      "title": "Carregar um anexo verificado por referência de mensagem",
+      "description": "Copiar os bytes cifrados da mídia e associar a referência à mensagem confirmada, com retomada e recuperação dos objetos.",
+      "acceptanceCriteria": [
+        "Selecionar e conferir uma mídia do plano e validar a mensagem, o checkpoint e a empresa no destino.",
+        "Demonstrar recuperação após falha na escrita ou commit e ausência de duplicação na reaplicação.",
+        "Restaurar referências e objetos cifrados e comparar seus bytes por mensagem."
+      ],
+      "priority": 35,
       "passes": false,
-      "notes": "Plano 04-09. Depende de MIG-02, MIG-06 e MIG-07. Os bytes de mídia ficam para a história posterior."
+      "notes": "Plano 04-10. Depende de MIG-02, MIG-07 e MIG-08."
     }
   ]
 }

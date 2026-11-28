@@ -14,12 +14,27 @@ const mimeType = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 const controlCharacter = /[\x00-\x1f\x7f]/;
 const legacyAudio = { kind: 'audio', name: 'Áudio.ogg', mime: 'audio/ogg' };
 
-const messageFields = `m.id, m.external_id, m.direction, m.body, m.created_at, m.account, m.channel_id,
-  m.raw_external_id, m.sender_user_id, m.sender_user_name, m.sender_kind, m.received_kind, m.pipeline_id,
-  m.audio_id, a.id AS media_id, typeof(a.bytes) AS media_storage, length(a.bytes) AS media_length,
-  d.id AS media_details_id, d.kind AS media_kind, d.name AS media_name, d.mime AS media_mime`;
-const messageTables = `messages m LEFT JOIN audio_clips a ON a.id = m.audio_id
-  LEFT JOIN attachment_details d ON d.id = m.audio_id`;
+const optionalFields = {
+  account: 'NULL', channel_id: 'NULL', raw_external_id: 'm.external_id', sender_user_id: 'NULL', sender_user_name: 'NULL',
+  sender_kind: "'unknown'", received_kind: "'legacy'", pipeline_id: "'default'", audio_id: 'NULL'
+};
+
+function messageSource(database) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(messages)').all().map(row => row.name));
+  const tables = new Set(database.prepare('PRAGMA main.table_list').all().filter(row => row.type === 'table').map(row => row.name));
+  const hasMedia = columns.has('audio_id') && tables.has('audio_clips');
+  const hasDetails = hasMedia && tables.has('attachment_details');
+  const optional = Object.entries(optionalFields).map(([name, fallback]) => columns.has(name) ? `m.${name}` : `${fallback} AS ${name}`);
+  const mediaFields = hasMedia ? 'a.id AS media_id, typeof(a.bytes) AS media_storage, length(a.bytes) AS media_length'
+    : 'NULL AS media_id, NULL AS media_storage, NULL AS media_length';
+  const detailsFields = hasDetails ? 'd.id AS media_details_id, d.kind AS media_kind, d.name AS media_name, d.mime AS media_mime'
+    : 'NULL AS media_details_id, NULL AS media_kind, NULL AS media_name, NULL AS media_mime';
+  const fields = ['m.id, m.external_id, m.direction, m.body, m.created_at', ...optional, mediaFields, detailsFields].join(', ');
+  const from = ['main.messages m'];
+  if (hasMedia) from.push('LEFT JOIN main.audio_clips a ON a.id = m.audio_id');
+  if (hasDetails) from.push('LEFT JOIN main.attachment_details d ON d.id = m.audio_id');
+  return { select: `SELECT ${fields} FROM ${from.join(' ')}`, hasMedia };
+}
 
 function bigintStatement(database, sql) {
   const statement = database.prepare(sql);
@@ -78,6 +93,20 @@ function describeMessage(workspaceId, row) {
   };
 }
 
+/** Lê as mensagens já selecionadas no handle imutável do lote. */
+export function readSelectedLegacyMessages(database, workspaceId, contactId, messageIds) {
+  const keys = messageIds.map(legacyId);
+  const { select } = messageSource(database);
+  const query = bigintStatement(database, `${select}
+    WHERE m.lead_id=? AND m.id IN (${keys.map(() => '?').join(', ')})`);
+  const rows = query.all(BigInt(legacyId(contactId)), ...keys.map(id => BigInt(id)));
+  const byId = new Map(rows.map(row => [legacyId(row.id), row]));
+  if (rows.length !== keys.length || byId.size !== keys.length || keys.some(id => !byId.has(id))) {
+    throw Object.assign(new Error('As mensagens encontradas divergem da página verificada.'), { code: 'LEGACY_INBOX_INVALID' });
+  }
+  return keys.map(id => describeMessage(workspaceId, byId.get(id)));
+}
+
 /** Lê uma conversa de uma cópia SQLite previamente congelada, com uma transação durante o consumo. */
 export async function withLegacyHistorySnapshot({ filename, workspaceId, contactId }, consume) {
   if (!isPostgresWorkspaceId(workspaceId) || typeof consume !== 'function') {
@@ -88,19 +117,21 @@ export async function withLegacyHistorySnapshot({ filename, workspaceId, contact
   const database = new DatabaseSync(filename, { readOnly: true });
   try {
     database.exec('PRAGMA query_only=ON; BEGIN');
-    const lead = database.prepare('SELECT name, channel, address, email FROM leads WHERE id=?').get(sourceId);
+    const email = database.prepare('PRAGMA main.table_info(leads)').all().some(row => row.name === 'email') ? 'email' : 'NULL AS email';
+    const lead = database.prepare(`SELECT name, channel, address, ${email} FROM main.leads WHERE id=?`).get(sourceId);
     if (!lead) return { status: 'missing_contact' };
     const contact = { id: contactKey, name: lead.name, channel: lead.channel, address: lead.address, email: lead.email };
 
-    const lookup = bigintStatement(database, `SELECT ${messageFields} FROM ${messageTables} WHERE m.lead_id=? AND m.id=?`);
-    const earliest = bigintStatement(database, `SELECT ${messageFields} FROM ${messageTables}
+    const { select, hasMedia } = messageSource(database);
+    const lookup = bigintStatement(database, `${select} WHERE m.lead_id=? AND m.id=?`);
+    const earliest = bigintStatement(database, `${select}
       WHERE m.lead_id=? ORDER BY m.created_at, m.id LIMIT ${historyPageSize + 1}`);
-    const later = bigintStatement(database, `SELECT ${messageFields} FROM ${messageTables}
-      JOIN messages anchor ON anchor.lead_id=m.lead_id AND anchor.id=?
+    const later = bigintStatement(database, `${select}
+      JOIN main.messages anchor ON anchor.lead_id=m.lead_id AND anchor.id=?
       WHERE m.lead_id=? AND (m.created_at, m.id)>(anchor.created_at, anchor.id)
       ORDER BY m.created_at, m.id LIMIT ${historyPageSize + 1}`);
-    const loadBytes = database.prepare(`SELECT a.bytes FROM messages m JOIN audio_clips a ON a.id=m.audio_id
-      WHERE m.lead_id=? AND m.id=? AND typeof(a.bytes)='blob' AND length(a.bytes) BETWEEN 1 AND ?`);
+    const loadBytes = hasMedia ? database.prepare(`SELECT a.bytes FROM main.messages m JOIN main.audio_clips a ON a.id=m.audio_id
+      WHERE m.lead_id=? AND m.id=? AND typeof(a.bytes)='blob' AND length(a.bytes) BETWEEN 1 AND ?`) : null;
 
     const result = await consume({
       contact,
@@ -118,7 +149,7 @@ export async function withLegacyHistorySnapshot({ filename, workspaceId, contact
         if (!row) return { status: 'missing_message' };
         const attachment = describeAttachment(workspaceId, messageKey, row);
         if (attachment.status !== 'ready') return attachment;
-        const stored = loadBytes.get(sourceId, sourceMessage, maximumAttachmentBytes)?.bytes;
+        const stored = loadBytes?.get(sourceId, sourceMessage, maximumAttachmentBytes)?.bytes;
         if (!(stored instanceof Uint8Array) || stored.byteLength !== attachment.bytesLength) {
           throw new Error('O tamanho do anexo mudou durante a leitura do instantâneo legado.');
         }

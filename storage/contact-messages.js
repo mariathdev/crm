@@ -67,6 +67,30 @@ function contactImportMismatch() {
   return Object.assign(new Error('O destino difere da projeção de contatos aceita.'), { code: 'IMPORT_CONTACTS_MISMATCH' });
 }
 
+function messageImportMismatch() {
+  return Object.assign(new Error('O destino difere da página de mensagens aceita.'), { code: 'IMPORT_MESSAGES_MISMATCH' });
+}
+
+function messageImportContactMismatch() {
+  return Object.assign(new Error('O contato verificado da página ainda não corresponde ao destino.'),
+    { code: 'IMPORT_MESSAGE_CONTACT_MISMATCH' });
+}
+
+async function messageImportContact(tx, workspaceId, contactId, source, lock = false) {
+  const { rows: [contact] } = await tx.query(`
+    SELECT c.envelope_version AS contact_version, c.key_id AS contact_key_id,
+           c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext
+      FROM crm.contacts c
+     WHERE c.workspace_id = $1 AND c.id = $2 AND EXISTS (
+       SELECT 1 FROM crm.import_batches b WHERE b.workspace_id = c.workspace_id AND b.domain = 'contatos'
+         AND b.manifest_sha256 = $3 AND b.batch_number = $4 AND b.transform_version = 1
+     )
+    ${lock ? 'FOR SHARE OF c' : ''}
+  `, [workspaceId, contactId, Buffer.from(source.planSha256, 'hex'), source.batchNumber]);
+  if (!contact) throw messageImportContactMismatch();
+  return contact;
+}
+
 const messageMetadataFields = new Set([
   'sourceCreatedAt', 'account', 'channelId', 'rawExternalId', 'senderUserId', 'senderUserName',
   'senderKind', 'receivedKind', 'pipelineId', 'legacyAttachmentId', 'attachmentId',
@@ -294,6 +318,69 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       const { context, content } = prepareMessage(workspaceId, postgresRecordId(contactId), message);
       const envelope = await encryption.seal(context, content);
       return withWorkspaceTransaction(pool, workspaceId, tx => insertMessage(tx, context, envelope));
+    },
+
+    async applyMessageImportBatch(workspaceId, { batch, contactSource, contact, messages }) {
+      if (!isPostgresWorkspaceId(workspaceId) || !Array.isArray(messages) || messages.length < 1 || messages.length > historyPageSize
+        || batch?.domain !== 'mensagens' || batch.expectedCount !== messages.length
+        || typeof contactSource?.planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(contactSource.planSha256)
+        || !Number.isInteger(contactSource.batchNumber) || contactSource.batchNumber < 1 || contactSource.batchNumber > 2_147_483_647) {
+        throw new TypeError('Informe a página de mensagens e o checkpoint dos contatos da empresa.');
+      }
+      const { contactId, contactData } = prepareContact(contact);
+      const source = { ...contactSource };
+      const metadata = { ...batch };
+      const prepared = messages.map(message => prepareMessage(workspaceId, contactId, structuredClone(message)));
+      const ids = prepared.map(message => message.context.recordId);
+      if (new Set(ids).size !== ids.length) throw new TypeError('A página contém IDs de mensagem repetidos.');
+      const envelopes = [];
+      for (const { context, content } of prepared) {
+        envelopes.push(await encryption.seal(context, content));
+      }
+
+      const origin = await withWorkspaceTransaction(pool, workspaceId, tx => messageImportContact(tx, workspaceId, contactId, source));
+      if (!isDeepStrictEqual(await openContact(encryption, workspaceId, contactId, origin), contactData)) {
+        throw messageImportContactMismatch();
+      }
+      async function lockContact(tx) {
+        const locked = await messageImportContact(tx, workspaceId, contactId, source, true);
+        if (!isDeepStrictEqual(locked, origin)) throw messageImportContactMismatch();
+      }
+      const checkpoint = await applyImportBatch(pool, workspaceId, metadata, async tx => {
+        await lockContact(tx);
+        for (const [index, { context }] of prepared.entries()) {
+          await insertMessage(tx, context, envelopes[index]);
+        }
+        const { rows: [count] } = await tx.query(`
+          SELECT count(*)::integer AS written FROM crm.messages
+           WHERE workspace_id = $1 AND contact_id = $2 AND id = ANY($3::bigint[])
+        `, [workspaceId, contactId, ids]);
+        return count.written;
+      });
+
+      if (checkpoint.replayed) {
+        const { rows } = await withWorkspaceTransaction(pool, workspaceId, async tx => {
+          await lockContact(tx);
+          return tx.query(`
+            SELECT id::text AS id, direction, created_at, envelope_version AS message_version,
+                   key_id AS message_key_id, nonce AS message_nonce, tag AS message_tag, ciphertext AS message_ciphertext
+              FROM crm.messages WHERE workspace_id = $1 AND contact_id = $2 AND id = ANY($3::bigint[])
+          `, [workspaceId, contactId, ids]);
+        });
+        if (rows.length !== ids.length) throw messageImportMismatch();
+        const byId = new Map(rows.map(row => [row.id, row]));
+        await withPageEncryption(keyProvider, async readEncryption => {
+          for (const { context, content } of prepared) {
+            const { recordId: id, direction, createdAt } = context;
+            const row = byId.get(id);
+            const expected = { id, contactId, direction, createdAt, ...content };
+            if (!row || !isDeepStrictEqual(await openMessage(readEncryption, workspaceId, contactId, id, row), expected)) {
+              throw messageImportMismatch();
+            }
+          }
+        });
+      }
+      return checkpoint;
     },
 
     async countMessages(workspaceId, contactId) {

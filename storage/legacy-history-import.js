@@ -18,7 +18,10 @@ function checkSnapshotOrder(previous, message) {
   }
 }
 
-function prepareMessage({ attachment, metadata, ...message }) {
+export function prepareLegacyMessage({ attachment, metadata, ...message }) {
+  if (attachment.status !== 'ready' && attachment.status !== 'none') {
+    throw new Error('A conversa possui mídia que exige reconciliação antes da importação.');
+  }
   if (attachment.status !== 'ready') return { ...message, metadata };
   return { ...message, metadata: {
     ...metadata,
@@ -48,7 +51,7 @@ export async function importLegacyHistory({ repository, attachments }, source) {
     let messages = 0;
     let media = 0;
     await visitMessages(legacy, async sourceMessage => {
-      const message = prepareMessage(sourceMessage);
+      const message = prepareLegacyMessage(sourceMessage);
       try {
         if (!messages) await repository.createContactWithMessage(workspaceId, { contact, message });
         else await repository.addMessage(workspaceId, contact.id, message);

@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 26
-  completed_plans: 25
+  total_plans: 27
+  completed_plans: 26
   percent: 96
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-09 · carga cifrada das páginas de mensagens
+Plan: 04-10 · carga cifrada dos anexos do histórico
 
-Status: Planejamento da caixa de entrada, contatos cifrados e páginas do histórico verificados. A próxima fatia carrega as mensagens com checkpoints por contato e empresa.
+Status: Lotes de contatos e páginas de mensagens verificados com envelopes e checkpoints por empresa. A próxima fatia vincula os objetos cifrados do histórico.
 
-Last activity: 2026-11-28 — MIG-07 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-28 — MIG-08 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de [histórias](../prd.json) registram as dependências dos lotes. [Lote de contatos](phases/04-migracao/04-07-SUMMARY.md) · [Páginas do histórico](phases/04-migracao/04-08-SUMMARY.md) · [Próxima história](phases/04-migracao/04-09-PLAN.md)
+O diário e a fila de [histórias](../prd.json) registram as dependências dos lotes. [Páginas do histórico](phases/04-migracao/04-08-SUMMARY.md) · [Carga de mensagens](phases/04-migracao/04-09-SUMMARY.md) · [Próxima história](phases/04-migracao/04-10-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
