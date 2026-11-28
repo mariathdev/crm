@@ -1,20 +1,26 @@
 import { createHash } from 'node:crypto';
 import { checkedRoutingRules, defaultPipelineStages, initialPipeline } from '../pipeline-routing.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
+import { inspectLegacyInboxBatch, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
 import { legacyId } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
 const formatVersion = 1;
 const ruleIdPattern = /^[A-Za-z0-9_-]{1,100}$/;
 
+export function legacyPipelinePlanSha256(manifestSha256) {
+  return createHash('sha256')
+    .update(JSON.stringify(['follow-leadz.crm.pipelines', formatVersion, manifestSha256])).digest('hex');
+}
+
 function invalidPipelines(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_PIPELINES_INVALID' });
 }
 
-function readIntegers(database, sql) {
+function readIntegers(database, sql, parameters = []) {
   const select = database.prepare(sql);
   select.setReadBigInts(true);
-  return select.iterate();
+  return select.iterate(...parameters);
 }
 
 function isPipelineId(value) {
@@ -96,18 +102,19 @@ function readRules(database, tables, targets, stages) {
   }
 }
 
-function readLeadStages(database, stages) {
+function readLeadStages(database, stages, leadIds) {
   const columns = new Set(database.prepare('PRAGMA main.table_info(leads)').all().map(row => row.name));
   const pipeline = columns.has('pipeline_id') ? 'pipeline_id' : "'default'";
   const outcome = columns.has('outcome') ? 'outcome' : "CASE WHEN stage = 'ganho' THEN 'won' ELSE 'open' END";
   const pinned = columns.has('pipeline_pinned') ? 'pipeline_pinned' : '0';
   const routingState = columns.has('pipeline_routing_state') ? 'pipeline_routing_state' : "'legacy'";
   const routedRule = columns.has('routed_rule_id') ? 'routed_rule_id' : 'NULL';
+  const filter = leadIds ? `WHERE id IN (${leadIds.map(() => '?').join(', ')})` : '';
   const leads = [];
   let previousId;
   for (const row of readIntegers(database, `SELECT id, ${pipeline} AS pipelineId, stage AS stageId,
     ${outcome} AS outcome, ${pinned} AS pinned, ${routingState} AS routingState, ${routedRule} AS routedRuleId
-    FROM main.leads ORDER BY id`)) {
+    FROM main.leads ${filter} ORDER BY id`, leadIds?.map(id => BigInt(id)))) {
     if (typeof row.id !== 'bigint' || row.id < 1n || row.id === previousId
       || stages.get(row.stageId)?.pipelineId !== row.pipelineId
       || !['open', 'won', 'lost'].includes(row.outcome) || !isFlag(row.pinned)
@@ -182,8 +189,7 @@ async function inspectLegacyPipelines(directory, expectedInventory, inspectWorks
     }
     return { workspaceId: id, status: 'ready', ...projection };
   });
-  const planSha256 = createHash('sha256')
-    .update(JSON.stringify(['follow-leadz.crm.pipelines', formatVersion, manifestSha256])).digest('hex');
+  const planSha256 = legacyPipelinePlanSha256(manifestSha256);
   return { formatVersion, manifestSha256, planSha256, workspaces };
 }
 
@@ -221,16 +227,50 @@ async function readPipelineSelection(directory, expectedInventory, { workspaceId
     if (workspaceId === currentWorkspace) selected = read(database, projection, rules);
   });
   if (!selected || plan.planSha256 !== planSha256) throw invalidPipelines('O catálogo diverge do plano aceito de funis.');
-  return selected;
+  return { selected, manifestSha256: plan.manifestSha256 };
 }
 
 /** Lê o conteúdo somente para a empresa escolhida no plano aceito, após conferir a cópia inteira. */
-export function readLegacyPipelineCatalog(directory, expectedInventory, selection) {
-  return readPipelineSelection(directory, expectedInventory, selection, readCatalog);
+export async function readLegacyPipelineCatalog(directory, expectedInventory, selection) {
+  const { selected } = await readPipelineSelection(directory, expectedInventory, selection, readCatalog);
+  return selected;
 }
 
-export function readLegacyPipelineRouting(directory, expectedInventory, selection) {
-  return readPipelineSelection(directory, expectedInventory, selection, (database, projection, rules) => ({
+export async function readLegacyPipelineRouting(directory, expectedInventory, selection) {
+  const { selected } = await readPipelineSelection(directory, expectedInventory, selection, (database, projection, rules) => ({
     catalog: readCatalog(database, projection), rules
   }));
+  return selected;
+}
+
+function readLeadDetails(database, leadIds) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(leads)').all().map(row => row.name));
+  const fields = [
+    ['lost_reason', 'lostReason'], ['value', 'value'], ['pipeline_source', 'pipelineSource'],
+    ['pipeline_channel_id', 'pipelineChannelId'], ['pipeline_email_account_id', 'pipelineEmailAccountId']
+  ].map(([column, alias]) => `${columns.has(column) ? column : 'NULL'} AS ${alias}`);
+  return [...readIntegers(database, `SELECT ${fields.join(', ')} FROM main.leads
+    WHERE id IN (${leadIds.map(() => '?').join(', ')}) ORDER BY id`, leadIds.map(id => BigInt(id)))].map(row => ({
+    ...row, value: typeof row.value === 'bigint' ? Number(row.value) : row.value
+  }));
+}
+
+/** Os dois planos são validados contra a mesma cópia e a leitura de conteúdo se limita ao lote escolhido. */
+export async function readLegacyLeadPipelineBatch(directory, expectedInventory, selection) {
+  const chosen = { ...selection };
+  const { workspaceId, catalogPlanSha256 } = chosen;
+  const inventory = structuredClone(expectedInventory);
+  const { selected: catalog, manifestSha256: sourceManifestSha256 } = await readPipelineSelection(
+    directory, inventory, { workspaceId, planSha256: catalogPlanSha256 }, readCatalog);
+  const stages = new Map(catalog.stages.map(stage => [stage.id, stage]));
+  const batch = await inspectLegacyInboxBatch(directory, inventory, chosen, (database, { leadIds }) => {
+    const leads = readLeadStages(database, stages, leadIds);
+    const details = readLeadDetails(database, leadIds);
+    if (leads.length !== leadIds.length || details.length !== leadIds.length
+      || leads.some((lead, index) => lead.leadId !== leadIds[index])) {
+      throw invalidPipelines('Os vínculos de funil divergem do lote de leads aceito.');
+    }
+    return { catalog, contacts: readSelectedLegacyContacts(database, leadIds), links: leads.map((lead, index) => ({ ...lead, ...details[index] })) };
+  });
+  return { ...batch, sourceManifestSha256 };
 }

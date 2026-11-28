@@ -533,8 +533,21 @@
         "Verificar cifragem, concorrência, interrupção, referências cruzadas e restauração."
       ],
       "priority": 41,
+      "passes": true,
+      "notes": "Plano 04-16 aprovado no PostgreSQL descartável e em revisão independente. Quatro vínculos com contatos, dois catálogos e oito checkpoints restaurados."
+    },
+    {
+      "id": "MIG-15",
+      "title": "Reconciliar eventos comerciais e referências históricas",
+      "description": "Conferir histórico de etapas, transferências, ganhos, atendimento e atribuição por empresa no manifesto congelado.",
+      "acceptanceCriteria": [
+        "Conferir ordem UTC, desempates, referências históricas e autores por empresa em dois cenários coincidentes.",
+        "Preservar a conversão anterior ao mudar de funil e os vínculos a etapas arquivadas.",
+        "Gerar lotes e contagens sem nomes, motivos ou detalhes de atribuição."
+      ],
+      "priority": 42,
       "passes": false,
-      "notes": "Plano 04-16. Depende de MIG-10, MIG-12 e MIG-13."
+      "notes": "Plano 04-17. Depende da reconciliação 04-04 e de MIG-14."
     }
   ]
 }

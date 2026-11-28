@@ -67,6 +67,42 @@ function contactImportMismatch() {
   return Object.assign(new Error('O destino difere da projeção de contatos aceita.'), { code: 'IMPORT_CONTACTS_MISMATCH' });
 }
 
+/** Valida o conteúdo importado fora da transação que gravará um domínio dependente. */
+export async function verifyContactImportBatch({ pool, keyProvider }, workspaceId, batch, contactIds, sourceContacts) {
+  const ids = [...contactIds];
+  const { domain, expectedCount, batchId, manifestSha256, batchNumber, transformVersion } = batch;
+  const prepared = sourceContacts?.map(prepareContact);
+  if (domain !== 'contatos' || !ids.length || ids.length > 100 || ids.length !== expectedCount
+    || (prepared && !isDeepStrictEqual(prepared.map(contact => contact.contactId), ids))) throw contactImportMismatch();
+
+  async function snapshot(tx, lock = false) {
+    const { rows } = await tx.query(`
+      SELECT c.id::text AS id, c.envelope_version AS contact_version, c.key_id AS contact_key_id,
+             c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext
+        FROM crm.contacts c WHERE c.workspace_id = $1 AND c.id = ANY($2::bigint[]) AND EXISTS (
+          SELECT 1 FROM crm.import_batches b WHERE b.workspace_id = c.workspace_id AND b.batch_id = $3
+            AND b.domain = 'contatos' AND b.manifest_sha256 = $4 AND b.batch_number = $5
+            AND b.transform_version = $6 AND b.record_count = $7
+        ) ORDER BY c.id ${lock ? 'FOR SHARE OF c' : ''}
+    `, [workspaceId, ids, batchId, Buffer.from(manifestSha256, 'hex'), batchNumber, transformVersion, ids.length]);
+    if (!isDeepStrictEqual(rows.map(row => row.id), ids)) throw contactImportMismatch();
+    return rows;
+  }
+
+  const rows = await withWorkspaceTransaction(pool, workspaceId, tx => snapshot(tx));
+  await withBatchRecordEncryption(keyProvider, async encryption => {
+    for (const [index, row] of rows.entries()) {
+      const data = await openContact(encryption, workspaceId, row.id, row);
+      if (prepared && !isDeepStrictEqual(data, prepared[index].contactData)) throw contactImportMismatch();
+    }
+  });
+  return {
+    async assertUnchanged(tx) {
+      if (!isDeepStrictEqual(await snapshot(tx, true), rows)) throw contactImportMismatch();
+    }
+  };
+}
+
 function messageImportMismatch() {
   return Object.assign(new Error('O destino difere da página de mensagens aceita.'), { code: 'IMPORT_MESSAGES_MISMATCH' });
 }

@@ -6,6 +6,11 @@ import { isPostgresWorkspaceId } from './postgres.js';
 const maximumBatchSize = 100;
 const formatVersion = 1;
 
+export function legacyInboxPlanSha256(manifestSha256, batchSize) {
+  return createHash('sha256')
+    .update(JSON.stringify(['follow-leadz.crm.inbox-batches', formatVersion, manifestSha256, batchSize])).digest('hex');
+}
+
 function invalidInbox(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_INBOX_INVALID' });
 }
@@ -72,8 +77,7 @@ async function inspectLegacyInboxPlan(directory, expectedInventory, batchSize, i
     }
     return { workspaceId: id, status: 'ready', ...projection };
   });
-  const planSha256 = createHash('sha256')
-    .update(JSON.stringify(['follow-leadz.crm.inbox-batches', formatVersion, manifestSha256, batchSize])).digest('hex');
+  const planSha256 = legacyInboxPlanSha256(manifestSha256, batchSize);
   return { formatVersion, manifestSha256, planSha256, batchSize, workspaces };
 }
 

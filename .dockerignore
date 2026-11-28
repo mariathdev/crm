@@ -65,6 +65,7 @@
 !storage/legacy-pipelines.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
+!storage/lead-pipeline-links.js
 !storage/legacy-contact-import.js
 !storage/message-attachments.js
 !storage/send-intents.js
