@@ -4,7 +4,7 @@ CRM local para WhatsApp Business com acesso por e-mail e senha, caixa de entrada
 
 ## Verificação de mudanças
 
-O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao e as jornadas Chromium a cada push em `main` e em pull requests para essa branch. O fluxo usa os perfis de teste Docker Compose com dados sintéticos. Os comandos de execução local estão em [Estado do projeto](.planning/STATE.md).
+O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao, as jornadas Chromium e a prova do encaminhador de e-mail a cada push em `main` e em pull requests para essa branch. O fluxo usa contêineres e dados sintéticos. Os comandos de execução local estão em [Estado do projeto](.planning/STATE.md) e no [procedimento de domínio e e-mail](deploy/CRM-DOMINIO-E-EMAIL.md).
 
 ## Primeiro acesso e conta administradora
 

@@ -22,6 +22,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Encaminhamento e cópia oculta
+        env:
+          CRM_MAIL_TEST_IMAGE: docker.io/library/php:8.2-cli-bookworm@sha256:97edc14a3ba82f8c310f0f7cc48f877e519f628c3e743cc65ef7c833e882312d
+        run: |
+          docker pull "$CRM_MAIL_TEST_IMAGE"
+          python3 tests/crm-forward-smoke.py --docker-image "$CRM_MAIL_TEST_IMAGE"
       - name: Testes Node em contêiner
         run: docker compose --profile test run --rm --build test
       - name: PostgreSQL e migração
