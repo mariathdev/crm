@@ -546,8 +546,21 @@
         "Gerar lotes e contagens sem nomes, motivos ou detalhes de atribuição."
       ],
       "priority": 42,
+      "passes": true,
+      "notes": "Plano 04-17 aprovado em Windows, Docker Linux e revisão independente. Atribuição deduplicada, ganho no funil de origem, autoria, cronologia e relatórios técnicos verificados."
+    },
+    {
+      "id": "MIG-16",
+      "title": "Importar toques de atribuição cifrados por lote",
+      "description": "Preservar origem e sinais de atribuição no PostgreSQL com vínculo ao lead e ao manifesto.",
+      "acceptanceCriteria": [
+        "Selecionar toques de duas empresas pelo plano aceito, preservando ordem e IDs com e sem referência externa.",
+        "Verificar cifragem, referências cruzadas, falhas de chave e transação, e retomada por checkpoint.",
+        "Restaurar os toques e conferir os sinais e a sequência de atribuição por lead."
+      ],
+      "priority": 43,
       "passes": false,
-      "notes": "Plano 04-17. Depende da reconciliação 04-04 e de MIG-14."
+      "notes": "Plano 04-18. Depende de MIG-14 e MIG-15."
     }
   ]
 }

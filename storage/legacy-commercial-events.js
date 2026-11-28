@@ -1,0 +1,209 @@
+import { createHash } from 'node:crypto';
+import { inspectLegacyCommercialWorkspaces } from './legacy-pipelines.js';
+import { legacyUtcMillis } from './legacy-snapshot.js';
+
+const batchKinds = ['events', 'touches', 'sessions'];
+const sourceTables = ['lead_events', 'lead_touches', 'handling_sessions'];
+const eventTypes = new Set(['created', 'pipeline', 'stage', 'routing', 'outcome', 'contact', 'handoff', 'attribution', 'assignment']);
+const formatVersion = 1;
+
+function invalidHistory(message) {
+  return Object.assign(new Error(message), { code: 'LEGACY_COMMERCIAL_INVALID' });
+}
+
+function tableExists(database, tables, name) {
+  if (tables.has(name)) return true;
+  if (database.prepare("SELECT 1 FROM main.sqlite_schema WHERE lower(name) = ? AND type IN ('table', 'view')").get(name)) {
+    throw invalidHistory('A cópia tem um objeto incompatível com o esquema do histórico comercial.');
+  }
+  return false;
+}
+
+function readRows(database, table, fields, optional = {}) {
+  const columns = new Set(database.prepare(`PRAGMA main.table_info(${table})`).all().map(row => row.name));
+  const expressions = Object.entries(optional).map(([column, fallback]) => columns.has(column) ? column : `${fallback} AS ${column}`);
+  const query = database.prepare(`SELECT id, lead_id, ${[...fields, ...expressions].join(', ')} FROM main.${table}`);
+  query.setReadBigInts(true);
+  return query.iterate();
+}
+
+function utcTime(value) {
+  try { return legacyUtcMillis(value); }
+  catch { throw invalidHistory('O histórico comercial contém um horário inválido.'); }
+}
+
+function collect(rows, leadIds, project) {
+  const ids = new Set();
+  const records = [];
+  for (const row of rows) {
+    if (typeof row.id !== 'bigint' || row.id < 1n || ids.has(row.id)) {
+      throw invalidHistory('O histórico comercial contém um ID inválido ou repetido na empresa.');
+    }
+    if (typeof row.lead_id !== 'bigint' || !leadIds.has(String(row.lead_id))) {
+      throw invalidHistory('Um registro histórico não tem um lead na mesma empresa.');
+    }
+    ids.add(row.id);
+    records.push(project(row));
+  }
+  // UTC first. Preserve the 64-bit original ID for ties and for conversion cursors.
+  records.sort((left, right) => left.time - right.time || (left.sourceId < right.sourceId ? -1 : left.sourceId > right.sourceId ? 1 : 0));
+  return records.map(({ time, sourceId, leadId, ...item }) => ({ id: String(sourceId), leadId, at: new Date(time).toISOString(), ...item }));
+}
+
+function readTouches(database, leadIds, byExternalId) {
+  return collect(readRows(database, 'lead_touches', ['occurred_at'], { event_id: 'NULL' }), leadIds, row => {
+    const { event_id: externalId } = row;
+    const leadId = String(row.lead_id);
+    const time = utcTime(row.occurred_at);
+    if (externalId !== null) {
+      if (typeof externalId !== 'string') throw invalidHistory('Uma atribuição tem um identificador de origem inválido.');
+      const key = JSON.stringify([leadId, externalId]);
+      if (byExternalId.has(key)) throw invalidHistory('Uma atribuição de origem está repetida para o mesmo lead.');
+      byExternalId.set(key, { id: String(row.id), time });
+    }
+    return { sourceId: row.id, leadId, time };
+  });
+}
+
+function references(row, details, pipelines, stages) {
+  const { type, pipeline_id: pipelineId, from_stage: from, to_stage: to } = row;
+  const { fromPipelineId, toPipelineId, pipelineTransfer } = details;
+  if (!pipelines.has(pipelineId)) throw invalidHistory('Um evento aponta para um funil ausente na empresa.');
+  let previousPipeline = pipelineId;
+  let previousPipelineOrdinal = null;
+
+  if (pipelineTransfer !== undefined && typeof pipelineTransfer !== 'boolean') {
+    throw invalidHistory('Um evento tem estado de transferência inválido.');
+  }
+  if (pipelineTransfer === true) {
+    // Outcome on transfer belongs to the destination. The old pipeline is kept as context only.
+    if (type !== 'outcome' || fromPipelineId === pipelineId || !pipelines.has(fromPipelineId)
+      || (toPipelineId !== undefined && toPipelineId !== pipelineId)) {
+      throw invalidHistory('Um resultado de transferência tem referências históricas inválidas.');
+    }
+    previousPipelineOrdinal = pipelines.get(fromPipelineId);
+  } else if (fromPipelineId !== undefined || toPipelineId !== undefined) {
+    if (!['stage', 'pipeline', 'routing'].includes(type) || !pipelines.has(fromPipelineId) || toPipelineId !== pipelineId) {
+      throw invalidHistory('Uma transferência aponta para funis incompatíveis.');
+    }
+    previousPipeline = fromPipelineId;
+    previousPipelineOrdinal = pipelines.get(fromPipelineId);
+  }
+  if ((type === 'pipeline' || type === 'routing') && previousPipelineOrdinal === null) {
+    throw invalidHistory('Uma transferência está sem origem ou destino no histórico.');
+  }
+  if (previousPipelineOrdinal !== null && (from === null || to === null)) {
+    throw invalidHistory('Uma transferência está sem referência de etapa no histórico.');
+  }
+  if (type === 'created' && details.pipelineId !== undefined && details.pipelineId !== pipelineId) {
+    throw invalidHistory('O funil de criação diverge do histórico comercial.');
+  }
+  function stageOrdinal(stageId, expectedPipeline) {
+    if (stageId === null) return null;
+    const stage = stages.get(stageId);
+    if (!stage || stage.pipelineId !== expectedPipeline) throw invalidHistory('Uma etapa histórica pertence a outro funil ou empresa.');
+    return stage.ordinal;
+  }
+  return { pipelineOrdinal: pipelines.get(pipelineId), previousPipelineOrdinal,
+    fromStageOrdinal: stageOrdinal(from, previousPipeline), toStageOrdinal: stageOrdinal(to, pipelineId) };
+}
+
+function readEvents(database, leadIds, pipelines, stages, byExternalId) {
+  const rows = readRows(database, 'lead_events', ['type', 'created_at'], {
+    pipeline_id: "'default'", details: "'{}'", from_stage: 'NULL', to_stage: 'NULL', outcome: 'NULL'
+  });
+  const timeMatches = new Map();
+  const records = collect(rows, leadIds, row => {
+    const { type, outcome } = row;
+    if (!eventTypes.has(type) || (type === 'outcome' ? !['open', 'won', 'lost'].includes(outcome) : outcome !== null)) {
+      throw invalidHistory('O histórico comercial contém tipo ou resultado inválido.');
+    }
+    let details;
+    try { details = typeof row.details === 'string' ? JSON.parse(row.details) : null; }
+    catch { throw invalidHistory('O histórico comercial contém detalhes inválidos.'); }
+    if (!details || typeof details !== 'object' || Array.isArray(details)) throw invalidHistory('O histórico comercial contém detalhes inválidos.');
+
+    const leadId = String(row.lead_id);
+    const time = utcTime(row.created_at);
+    let survivingTouch = null;
+    let matchesTime = false;
+    if (type === 'attribution' && details.eventId !== undefined && details.eventId !== null) {
+      const touch = byExternalId.get(JSON.stringify([leadId, details.eventId]));
+      if (typeof details.eventId !== 'string' || !touch) throw invalidHistory('A atribuição histórica não corresponde a um toque do mesmo lead.');
+      survivingTouch = touch.id;
+      matchesTime = time === touch.time;
+      if (matchesTime) timeMatches.set(touch.id, (timeMatches.get(touch.id) ?? 0) + 1);
+    }
+    return { sourceId: row.id, leadId, time, type, outcome, ...references(row, details, pipelines, stages), survivingTouch, matchesTime };
+  });
+  // Merging leads keeps their events but deduplicates touches by external ID. A surviving touch is not always an exact match.
+  return records.map(({ survivingTouch, matchesTime, ...record }) => {
+    const exact = matchesTime && timeMatches.get(survivingTouch) === 1;
+    return { ...record, touchId: exact ? survivingTouch : null, canonicalTouchId: exact ? null : survivingTouch };
+  });
+}
+
+function readSessions(database, leadIds, pipelines) {
+  let reversedSessions = 0;
+  const rows = readRows(database, 'handling_sessions', ['started_at'], { ended_at: 'NULL', pipeline_id: "'default'" });
+  const sessions = collect(rows, leadIds, row => {
+    const pipelineOrdinal = pipelines.get(row.pipeline_id);
+    if (!pipelineOrdinal) throw invalidHistory('Uma sessão de atendimento aponta para outro funil ou empresa.');
+    const time = utcTime(row.started_at);
+    const end = row.ended_at === null ? null : utcTime(row.ended_at);
+    // The legacy metrics clamp a reversed interval to zero. Keep the original times for reconciliation.
+    if (end !== null && end < time) reversedSessions += 1;
+    return { sourceId: row.id, leadId: String(row.lead_id), time, endedAt: end === null ? null : new Date(end).toISOString(), pipelineOrdinal };
+  });
+  return { sessions, reversedSessions };
+}
+
+function projectHistory(database, tables, catalog) {
+  const leadIds = new Set(catalog.leadStages.map(lead => lead.leadId));
+  const pipelines = new Map(catalog.pipelines.map(({ id }, index) => [id, index + 1]));
+  const stages = new Map(catalog.stages.map(({ id, pipelineId }, index) => [id, { pipelineId, ordinal: index + 1 }]));
+  const byExternalId = new Map();
+  const touches = tableExists(database, tables, 'lead_touches') ? readTouches(database, leadIds, byExternalId) : [];
+  const events = tableExists(database, tables, 'lead_events') ? readEvents(database, leadIds, pipelines, stages, byExternalId) : [];
+  const handling = tableExists(database, tables, 'handling_sessions') ? readSessions(database, leadIds, pipelines) : { sessions: [], reversedSessions: 0 };
+  return { events, touches, ...handling };
+}
+
+function pages(entries, batchSize) {
+  const result = [];
+  for (let offset = 0; offset < entries.length; offset += batchSize) {
+    result.push({ batchNumber: result.length + 1, records: entries.slice(offset, offset + batchSize) });
+  }
+  return result;
+}
+
+/** Confere o histórico com o catálogo e o manifesto. A saída contém somente coordenadas e contagens. */
+export async function planLegacyCommercialEvents(directory, expectedInventory, { catalogPlanSha256, batchSize = 100 } = {}) {
+  if (typeof catalogPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(catalogPlanSha256)
+    || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new TypeError('Informe o plano de funis e um tamanho de lote de 1 a 100.');
+
+  const manifest = structuredClone(expectedInventory);
+  const projected = new Map();
+  const catalog = await inspectLegacyCommercialWorkspaces(directory, manifest, (database, workspaceId, projection, tables) => {
+    projected.set(workspaceId, projectHistory(database, tables, projection));
+  });
+  if (catalog.planSha256 !== catalogPlanSha256) throw invalidHistory('O histórico diverge do plano aceito de funis.');
+  const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
+    if (!provisioned) return { workspaceId: id, status: 'unprovisioned' };
+    const history = projected.get(id);
+    const inbox = databases.find(source => source.file.endsWith('inbox.sqlite'));
+    const counts = new Map(inbox.tables.map(({ name, rows }) => [name, rows]));
+    const totals = {};
+    const batches = {};
+    for (const [index, kind] of batchKinds.entries()) {
+      totals[kind] = String(history[kind].length);
+      if (totals[kind] !== (counts.get(sourceTables[index]) ?? '0')) throw invalidHistory('A contagem do histórico comercial diverge do manifesto.');
+      batches[kind] = pages(history[kind], batchSize);
+    }
+    return { workspaceId: id, status: 'ready', totals, reversedSessions: String(history.reversedSessions), ...batches };
+  });
+  const planSha256 = createHash('sha256').update(JSON.stringify([
+    'follow-leadz.crm.commercial-events', formatVersion, catalogPlanSha256, batchSize
+  ])).digest('hex');
+  return { formatVersion, manifestSha256: catalog.manifestSha256, catalogPlanSha256, batchSize, planSha256, workspaces };
+}

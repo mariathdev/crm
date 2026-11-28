@@ -1,25 +1,18 @@
 import { createHash } from 'node:crypto';
 import { inspectLegacyInboxBatch, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
-import { legacyId, utcTimestamp } from './legacy-snapshot.js';
+import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { readSelectedLegacyAttachment, readSelectedLegacyMessages } from './legacy-history.js';
 
 const maximumPageSize = 80;
 const formatVersion = 1;
-const monthLengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 function invalidHistory(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_INBOX_INVALID' });
 }
 
 function utcMillis(value) {
-  const calendar = typeof value === 'string' && /^([+-][0-9]{6}|[0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]/.exec(value);
-  if (!calendar) throw invalidHistory('O histórico contém um horário legado inválido.');
-  const [year, month, day] = calendar.slice(1).map(Number);
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const lastDay = month === 2 && leap ? 29 : monthLengths[month - 1];
-  if (!lastDay || day < 1 || day > lastDay) throw invalidHistory('O histórico contém um horário legado inválido.');
   try {
-    return Date.parse(utcTimestamp(value));
+    return legacyUtcMillis(value);
   } catch {
     throw invalidHistory('O histórico contém um horário legado inválido.');
   }

@@ -176,7 +176,7 @@ async function inspectLegacyPipelines(directory, expectedInventory, inspectWorks
     inspectInbox(database, workspaceId, tables) {
       const { projection, rules } = readWorkspace(database, tables);
       projections.set(workspaceId, projection);
-      inspectWorkspace?.(database, workspaceId, projection, rules);
+      inspectWorkspace?.(database, workspaceId, projection, rules, tables);
     }
   });
   const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
@@ -196,6 +196,13 @@ async function inspectLegacyPipelines(directory, expectedInventory, inspectWorks
 /** Produz a projeção técnica do funil dentro da conferência da mesma cópia aceita para a caixa. */
 export function planLegacyPipelines(directory, expectedInventory) {
   return inspectLegacyPipelines(directory, expectedInventory);
+}
+
+/** Executa uma inspeção técnica do histórico dentro da conferência da cópia de funis. */
+export function inspectLegacyCommercialWorkspaces(directory, expectedInventory, inspect) {
+  return inspectLegacyPipelines(directory, expectedInventory, (database, workspaceId, projection, _rules, tables) => {
+    inspect(database, workspaceId, projection, tables);
+  });
 }
 
 function readCatalog(database, { pipelines, stages }) {

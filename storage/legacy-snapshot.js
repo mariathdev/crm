@@ -20,6 +20,19 @@ export function utcTimestamp(value) {
   return timestamp.toISOString();
 }
 
+const monthLengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/** Reject calendar dates that JavaScript would otherwise normalize to a different day. */
+export function legacyUtcMillis(value) {
+  const calendar = typeof value === 'string' && /^([+-][0-9]{6}|[0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]/.exec(value);
+  if (!calendar) throw new TypeError('Informe a data legada com fuso horário.');
+  const [year, month, day] = calendar.slice(1).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const lastDay = month === 2 && leap ? 29 : monthLengths[month - 1];
+  if (!lastDay || day < 1 || day > lastDay) throw new TypeError('O calendário legado é inválido.');
+  return Date.parse(utcTimestamp(value));
+}
+
 /** Leitura de uma cópia consistente do banco de uma empresa, sem executar migrações SQLite. */
 export function readLegacyContactPair({ filename, contactId, messageId }) {
   const contactKey = legacyId(contactId);
