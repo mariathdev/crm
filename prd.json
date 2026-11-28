@@ -429,8 +429,21 @@
         "Recusar cópia divergente ou ordem cronológica que difira do UTC."
       ],
       "priority": 33,
+      "passes": true,
+      "notes": "Plano 04-08 aprovado em Windows, Compose Linux e revisão independente. Páginas limitadas por contato, calendário válido, cronologia UTC, contagens e SHA-256 do plano verificados."
+    },
+    {
+      "id": "MIG-08",
+      "title": "Carregar páginas de mensagens cifradas com checkpoint",
+      "description": "Persistir os envelopes do histórico de cada contato e suas referências de mídia pelo plano aceito, com retomada e escopo por empresa.",
+      "acceptanceCriteria": [
+        "Selecionar a página confirmada e preservar conteúdo, metadados, autoria e referências de mídia no envelope.",
+        "Validar atomicidade, isolamento, chave indisponível, reaplicação e divergência no PostgreSQL isolado.",
+        "Conferir o backup pela ausência de conteúdo legível."
+      ],
+      "priority": 34,
       "passes": false,
-      "notes": "Plano 04-08. Depende de MIG-05 e MIG-06."
+      "notes": "Plano 04-09. Depende de MIG-02, MIG-06 e MIG-07. Os bytes de mídia ficam para a história posterior."
     }
   ]
 }

@@ -82,30 +82,38 @@ export function planLegacyInboxBatches(directory, expectedInventory, { batchSize
   return inspectLegacyInboxPlan(directory, expectedInventory, batchSize);
 }
 
-/** Lê apenas a projeção de contatos de um lote aceito, dentro da mesma conferência da cópia. */
-export async function readLegacyInboxContactBatch(directory, expectedInventory, {
+/** Executa uma leitura síncrona na empresa selecionada. O resultado só sai após a conferência da cópia. */
+export async function inspectLegacyInboxBatch(directory, expectedInventory, {
   workspaceId, batchNumber, planSha256, batchSize = maximumBatchSize
-} = {}) {
+} = {}, inspect) {
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isSafeInteger(batchNumber) || batchNumber < 1
-    || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
+    || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256) || typeof inspect !== 'function') {
     throw new TypeError('Informe a empresa e a posição no plano aceito da caixa de entrada.');
   }
-  let contacts;
+  let selection;
   const plan = await inspectLegacyInboxPlan(directory, expectedInventory, batchSize, (database, currentWorkspace, batches) => {
     if (workspaceId !== currentWorkspace || batchNumber > batches.length) return;
-    const { leadIds } = batches[batchNumber - 1];
+    const batch = batches[batchNumber - 1];
+    selection = { result: inspect(database, { ...batch, leadIds: [...batch.leadIds] }) };
+  });
+  if (plan.planSha256 !== planSha256 || !selection) {
+    throw invalidInbox('O lote diverge do plano aceito da caixa de entrada.');
+  }
+  return selection.result;
+}
+
+/** Lê apenas a projeção de contatos de um lote aceito, dentro da mesma conferência da cópia. */
+export function readLegacyInboxContactBatch(directory, expectedInventory, selection) {
+  return inspectLegacyInboxBatch(directory, expectedInventory, selection, (database, { leadIds }) => {
     const columns = database.prepare('PRAGMA main.table_info(leads)').all();
     const email = columns.some(column => column.name === 'email') ? 'email' : 'NULL AS email';
     const select = database.prepare(`SELECT id, channel, name, address, ${email} FROM main.leads
       WHERE id IN (${leadIds.map(() => '?').join(', ')}) ORDER BY id`);
     select.setReadBigInts(true);
-    contacts = select.all(...leadIds.map(id => BigInt(id))).map(row => ({ ...row, id: legacyId(row.id) }));
+    const contacts = select.all(...leadIds.map(id => BigInt(id))).map(row => ({ ...row, id: legacyId(row.id) }));
     if (contacts.length !== leadIds.length || contacts.some((contact, index) => contact.id !== leadIds[index])) {
       throw invalidInbox('Os contatos encontrados divergem da posição prevista no lote.');
     }
+    return contacts;
   });
-  if (plan.planSha256 !== planSha256 || !contacts) {
-    throw invalidInbox('O lote de contatos diverge do plano aceito da caixa de entrada.');
-  }
-  return contacts;
 }
