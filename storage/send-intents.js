@@ -1,0 +1,272 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
+import { createRecordEncryption } from './record-encryption.js';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const reference = /^[a-zA-Z0-9][a-zA-Z0-9_.:@+-]{0,127}$/;
+const purpose = 'send-intent';
+const blockedReasons = new Set(['membership_inactive', 'reply_denied', 'lead_out_of_scope', 'destination_unavailable', 'suppressed']);
+
+function checkWorkspace(workspaceId) {
+  if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe a empresa autorizada para a intenção de envio.');
+}
+
+function isUuid(value) {
+  return typeof value === 'string' && uuid.test(value);
+}
+
+function isReference(value) {
+  return typeof value === 'string' && reference.test(value);
+}
+
+function parseCommand(command) {
+  if (!command || typeof command !== 'object' || Object.keys(command).length !== 8) {
+    throw new TypeError('Informe o comando de envio manual completo.');
+  }
+  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body } = command;
+  if (kind !== 'manual-message' || !isUuid(commandId) || !(actorId === 'owner' || isUuid(actorId))
+    || !isReference(channelId) || !isReference(accountId)
+    || typeof body !== 'string' || body.length > 4000 || !body.trim() || !body.isWellFormed()) {
+    throw new TypeError('Informe os identificadores e o conteúdo do envio manual.');
+  }
+  const timestamp = typeof availableAt === 'string' ? new Date(availableAt) : new Date(NaN);
+  if (!Number.isFinite(timestamp.getTime()) || availableAt !== timestamp.toISOString()) {
+    throw new TypeError('Informe o horário do envio em UTC com precisão de milissegundos.');
+  }
+  const contact = postgresRecordId(leadId);
+  if (BigInt(contact) < 1n) throw new TypeError('Informe um lead válido para o envio.');
+  return { kind, commandId, availableAt, payload: { actorId, leadId: contact, channelId, accountId, body } };
+}
+
+function encryptionContext(workspaceId, { id, kind, commandId, availableAt }) {
+  return { workspaceId, purpose, recordId: [id, kind, commandId, availableAt] };
+}
+
+function describeIntent(row) {
+  return { id: row.id, kind: row.kind, commandId: row.command_id, availableAt: row.available_at.toISOString() };
+}
+
+function envelopeFrom(row) {
+  return { version: row.envelope_version, keyId: row.key_id, nonce: row.nonce, tag: row.tag, ciphertext: row.ciphertext };
+}
+
+function receiptContext(workspaceId, { jobId, attemptId, leaseId }) {
+  return { workspaceId, purpose: 'send-receipt', recordId: [jobId, attemptId, leaseId] };
+}
+
+function receiptEnvelope(row) {
+  return { version: row.receipt_version, keyId: row.receipt_key_id, nonce: row.receipt_nonce,
+    tag: row.receipt_tag, ciphertext: row.receipt_ciphertext };
+}
+
+function checkAttempt({ jobId, attemptId, leaseId }) {
+  if (![jobId, attemptId, leaseId].every(isUuid)) throw new TypeError('Informe a intenção, a tentativa e a posse.');
+}
+
+function parseReceipt(receipt) {
+  if (receipt?.accepted !== true || !isReference(receipt.channelId) || !isReference(receipt.accountId)
+    || typeof receipt.leadId !== 'string' || !/^[1-9]\d{0,18}$/.test(receipt.leadId)
+    || typeof receipt.providerReference !== 'string' || !receipt.providerReference.trim()
+    || receipt.providerReference.length > 256 || !receipt.providerReference.isWellFormed()
+    || /[\u0000-\u001F\u007F]/.test(receipt.providerReference)) return null;
+  const { leadId, channelId, accountId, providerReference } = receipt;
+  return { leadId, channelId, accountId, providerReference };
+}
+
+/** Callers obtain the workspace and author from authenticated context and authorize the resource before enqueueing. */
+export function createSendIntentRepository({ pool, keyProvider }) {
+  const encryption = createRecordEncryption(keyProvider);
+
+  return {
+    /** applyBusinessChange may use only this transaction for persistence. External effects follow startAttempt. */
+    async enqueue(workspaceId, command, applyBusinessChange) {
+      checkWorkspace(workspaceId);
+      if (typeof applyBusinessChange !== 'function') throw new TypeError('Informe a alteração de negócio transacional.');
+      const { kind, commandId, availableAt, payload } = parseCommand(command);
+      const intent = { id: randomUUID(), kind, commandId, availableAt };
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(encryptionContext(workspaceId, intent), payload);
+
+      const existing = await withWorkspaceTransaction(pool, workspaceId, async tx => {
+        // At READ COMMITTED the replay lookup uses a fresh snapshot after the unique constraint resolves the race.
+        const inserted = await tx.query(`
+          INSERT INTO crm.send_intents (
+            workspace_id, id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          ON CONFLICT (workspace_id, kind, command_id) DO NOTHING
+        `, [workspaceId, intent.id, kind, commandId, availableAt, version, keyId, nonce, tag, ciphertext]);
+        if (inserted.rowCount) {
+          await applyBusinessChange(tx, intent.id);
+          return null;
+        }
+        const { rows: [row] } = await tx.query(`
+          SELECT id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
+          FROM crm.send_intents WHERE workspace_id = $1 AND kind = $2 AND command_id = $3
+        `, [workspaceId, kind, commandId]);
+        if (!row) throw new Error('A intenção existente não pôde ser localizada.');
+        return row;
+      });
+      if (!existing) return { jobId: intent.id, availableAt, replayed: false };
+
+      const original = describeIntent(existing);
+      const originalPayload = await encryption.open(encryptionContext(workspaceId, original), envelopeFrom(existing));
+      if (original.availableAt !== availableAt || !isDeepStrictEqual(originalPayload, payload)) {
+        throw Object.assign(new Error('A chave do comando já está vinculada a outro envio.'), { code: 'SEND_COMMAND_CONFLICT' });
+      }
+      return { jobId: original.id, availableAt, replayed: true };
+    },
+
+    async reserveNext(workspaceId, { leaseMs = 30_000 } = {}) {
+      if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 15 * 60_000) {
+        throw new TypeError('Informe um prazo de reserva entre 1 ms e 15 minutos.');
+      }
+      const leaseId = randomUUID();
+      const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
+        WITH next_intent AS (
+          SELECT id FROM crm.send_intents
+          WHERE workspace_id = $1 AND available_at <= pg_catalog.statement_timestamp()
+            AND state IN ('pending', 'reserved')
+            AND (state = 'pending' OR lease_expires_at <= pg_catalog.statement_timestamp())
+          ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE crm.send_intents AS job
+        SET state = 'reserved', lease_id = $2,
+            lease_expires_at = pg_catalog.clock_timestamp() + ($3::integer * INTERVAL '1 millisecond')
+        FROM next_intent
+        WHERE job.workspace_id = $1 AND job.id = next_intent.id
+        RETURNING job.id, job.kind, job.command_id, job.available_at, job.lease_expires_at
+      `, [workspaceId, leaseId, leaseMs]));
+      if (!row) return null;
+
+      const intent = describeIntent(row);
+      return {
+        jobId: intent.id, kind: intent.kind, commandId: intent.commandId, availableAt: intent.availableAt,
+        leaseId, leaseExpiresAt: row.lease_expires_at.toISOString()
+      };
+    },
+
+    /** The authorizer protects mutable permissions through this transaction. An attempt authorizes one call. */
+    async startAttempt(workspaceId, { jobId, leaseId }, authorize) {
+      if (!isUuid(jobId) || !isUuid(leaseId)) throw new TypeError('Informe a intenção e o identificador da posse.');
+      if (typeof authorize !== 'function') throw new TypeError('Informe a revalidação de envio.');
+      const attemptId = randomUUID();
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const { rows: [held] } = await tx.query(`
+          SELECT id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
+          FROM crm.send_intents
+          WHERE workspace_id = $1 AND id = $2 AND lease_id = $3 AND state = 'reserved'
+          FOR UPDATE
+        `, [workspaceId, jobId, leaseId]);
+        if (!held) return null;
+
+        const intent = describeIntent(held);
+        const payload = await encryption.open(encryptionContext(workspaceId, intent), envelopeFrom(held));
+        const { actorId, leadId, channelId, accountId } = payload;
+        const reason = await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId });
+        if (reason !== null) {
+          if (!blockedReasons.has(reason)) throw new TypeError('A autorização deve devolver um motivo conhecido ou null.');
+          const blocked = await tx.query(`
+            UPDATE crm.send_intents SET state = 'blocked', blocked_reason = $4
+            WHERE workspace_id = $1 AND id = $2 AND lease_id = $3 AND state = 'reserved'
+              AND lease_expires_at > pg_catalog.clock_timestamp()
+          `, [workspaceId, jobId, leaseId, reason]);
+          return blocked.rowCount ? { jobId, state: 'blocked', reason } : null;
+        }
+
+        // Check the database clock after the lock and authorization have completed.
+        const { rows: [attempt] } = await tx.query(`
+          WITH started AS (
+            UPDATE crm.send_intents SET state = 'started'
+            WHERE workspace_id = $1 AND id = $2 AND lease_id = $3 AND state = 'reserved'
+              AND lease_expires_at > pg_catalog.clock_timestamp()
+            RETURNING workspace_id, id, lease_id
+          )
+          INSERT INTO crm.send_attempts (workspace_id, id, intent_id, lease_id)
+          SELECT workspace_id, $4, id, lease_id FROM started
+          RETURNING started_at
+        `, [workspaceId, jobId, leaseId, attemptId]);
+        if (!attempt) return null;
+        return { jobId, attemptId, startedAt: attempt.started_at.toISOString(), job: Object.freeze({ jobId, ...payload }) };
+      });
+    },
+
+    async reconcileExpired(workspaceId) {
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const result = await tx.query(`
+          WITH expired AS (
+            SELECT id FROM crm.send_intents WHERE workspace_id = $1 AND state = 'started'
+              AND lease_expires_at <= pg_catalog.statement_timestamp()
+            ORDER BY lease_expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED
+          )
+          UPDATE crm.send_intents job SET state = 'uncertain', uncertain_reason = 'lease_expired'
+          FROM expired WHERE job.workspace_id = $1 AND job.id = expired.id
+        `, [workspaceId]);
+        return result.rowCount;
+      });
+    },
+
+    async markUncertain(workspaceId, identity) {
+      checkAttempt(identity);
+      const { jobId, attemptId, leaseId } = identity;
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const result = await tx.query(`
+          UPDATE crm.send_intents job SET state = 'uncertain', uncertain_reason = 'transport_unconfirmed'
+          WHERE job.workspace_id = $1 AND job.id = $2 AND job.lease_id = $3 AND job.state = 'started'
+            AND EXISTS (SELECT 1 FROM crm.send_attempts a WHERE a.workspace_id = job.workspace_id
+              AND a.intent_id = job.id AND a.lease_id = job.lease_id AND a.id = $4)
+        `, [workspaceId, jobId, leaseId, attemptId]);
+        return result.rowCount > 0;
+      });
+    },
+
+    async attemptState(workspaceId, identity) {
+      checkAttempt(identity);
+      const { jobId, attemptId, leaseId } = identity;
+      const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
+        SELECT job.state FROM crm.send_intents job
+        JOIN crm.send_attempts attempt ON attempt.workspace_id = job.workspace_id
+          AND attempt.intent_id = job.id AND attempt.lease_id = job.lease_id
+        WHERE job.workspace_id = $1 AND job.id = $2 AND job.lease_id = $3 AND attempt.id = $4
+      `, [workspaceId, jobId, leaseId, attemptId]));
+      return row?.state ?? null;
+    },
+
+    async confirmReceipt(workspaceId, identity, receipt) {
+      checkAttempt(identity);
+      const evidence = parseReceipt(receipt);
+      if (!evidence) return false;
+      const { jobId, attemptId, leaseId } = identity;
+      const context = receiptContext(workspaceId, identity);
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const { rows: [row] } = await tx.query(`
+          SELECT job.id, job.kind, job.command_id, job.available_at, job.state,
+            job.envelope_version, job.key_id, job.nonce, job.tag, job.ciphertext,
+            a.confirmed_at, a.receipt_version, a.receipt_key_id, a.receipt_nonce, a.receipt_tag, a.receipt_ciphertext
+          FROM crm.send_intents job JOIN crm.send_attempts a ON a.workspace_id = job.workspace_id
+            AND a.intent_id = job.id AND a.lease_id = job.lease_id
+          WHERE job.workspace_id = $1 AND job.id = $2 AND job.lease_id = $3 AND a.id = $4
+            AND job.state IN ('started', 'uncertain', 'confirmed')
+          FOR UPDATE OF job, a
+        `, [workspaceId, jobId, leaseId, attemptId]);
+        if (!row) return false;
+        if (row.state === 'confirmed') {
+          return isDeepStrictEqual(await encryption.open(context, receiptEnvelope(row)), evidence);
+        }
+        const payload = await encryption.open(encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
+        if (payload.leadId !== evidence.leadId || payload.channelId !== evidence.channelId
+            || payload.accountId !== evidence.accountId) return false;
+
+        const envelope = await encryption.seal(context, evidence);
+        await tx.query(`
+          UPDATE crm.send_attempts SET confirmed_at = pg_catalog.clock_timestamp(), receipt_version = $4,
+            receipt_key_id = $5, receipt_nonce = $6, receipt_tag = $7, receipt_ciphertext = $8
+          WHERE workspace_id = $1 AND id = $2 AND lease_id = $3
+        `, [workspaceId, attemptId, leaseId, envelope.version, envelope.keyId, envelope.nonce, envelope.tag, envelope.ciphertext]);
+        await tx.query(`
+          UPDATE crm.send_intents SET state = 'confirmed', uncertain_reason = NULL WHERE workspace_id = $1 AND id = $2
+        `, [workspaceId, jobId]);
+        return true;
+      });
+    }
+  };
+}

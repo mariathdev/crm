@@ -1,0 +1,169 @@
+import { randomUUID,timingSafeEqual } from 'node:crypto';
+import { hasPermission,canAccessLead } from './permissions.js';
+import { RequestError,json,readJson as readRequestJson } from './server-utils.js';
+import { serviceActor,requireCapability,requireServiceLead,visibleLinkedRecord,canReadMailbox,safeMailbox,canReadCalendar,canEditCalendar,safeCalendar,canReadTask,canEditTask } from './workspace-service-access.js';
+
+const uuid='([a-f0-9-]{36})';
+const match=(path,pattern)=>new RegExp('^'+pattern+'$').exec(path);
+const unavailable=()=>{throw new RequestError(404,'Registro indisponível para este acesso.');};
+const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
+function checkedObject(value){if(!object(value))throw new RequestError(400,'Preencha os campos da operação.');return value;}
+export function tokenEquals(actual,expected){const a=Buffer.from(String(actual||'')),b=Buffer.from(String(expected||''));return a.length===b.length&&timingSafeEqual(a,b);}
+export function meetingSettings(runtime,user,port){
+ const base=runtime.settings().webhookBaseUrl||runtime.mailer.status().publicBaseUrl||`http://127.0.0.1:${port}`;
+ return {transcription:runtime.transcriber.status(runtime.settings().transcriptionProvider||'auto'),...(hasPermission(user,'integrations.manage')&&{incomingUrl:base+'/meeting-events/'+runtime.workspaceId+'/'+runtime.operations.webhookToken(),localOnly:!base.startsWith('https://')})};
+}
+export function writeDownload(response,file,{inline=false}={}){
+ const name=encodeURIComponent(file.name||'arquivo').replace(/['()*]/g,char=>'%'+char.charCodeAt(0).toString(16));
+ const image=inline&&['image/png','image/jpeg','image/webp'].includes(file.mime);
+ response.writeHead(200,{'Content-Type':image?file.mime:'application/octet-stream','Content-Length':file.bytes.length,'Content-Disposition':`${image?'inline':'attachment'}; filename*=UTF-8''${name}`});response.end(file.bytes);
+}
+
+export async function handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson=readRequestJson}){
+ if(!/^\/api\/(?:pipelines(?:\/|$)|pipeline-routing(?:\/|$)|workspace-context$|email(?:\/|$)|tasks(?:\/|$)|task-alerts(?:\/|$)|calendars(?:\/|$)|calendar-events(?:\/|$)|meetings(?:\/|$)|meeting-settings(?:\/|$)|transcripts(?:\/|$)|company-profile$|company-files(?:\/|$))/.test(path))return false;
+ const {crm,emailService:email,operations:ops}=runtime,actor=serviceActor(user),query=Object.fromEntries(params);
+ const read=(max=128*1024)=>readJson(request,max).then(checkedObject);
+ const lead=id=>requireServiceLead(runtime,user,id);
+ const linked=record=>visibleLinkedRecord(runtime,user,record);
+ const mailbox=id=>{const value=email.getAccount(id,{includeArchived:true});if(!canReadMailbox(user,value))unavailable();return value;};
+ const calendar=(id,edit=false)=>{const value=ops.calendar(id);if(!(edit?canEditCalendar(user,value):canReadCalendar(user,value)))unavailable();return value;};
+ const event=(id,edit=false)=>{const value=ops.event(id);calendar(value.calendarId,edit);if(!linked(value))unavailable();return value;};
+ const task=(id,edit=false)=>{const value=ops.task(id);if(!(edit?canEditTask(user,value):canReadTask(user,value))||!linked(value))unavailable();return value;};
+ const safePipeline=value=>({...value,leadCount:crm.leads().filter(row=>row.pipeline_id===value.id&&canAccessLead(user,row)).length});
+ const pipelines=()=>crm.listPipelines().map(safePipeline);
+ const respond=(value,status=200)=>{json(response,status,value);return true;};
+
+ if(path==='/api/workspace-context'&&method==='GET')return respond({members:runtime.team().filter(value=>value.active!==false).map(({id,name})=>({id,name})),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(({id,name,email,pipeline_id,stage})=>({id,name,email,pipeline_id,stage})),pipelines:pipelines()});
+ if(path==='/api/pipelines'){
+  if(method==='GET')return respond({pipelines:pipelines(),defaultPipelineId:crm.defaultPipelineId()});
+  if(method==='POST'){const value=crm.createPipeline(await read());runtime.publishUpdate();return respond({pipeline:safePipeline(value)},201);}
+ }
+ let found=match(path,'/api/pipelines/'+uuid+'(?:/(stages))?');
+ // The migrated default ID is intentionally stable and is also accepted by pipeline routes.
+ if(!found)found=match(path,'/api/pipelines/(default)(?:/(stages))?');
+ if(found){const id=found[1];
+  if(found[2]==='stages'&&method==='PUT'){const input=await read(),stages=crm.savePipeline(input.stages,id);runtime.publishUpdate();return respond({stages,pipeline:safePipeline(crm.getPipeline(id))});}
+  if(!found[2]&&method==='GET'){const value=pipelines().find(row=>row.id===id);if(!value)unavailable();return respond({pipeline:safePipeline(value)});}
+  if(!found[2]&&method==='PATCH'){const value=crm.updatePipeline(id,await read());runtime.publishUpdate();return respond({pipeline:safePipeline(value)});}
+  if(!found[2]&&method==='DELETE'){const value=crm.archivePipeline(id);runtime.publishUpdate();return respond({pipeline:safePipeline(value)});}
+ }
+ if(path==='/api/pipeline-routing'){
+  if(method==='GET')return respond({rules:crm.routingRules()});
+  if(method==='PUT'){const input=await read(256*1024);return respond({rules:crm.saveRoutingRules(input.rules)});}
+ }
+ if(path==='/api/pipeline-routing/preview'&&method==='POST')return respond(crm.previewRouting(await read()));
+
+ if(path==='/api/email/accounts'){
+  if(method==='GET')return respond({accounts:email.listAccounts().filter(value=>canReadMailbox(user,value)).map(value=>safeMailbox(user,value)),canManage:hasPermission(user,'email.manage')&&hasPermission(user,'integrations.manage')});
+  if(method==='POST')return respond({account:await email.createAccount(await read(),actor)},201);
+ }
+ found=match(path,'/api/email/accounts/'+uuid+'(?:/(test|sync))?');
+ if(found){const id=found[1];mailbox(id);
+  if(found[2]==='test'&&method==='POST')return respond({account:await email.testAccount(id)});
+  if(found[2]==='sync'&&method==='POST'){const result=await email.syncAccount(id);return respond({...result,...(result.account&&{account:safeMailbox(user,result.account)})});}
+  if(!found[2]&&method==='GET')return respond({account:safeMailbox(user,mailbox(id))});
+  if(!found[2]&&['PUT','PATCH'].includes(method))return respond({account:await email.updateAccount(id,await read(),actor)});
+  if(!found[2]&&method==='DELETE')return respond(email.removeAccount(id));
+ }
+ if(path==='/api/email/messages'&&method==='GET'){
+  const allowedAccounts=email.listAccounts({includeArchived:true}).filter(value=>canReadMailbox(user,value));
+  if(query.accountId&&!allowedAccounts.some(value=>value.id===query.accountId))unavailable();
+  if(query.leadId){lead(query.leadId);email.linkKnownMessagesForLead(Number(query.leadId));}
+  const allowedLeadIds=crm.leads().filter(value=>canAccessLead(user,value)).map(value=>value.id);
+  return respond(email.listMessages({...query,allowedAccountIds:allowedAccounts.map(value=>value.id),allowedLeadIds,allowUnmatched:true}));
+ }
+ if(path==='/api/email/messages/send'&&method==='POST'){
+  const input=await read(16*1024*1024);lead(input.leadId);mailbox(input.accountId);
+  const result=await email.send({...input,leadId:Number(input.leadId)},actor);runtime.publishUpdate();return respond(result,201);
+ }
+ found=match(path,'/api/email/messages/'+uuid+'(?:/(link|create-lead))?');
+ if(found){const value=email.getMessage(found[1]);mailbox(value.accountId);if(value.leadId)lead(value.leadId);
+  if(found[2]==='create-lead'&&method==='POST'){
+    const input=await read(),address=String(input.email||((value.direction==='in'?value.from:value.to)||[])[0]?.address||'').trim().toLowerCase();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)||address.length>254)throw new RequestError(400,'Informe um e-mail válido para o contato.');
+    const existing=crm.leadsByEmail(address);if(existing.length>1)throw new RequestError(409,'Há mais de um lead com este e-mail. Escolha o contato na opção Vincular lead.');
+    let contact,created=false;
+    if(existing.length){if(!hasPermission(user,'email.manage')&&!hasPermission(user,'leads.edit'))throw new RequestError(403,'O contato já existe. Seu acesso não permite vincular o e-mail a ele.');contact=lead(existing[0].id);}else{
+      const name=String(input.name||'').trim();if(!name||name.length>100)throw new RequestError(400,'Informe um nome de até 100 caracteres para o lead.');
+      contact=crm.captureLead({channel:'email',address,email:address,name,source:'email',emailAccountId:value.accountId,...(input.pipelineId&&{pipelineId:input.pipelineId})});crm.assignLead(contact.id,{id:user.id,name:user.name||user.email},actor);contact=crm.get(contact.id);created=true;
+    }
+    const message=email.linkMessage(value.id,contact.id);email.linkKnownMessagesForLead(contact.id);runtime.publishUpdate();return respond({lead:{id:contact.id,name:contact.name,email:contact.email,channel:contact.channel,pipeline_id:contact.pipeline_id,stage:contact.stage},message,created},created?201:200);
+  }
+  if(found[2]==='link'&&['PUT','PATCH'].includes(method)){const input=await read();lead(input.leadId);return respond({message:email.linkMessage(value.id,Number(input.leadId))});}
+  if(!found[2]&&method==='GET')return respond({message:value});
+ }
+ found=match(path,'/api/email/attachments/'+uuid);
+ if(found&&method==='GET'){const file=email.attachment(found[1]);mailbox(file.accountId);if(file.leadId)lead(file.leadId);writeDownload(response,file);return true;}
+
+ if(path==='/api/tasks'){
+  if(method==='GET'){if(query.leadId)lead(query.leadId);const values=ops.tasks(query,actor).filter(value=>canReadTask(user,value)&&linked(value));return respond({tasks:values});}
+  if(method==='POST'){const input=await read();if(input.leadId)lead(input.leadId);if(!hasPermission(user,'tasks.manage')&&input.assigneeId&&input.assigneeId!==user.id)throw new RequestError(403,'Seu acesso permite criar tarefas para você.');return respond({task:ops.createTask(input,actor)},201);}
+ }
+ if(path==='/api/tasks/suggestions'&&method==='GET'){
+  if(query.leadId){lead(query.leadId);return respond({suggestions:ops.suggestionsForLead(Number(query.leadId),actor)});}
+  const suggestions=crm.leads().filter(value=>canAccessLead(user,value)).slice(0,100).flatMap(value=>ops.suggestionsForLead(value.id,actor));
+  return respond({suggestions:suggestions.slice(0,100)});
+ }
+ if(path==='/api/tasks/suggestions'&&method==='POST'){const input=await read();lead(input.leadId);const result=ops.acceptSuggestion(Number(input.leadId),input.key,input,actor);if(!linked(result)||!canReadTask(user,result))unavailable();return respond({task:result},201);}
+ found=match(path,'/api/tasks/'+uuid);
+ if(found){const value=task(found[1],method!=='GET');if(method==='GET')return respond({task:value});if(['PATCH','PUT'].includes(method)){const input=await read();if(input.leadId)lead(input.leadId);return respond({task:ops.updateTask(value.id,input,actor)});}}
+ if(path==='/api/task-alerts'&&method==='GET'){
+  ops.checkDue();const alerts=ops.notifications(actor).filter(value=>{try{return Boolean(task(value.taskId));}catch{return false;}});return respond({alerts,notifications:alerts,unreadCount:alerts.filter(value=>!value.readAt&&!value.read).length});
+ }
+ found=match(path,'/api/task-alerts/'+uuid);
+ if(found&&['PATCH','POST'].includes(method)){const value=ops.notifications(actor).find(row=>row.id===found[1]);if(!value)unavailable();task(value.taskId);return respond(ops.acknowledgeNotification(value.id,actor));}
+
+ if(path==='/api/calendars'){
+  if(method==='GET')return respond({calendars:ops.calendars(actor).filter(value=>canReadCalendar(user,value)).map(value=>safeCalendar(user,value))});
+  if(method==='POST'){const input=await read();if(input.connector||input.provider&&input.provider!=='local')requireCapability(user,'integrations.manage');return respond({calendar:safeCalendar(user,ops.createCalendar(input,actor))},201);}
+ }
+ found=match(path,'/api/calendars/'+uuid+'(?:/(sync|import|export|availability))?');
+ if(found){const id=found[1],action=found[2];calendar(id,['PATCH','PUT','DELETE'].includes(method)||['sync','import'].includes(action));
+  if(!action&&['PATCH','PUT'].includes(method)){const input=await read();if(input.connector||input.provider&&input.provider!=='local')requireCapability(user,'integrations.manage');return respond({calendar:safeCalendar(user,ops.updateCalendar(id,input,actor))});}
+  if(!action&&method==='DELETE')return respond({calendar:safeCalendar(user,ops.removeCalendar(id,actor))});
+  if(action==='sync'&&method==='POST'){const result=await ops.syncCalendar(id,actor);return respond({...result,...(result.calendar&&{calendar:safeCalendar(user,result.calendar)}),...(result.events&&{events:result.events.filter(value=>linked(value)&&canReadCalendar(user,ops.calendar(value.calendarId)))})});}
+  if(action==='import'&&method==='POST'){const input=await read(2*1024*1024);const result=ops.importIcs(id,input.content,actor);return respond({...result,events:result.events.filter(linked)});}
+  if(action==='export'&&method==='GET'){
+   if(ops.events({calendarId:id},actor).some(value=>!linked(value)))throw new RequestError(403,'A agenda contém compromissos fora do seu acesso.');
+   response.writeHead(200,{'Content-Type':'text/calendar; charset=utf-8','Content-Disposition':'attachment; filename="agenda.ics"'});response.end(ops.exportIcs(id,query,actor));return true;
+  }
+  if(action==='availability'&&method==='GET'){const result=ops.availability(id,query);return respond({...result,conflicts:result.conflicts.map(value=>linked(value)?value:{start:value.start,end:value.end,title:'Ocupado'})});}
+ }
+ if(path==='/api/calendar-events'){
+  if(method==='GET'){if(query.leadId)lead(query.leadId);return respond({events:ops.events(query,actor).filter(value=>linked(value)&&canReadCalendar(user,ops.calendar(value.calendarId)))});}
+  if(method==='POST'){const input=await read();calendar(input.calendarId,true);if(input.leadId)lead(input.leadId);const result=await ops.createEvent(input,actor);if(!linked(result))unavailable();return respond({event:result},201);}
+ }
+ found=match(path,'/api/calendar-events/'+uuid);
+ if(found){const value=event(found[1],method!=='GET');if(method==='GET')return respond({event:value});if(['PUT','PATCH'].includes(method)){const input=await read();if(input.calendarId)calendar(input.calendarId,true);if(input.leadId)lead(input.leadId);return respond({event:await ops.updateEvent(value.id,input,actor)});}if(method==='DELETE')return respond({event:await ops.cancelEvent(value.id,actor)});}
+
+ if(path==='/api/meeting-settings'){
+  if(method==='GET')return respond(meetingSettings(runtime,user,port));
+  if(method==='PUT'){const input=await read();if(!['auto','openai','gemini'].includes(input.transcriptionProvider))throw new RequestError(400,'Escolha OpenAI, Gemini ou automático.');runtime.updateSettings({transcriptionProvider:input.transcriptionProvider});return respond(meetingSettings(runtime,user,port));}
+ }
+ if(path==='/api/meeting-settings/rotate'&&method==='POST'){ops.rotateWebhookToken();return respond(meetingSettings(runtime,user,port));}
+ found=match(path,'/api/meetings/'+uuid+'/(sessions|transcribe|transcripts)');
+ if(found&&method==='POST'){
+  const value=event(found[1]),input=await read(found[2]==='transcribe'?16*1024*1024:256*1024);
+  if(found[2]==='sessions')return respond({transcript:ops.beginTranscriptSession(value.id,actor,input)},201);
+  if(found[2]==='transcripts'){
+   const session=ops.beginTranscriptSession(value.id,actor,{title:input.title||'Registro da reunião',requestId:input.requestId||randomUUID(),provider:input.provider||'manual'});ops.addTranscriptChunk(session.id,{sequence:0,text:input.text,provider:input.provider||'manual'});return respond({transcript:ops.finishTranscriptSession(session.id,{status:'complete'})},201);
+  }
+  if(input.sessionId){const session=ops.transcriptSession(input.sessionId);if(session.eventId!==value.id||session.createdBy!==user.id&&!hasPermission(user,'calendar.view_team'))unavailable();}
+  return respond(await runtime.transcriber.transcribe(value.id,input,actor,runtime.settings().transcriptionProvider||'auto'),201);
+ }
+ if(path==='/api/transcripts'&&method==='GET'){if(query.leadId)lead(query.leadId);if(query.eventId)event(query.eventId);return respond({transcripts:ops.listTranscripts(query).filter(value=>{try{event(value.eventId);return linked(value);}catch{return false;}})});}
+ found=match(path,'/api/transcripts/'+uuid+'(?:/(finish))?');
+ if(found){const value=ops.transcript(found[1]);event(value.eventId);if(!linked(value))unavailable();if(!found[2]&&method==='GET')return respond({transcript:value});if(found[2]==='finish'&&method==='POST'){if(value.createdBy!==user.id&&!hasPermission(user,'calendar.view_team'))unavailable();const input=await read();return respond({transcript:ops.finishTranscriptSession(value.id,{status:input.status==='failed'?'failed':'complete'})});}}
+
+ if(path==='/api/company-profile'){
+  if(method==='GET')return respond({profile:ops.getCompany(),files:ops.companyFiles()});
+  if(method==='PUT')return respond({profile:ops.updateCompany(await read(256*1024),actor)});
+ }
+ if(path==='/api/company-files'){
+  if(method==='GET')return respond({files:ops.companyFiles()});
+  if(method==='POST')return respond({file:await ops.addCompanyFile(await read(12*1024*1024),actor),profile:ops.getCompany()},201);
+ }
+ found=match(path,'/api/company-files/'+uuid+'(?:/(download))?');
+ if(found){if(found[2]==='download'&&method==='GET'){writeDownload(response,ops.companyFile(found[1]),{inline:params.get('inline')==='1'});return true;}if(!found[2]&&method==='DELETE')return respond(ops.removeCompanyFile(found[1],actor));}
+ throw new RequestError(404,'Operação não encontrada.');
+}

@@ -1,0 +1,75 @@
+# Fronteira PostgreSQL
+
+O perfil `test-postgres` usa PostgreSQL 18.7, rede interna, `tmpfs` e credenciais sintéticas geradas a cada partida ou execução. O ensaio usa o banco `crm_fixture`, aplica o esquema e recria os registros de referência a cada execução.
+
+```sh
+docker compose -p follow-leadz-crm-pg-base01 --profile test-postgres up -d --wait postgres-fixture
+docker compose -p follow-leadz-crm-pg-base01 --profile test-postgres exec -T --user postgres postgres-fixture bash /fixtures/postgres-isolation.sh
+docker compose -p follow-leadz-crm-pg-base01 --profile test-postgres down
+```
+
+## Papéis e contexto
+
+| Papel | Privilégios no banco |
+| --- | --- |
+| `crm_migrator` | Possui o esquema `crm`, aplica DDL e registra versões. `FORCE ROW LEVEL SECURITY` também afeta suas consultas normais. |
+| `crm_runtime` | Tem uso do esquema e CRUD nas tabelas concedidas. Cada transação recebe `crm.workspace_id` com `set_config(..., true)`. A sessão da aplicação ou o vínculo persistido do trabalho define a empresa antes dessa chamada. |
+| `crm_backup` | Usa `BYPASSRLS` e permissões explícitas de leitura para exportar todas as empresas. O provisionamento cria o papel com `NOLOGIN`. Uma identidade operacional separada pode assumi-lo com `pg_dump --role=crm_backup` após receber a concessão para `SET ROLE`. |
+
+O papel de execução recebe acesso apenas às tabelas com políticas por empresa. A transação sem configuração tem zero linhas visíveis e a política bloqueia inserções. O papel SQL pode configurar a própria sessão, portanto a aplicação precisa originar o escopo da autorização verificada e usar queries parametrizadas. As chaves primária e estrangeira da tabela de referência combinam o identificador da empresa com o identificador local. O tipo textual comporta os IDs existentes, inclusive `default`. Nas referências de anexo, os privilégios de execução são leitura e inserção.
+
+A exportação lógica com papel dedicado complementa a recuperação física para um instante específico. A exportação exige concessões de leitura por tabela e confirmação de cobertura no restauro. Cópia física contínua exige operação de retenção, armazenamento cifrado e restauração regular. A escolha do serviço e a prova de recuperação operacional de banco, objetos e chaves ficam para as etapas de criptografia e operação.
+
+## Primeira fatia de anexos
+
+A migração 003 acrescenta referências de anexo por empresa, mensagem e versão de objeto. A versão recebe um UUID aleatório e o arquivo guarda nome, tipo e até 24 MiB de bytes em cifra autenticada. O limite corresponde ao limite geral de mídia do CRM. Os limites menores dos canais seguem nas entradas atuais. A versão de cifra, o identificador da chave, o nonce, a tag e o SHA-256 do cifrado ficam no PostgreSQL.
+
+Provisione um diretório absoluto em volume dedicado, acessível apenas pela identidade do CRM. No Linux, o diretório exige proprietário igual ao UID do processo e permissões privadas. No Windows, a ACL precisa ser provisionada e verificada no volume NTFS. O armazenamento publica por link no mesmo volume, aceita uma única gravação por versão e sincroniza o diretório no Linux. Antes do commit, o repositório relê o arquivo, compara o SHA-256 e confirma a autenticação da cifra. Uma repetição com o mesmo identificador devolve a versão gravada quando empresa, mensagem, metadados e bytes coincidem.
+
+A revisão de órfãos só lista arquivos com mais de 24 horas e sem referência na empresa, usando o mesmo lock transacional das gravações. Antes de autorizar descarte, confirme referências e cópias restauráveis da empresa no ponto de recuperação escolhido. A prova usa o perfil descartável do Compose, volumes temporários e chaves sintéticas em memória. Execute `python -X utf8 tests/postgres-context-smoke.py` para restaurar banco e objetos em destinos separados e conferir a leitura com a chave histórica. A homologação de custódia de versões de chave e a recuperação operacional permanecem fora da prova local.
+
+O ensaio cobre atomicidade lógica e cópia em volume privado. A durabilidade após perda de energia depende das garantias de sincronização e de link do sistema de arquivos e do volume escolhidos. A cifra e a leitura mantêm o arquivo inteiro em memória, e cada empresa serializa publicações e revisões de órfãos. A integração com HTTP precisa limitar leituras e escritas simultâneas e medir tempo de espera, uso de memória e duração das transações com o volume adotado.
+
+## Busca exata no repositório de contatos
+
+A migração 004 acrescenta uma tabela com RLS, relação por empresa e exclusão em cascata. O índice guarda HMAC-SHA-256 por empresa, finalidade `contact-lookup`, espécie e versão. O envelope cifrado continua como fonte de verdade. Antes de devolver o ID de um resultado, o repositório abre o envelope e confirma o valor normalizado. O HMAC permite observar repetições dentro da mesma empresa e versão. Provisione suas chaves separadas das chaves de mensagem, contato e anexo.
+
+A busca usa a normalização da Central para e-mail e telefone. Indexa o número quando o contato WhatsApp guarda um endereço `@s.whatsapp.net` com dígitos válidos. Os identificadores locais do WhatsApp continuam vinculados à conta e ao canal originais. O e-mail da ficha e o endereço de um contato de canal e-mail podem ser encontrados pelo mesmo método. Resultados múltiplos são preservados, com páginas de até 50 IDs. O serviço que chama o repositório informa uma lista de IDs autorizados ou, após autorizar a carteira inteira, informa `null`. Essa prova cobre igualdade. Busca parcial e combinação com os filtros da Central serão avaliadas na integração.
+
+Habilite a busca no repositório com `readLookupKeyIds`, que retorna as versões legíveis da finalidade na empresa, incluindo a ativa. O limite é de quatro versões. O catálogo e o provedor de chaves usados para reindexação precisam de conexão e orçamento de tempo independentes do pool das transações de negócio. Toda escrita autorizada no cadastro habilitado inclui o índice na mesma transação. Antes de liberar a leitura em uma carga existente, finalize as escritas com a configuração anterior, execute `reindexContactIdentifiers` por ID com checkpoint em lotes e compare contagens e casos de referência. Alterações futuras de telefone e e-mail precisam atualizar seus índices na mesma transação do envelope.
+
+Na rotação, gere primeiro a chave e inclua seu ID no catálogo de leitura de todos os executores. Depois troque a versão ativa para novas escritas, aguarde os escritores anteriores e reindexe os contatos autorizados. Confira a cobertura da nova versão antes de retirar a anterior do catálogo de leitura. Conserve o acesso às chaves exigidas por cópias antigas e verifique o catálogo correspondente ao ponto restaurado antes de liberar buscas. A retirada de linhas antigas do índice segue a política de expurgo da empresa. O SQLite da prévia continua com seu armazenamento atual.
+
+## Intenção de envio manual
+
+A migração 005 cria `crm.send_intents` e `crm.send_attempts`. As duas tabelas usam RLS forçada e referências por empresa. A chave do comando é única por empresa e tipo. A identidade do ator, o lead, o canal, a conta e o corpo são cifrados com finalidade `send-intent`. A autenticação da cifra vincula empresa, ID da intenção, tipo, chave do comando e horário. O papel de backup lê as tabelas e o de execução altera somente estado e reserva na intenção existente. [Migração](005-send-intents.sql)
+
+O produtor obtém a empresa e o ator da autorização. Ele chama `enqueue` com o mesmo `commandId` em repetições do comando e usa a transação entregue ao callback para persistir a alteração de negócio. O retorno contém o ID da intenção. Um replay válido devolve o mesmo ID e não executa o callback. Conteúdo ou horário divergente com a mesma chave exige um novo comando. Uma falha do callback reverte também a intenção. O contrato usa o nível padrão `READ COMMITTED` para o replay concorrente. [Isolamento PostgreSQL](https://www.postgresql.org/docs/18/transaction-iso.html)
+
+`reserveNext` usa a hora do PostgreSQL e `FOR UPDATE SKIP LOCKED` para escolher uma intenção disponível na empresa. O retorno identifica o trabalho e a posse. Uma reserva expirada pode receber uma nova posse enquanto estiver sem tentativa. `startAttempt` abre a carga após adquirir o lock de linha e exige autorização sob a mesma transação. Ele confere prazo e posse após a autorização e grava a tentativa junto com a transição para `started`. Um bloqueio ou a retomada por outro worker deixa a chamada anterior sem direito de enviar. [Locks PostgreSQL](https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE) · [Plano](../../.planning/phases/04-migracao/04-01-PLAN.md)
+
+A migração 006 preserva o histórico de 005. Uma tentativa iniciada que perde a posse passa para `uncertain`. O worker também marca como incerto um resultado do transporte sem o recibo esperado. O marcador fica disponível para reconciliação sem voltar à reserva automática. Um recibo tardio só conclui a mesma empresa, intenção, tentativa e posse e deve identificar o mesmo lead, canal e conta. O recibo é cifrado na finalidade `send-receipt` e persistido na mesma transação que confirma a intenção. Reaplicar o recibo idêntico é seguro. Um recibo divergente não substitui o confirmado. [Migração](006-send-reconciliation.sql)
+
+Os leitores de autorização de produção deverão coordenar os locks da associação, do lead e do destino com as rotinas de alteração. A verificação de supressão precisa de um lock compartilhado entre consulta e escrita, inclusive quando ainda não há registro de supressão. A chamada externa começa após o commit da tentativa. Uma interrupção nesse intervalo mantém o resultado incerto para reconciliação, assim como uma queda do banco após o provedor aceitar. A abertura de chaves durante a transação pede limites de tempo e um provedor que não dependa da mesma conexão PostgreSQL.
+
+`python -X utf8 tests/postgres-context-smoke.py` verifica concorrência, rollback, isolamento e cópia lógica. Esses testes usam o Compose descartável. O produtor, o executor e os conectores atuais seguem na prévia SQLite durante essa etapa.
+
+## Checkpoints de importação por empresa
+
+A migração 007 cria `crm.import_batches` com RLS forçada. O checkpoint guarda apenas empresa, ID do lote, domínio, ordem, versão da transformação, SHA-256 do manifesto, quantidade e horário de registro. A posição do lote é única por empresa, domínio e manifesto. O papel de execução lê e insere dentro do próprio escopo. O papel de backup recebe somente leitura. [Migração](007-import-batches.sql)
+
+`applyImportBatch` recebe a empresa autorizada e um callback que usa a própria transação para as escritas do lote. O callback retorna a quantidade reconciliada e mantém seus efeitos no PostgreSQL, sem gerenciar a transação nem abrir outra conexão. O commit torna visíveis o checkpoint e as escritas juntos. Uma falha ou contagem divergente reverte ambos. Ao retomar, reutilize o ID do lote. A reaplicação concorrente em `READ COMMITTED` recupera o registro existente após conferir todos os metadados, sem executar o callback outra vez. A data indica quando o checkpoint foi registrado na transação vencedora. [Execução](../import-batches.js)
+
+Um checkpoint identifica os lotes confirmados e permite retomar a partir da cópia congelada. A reversão de um corte continua dependendo da cópia de origem e da reconciliação das escritas de cada domínio. Restaurar dados e checkpoints requer o mesmo ponto de recuperação. O ensaio `python -X utf8 tests/postgres-context-smoke.py` usa dois processos Node e um banco descartável para verificar interrupção, retomada, concorrência e cópia lógica dos metadados.
+
+## Aplicação e reversão
+
+`bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
+
+```sh
+psql -X --single-transaction --set=ON_ERROR_STOP=1 --file=storage/migrations/apply.sql
+```
+
+O comando usa a conexão provisionada para migrações. O lock transacional serializa executores e o histórico confirma as versões aplicadas. Uma falha reverte o DDL e o histórico da mesma execução. A repetição preserva as versões já registradas. Aplique novas alterações em arquivos com números novos.
+
+Nesta etapa a reversão consiste em parar o projeto descartável. O banco em memória será recriado na próxima partida. Quando o PostgreSQL receber dados migrados, o corte exigirá um ponto de recuperação verificado e um plano que preserve escritas recebidas depois do corte.

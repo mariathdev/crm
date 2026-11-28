@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import { openCrm } from './crm.js';
+import { allPermissions } from './permissions.js';
+import { enforceRoutePermissions } from './route-permissions.js';
+import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
+
+const admin={id:'admin',name:'Administrator',permissions:allPermissions};
+const reader={id:'alice',permissions:['ads.view','leads.view']};
+const ids=['00000000-0000-4000-a000-000000000001','00000000-0000-4000-a000-000000000002'];
+function fixture(t){
+ const crm=openCrm(':memory:',{externalAutomations:true});t.after(()=>crm.close());
+ const a=crm.captureLead({channel:'email',address:'alice@example.test',email:'alice@example.test',name:'Alice client'}),b=crm.captureLead({channel:'email',address:'bob@example.test',email:'bob@example.test',name:'Bob client'});
+ crm.assignLead(a.id,{id:'alice',name:'Alice'});crm.assignLead(b.id,{id:'bob',name:'Bob'});
+ const rows=[{id:ids[0],leadId:a.id,status:'sent',value:150},{id:ids[1],leadId:b.id,status:'failed',value:99999}],calls=[];
+ const service={settings:()=>({enabled:true}),listConnections:()=>[{id:ids[0],name:'Meta Ads',provider:'meta',enabled:true,currency:'BRL',pixelId:'private-configuration',accessTokenConfigured:true}],rules:()=>[{name:'Corporate campaign',conditions:[]}],listDeliveries(query){calls.push(query);return rows.filter(row=>query.allowedLeadIds.includes(row.leadId)&&(!query.leadId||row.leadId===Number(query.leadId)));},delivery:id=>rows.find(row=>row.id===id),retryDelivery(id,input){calls.push({id,input});return rows.find(row=>row.id===id);},preview:input=>({leadId:input.leadId,valid:true}),updateSettings:input=>input};
+ const runtime={crm,adsConversions:service};
+ async function call(user,path,method='GET',body){const [pathname,query]=path.split('?');const params=new URLSearchParams(query);enforceRoutePermissions({user,path:pathname,method,params});const request=Readable.from(body===undefined?[]:[Buffer.from(JSON.stringify(body))]);request.headers={'content-type':'application/json'};let code,data;const response={writeHead(status){code=status;},end(value){data=JSON.parse(value);}};assert.equal(await handleAdsConversionRoutes({runtime,user,path:pathname,method,params,request,response}),true);return {code,data};}
+ return {a,b,rows,calls,call,runtime};
+}
+test('conversion history and summary expose only independently accessible leads, before limits',async t=>{
+ const f=fixture(t),result=await f.call(reader,'/api/ads-conversions?allowedLeadIds='+f.b.id+'&limit=1');
+ assert.deepEqual(result.data.deliveries.map(row=>row.leadId),[f.a.id]);assert.equal(result.data.summary.total,1);assert.equal(result.data.summary.sent,1);assert.equal(result.data.summary.failed,0);
+ assert.deepEqual(f.calls.at(-1).allowedLeadIds,[f.a.id]);assert.equal(JSON.stringify(result.data).includes('99999'),false);
+ assert.equal(result.data.connections[0].pixelId,undefined);assert.equal(result.data.connections[0].accessTokenConfigured,undefined);assert.deepEqual(result.data.rules,[]);
+ await assert.rejects(f.call(reader,'/api/ads-conversions/deliveries?leadId='+f.b.id),{status:404});
+ await assert.rejects(f.call(reader,'/api/ads-conversions/deliveries/'+ids[1]),{status:404});
+});
+test('managing ad connections does not independently grant customer history or preview access',async t=>{
+ const f=fixture(t),manager={id:'manager',permissions:['ads.manage','integrations.manage']},result=await f.call(manager,'/api/ads-conversions');
+ assert.equal(result.data.connections[0].pixelId,'private-configuration');assert.deepEqual(result.data.deliveries,[]);assert.equal(result.data.summary.total,0);
+ await assert.rejects(f.call(manager,'/api/ads-conversions/preview','POST',{leadId:f.a.id}),{status:404});
+ assert.equal((await f.call(admin,'/api/ads-conversions')).data.deliveries.length,2);
+});
+test('all conversion mutations require ad and integration management, and retries preserve explicit uncertainty acknowledgement',async t=>{
+ const f=fixture(t),route='/api/ads-conversions/deliveries/'+ids[0]+'/retry';
+ for(const permissions of [['ads.view','integrations.manage'],['ads.manage'],['integrations.manage']])await assert.rejects(f.call({id:'alice',permissions},route,'POST',{}),{status:403});
+ const manager={...reader,permissions:[...reader.permissions,'ads.manage','integrations.manage']};await f.call(manager,route,'POST',{confirmUncertain:true});assert.equal(f.calls.at(-1).input.confirmUncertain,true);assert.equal(f.calls.at(-1).input.userId,'alice');
+ await assert.rejects(f.call(manager,'/api/ads-conversions/deliveries/'+ids[1]+'/retry','POST',{}),{status:404});
+ for(const [path,method]of [['/api/ads-conversions/settings','PUT'],['/api/ads-conversions/rules','PUT'],['/api/ads-conversions/connections','POST'],['/api/ads-conversions/connections/'+ids[0]+'/test','POST']])assert.throws(()=>enforceRoutePermissions({user:reader,path,method}),{status:403});
+ for(const [path,method]of [['/api/ads-conversions','DELETE'],['/api/ads-conversions/settings','TRACE'],['/api/ads-conversions/not-registered','GET']])assert.throws(()=>enforceRoutePermissions({user:admin,path,method}),{status:403});
+});

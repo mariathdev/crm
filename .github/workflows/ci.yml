@@ -1,0 +1,38 @@
+name: Validação do CRM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crm-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: Regressões do CRM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Testes Node em contêiner
+        run: docker compose --profile test run --rm --build test
+      - name: PostgreSQL e migração
+        run: python3 tests/postgres-context-smoke.py
+      - name: Rotação de chaves OpenBao
+        run: python3 tests/openbao-key-smoke.py
+      - name: Preparar Chromium
+        run: docker compose --profile test build test-browser
+      - name: Jornada integrada do CRM
+        run: docker compose --profile test run --rm test-browser
+      - name: Convites e MFA
+        run: |
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/team-invitations-smoke.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/crm-mfa-smoke.py

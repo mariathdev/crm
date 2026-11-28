@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512" role="img"><title>Follow Leadz CRM · Conversa</title>
+<defs>
+  <linearGradient id="brand-base" x1="0" y1="0" x2="91" y2="100" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#325AD0"/>
+    <stop offset=".50" stop-color="#182D71"/>
+    <stop offset="1" stop-color="#09122D"/>
+  </linearGradient>
+  <linearGradient id="brand-rim" x1="0" y1="0" x2="95" y2="100" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#A7CCFF" stop-opacity=".72"/>
+    <stop offset="1" stop-color="#79AFFF" stop-opacity=".08"/>
+  </linearGradient>
+  <linearGradient id="crm-base" x1="2" y1="1" x2="98" y2="98" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#F1F6FF"/>
+    <stop offset="1" stop-color="#C1DCFF"/>
+  </linearGradient>
+  <linearGradient id="crm-front" x1="15" y1="31" x2="75" y2="86" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#3888FF"/>
+    <stop offset=".52" stop-color="#2463F4"/>
+    <stop offset="1" stop-color="#193CC5"/>
+  </linearGradient>
+  <linearGradient id="crm-front-inverse" x1="10" y1="31" x2="76" y2="86" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFFFFF"/>
+    <stop offset="1" stop-color="#D7E9FF"/>
+  </linearGradient>
+  <linearGradient id="crm-reply" x1="48" y1="14" x2="93" y2="65" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#A6D8FF"/>
+    <stop offset="1" stop-color="#4C96FF"/>
+  </linearGradient>
+</defs>
+<g transform="scale(5.12)"><rect x="0" y="0" width="100" height="100" rx="22" fill="url(#crm-base)" stroke="#BAD5FA"/><g transform="translate(4.4 4) scale(.88)"><path fill="url(#crm-reply)" fill-rule="evenodd" d="M57 11 H77 C90 11 97 19 97 30 V43 C97 50 95 54 91.5 57 L94 68 Q94.5 70.5 92 69 L85 63 V53 C85 35 74 26 59 26 H40 C42 17 48 11 57 11 Z" /><path fill="url(#crm-front)" fill-rule="evenodd" d="M30 31 H59 C72 31 80 39 80 52 V60 C80 73 72 81 59 81 H40 L21.5 94 Q19 95.7 19 92.5 V79 C11 76 6 69 6 59 V52 C6 39 15 31 30 31 Z" /><path fill="#FFFFFF" aria-label="F do Studio" d="M0.00 166.05 C0.00 124.92 1.56 117.98 13.14 107.56 C20.74 100.73 24.80 99.42 69.38 89.39 C92.55 84.18 112.33 79.67 113.35 79.36 C116.86 78.30 115.38 104.89 111.55 111.82 C105.28 123.16 100.83 125.37 71.00 131.97 C38.29 139.21 31.69 142.76 24.75 156.86 C21.59 163.28 21.49 163.87 21.15 178.59 L20.79 193.72 11.15 195.86 C5.84 197.04 1.16 198.01 0.75 198.01 C0.34 198.00 0.00 183.62 0.00 166.05 Z M6.16 64.17 C6.65 52.05 10.05 44.16 18.41 35.80 C27.26 26.96 29.61 26.19 87.73 13.07 C116.79 6.51 141.85 0.82 143.41 0.43 C146.24 -0.28 146.24 -0.28 145.81 13.11 C145.22 31.42 140.07 40.76 127.50 46.27 C124.44 47.61 9.15 74.00 6.36 74.00 C6.03 74.00 5.95 69.58 6.16 64.17 Z" transform="translate(26 37) scale(.208)"/></g></g></svg>

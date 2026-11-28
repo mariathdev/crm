@@ -1,0 +1,737 @@
+import {canReadMailbox} from './workspace-service-access.js';
+import {normalizeContact,adRanking} from './lead-tools.js';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { createPlatformOAuthApps } from './platform-oauth-apps.js';
+import { createAuth } from './auth.js';
+import { createWorkspaceRuntime } from './workspace-runtime.js';
+import { handleWorkspaceServices } from './workspace-services.js';
+import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
+import { handleIntegrationOAuthRoutes } from './integration-oauth-routes.js';
+import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
+import { renderDashboardPdf } from './dashboard-pdf.js';
+import { applySecurityHeaders } from './security-headers.js';
+import { createPublicOriginPolicy } from './public-origin.js';
+import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
+import { ensureCalendarActions,requireNativeCalendarActionBinding } from './calendar-ai-actions.js';
+import { hasPermission,canAccessLead } from './permissions.js';
+import { visibleAction,requireActionBindingAccess } from './agent-action-access.js';
+import { visibleWorkflow,prepareWorkflowInput } from './workflow-access.js';
+import { enforceRoutePermissions } from './route-permissions.js';
+import { requireLeadAccess, visibleLead, scopedAnalytics, canReadAttachment } from './access-scope.js';
+import { convertVoiceNote } from './audio.js';
+import { RequestError,json,readJson,requiredText,uploadedAttachment,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit } from './server-utils.js';
+
+const directory=resolve(process.env.DATA_DIR||'data');
+const port=Number(process.env.PORT??3000);if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT inválida');
+const bindAddress=process.env.CRM_BIND_ADDRESS??'127.0.0.1';
+if(!['127.0.0.1','0.0.0.0'].includes(bindAddress))throw new Error('CRM_BIND_ADDRESS deve ser 127.0.0.1 ou 0.0.0.0.');
+const originPolicy=createPublicOriginPolicy({configuredOrigin:process.env.CRM_PUBLIC_ORIGIN,port,bindAddress});
+const mfaSetting=process.env.CRM_REQUIRE_PRIVILEGED_MFA??'0';
+if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA deve ser 0 ou 1.');
+const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
+const auth=createAuth({directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin});
+const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
+const bootstrap=auth.bootstrapUrl;
+const firstAccess=bootstrap&&new URL('/login'+new URL(bootstrap).hash,loginOrigin).href;
+const privateBootstrap=originPolicy.origin?createPrivateBootstrapDelivery(directory):null;
+function clearPrivateBootstrap(){
+  try{privateBootstrap?.clear();}catch{console.error('Não foi possível limpar o arquivo de primeiro acesso.');}
+}
+if(privateBootstrap&&firstAccess){
+  privateBootstrap.write(firstAccess);
+  setTimeout(clearPrivateBootstrap,30*60*1000).unref();
+}else clearPrivateBootstrap();
+const platformOAuthApps=createPlatformOAuthApps({directory:resolve(directory,'platform-oauth'),legacyDirectory:directory});
+const runtimes=new Map();
+const workspaceRequests=new Map();
+function getRuntime(id){auth.getWorkspace(id);if(!runtimes.has(id))runtimes.set(id,createWorkspaceRuntime({workspaceId:id,directory:auth.workspaceDirectory(id),auth,port,whatsappEnabled,appRegistry:platformOAuthApps}));return runtimes.get(id);}
+function trackWorkspaceRequest(request, response) {
+  const binding=auth.sessionBinding(request);
+  const state={active:true};
+  const requests=workspaceRequests.get(binding)??new Set();
+  requests.add(state);
+  workspaceRequests.set(binding,requests);
+  response.once('close',()=>{
+    state.active=false;
+    requests.delete(state);
+    if(!requests.size&&workspaceRequests.get(binding)===requests)workspaceRequests.delete(binding);
+  });
+  return state;
+}
+function closeStaleAccess(previousBinding, response) {
+  const cookies = [response.getHeader('Set-Cookie') ?? []].flat();
+  const changed = cookies.some(cookie => typeof cookie === 'string' && cookie.startsWith('follow_leadz_session='));
+  if(changed&&previousBinding){
+    for(const state of workspaceRequests.get(previousBinding)??[])state.active=false;
+    workspaceRequests.delete(previousBinding);
+  }
+  for (const runtime of runtimes.values()) for (const stream of runtime.subscribers) {
+    if ((changed && previousBinding && stream.crmSessionBinding === previousBinding) || !stream.crmSessionCurrent()) stream.end();
+  }
+}
+const captureLimits=new Map();
+function acceptCapture(request,workspaceId){const key=workspaceId+':'+request.socket.remoteAddress,now=Date.now();const row=captureLimits.get(key);if(row&&now-row.start<60000&&row.count>=120)throw new RequestError(429,'Muitos eventos recebidos. Aguarde um minuto.');if(!row||now-row.start>=60000)captureLimits.set(key,{start:now,count:1});else row.count++;if(captureLimits.size>1000)for(const [entry,value]of captureLimits)if(now-value.start>60000)captureLimits.delete(entry);}
+function tokenMatches(actual,expected){const a=Buffer.from(String(actual||'')),b=Buffer.from(String(expected||''));return a.length===b.length&&timingSafeEqual(a,b);}
+const assets = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/login': ['login.html', 'text/html; charset=utf-8'],
+  '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
+  '/auth-webauthn.js': ['auth-webauthn.js', 'text/javascript; charset=utf-8'],
+  '/login.css': ['login.css', 'text/css; charset=utf-8'],
+  '/accounts.js': ['accounts.js', 'text/javascript; charset=utf-8'],
+  '/accounts.css': ['accounts.css', 'text/css; charset=utf-8'],
+  '/dashboard.js': ['dashboard.js', 'text/javascript; charset=utf-8'],
+  '/dashboard-distributions.js':['dashboard-distributions.js','text/javascript; charset=utf-8'],
+  '/dashboard.css': ['dashboard.css', 'text/css; charset=utf-8'],
+  '/pipelines.js':['pipelines.js','text/javascript; charset=utf-8'],
+  '/pipelines.css':['pipelines.css','text/css; charset=utf-8'],
+  '/email.js':['email.js','text/javascript; charset=utf-8'],
+  '/email.css':['email.css','text/css; charset=utf-8'],
+  '/operations.js':['operations.js','text/javascript; charset=utf-8'],
+  '/operations.css':['operations.css','text/css; charset=utf-8'],
+  '/ads-conversions.js':['ads-conversions.js','text/javascript; charset=utf-8'],
+  '/ads-conversions.css':['ads-conversions.css','text/css; charset=utf-8'],
+  '/integration-connect.js':['integration-connect.js','text/javascript; charset=utf-8'],
+  '/integration-connect.css':['integration-connect.css','text/css; charset=utf-8'],
+  '/calendar-ai-actions.js':['calendar-ai-actions.js','text/javascript; charset=utf-8'],
+  '/calendar-ai-actions.css':['calendar-ai-actions.css','text/css; charset=utf-8'],
+  '/oauth-complete':['oauth-complete.html','text/html; charset=utf-8'],
+  '/oauth-complete.js':['oauth-complete.js','text/javascript; charset=utf-8'],
+  '/oauth-complete.css':['oauth-complete.css','text/css; charset=utf-8'],
+  '/brand-system.css':['brand-system.css','text/css; charset=utf-8'],
+  '/meeting-capture.js':['meeting-capture.js','text/javascript; charset=utf-8'],
+  '/meeting-capture.css':['meeting-capture.css','text/css; charset=utf-8'],
+  '/session.js': ['session.js', 'text/javascript; charset=utf-8'],
+  '/access.js': ['access.js', 'text/javascript; charset=utf-8'],
+  '/access.css': ['access.css', 'text/css; charset=utf-8'],
+  '/team.js': ['team.js', 'text/javascript; charset=utf-8'],
+  '/team.css': ['team.css', 'text/css; charset=utf-8'],
+  '/invite.js': ['invite.js', 'text/javascript; charset=utf-8'],
+  '/invite.css': ['invite.css', 'text/css; charset=utf-8'],
+  '/contact-tools.js':['contact-tools.js','text/javascript; charset=utf-8'],
+  '/agents.js': ['agents.js', 'text/javascript; charset=utf-8'],
+  '/agents.css': ['agents.css', 'text/css; charset=utf-8'],
+  '/workflows.js': ['workflows.js', 'text/javascript; charset=utf-8'],
+  '/workflows.css': ['workflows.css', 'text/css; charset=utf-8'],
+  '/brand/crm-logo.svg': ['brand/crm-logo.svg', 'image/svg+xml'],
+  '/brand/crm-logo-dark.svg': ['brand/crm-logo-dark.svg', 'image/svg+xml'],
+  '/brand/crm-mark.svg': ['brand/crm-mark.svg', 'image/svg+xml'],
+  '/brand/crm-favicon.ico':['brand/crm-favicon.ico','image/x-icon'],
+  '/brand/crm-icon-180.png':['brand/crm-icon-180.png','image/png'],
+  '/brand/crm-icon-192.png':['brand/crm-icon-192.png','image/png'],
+  '/brand/noto-sans-regular.woff':['brand/noto-sans-regular.woff','font/woff'],
+  '/brand/noto-sans-bold.woff':['brand/noto-sans-bold.woff','font/woff'],
+  '/automations.js': ['automations.js', 'text/javascript; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/design.js': ['design.js', 'text/javascript; charset=utf-8'],
+  '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
+  '/brand/poppins-regular.woff2': ['brand/poppins-regular.woff2', 'font/woff2'],
+  '/brand/poppins-semibold.woff2': ['brand/poppins-semibold.woff2', 'font/woff2'],
+  '/automations.css': ['automations.css', 'text/css; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8']
+};
+
+const server=createServer(async(request,response)=>{
+ applySecurityHeaders(response);
+ try{
+  const [path,query]=request.url.split('?');const method=request.method;
+  const capture=/^\/capture\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
+  request.crmTrustedHttps=originPolicy.validate(request,{allowCrossOrigin:Boolean(capture)});
+  if(request.crmTrustedHttps)applySecurityHeaders(response,{trustedHttps:true});
+  const params=new URLSearchParams(query);
+  const hook=/^\/webhooks\/(?:(default|[a-f0-9-]{36})\/)?([a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
+  const meetingHook=/^\/meeting-events\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
+  const oauthCallback=/^\/oauth\/callback\/(default|[a-f0-9-]{36})\/(google|microsoft|meta)$/.exec(path);
+  const centralOAuthCallback=/^\/oauth\/callback\/(google|microsoft|meta)$/.exec(path);
+  const stateWorkspace=centralOAuthCallback?/^(default|[a-f0-9-]{36})\./.exec(params.get('state')||'')?.[1]:null;
+  if(centralOAuthCallback&&!stateWorkspace)throw new RequestError(400,'Retorno de autorização inválido.');
+  const publicWorkspace=(hook&&(hook[1]||'default'))||(capture&&capture[1])||(meetingHook&&meetingHook[1])||(oauthCallback&&oauthCallback[1])||stateWorkspace;
+  let publicRuntime;if(publicWorkspace){try{publicRuntime=getRuntime(publicWorkspace);}catch{throw new RequestError(404,'Integração não encontrada.');}}
+  if((oauthCallback||centralOAuthCallback)&&method==='GET'){
+    const staged=publicRuntime.integrationOAuth.stageCallback({provider:centralOAuthCallback?.[1]||oauthCallback[2],state:params.get('state'),code:params.get('code'),error:params.get('error')});
+    response.writeHead(303,{Location:'/oauth-complete#ticket='+encodeURIComponent(staged.ticket)});return response.end();
+  }
+  const invitationPage=/^\/invite\/(default|[a-f0-9-]{36})$/.test(path);
+  if(invitationPage&&method==='GET'){response.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return response.end(await readFile(new URL('./public/invite.html',import.meta.url)));}
+  if((path==='/api/invitations/inspect'||path==='/api/invitations/accept')&&method==='POST'){
+   const data=await readJson(request,16*1024);
+   const previousBinding=path.endsWith('/accept')?auth.sessionBinding(request):null;
+   const result=path.endsWith('/inspect')?auth.inspectInvitation(data,request):await auth.acceptInvitation(data,request);
+   if(result.cookies)response.setHeader('Set-Cookie',result.cookies);
+   if(path.endsWith('/accept'))closeStaleAccess(previousBinding,response);
+   return json(response,result.mfa?202:200,path.endsWith('/inspect')?result:result.mfa?{mfa:result.mfa}:{user:result.user});
+  }
+  if(meetingHook&&method==='POST'){if(!tokenMatches(meetingHook[2],publicRuntime.operations.webhookToken()))throw new RequestError(404,'Integração não encontrada.');acceptCapture(request,publicWorkspace);const result=publicRuntime.operations.receiveMeetingEvent(await readJson(request,2*1024*1024));return json(response,202,{accepted:true,replayed:Boolean(result.replayed),eventId:result.transcript?.eventId,transcriptId:result.transcript?.id});}
+  if(capture){
+   if(!tokenMatches(capture[2],publicRuntime.captureToken))throw new RequestError(404,'Integração não encontrada.');
+   response.setHeader('Access-Control-Allow-Origin','*');response.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');response.setHeader('Access-Control-Allow-Headers','Content-Type');
+   if(method==='OPTIONS'){response.writeHead(204);return response.end();}
+   if(method==='POST'){acceptCapture(request,publicWorkspace);const payload=await readJson(request,64*1024);const lead=publicRuntime.incomingContact(payload,true);return json(response,202,{accepted:true,leadId:lead.id});}
+  }
+  if(hook&&method==='POST'){const payload=await readJson(request,256*1024);return json(response,202,await publicRuntime.workflows.receiveWebhook(hook[2],hook[3],payload));}
+  const audienceChange=(method==='POST'&&['/api/auth/login','/api/auth/logout','/api/auth/logout-all','/api/auth/switch-user','/api/accounts/switch','/api/auth/mfa/finish'].includes(path))||
+    (method==='PATCH'&&/^\/api\/team\/[^/]+$/.test(path));
+  const previousBinding=audienceChange?auth.sessionBinding(request):null;
+  if(await auth.handleRoute({path,method,request,response,readJson,json})){
+   if(path==='/api/auth/setup'&&method==='POST'&&auth.status().initialized)clearPrivateBootstrap();
+   if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response);
+   return;
+  }
+  const publicAsset=path==='/login'||path==='/login.js'||path==='/auth-webauthn.js'||path==='/login.css'||path==='/invite.js'||path==='/invite.css'||path==='/brand-system.css'||path==='/oauth-complete'||path==='/oauth-complete.js'||path==='/oauth-complete.css'||path.startsWith('/brand/');
+  if(publicAsset&&method==='GET'&&Object.hasOwn(assets,path)){const[file,type]=assets[path];response.writeHead(200,{'Content-Type':type});return response.end(await readFile(new URL('./public/'+file,import.meta.url)));}
+  let user;try{user=auth.requireWorkspace(request);}catch(error){if(error.status===401&&path==='/'&&method==='GET'){response.writeHead(302,{Location:'/login'});return response.end();}throw error;}
+  const authority=trackWorkspaceRequest(request,response);
+  const actor={userId:user.id,userName:user.name||user.email,senderKind:'human'};
+  const runtime=getRuntime(user.workspaceId);
+  const {crm,aiPlatform,mailer,pool,whatsapp,workflows,subscribers,sending,publishUpdate,deliveryFor,readyForSend,sendToLead,messagePayload,savedContent,checkedGraph,checkedAi,settingsPath,webhookDetails}=runtime;
+  enforceRoutePermissions({user,path,method,params});
+  const analytics=scopedAnalytics(runtime,user);
+  const objectLead=/^\/api\/leads\/(\d+)(?:\/|$)/.exec(path);
+  const currentMember=(input=request)=>{
+    if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
+    const member=auth.requireWorkspace(input,user.workspaceId);
+    if(member.id!==user.id||member.permissionRevision!==user.permissionRevision){
+      const error=new RequestError(403,'Seu acesso foi alterado. Atualize o painel e confira a operação.');
+      error.code='permission_denied';
+      throw error;
+    }
+    return member;
+  };
+  const readWorkspaceJson=async(input,limit)=>{
+    const payload=await readJson(input,limit);
+    const member=currentMember(input);
+    if(objectLead)requireLeadAccess(member,crm.get(Number(objectLead[1])));
+    return payload;
+  };
+  const requireCapability=capability=>{if(!hasPermission(user,capability))throw new RequestError(403,'Esta ação não está liberada para o seu usuário.');};
+  if(path==='/api/contact-tools'&&method==='POST'){
+    const {rows}=await readJson(request,2*1024*1024);
+    const member=currentMember();
+    enforceRoutePermissions({user:member,path,method,params});
+    if(!Array.isArray(rows)||!rows.length||rows.length>2000)throw new RequestError(400,'Selecione entre 1 e 2.000 contatos.');
+    const assignee={id:member.id,name:member.name||member.email};
+    const results=rows.map((row,index)=>{
+      try{
+        const input=normalizeContact(row),existing=crm.findContact(input.channel,input.address);
+        if(existing){requireLeadAccess(member,existing);return {id:existing.id,status:'existente'};}
+        const lead=crm.captureLead({...input,source:rows.length===1?'manual':'import'});
+        crm.assignLead(lead.id,assignee,{userId:assignee.id,userName:assignee.name,senderKind:'human'});
+        return {id:lead.id,status:'criado'};
+      }catch(error){if(!error.status)throw error;return {linha:index+1,erro:error.status===404?'Contato indisponível.':error.message};}
+    });
+    publishUpdate();return json(response,200,{results});
+  }
+  if(path==='/api/contact-tools'&&method==='GET'){
+    const chat=hasPermission(user,'inbox.view'),mail=hasPermission(user,'email.view');
+    const leads=crm.leads().filter(lead=>canAccessLead(user,lead)&&['whatsapp','email'].includes(lead.channel));
+    const histories=new Map();
+    let chatBytes=0;
+    if(chat) for(const lead of leads){
+      const history=await crm.chatHistory(lead.id);
+      requireLeadAccess(currentMember(),crm.get(lead.id));
+      for(const message of history)chatBytes+=Buffer.byteLength(JSON.stringify(message));
+      if(chatBytes>contactExportResponseLimit)throw new RequestError(422,'O histórico excede o limite de tamanho desta operação.');
+      histories.set(lead.id,history);
+    }
+    const member=currentMember();
+    const accountIds=mail?runtime.emailService.listAccounts({includeArchived:true}).filter(account=>canReadMailbox(member,account)).map(account=>account.id):[];
+    const rows=leads.map(({id})=>{
+      const lead=requireLeadAccess(member,crm.get(id));
+      const row={lead_id:lead.id,nome:lead.name,telefone:lead.address.endsWith('@s.whatsapp.net')?lead.address.split('@')[0]:'',
+        email:lead.email||(lead.channel==='email'?lead.address:'')};
+      if(chat||mail){
+        const messages=(histories.get(lead.id)??[]).map(message=>({...message,canal:lead.channel}));
+        const emails=mail?runtime.emailService.exportMessages(lead.id,accountIds):[];
+        row.historico=messages.concat(emails).sort((a,b)=>Date.parse(a.data)-Date.parse(b.data));
+      }
+      return row;
+    });
+    return json(response,200,{rows,includesHistory:chat||mail},contactExportResponseLimit);
+  }
+  if(path==='/api/whatsapp-ad-ranking'&&method==='GET'){
+    const snapshot=crm.analyticsSnapshot(),visible=new Set(snapshot.leads.filter(lead=>canAccessLead(user,lead)).map(lead=>lead.id));
+    return json(response,200,{rows:adRanking(snapshot,visible)});
+  }
+  if(objectLead)requireLeadAccess(user,crm.get(Number(objectLead[1])));
+  if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
+  if(await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
+  if(await handleAdsConversionRoutes({runtime,user,path,method,params,request,response,readJson:readWorkspaceJson}))return;
+  if(await handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson:readWorkspaceJson}))return;
+  if(path==='/api/mail/settings'){
+   if(method==='GET')return json(response,200,mailer.status());
+   if(method==='PUT')return json(response,200,await mailer.configure(await readWorkspaceJson(request,16*1024)));
+   if(method==='DELETE')return json(response,200,await mailer.clear());
+  }
+  if(path==='/api/mail/test'&&method==='POST')return json(response,200,await mailer.test());
+  if(path==='/api/mail/send-test'&&method==='POST')return json(response,200,await mailer.sendTest(user.email));
+  if(path==='/api/team/invitations'&&method==='GET'){const status=mailer.status();return json(response,200,{...auth.invitations(request),mail:{configured:status.configured,verified:status.verified,localOnly:status.localOnly||!status.publicBaseUrl}});}
+  const invitationAction=/^\/api\/team\/invitations\/([a-f0-9-]{36})(?:\/(resend))?$/.exec(path);
+  if(invitationAction&&method==='DELETE'&&!invitationAction[2])return json(response,200,auth.revokeInvitation(invitationAction[1],request));
+  if((path==='/api/team/invitations'&&method==='POST')||(invitationAction?.[2]==='resend'&&method==='POST')){
+   const settings=mailer.status();
+   if(!settings.configured)throw new RequestError(409,'Configure e teste o e-mail de envio na seção Equipe antes de convidar pessoas.');
+   if(settings.localOnly||!settings.publicBaseUrl)throw new RequestError(409,'Configure um domínio público HTTPS do CRM para que a pessoa consiga abrir o convite.');
+   const created=invitationAction?auth.resendInvitation(invitationAction[1],request,{publicBaseUrl:settings.publicBaseUrl}):auth.createInvitation(await readWorkspaceJson(request,32*1024),request,{publicBaseUrl:settings.publicBaseUrl});
+   const invite=created.invitation;
+   let delivery,deliveryError;
+   try{
+    delivery=await mailer.sendInvitation({to:invite.email,name:invite.name,workspaceName:invite.workspaceName,inviterName:user.name||user.email,roleLabel:invite.roleLabel,permissionsSummary:invite.permissionLabels,url:created.url,expiresAt:invite.expiresAt});
+   }catch(error){deliveryError=error.status?error.message:'O servidor de e-mail não confirmou o envio. Revise a conexão e tente reenviar.';}
+   const delivered=auth.markInvitationDelivery(invite.id,{deliveryVersion:created.deliveryVersion,...(deliveryError?{status:'failed',error:deliveryError}:{status:'sent',sentAt:Date.parse(delivery.sentAt),messageId:delivery.messageId})});
+   return json(response,invitationAction?200:201,delivered);
+  }
+    if(path==='/api/dashboard'&&method==='GET')return json(response,200,analytics.dashboard(Object.fromEntries(params)));
+    if(path==='/api/dashboard/export'&&method==='GET'){response.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="follow-leadz-dashboard.csv"'});return response.end(analytics.exportCsv(Object.fromEntries(params)));}
+    if(path==='/api/dashboard/export.pdf'&&method==='GET'){
+      const filters=Object.fromEntries(params),snapshot=analytics.dashboard(filters);
+      const readableChannel=['channels.view','channels.manage','inbox.view','inbox.reply'].some(cap=>hasPermission(user,cap));
+      const channel=readableChannel?pool.listChannels({includeArchived:true}).find(item=>item.id===filters.channelId):null;
+      const member=hasPermission(user,'dashboard.view_team')?runtime.team().find(item=>item.id===filters.userId):{name:user.name||user.email};
+      const bytes=await renderDashboardPdf(snapshot,{workspaceName:auth.getWorkspace(user.workspaceId)?.name||user.workspace?.name||'Follow Leadz CRM',filters:{...filters,channelName:channel?.name,userName:member?.name}});
+      response.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Content-Disposition':'attachment; filename="follow-leadz-dashboard.pdf"'});return response.end(bytes);
+    }
+    if(path==='/api/tracking'&&method==='GET'){const details=runtime.trackingDetails();if(!hasPermission(user,'tracking.manage')){delete details.url;delete details.token;}return json(response,200,details);}
+    if(path==='/api/tracking/rotate'&&method==='POST')return json(response,200,runtime.rotateCapture());
+    if(path==='/api/ai/actions/templates'&&method==='GET')return json(response,200,{templates:runtime.aiActions.templates()});
+    if(path==='/api/ai/calendar-actions'&&method==='POST'){
+      const input=await readWorkspaceJson(request,16*1024),kinds=input.kind==='both'?['calendar_availability','calendar_book']:[input.kind||'calendar_availability'];
+      const calendar=runtime.operations.calendar(input.calendarId);
+      for(const kind of kinds)requireNativeCalendarActionBinding(user,{nativeKind:kind,calendarId:calendar.id},{},runtime.operations);
+      return json(response,201,{actions:ensureCalendarActions({registry:runtime.aiActions,calendar,kinds,actor:user,name:input.name,title:input.title})});
+    }
+    if(path==='/api/ai/actions'){
+      if(method==='GET')return json(response,200,{actions:runtime.aiActions.list().map(action=>visibleAction(user,action)),canManage:hasPermission(user,'ai.manage')&&hasPermission(user,'integrations.manage')});
+      if(method==='POST'){const input=requireNativeCalendarActionBinding(user,await readWorkspaceJson(request,128*1024),{},runtime.operations);return json(response,201,{action:visibleAction(user,runtime.aiActions.create(input))});}
+    }
+    const aiActionMatch=/^\/api\/ai\/actions\/([a-f0-9-]{36})(?:\/(preview))?$/.exec(path);
+    if(aiActionMatch){const id=aiActionMatch[1];
+      if(!aiActionMatch[2]&&method==='GET')return json(response,200,{action:visibleAction(user,runtime.aiActions.get(id))});
+      if(!aiActionMatch[2]&&['PUT','PATCH'].includes(method)){const previous=runtime.aiActions.get(id),input=requireNativeCalendarActionBinding(user,await readWorkspaceJson(request,128*1024),previous,runtime.operations);return json(response,200,{action:visibleAction(user,runtime.aiActions.update(id,input))});}
+      if(!aiActionMatch[2]&&method==='DELETE'){
+        runtime.aiActions.get(id);
+        const retained=new Set(runtime.aiActions.list().map(action=>action.id).filter(value=>value!==id));
+        for(const agent of aiPlatform.listAgents())if(agent.actionIds?.includes(id))aiPlatform.updateAgent(agent.id,{actionIds:agent.actionIds.filter(value=>retained.has(value))});
+        return json(response,200,runtime.aiActions.remove(id));
+      }
+      if(aiActionMatch[2]==='preview'&&method==='POST'){const input=await readWorkspaceJson(request,64*1024);return json(response,200,await runtime.aiActions.preview(id,input.arguments??input,{leadId:0,account:'preview',channelId:'preview',turnId:'preview',lead:{id:0,name:'Contato de teste',address:'simulacao'},isCurrent:()=>true}));}
+    }
+    if(path.startsWith('/api/ai/')){
+      let aiReadJson=readWorkspaceJson;
+      const agentWrite=/^\/api\/ai\/agents(?:\/([a-f0-9-]{36}))?$/.exec(path);
+      if(agentWrite&&['POST','PUT','PATCH'].includes(method)){
+        const input=await readWorkspaceJson(request,128*1024);
+        const previous=agentWrite[1]?aiPlatform.getAgent(agentWrite[1]):{};
+        requireActionBindingAccess(user,input,previous);
+        const before=previous.actionIds||[],after=input.actionIds??before,changed=Array.isArray(after)&&JSON.stringify([...new Set(after)].sort())!==JSON.stringify([...new Set(before)].sort());
+        const activating=(input.enabled===true&&!previous.enabled)||(input.isDefault===true&&!previous.isDefault&&(input.enabled??previous.enabled));
+        if((changed||activating)&&Array.isArray(after))for(const id of after){const action=runtime.aiActions.get(id);if(action.nativeKind)requireNativeCalendarActionBinding(user,action,action,runtime.operations);}
+        aiReadJson=async()=>input;
+      }
+      if(await aiPlatform.handleRoute({path,method,request,response,readJson:aiReadJson,json,ownerId:user.id}))return;
+    }
+    if (path === '/api/workflow-settings') {
+      if (method === 'GET') return json(response, 200, runtime.settings());
+      if (method === 'PUT') {
+        const input = await readWorkspaceJson(request);
+        const value = typeof input.webhookBaseUrl === 'string' ? input.webhookBaseUrl.trim().replace(/\/+$/, '') : '';
+        if (value) {
+          let url;try { url = new URL(value); } catch { throw new RequestError(400, 'Informe uma URL HTTPS válida.'); }
+          if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new RequestError(400, 'Use apenas o domínio HTTPS público desta instalação.');
+        }
+        return json(response, 200, runtime.updateSettings({ webhookBaseUrl: value }));
+      }
+    }
+    if (path === '/api/workflow-assets' && method === 'POST') {
+      const input = await readWorkspaceJson(request, messageLimit);
+      const media = await uploadedAttachment(input);
+      const saved = crm.addQuickReply(input.name.slice(0,64), '', media);
+      return json(response, 201, { quickId: saved.id, attachment: saved.attachment });
+    }
+    if (path === '/api/workflows') {
+      if (method === 'GET') return json(response, 200, workflows.list().map(flow=>visibleWorkflow(user,flow)));
+      if (method === 'POST') return json(response, 201, visibleWorkflow(user,workflows.create(prepareWorkflowInput(user,await readWorkspaceJson(request, 512 * 1024)))));
+    }
+    const workflowMatch = /^\/api\/workflows\/([a-zA-Z0-9-]+)(?:\/(test|run|logs|webhook)(?:\/(rotate))?)?$/.exec(path);
+    if (workflowMatch) {
+      const [, id, action, rotate] = workflowMatch;
+      if (!action) {
+        if (method === 'GET') { const flow = workflows.get(id); if (!flow) throw new RequestError(404, 'Fluxo não encontrado.'); return json(response, 200, visibleWorkflow(user,flow)); }
+        if (method === 'PUT') return json(response, 200, visibleWorkflow(user,workflows.update(id,prepareWorkflowInput(user,await readWorkspaceJson(request,512*1024),workflows.get(id)))));
+        if (method === 'DELETE') { workflows.delete(id); return json(response, 200, { deleted: true }); }
+      }
+      if (action === 'logs' && method === 'GET') return json(response, 200, workflows.logs(id));
+      if (action === 'webhook' && method === 'GET') return json(response, 200, webhookDetails(id));
+      if (action === 'webhook' && rotate && method === 'POST') { workflows.rotateWebhook(id); return json(response, 200, webhookDetails(id)); }
+      if (action === 'test' && method === 'POST') {const input=prepareWorkflowInput(user,await readWorkspaceJson(request,256*1024),workflows.get(id));return json(response,200,await workflows.simulate(id,input));}
+      if (action === 'run' && method === 'POST') {
+        const { leadId, message, fields, channelId } = await readWorkspaceJson(request);
+        const lead = Number.isSafeInteger(leadId) && crm.get(leadId);
+        requireLeadAccess(user,lead);
+        const delivery=deliveryFor(lead,{channelId});
+        const result = await workflows.run(id, leadId, { incoming: message || '', fields, account:delivery.account });
+        publishUpdate(); return json(response, 201, result);
+      }
+    }
+    if (method === 'GET' && Object.hasOwn(assets, path)) {
+      const [file, type] = assets[path];
+      const contents = await readFile(new URL(`./public/${file}`, import.meta.url));
+      response.writeHead(200, { 'Content-Type': type });
+      return response.end(contents);
+    }
+    if (method === 'GET' && path === '/api/events') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+      response.write('event: inbox\ndata: ready\n\n');
+      response.crmSessionBinding=auth.sessionBinding(request);
+      response.crmSessionCurrent=()=>{
+        const active=auth.readSession(request);
+        return active?.id===user.id&&active.workspaceId===user.workspaceId;
+      };
+      subscribers.add(response);
+      const heartbeat = setInterval(() => {
+        if(!response.crmSessionCurrent()){response.end();return;}
+        if (response.writableNeedDrain) response.destroy();
+        else response.write(': heartbeat\n\n');
+      }, 20000);
+      response.on('close', () => {
+        subscribers.delete(response);
+        clearInterval(heartbeat);
+      });
+      return;
+    }
+    const labelAccount = whatsapp.account() ?? runtime.lastLabelAccount;
+    const nativeCatalog = pool.listChannels().flatMap(channel => channel.account ? crm.nativeLabels(channel.account).map(label => ({...label,channelId:channel.id,account:channel.account})) : []);
+    const nativeForLead = id => pool.listChannels({includeArchived:true}).flatMap(channel => channel.account ? crm.nativeForLead(channel.account,id).map(label=>({...label,channelId:channel.id,account:channel.account})) : []);
+    const leadChannels = id => (crm.getLeadChannels(id)||[]).map(item => {
+      const metadata=pool.listChannels({includeArchived:true}).find(channel=>channel.id===item.channelId);return {...item,name:metadata?.name||'Número anterior',number:metadata?.number||item.account?.split('@')[0]||null,state:metadata?.state||'archived'};
+    });
+    if (method === 'GET' && path === '/api/board') {
+      const leads=crm.leads().filter(lead=>{try{requireLeadAccess(user,lead);return true;}catch{return false;}}).map(lead=>({...visibleLead(user,lead),optedOut:crm.optedOut(lead.id),channels:leadChannels(lead.id),nativeLabels:lead.channel==='whatsapp'?nativeForLead(lead.id):[]}));
+      const selectedPipelineId=params.get('pipelineId')||crm.defaultPipelineId();crm.getPipeline(selectedPipelineId);const pipelines=crm.listPipelines().map(item=>({...item,leadCount:leads.filter(lead=>lead.pipeline_id===item.id).length}));
+      return json(response,200,{stages:crm.pipeline(selectedPipelineId),selectedPipelineId,defaultPipelineId:crm.defaultPipelineId(),pipelines,leads,nativeLabels:nativeCatalog,channels:pool.listChannels({includeArchived:params.get('includeArchived')==='1'}),defaultChannelId:pool.defaultId()});
+    }
+    if (method === 'GET' && path === '/api/ai-providers') return json(response, 200, await aiPlatform.providers());
+    if (path === '/api/automation') {
+      const account = whatsapp.account();
+      if (!account) throw new RequestError(409, 'Conecte o WhatsApp para configurar automações.');
+      if (method === 'GET') return json(response, 200, crm.autoConfig(account));
+      if (method === 'PUT') {
+        const data = await readWorkspaceJson(request, 256 * 1024);
+        const welcome = data.welcomeEnabled ? requiredText(data.welcome, 4000)
+          : typeof data.welcome === 'string' ? data.welcome.trim().slice(0, 4000) : '';
+        const graph = data.graph ? checkedGraph(data.graph, crm.autoConfig(account).graph) : null;
+        if (data.graphEnabled && !graph) throw new RequestError(400, 'Configure o fluxo antes de ativar.');
+        const config = { welcome, welcomeEnabled: data.welcomeEnabled === true, graph, graphEnabled: data.graphEnabled === true };
+        const ai = data.ai === undefined ? crm.autoConfig(account).ai : checkedAi(data.ai);
+        if (ai) config.ai = ai;
+        if (whatsapp.account() !== account) throw new RequestError(409, 'A conta do WhatsApp mudou. Reabra as configurações.');
+        crm.saveAutoConfig(account, config);
+        return json(response, 200, config);
+      }
+    }
+    if (path === '/api/campaigns') {
+      const account = whatsapp.account();
+      if (account) runtime.lastCampaignAccount = account;
+      if (method === 'GET') return json(response, 200, crm.campaigns(account ?? runtime.lastCampaignAccount));
+      if (method === 'POST') {
+        if (!account || !whatsappEnabled) throw new RequestError(409, 'Conecte o WhatsApp para iniciar.');
+        const data = await readWorkspaceJson(request);
+        if (data.consent !== true || data.acceptRisk !== true) {
+          throw new RequestError(400, 'Confirme o consentimento dos contatos e o aviso de risco.');
+        }
+        if (!Array.isArray(data.leads) || !data.leads.length || data.leads.length > 100
+            || new Set(data.leads).size !== data.leads.length || data.leads.some(id => !Number.isSafeInteger(id)
+              || crm.get(id)?.channel !== 'whatsapp' || (()=>{try{requireLeadAccess(user,crm.get(id));return false;}catch{return true;}})() || crm.optedOut(id))) {
+          throw new RequestError(400, 'Selecione de 1 a 100 contatos do WhatsApp que não pediram saída.');
+        }
+        const interval = data.interval;
+        const duration = data.duration;
+        if (!Number.isSafeInteger(interval) || interval < 10 || interval > 86400
+            || !Number.isSafeInteger(duration) || duration < 10 || duration > 7 * 86400) {
+          throw new RequestError(400, 'Use intervalo de 10 segundos a 24 horas e duração de até 7 dias.');
+        }
+        const flow = Number.isSafeInteger(data.flowId) && crm.flow(data.flowId);
+        if (data.flowId !== undefined && !flow) throw new RequestError(400, 'Selecione um roteiro válido.');
+        const steps = flow ? flow.steps : [{ ...savedContent(data), delay: 0 }];
+        const estimate = (data.leads.length * steps.length - 1) * interval
+          + data.leads.length * steps.reduce((sum, step) => sum + step.delay, 0);
+        if (duration <= estimate) throw new RequestError(400, `A duração precisa superar ${estimate} segundos para comportar os intervalos.`);
+        if (crm.campaigns(account).some(item => item.remaining > 0)) {
+          throw new RequestError(409, 'Já existe um disparo ativo nesta conta.');
+        }
+        const id = crm.startCampaign(account, requiredText(data.title, 64), data.leads, steps, interval, duration, Date.now());
+        publishUpdate();
+        return json(response, 201, { id });
+      }
+    }
+    const campaignMatch = path.match(/^\/api\/campaigns\/(\d+)$/);
+    if (method === 'DELETE' && campaignMatch) {
+      crm.cancelCampaign(whatsapp.account() ?? runtime.lastCampaignAccount, Number(campaignMatch[1]));
+      publishUpdate();
+      return json(response, 200, { cancelled: true });
+    }
+    if (path === '/api/flows') {
+      if (method === 'GET') return json(response, 200, crm.flows());
+      if (method === 'POST') {
+        const data = await readWorkspaceJson(request, 256 * 1024);
+        const title = requiredText(data.title, 64);
+        if (!Array.isArray(data.steps) || data.steps.length < 2 || data.steps.length > 20) {
+          throw new RequestError(400, 'Inclua de 2 a 20 passos no roteiro.');
+        }
+        const steps = data.steps.map((step, index) => {
+          const delay = index ? step?.delay : 0;
+          if (!Number.isSafeInteger(delay) || delay < 0 || delay > 7 * 86400) {
+            throw new RequestError(400, 'O intervalo deve ser de 0 a 604800 segundos.');
+          }
+          if (step?.quickId !== undefined) {
+            const saved = Number.isSafeInteger(step.quickId) && crm.quickReply(step.quickId);
+            if (!saved) throw new RequestError(400, 'Uma das mensagens salvas não está mais disponível.');
+            return { body: saved.body, audio_id: saved.audio_id, delay };
+          }
+          return { body: requiredText(step?.body, 4000), audio_id: null, delay };
+        });
+        return json(response, 201, crm.addFlow(title, steps));
+      }
+    }
+    const flowMatch = path.match(/^\/api\/flows\/(\d+)$/);
+    if (method === 'DELETE' && flowMatch) {
+      crm.deleteFlow(Number(flowMatch[1]));
+      return json(response, 200, { deleted: true });
+    }
+    const startFlowMatch = path.match(/^\/api\/leads\/(\d+)\/flows$/);
+    if (method === 'POST' && startFlowMatch) {
+      const { flowId, channelId } = await readWorkspaceJson(request);
+      const scheduler = auth.requirePermission(request, 'inbox.reply', runtime.workspaceId);
+      const lead = requireLeadAccess(scheduler, crm.get(Number(startFlowMatch[1])));
+      const flow = Number.isSafeInteger(flowId) && crm.flow(flowId);
+      if (!flow) throw new RequestError(404, 'Roteiro ou conversa indisponível.');
+      const delivery = deliveryFor(lead, { channelId });
+      if (crm.schedules(lead.id).some(job => job.run_id && ['pending', 'waiting', 'sending'].includes(job.status))) {
+        throw new RequestError(409, 'Já existe um roteiro ativo nesta conversa.');
+      }
+      const runId = crm.startFlow(lead.id, delivery.account, flow.steps, new Date().toISOString(), { channelId: delivery.channelId, userId: scheduler.id });
+      publishUpdate();
+      return json(response, 201, { runId });
+    }
+    if (method === 'PUT' && path === '/api/pipeline') {
+      const { stages,pipelineId=crm.defaultPipelineId() } = await readWorkspaceJson(request);
+      const existing = new Set(crm.pipeline(pipelineId).map(([id]) => id));
+      if (!Array.isArray(stages) || stages.length < existing.size || stages.length > 40) {
+        throw new RequestError(400, 'Mantenha as etapas existentes e use até 40 etapas.');
+      }
+      const seen = new Set();
+      const names = new Set();
+      const rows = stages.map(stage => {
+        const id = stage?.id ?? null;
+        const name = requiredText(stage?.name, 48);
+        const key = name.normalize('NFC').toLocaleLowerCase('pt-BR');
+        if (names.has(key)) throw new RequestError(400, 'Use um nome diferente para cada etapa.');
+        names.add(key);
+        if (id !== null) {
+          if (!existing.has(id) || seen.has(id)) throw new RequestError(409, 'O funil mudou. Reabra o editor.');
+          seen.add(id);
+        }
+        return { id, name };
+      });
+      if (seen.size !== existing.size) throw new RequestError(409, 'O funil mudou. Reabra o editor.');
+      const result = crm.savePipeline(rows,pipelineId);
+      publishUpdate();
+      return json(response, 200, result);
+    }
+    if (path === '/api/quick-replies') {
+      if (method === 'GET') return json(response, 200, crm.quickReplies());
+      if (method === 'POST') {
+        const data = await readWorkspaceJson(request, messageLimit);
+        const title = requiredText(data.title, 64);
+        if (data.upload || data.quickId !== undefined) {
+          const payload = await messagePayload(data);
+          return json(response, 201, crm.addQuickReply(title, payload.body, payload.audio_id));
+        }
+        if (data.audio === undefined) return json(response, 201, crm.addQuickReply(title, requiredText(data.body, 4000)));
+        if (typeof data.audio !== 'string' || data.audio.length > 11184812 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.audio)) {
+          throw new RequestError(400, 'Selecione um áudio de até 8 MB.');
+        }
+        const input = Buffer.from(data.audio, 'base64');
+        if (input.length > 8 * 1024 * 1024) throw new RequestError(400, 'Selecione um áudio de até 8 MB.');
+        const audio = await convertVoiceNote(input).catch(error => { throw new RequestError(422, error.message); });
+        return json(response, 201, crm.addQuickReply(title, '[Áudio] ' + title, audio));
+      }
+    }
+    const quickMatch = path.match(/^\/api\/quick-replies\/(\d+)$/);
+    if (method === 'DELETE' && quickMatch) {
+      crm.deleteQuickReply(Number(quickMatch[1]));
+      return json(response, 200, { deleted: true });
+    }
+    const mediaMatch = path.match(/^\/api\/(audio|media)\/(\d+)$/);
+    if (method === 'GET' && mediaMatch) {
+      const mediaId=Number(mediaMatch[2]);
+      if(!canReadAttachment(user,crm,mediaId))throw new RequestError(404,'Anexo indisponível.');
+      const media = await crm.attachment(mediaId);
+      if (!media || (mediaMatch[1] === 'audio' && media.kind !== 'audio') || !canReadAttachment(currentMember(),crm,mediaId)) {
+        throw new RequestError(404, 'Anexo indisponível.');
+      }
+      return sendAttachment(response, media, request.headers.range);
+    }
+    if (path === '/api/channels') {
+      if(method==='GET')return json(response,200,{channels:pool.listChannels({includeArchived:params.get('includeArchived')==='1'}),defaultChannelId:pool.defaultId()});
+      if(method==='POST'){const input=await readWorkspaceJson(request);return json(response,201,pool.create({name:input.name}));}
+    }
+    const channelMatch=/^\/api\/channels\/([a-zA-Z0-9-]+)(?:\/(connect|disconnect))?$/.exec(path);
+    if(channelMatch){const [,channelId,action]=channelMatch;
+      if(!action&&method==='GET')return json(response,200,pool.status(channelId,{includeQr:params.get('pairing')==='1'&&hasPermission(user,'channels.manage')}));
+      if(!action&&method==='PATCH'){const input=await readWorkspaceJson(request);if(input.isDefault===true)pool.setDefaultId(channelId);if(input.name!==undefined)pool.update(channelId,{name:input.name});publishUpdate();return json(response,200,pool.get(channelId));}
+      if(!action&&method==='DELETE')return json(response,200,await pool.remove(channelId));
+      if(action==='connect'&&method==='POST'){const input=await readWorkspaceJson(request);if(input.fresh!==undefined&&typeof input.fresh!=='boolean')throw new RequestError(400,'Parâmetro de pareamento inválido.');return json(response,200,await pool.connect(channelId,{fresh:input.fresh===true}));}
+      if(action==='disconnect'&&method==='POST')return json(response,200,await pool.disconnect(channelId));
+    }
+    if(method==='GET'&&path==='/api/channel'){
+      const selected=params.get('channelId')||pool.defaultId();
+      const status=selected?pool.status(selected,{includeQr:params.get('pairing')==='1'&&hasPermission(user,'channels.manage')}):{state:'offline'};
+      const online=pool.listChannels().filter(item=>item.state==='online').length;
+      return json(response,200,{...status,channelId:selected,onlineCount:online,totalChannels:pool.listChannels().length});
+    }
+    if(method==='POST'&&path==='/api/channel/connect'){
+      const input=await readWorkspaceJson(request);if(input.fresh!==undefined&&typeof input.fresh!=='boolean')throw new RequestError(400,'Parâmetro de pareamento inválido.');
+      return json(response,200,await pool.connect(input.channelId||pool.defaultId(),{fresh:input.fresh===true}));
+    }
+    if (method === 'POST' && path === '/api/demo/inbound') {
+      const data = await readWorkspaceJson(request);
+      const address = requiredText(data.address, 40).toLowerCase();
+      const lead = crm.receive({
+        channel: 'demo', address, name: requiredText(data.name, 100),
+        body: requiredText(data.body, 4000), externalId: randomUUID(), account: 'demo', channelId:data.channelId||'demo', traffic:runtime.trafficOf(data)
+      });
+      crm.assignLead(lead.id,{id:user.id,name:user.name||user.email},actor);
+      publishUpdate();
+      return json(response, 201, visibleLead(user,crm.get(lead.id)));
+    }
+
+    const scheduleMatch = path.match(/^\/api\/leads\/(\d+)\/scheduled(?:\/(\d+))?$/);
+    if (scheduleMatch) {
+      const leadId = Number(scheduleMatch[1]);
+      const jobId = Number(scheduleMatch[2]);
+      if (method === 'DELETE' && jobId) {
+        if (!crm.cancelSchedule(leadId, jobId).changes) throw new RequestError(409, 'O envio já começou ou foi cancelado.');
+        publishUpdate();
+        return json(response, 200, { cancelled: true });
+      }
+      if (method === 'POST' && !jobId) {
+        const data = await readWorkspaceJson(request, messageLimit);
+        const { body, audio_id } = await messagePayload(data);
+        const scheduler = auth.requirePermission(request, 'inbox.reply', runtime.workspaceId);
+        const lead = requireLeadAccess(scheduler, crm.get(leadId));
+        const date = new Date(data.dueAt);
+        if (typeof data.dueAt !== 'string' || !Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) {
+          throw new RequestError(400, 'Escolha uma data e hora futuras.');
+        }
+        const delivery = deliveryFor(lead, { channelId: data.channelId });
+        if (crm.schedules(lead.id).filter(job => job.status === 'pending').length >= 50) {
+          throw new RequestError(409, 'Esta conversa já tem 50 agendamentos pendentes.');
+        }
+        const job = crm.addSchedule(lead.id, date.toISOString(), body, audio_id, delivery.account, { channelId: delivery.channelId, userId: scheduler.id });
+        publishUpdate();
+        return json(response, 201, job);
+      }
+    }
+
+    const metricsMatch=/^\/api\/leads\/(\d+)\/metrics$/.exec(path);
+    if(metricsMatch&&method==='GET'){const result=analytics.leadMetrics(Number(metricsMatch[1]),Object.fromEntries(params));if(!result)throw new RequestError(404,'Lead não encontrado.');return json(response,200,result);}
+    const match = path.match(/^\/api\/leads\/(\d+)$/);
+    const lead = match && crm.get(Number(match[1]));
+    if (lead) {
+      if (method === 'GET') {
+        const before = Number(params.get('before'));
+        if (params.has('before') && (!Number.isSafeInteger(before) || before < 1)) {
+          throw new RequestError(400, 'Referência do histórico inválida.');
+        }
+        const viewInbox=hasPermission(user,'inbox.view');
+        const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
+        const member=currentMember();
+        const currentLead=requireLeadAccess(member,crm.get(lead.id));
+        const catalog=pool.listChannels({includeArchived:true});
+        const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));
+        return json(response, 200, {
+          lead: { ...visibleLead(member,currentLead), pipelineStages:crm.pipeline(currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
+          ...page, messages,
+          schedules: before||!viewInbox ? undefined : crm.schedules(currentLead.id),
+          ai: before||!viewInbox ? undefined : runtime.aiStateForLead?.(currentLead.id)
+        },historyPageResponseLimit);
+      }
+      if (method === 'PATCH') {
+        const data = await readWorkspaceJson(request);
+        if (Object.keys(data).filter(key=>key!=='channelId').length !== 1) throw new RequestError(400, 'Altere um campo por vez.');
+        if(data.profile){requireCapability('leads.edit');crm.updateLead(lead.id,data.profile,actor);runtime.emailService.linkKnownMessagesForLead(lead.id);
+        }else if(data.pipeline){requireCapability('leads.edit');crm.moveLeadPipeline(lead.id,data.pipeline.id||data.pipeline.pipelineId,data.pipeline.stageId,actor);
+        }else if (crm.pipeline(lead.pipeline_id||'default').some(([id]) => id === data.stage)) {
+          requireCapability('leads.edit');
+          crm.move(lead.id,data.stage,actor);
+        } else if (typeof data.handoff === 'boolean') {
+          requireCapability('leads.edit');
+          crm.handoff(lead.id,data.handoff,actor);
+          if (data.handoff) workflows.cancelLead(lead.id);
+        } else if(data.assignment){
+          const target=data.assignment.userId||null;
+          if(!hasPermission(user,'inbox.assign')&&(target!==user.id||!hasPermission(user,'inbox.reply')))throw new RequestError(403,'Seu acesso permite apenas assumir a própria conversa.');
+          const member=target?runtime.team().find(item=>item.id===target&&item.active!==false):null;
+          if(target&&!member)throw new RequestError(400,'Escolha um atendente ativo desta empresa.');
+          crm.assignLead(lead.id,member?{id:member.id,name:member.name||member.email}:null,actor);
+        } else if(data.outcome){
+          requireCapability('leads.edit');
+          crm.setOutcome(lead.id,{outcome:data.outcome.status||data.outcome.outcome,lostReason:data.outcome.reason||'',value:data.outcome.value},actor);
+        } else if(data.traffic){
+          requireCapability('tracking.manage');
+          crm.recordTouch(lead.id,{...data.traffic,eventId:data.traffic.eventId||randomUUID(),source:'manual'});
+        } else if(data.nativeLabel){
+          requireCapability('tags.manage');
+          const {id,active}=data.nativeLabel;
+          if(lead.channel!=='whatsapp')throw new RequestError(409,'Escolha uma conversa de WhatsApp.');
+          const delivery=deliveryFor(lead,{channelId:data.channelId||data.nativeLabel.channelId});
+          if(typeof active!=='boolean'||!crm.nativeLabels(delivery.account).some(label=>label.id===id))throw new RequestError(400,'Selecione uma etiqueta nativa deste número.');
+          const contactAddress=crm.getLeadAddress(lead.id,delivery.channelId);
+          if(!contactAddress)throw new RequestError(409,'O telefone deste contato ainda não está disponível neste número. Use o canal de origem.');
+          const address=await delivery.adapter.changeNativeLabel(contactAddress,id,active).catch(()=>{throw new RequestError(502,'O WhatsApp não confirmou a alteração da etiqueta.');});
+          crm.associateNativeLabel(delivery.account,{id,active,address,alternate:address===lead.address?undefined:lead.address,channelId:delivery.channelId});runtime.lastLabelAccount=delivery.account;
+        } else if (['add', 'remove'].includes(data.label?.action)) {
+          requireCapability('tags.manage');
+          crm.label(lead.id, data.label.action, requiredText(data.label.value, 32));
+        } else {
+          throw new RequestError(400, 'Informe uma etapa, um modo de atendimento ou uma etiqueta válida.');
+        }
+        publishUpdate();
+        return json(response, 200, visibleLead(user,crm.get(crm.canonicalId(lead))));
+      }
+      if (method === 'POST') {
+        const data = await readWorkspaceJson(request, messageLimit);
+        const delivery=deliveryFor(lead,{channelId:data.channelId});
+        if (sending.has(lead.id)) throw new RequestError(409, 'Já há uma resposta em processamento.');
+        sending.add(lead.id);
+        try {
+          const payload = await messagePayload(data);
+          const account=delivery.account;
+          const externalId = await sendToLead(lead,{...payload,channelId:delivery.channelId,account}).catch(() => {
+            throw new RequestError(502, 'Envio sem confirmação. Confira o WhatsApp antes de tentar novamente.');
+          });
+          crm.recordOutbound(crm.canonicalId(lead), externalId, payload.body, data.usedDraft === true && !payload.audio_id, payload.audio_id,account,{channelId:delivery.channelId,...actor,senderKind:'human'});
+          publishUpdate();
+          return json(response, 201, { externalId });
+        } finally {
+          sending.delete(lead.id);
+        }
+      }
+    }
+    throw new RequestError(404,'Recurso não encontrado.');
+ }catch(error){if(response.destroyed)return;if(!error.status)console.error('Erro interno ao processar a requisição.',error.code||'');return json(response,error.status||500,{error:error.status?error.message:'Não foi possível concluir a operação.',...(error.code&&{code:error.code})});}
+});
+server.listen(port,bindAddress,()=>{
+ const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
+ for(const item of workspaces){const runtime=getRuntime(item.id);void runtime.restore().catch(()=>console.error('Falha ao restaurar um canal de WhatsApp.'));}
+ setInterval(()=>{for(const runtime of runtimes.values())void runtime.serviceTick().catch(()=>console.error('Falha ao atualizar uma integração.'));},30000).unref();
+ setInterval(()=>{for(const runtime of runtimes.values())void runtime.tick().catch(()=>console.error('Falha ao processar uma fila de automação.'));},1000).unref();
+ console.log(`Follow Leadz CRM em ${loginOrigin}`);
+ if(firstAccess&&privateBootstrap)console.log('Primeiro acesso: leia o link no arquivo privado setup-private/first-access.txt na pasta de dados.');
+ else if(firstAccess)console.log('Primeiro acesso: abra este link para definir sua senha (válido por 30 minutos):\n'+firstAccess);
+ if(process.platform==='win32'&&!originPolicy.origin){const browser=spawn('explorer.exe',[firstAccess||`${loginOrigin}/login`],{windowsHide:true,stdio:'ignore'});browser.on('error',()=>{});browser.unref();}
+});

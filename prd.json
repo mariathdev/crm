@@ -1,0 +1,384 @@
+{
+  "project": "Follow Leadz CRM",
+  "branchName": "planejamento/baseline-181",
+  "description": "Histórias concluídas e fila ativa da fase 2. Cada história usa um contexto novo e evidência registrada em progress.txt. As próximas fases estão em .planning/ROADMAP.md.",
+  "userStories": [
+    {
+      "id": "BASE-01",
+      "title": "Reproduzir a distribuição 1.8.1 no Windows e no Linux",
+      "description": "Como responsável por engenharia, preciso conseguir reconstruir a versão testada e distinguir problemas de produto, de portabilidade e de ambiente.",
+      "acceptanceCriteria": [
+        "Identificar a origem do pacote com a revisão original ou um manifesto de hashes e a versão do lockfile.",
+        "Executar npm ci e npm test com Node 24 nos dois sistemas em ambiente isolado e registrar versão, totais, categorias de falha e responsável.",
+        "Registrar em progress.txt os comandos, resultados sanitizados, pendências e próxima história."
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": "Manifesto BASELINE.sha256 com 191 arquivos e lockfile v3. Cópia isolada reproduziu Linux 409/409 e Windows 375/409. Procedimento e classificação registrados no diário."
+    },
+    {
+      "id": "BASE-02",
+      "title": "Tornar verificáveis os recursos temporários e permissões de arquivos",
+      "description": "Como operador, preciso verificar no sistema suportado que o processo fecha os bancos e que outras identidades locais não podem ler os cofres de teste.",
+      "acceptanceCriteria": [
+        "Identificar as causas de EPERM e corrigir o ciclo de vida dos recursos com ensaio repetido no Windows.",
+        "Testar a proteção efetiva com identidades descartáveis e ACL NTFS no Windows e permissões de proprietário no Linux.",
+        "Executar a suíte nas duas plataformas e anexar resultados, mantendo visíveis quaisquer falhas independentes."
+      ],
+      "priority": 2,
+      "passes": true,
+      "notes": "Grupo afetado: 114/114 em três execuções Windows. Suítes completas: 409/409 por plataforma. O teste NTFS usa a ACL de uma pasta sintética provisionada para o proprietário. A instalação em Windows precisa receber sua ACL no DATA_DIR."
+    },
+    {
+      "id": "BASE-03",
+      "title": "Executar o cenário integrado em um checkout com nome arbitrário",
+      "description": "Como QA, preciso executar os mesmos cenários com o Chromium disponível e transportar fixtures apenas ao servidor em teste.",
+      "acceptanceCriteria": [
+        "Remover do harness a dependência do nome do diretório, do caminho Linux do Chromium e da forma específica de caminho do preload.",
+        "No Windows e no Linux, registrar as 56 verificações, erros de navegador e chamadas externas com WhatsApp desativado e conta sintética.",
+        "Manter o bloqueio de saída e as verificações de autorização, exportação e isolamento no roteiro."
+      ],
+      "priority": 3,
+      "passes": true,
+      "notes": "56/56 em Windows e Debian 12 no Compose, com 55 chamadas simuladas e zero erros de página ou tentativas externas observadas. Comando Linux: docker compose --profile test run --rm --build test-browser."
+    },
+    {
+      "id": "IDENT-01",
+      "title": "Provisionar o proprietário explicitamente",
+      "description": "Como operador, preciso definir o primeiro proprietário e preservar a identidade já cadastrada em uma instalação 1.8.1.",
+      "acceptanceCriteria": [
+        "Em base nova, o primeiro acesso usa a identidade configurada para a instalação.",
+        "Em base 1.8.1, a atualização e um reinício com outra configuração preservam o proprietário e suas associações.",
+        "Os pontos de entrada de inicialização e recuperação seguem o mesmo contrato, com regressão automatizada e procedimento documentado."
+      ],
+      "priority": 4,
+      "passes": true,
+      "notes": "Instalação nova exige CRM_OWNER_EMAIL. Base real criada pela 1.8.1 preservou proprietário, sessão e duas associações sob configuração diferente e ausente. Suíte Linux 413/413 e Chromium Windows 56/56."
+    },
+    {
+      "id": "IDENT-02",
+      "title": "Reduzir os dados na rota pública de login",
+      "description": "Como responsável pela instalação, quero acessar e provisionar o CRM sem divulgar o e-mail do proprietário no estado público.",
+      "acceptanceCriteria": [
+        "O status público de login não divulga o e-mail do proprietário.",
+        "O primeiro acesso valida o token e a identidade e permanece acessível no navegador.",
+        "A suíte Node e o roteiro de Chromium confirmam login, autorização e privacidade em Windows e Docker."
+      ],
+      "priority": 5,
+      "passes": true,
+      "notes": "Status público contém só os indicadores de login. Node 413/413 e Chromium 64/64 em Windows e Docker. O roteiro confirmou primeiro acesso, foco, viewport de 320 px, reinício e login normal."
+    },
+    {
+      "id": "IDENT-03",
+      "title": "Construir a matriz de acesso por ação, empresa e recurso",
+      "description": "Como responsável pela homologação, preciso saber quais regras de acesso já têm evidência e quais trajetórias ainda exigem verificação.",
+      "acceptanceCriteria": [
+        "Vincular os sete perfis, permissões personalizadas e proprietários a casos permitidos e negados.",
+        "Separar capacidade de operação e escopo por empresa, lead, caixa, agenda, anexo e exportação.",
+        "Registrar evidência dos testes existentes e lacunas de aceite em duas empresas sintéticas."
+      ],
+      "priority": 6,
+      "passes": true,
+      "notes": "Matriz publicada. Os sete perfis persistidos foram verificados com duas empresas e capacidades distintas. Suíte Node 414/414 nos dois sistemas e equipe em Chromium Linux 60/60."
+    },
+    {
+      "id": "IDENT-04",
+      "title": "Alinhar cadastro e importação da Central à capacidade de criar",
+      "description": "Como administrador, quero conceder cadastro sem conceder edição ou ampliar a visibilidade de contatos de terceiros.",
+      "acceptanceCriteria": [
+        "A tela e a API usam leads.create e o escopo de leitura aplicável ao formulário e ao lote.",
+        "Permissões de edição, mensagens e exportação continuam sendo verificadas em cada ação.",
+        "Verificar combinações de capacidades, duplicatas acessíveis e fora do escopo e documentar impacto nos perfis personalizados."
+      ],
+      "priority": 7,
+      "passes": true,
+      "notes": "74/74 no Chromium Windows e Linux. Casos incluem empresa A/B, duplicata fora do escopo e revogação durante lote. Após reconciliar a tarefa da fila, ambas as suítes Node passaram 424/424."
+    },
+    {
+      "id": "IDENT-05",
+      "title": "Fixar a origem HTTPS sob controle do operador",
+      "description": "O proxy e o CRM precisam compartilhar uma origem canônica configurada pela instalação.",
+      "acceptanceCriteria": [
+        "A origem HTTPS do backend é explícita e depende do proxy no loopback.",
+        "Origens de empresas e configurações de integrações não ampliam a lista de hosts.",
+        "A captura externa autorizada e a prévia local mantêm seus fluxos esperados."
+      ],
+      "priority": 8,
+      "passes": true,
+      "notes": "Plano 02-03, revisão independente, 61/61 no roteiro de equipe Windows e Linux."
+    },
+    {
+      "id": "IDENT-06",
+      "title": "Verificar TLS e SSE no staging local",
+      "description": "A homologação precisa provar a sessão e o fluxo de eventos através de TLS com dados sintéticos.",
+      "acceptanceCriteria": [
+        "A CA de teste valida o certificado e o cookie de sessão recebe Secure.",
+        "O proxy entrega eventos sem buffering do primeiro quadro.",
+        "Uma sessão revogada deixa de autorizar API e fecha seu stream."
+      ],
+      "priority": 9,
+      "passes": true,
+      "notes": "Compose com Caddy e smoke de staging isolado validaram TLS, HSTS, primeiro acesso, cookie e encerramento após logout global."
+    },
+    {
+      "id": "IDENT-07",
+      "title": "Revalidar autor e lead antes do envio agendado",
+      "description": "Um agendamento manual só pode gerar efeito externo enquanto seu responsável e o lead continuam autorizados.",
+      "acceptanceCriteria": [
+        "Persistir a autoria de agendamentos unitários e sequências manuais.",
+        "Sem autorização vigente, interromper o agendamento com motivo verificável e preservar o histórico.",
+        "Enviar as ações autorizadas pelo canal escolhido e prever tratamento das filas antigas sem autor."
+      ],
+      "priority": 10,
+      "passes": true,
+      "notes": "Autorização e autoria revalidadas no worker. Node 424/424 em ambos os sistemas. Smoke isolado verificou rotas e UI inclusive em 320 px."
+    },
+    {
+      "id": "IDENT-08",
+      "title": "Definir a política de MFA e recuperação privilegiada",
+      "description": "A implementação de MFA precisa de contrato testável para cada forma de emitir e trocar a sessão.",
+      "acceptanceCriteria": [
+        "Mapear quem recebe privilégios e quais entradas emitem sessões.",
+        "Definir prova, cadastro, revogação e recuperação por canal autorizado.",
+        "Documentar como validar autenticador, sessões e trilha de auditoria em ambiente sintético."
+      ],
+      "priority": 11,
+      "passes": true,
+      "notes": "MFA-E-RECUPERACAO.md cobre todos os caminhos de sessão. Ensaio CTAP2 virtual no Chromium cadastrou e usou credencial sintética com verificação de usuário. Implementação e recuperação auditada seguem em etapa própria."
+    },
+    {
+      "id": "IDENT-09",
+      "title": "Inventariar dados, cópias e destinatários para o piloto",
+      "description": "A migração e o aceite de privacidade precisam conhecer as classes de dados em trânsito e armazenadas.",
+      "acceptanceCriteria": [
+        "Mapear armazenamento, controle de acesso, cópias, cópias derivadas e destinatários pelas rotas reais.",
+        "Localizar dados exportáveis e exclusões tecnicamente verificáveis.",
+        "Indicar decisões de finalidade, retenção e fornecimento que dependem de aprovação."
+      ],
+      "priority": 12,
+      "passes": true,
+      "notes": "INVENTARIO-DE-DADOS.md validado contra 116 referências e 118 testes sintéticos. Aprovações de produto e privacidade seguem pendentes para o piloto."
+    },
+    {
+      "id": "IDENT-10",
+      "title": "Aplicar WebAuthn a sessões privilegiadas",
+      "description": "Contas privilegiadas precisam provar posse de um autenticador além da senha.",
+      "acceptanceCriteria": [
+        "Exigir prova WebAuthn em todos os caminhos que emitem ou revalidam sessão privilegiada.",
+        "Validar origem, verificação de usuário, prazo, revogação e uso único do desafio.",
+        "Testar autenticação e recuperação de senha em Chromium com TLS e autenticador virtual."
+      ],
+      "priority": 13,
+      "passes": true,
+      "notes": "Doze grupos Chromium Windows e Linux com HTTPS. Recuperação de senha exige a chave existente. A perda total dos fatores segue para exercício de custódia na fase 7."
+    },
+    {
+      "id": "DAT-BASE-01",
+      "title": "Preparar PostgreSQL privado e migração de isolamento",
+      "description": "A migração dos dados precisa de uma base verificável com papéis de execução separados e contexto de empresa.",
+      "acceptanceCriteria": [
+        "Subir PostgreSQL em perfil isolado com rede privada e configuração de teste reproduzível.",
+        "Aplicar uma migração repetível com papéis separados, chaves de empresa e RLS.",
+        "Verificar duas empresas sintéticas, falha sem contexto e liberação após a transação."
+      ],
+      "priority": 14,
+      "passes": true,
+      "notes": "PostgreSQL 18.7 isolado. Provas psql, repetição concorrente, rollback de DDL, duas empresas, FORCE RLS e pg_dump com papel de leitura. SQLite preservado."
+    },
+    {
+      "id": "DAT-BASE-02",
+      "title": "Vincular a empresa à transação PostgreSQL",
+      "description": "Uma conexão reaproveitada deve executar consultas apenas para a empresa da operação autorizada.",
+      "acceptanceCriteria": [
+        "Validar a identidade da empresa antes de reservar a conexão.",
+        "Definir o contexto local na transação, verificar o resultado do commit e limpar o contexto no retorno ao pool.",
+        "Demonstrar reutilização e falha de referência em PostgreSQL real com duas empresas."
+      ],
+      "priority": 15,
+      "passes": true,
+      "notes": "Quatro testes específicos de ciclo de conexão e verificador Compose real passaram. A revisão identificou e cobriu a resposta ROLLBACK a COMMIT após erro SQL tratado pelo repositório."
+    },
+    {
+      "id": "DAT-03",
+      "title": "Gravar contato e mensagem em envelopes cifrados",
+      "description": "O PostgreSQL deve preservar os registros sintéticos por empresa e guardar apenas o conteúdo confidencial cifrado.",
+      "acceptanceCriteria": [
+        "Persistir ambas as entidades em transação com chave estrangeira por empresa.",
+        "Vincular cifra autenticada ao registro, finalidade, empresa e versão de chave.",
+        "Verificar em PostgreSQL real ausência de texto claro, isolamento, rollback e leitura com versão anterior da chave."
+      ],
+      "priority": 16,
+      "passes": true,
+      "notes": "PostgreSQL 18.7 real e dump de 5 contatos e 5 mensagens. Texto sintético ausente. Ensaio verificou chave antiga, isolamento, integridade de metadados e rollback."
+    },
+    {
+      "id": "DAT-04",
+      "title": "Reconciliar primeiro contato e mensagem da base legada",
+      "description": "A migração precisa preservar identidade e conteúdo quando duas bases legadas usam os mesmos IDs.",
+      "acceptanceCriteria": [
+        "Ler uma cópia consistente SQLite sem alterar seu conteúdo.",
+        "Importar e comparar os mesmos IDs em duas empresas e repetir sem duplicação.",
+        "Indicar explicitamente quando falta mensagem ou há um anexo ainda sem destino."
+      ],
+      "priority": 17,
+      "passes": true,
+      "notes": "Três testes focados e prova PostgreSQL real com duas cópias SQLite e repetição idempotente."
+    },
+    {
+      "id": "DAT-05",
+      "title": "Guardar versões cifradas dos anexos e provar restauração",
+      "description": "Cada download deve corresponder a bytes íntegros publicados para a mensagem autorizada.",
+      "acceptanceCriteria": [
+        "Cifrar bytes e metadados e só confirmar a referência depois de verificar o objeto.",
+        "Verificar isolamento, deduplicação, integridade, rollback e candidatos a órfãos.",
+        "Restaurar banco e volume em destinos separados e abrir o anexo com a chave histórica autorizada."
+      ],
+      "priority": 19,
+      "passes": true,
+      "notes": "Migração 003, arquivos imutáveis, revisão independente, PostgreSQL com restauro real e publicação exclusiva em NTFS."
+    },
+    {
+      "id": "DAT-06",
+      "title": "Abrir chaves de dados via serviço Transit separado",
+      "description": "Uma cópia do banco e do catálogo deve depender de autoridade independente para leitura.",
+      "acceptanceCriteria": [
+        "Usar TLS verificado, resposta e prazo limitados, credencial apenas de abertura e contexto autenticado.",
+        "Verificar chave antiga após rotação, outra finalidade e outra empresa.",
+        "Provar falha fechada durante indisponibilidade e ausência de texto claro na cópia lógica."
+      ],
+      "priority": 20,
+      "passes": true,
+      "notes": "OpenBao 2.7.3 e PostgreSQL 18.7 reais. Testes de TLS, rotação, credencial só de leitura de chave e rollback do banco."
+    },
+    {
+      "id": "DAT-07",
+      "title": "Paginar histórico cifrado no contrato da caixa de entrada",
+      "description": "O destino deve conservar a ordem de exibição e o cursor por ID de uma conversa.",
+      "acceptanceCriteria": [
+        "Reproduzir a paginação de 85 mensagens no mesmo ordenamento usado pelo SQLite.",
+        "Restringir cursor a empresa e contato e recusar conteúdo adulterado ou chave indisponível.",
+        "Abrir até 80 mensagens e registrar o custo local por página."
+      ],
+      "priority": 21,
+      "passes": true,
+      "notes": "PostgreSQL real, paridade SQLite no conteúdo migrado, duas versões e p95 de 8,61 ms com chave em memória."
+    },
+    {
+      "id": "DAT-08",
+      "title": "Indexar a busca exata de contato por empresa",
+      "description": "Telefone e e-mail podem ser localizados e conciliados sem persistir essas informações de forma legível no índice.",
+      "acceptanceCriteria": [
+        "Gravar e consultar índice HMAC com finalidade e chave distintas da abertura de conteúdo.",
+        "Preservar resultados ambíguos, rotação e igualdade do valor autenticado.",
+        "Comprovar escopo e ausência de texto claro com duas empresas sintéticas."
+      ],
+      "priority": 22,
+      "passes": true,
+      "notes": "PostgreSQL e OpenBao reais, duas versões, deduplicação de candidatos, reindexação e falha fechada. Cópia com 250 índices sem os identificadores em claro."
+    },
+    {
+      "id": "IDENT-11",
+      "title": "Restringir destinos SMTP de convites",
+      "description": "Cadastros, testes e convites precisam usar um destino autorizado com verificação TLS.",
+      "acceptanceCriteria": [
+        "Resolver e fixar endereço público permitido antes de abrir SMTP.",
+        "Consultar DNS a cada operação e permitir loopback só para a porta definida no ensaio sintético.",
+        "Preservar verificação do certificado pelo destino e o fluxo de convite com STARTTLS."
+      ],
+      "priority": 18,
+      "passes": true,
+      "notes": "14/14 no transporte. STARTTLS e convites 61/61 em Windows e Linux. Revisão independente, prazo de DNS e classificação de prefixos."
+    },
+    {
+      "id": "DAT-09",
+      "title": "Ler metadados e mídia de uma conversa do SQLite",
+      "description": "O instantâneo precisa preservar dados e identificadores que as rotas atuais exibem.",
+      "acceptanceCriteria": [
+        "Ler uma cópia coerente, conservando identidades, autoria, canal e referências de mídia.",
+        "Impor limite antes de ler bytes e apontar dados incompletos ou divergentes.",
+        "Comparar duas empresas sintéticas com identificadores legados repetidos."
+      ],
+      "priority": 23,
+      "passes": true,
+      "notes": "Sete testes focados Windows/Linux e revisão independente de leitura SQLite, IDs, media e ordem."
+    },
+    {
+      "id": "DAT-10",
+      "title": "Comparar a conversa e o download pelos pontos de entrada atuais",
+      "description": "O armazenamento de destino precisa preservar o contrato e a autorização na mesma jornada do produto.",
+      "acceptanceCriteria": [
+        "Exercitar histórico, exportação, mídia, faixa de download e autorização com duas empresas.",
+        "Interromper uma leitura quando sessão, armazenamento ou chaves se tornam indisponíveis.",
+        "Comparar conteúdo e escopo da jornada sintética sem disparar conectores."
+      ],
+      "priority": 24,
+      "passes": true,
+      "notes": "HTTP do CRM no Compose com PostgreSQL, duas empresas, 85 mensagens, exportação, anexos, limite e revogação. Chromium 78/78 em Windows e Linux."
+    },
+    {
+      "id": "JOB-01A",
+      "title": "Persistir e reservar intenções de envio no PostgreSQL",
+      "description": "Uma ação autorizada precisa deixar intenção durável e uma tentativa identificável em execução concorrente.",
+      "acceptanceCriteria": [
+        "Confirmar ou reverter intenção e mudança de negócio na mesma transação.",
+        "Deduplicar comandos e validar reserva, prazo e escopo em dois workers concorrentes.",
+        "Recuperar uma reserva expirada antes do início da tentativa."
+      ],
+      "priority": 25,
+      "passes": true,
+      "notes": "Migração 005. PostgreSQL real 4/4, incluindo rollback conjunto, dedupe, concorrência e recusa de reserva expirada. Revisão independente conferiu escopo e transação."
+    },
+    {
+      "id": "JOB-01B",
+      "title": "Revalidar operações e reconciliar recibos tardios",
+      "description": "Um efeito externo precisa de autorização vigente e de histórico que sobreviva à perda de uma reserva.",
+      "acceptanceCriteria": [
+        "Revalidar ator, recurso, destino e supressão antes da tentativa do worker.",
+        "Preservar uma tentativa iniciada como incerta após expirar e bloquear novo envio automático.",
+        "Reconciliar recibo tardio da tentativa original no cenário com dois workers."
+      ],
+      "priority": 26,
+      "passes": true,
+      "notes": "PostgreSQL 11/11 após revisão independente e regressão de estado confirmado concorrente. Executor sintético e recibo cifrado."
+    },
+    {
+      "id": "MIG-01",
+      "title": "Inventariar bancos da cópia legada por empresa",
+      "description": "A migração integral precisa de uma referência reproduzível para cada arquivo de domínio.",
+      "acceptanceCriteria": [
+        "Inventariar arquivos, versões e contagens com leitura exclusiva de cópia sintética.",
+        "Marcar ausências e recusar WAL pendente, troca de arquivo e caminho fora da origem.",
+        "Preservar IDs coincidentes entre empresas, hashes e sigilo dos dados de origem."
+      ],
+      "priority": 27,
+      "passes": true,
+      "notes": "Inventário somente leitura com revisão independente. Grupo Windows/Linux 11/11, duas empresas e 24 bancos sintéticos."
+    },
+    {
+      "id": "MIG-02",
+      "title": "Persistir checkpoints de importação com a alteração do lote",
+      "description": "O importador retoma a cópia sem perder lotes e sem repetir uma confirmação após falha.",
+      "acceptanceCriteria": [
+        "Gravar lote e checkpoint em transação única por empresa e domínio.",
+        "Conferir manifesto, transformação, quantidade, derrapagem de dados e concorrência.",
+        "Ensaiar retomada no PostgreSQL interno em duas empresas sintéticas."
+      ],
+      "priority": 28,
+      "passes": true,
+      "notes": "PostgreSQL real 7/7, com dois processos, interrupção antes do commit, RLS, conciliação de quantidades e consulta idempotente. Revisão independente aprovada."
+    },
+    {
+      "id": "MIG-03",
+      "title": "Reconciliar identidades e vínculos para o corte",
+      "description": "A migração precisa manter dono, autor e escopo de cada empresa antes de ativar leitores e trabalhadores no destino.",
+      "acceptanceCriteria": [
+        "Extrair IDs de usuário e empresa e reconciliar proprietário, vínculos ativos e revogados.",
+        "Comparar permissões de um mesmo usuário em duas empresas sintéticas.",
+        "Manter segredos, sessões e artefatos de uso único fora do instantâneo de vínculos."
+      ],
+      "priority": 29,
+      "passes": false,
+      "notes": "Plano 04-04. Depende do checkpoint de lote."
+    }
+  ]
+}

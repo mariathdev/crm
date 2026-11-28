@@ -1,0 +1,24 @@
+/* Navigation affordances supplement the permission checks on every API. */
+.crm-permission-denied { display: none !important; }
+[data-access-readonly="true"] { cursor: not-allowed; }
+[data-access-readonly="true"]:is(input, textarea, select) { opacity: .68; }
+html:not([data-access-ready="true"]) .workspace,
+html:not([data-access-ready="true"]) .main-nav,
+html:not([data-access-ready="true"]) .growth-card,
+html:not([data-access-ready="true"]) .connection { visibility: hidden; }
+html:not([data-access-ready="true"]) #main-content::after {
+  content: 'Preparando seu workspace…'; position: fixed; inset: 40% 0 auto 240px;
+  text-align: center; color: #69778e; font: 500 14px/1.6 "Noto Sans", "Segoe UI", system-ui, sans-serif;
+}
+.crm-access-notice { position: fixed; z-index: 10000; right: 24px; top: 84px; max-width: min(420px, calc(100vw - 40px)); display: flex; gap: 18px; align-items: center; padding: 14px 16px; border: 1px solid #d7e5fc; border-radius: 14px; background: #f5f8ff; color: #365d99; box-shadow: 0 12px 36px #0c17381a; font: 500 13px/1.5 "Noto Sans", "Segoe UI", system-ui, sans-serif; }
+.crm-access-notice[hidden] { display: none; }
+.crm-access-notice button { border: 0; padding: 4px; color: inherit; background: transparent; font-size: 20px; line-height: 1; cursor: pointer; }
+.crm-access-empty { display: grid; place-items: center; align-content: center; gap: 14px; min-height: 58vh; margin: 28px; text-align: center; }
+.crm-access-empty[hidden] { display: none !important; }
+.crm-access-empty-mark { display: grid; place-items: center; width: 68px; height: 68px; margin-bottom: 4px; border: 1px solid #dae5f8; border-radius: 22px; color: #2463f4; background: #edf3ff; font-size: 30px; }
+.crm-access-empty h1 { margin: 0; color: #0c1738; font-size: clamp(23px, 3vw, 32px); letter-spacing: -.04em; }
+.crm-access-empty p { max-width: 460px; margin: 0; color: #69778e; font-size: 14px; line-height: 1.7; }
+.crm-access-empty button { margin-top: 8px; padding: 10px 18px; border: 1px solid #dce5f2; border-radius: 10px; color: #2463f4; background: white; font: inherit; cursor: pointer; }
+body.crm-access-empty-open .workspace > :not(#crm-access-empty) { display: none !important; }
+body.crm-access-empty-open .workspace > #crm-access-empty { display: grid !important; }
+@media (max-width: 800px) { html:not([data-access-ready="true"]) #main-content::after { left: 0; } .crm-access-notice { top: 76px; right: 14px; } }

@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import pg from 'pg';
+import { contactLookupPurpose } from '../storage/contact-identifiers.js';
+import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { withWorkspaceTransaction } from '../storage/postgres.js';
+import { createRecordEncryption } from '../storage/record-encryption.js';
+import { createTransitKeyProvider, transitKeyContext } from '../storage/transit-key-provider.js';
+
+const password = process.env.CRM_TEST_PG_PASSWORD;
+if (!/^[a-f0-9]{64}$/.test(password ?? '')) throw new Error('Use o verificador descartável do OpenBao.');
+
+const origin = 'https://127.0.0.1:8200';
+const keyName = 'crm-fixture';
+const workspaceA = 'default';
+const workspaceB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const version1 = 'fixture-v1';
+const version2 = 'fixture-v2';
+const unavailable = { code: 'RECORD_KEY_UNAVAILABLE' };
+
+const pool = new pg.Pool({
+  host: 'postgres-fixture',
+  database: 'crm_fixture',
+  user: 'crm_runtime',
+  password,
+  max: 1,
+  connectionTimeoutMillis: 5000,
+  statement_timeout: 5000
+});
+
+function api(ca) {
+  return (path, { token, data } = {}) => new Promise((resolve, reject) => {
+    const body = data === undefined ? undefined : JSON.stringify(data);
+    const pending = request(new URL(`/v1/${path}`, origin), {
+      method: body === undefined ? 'GET' : 'POST',
+      ca,
+      rejectUnauthorized: true,
+      signal: AbortSignal.timeout(3000),
+      headers: {
+        ...(token ? { 'X-Vault-Token': token } : {}),
+        ...(body === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
+      }
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        try {
+          resolve({ status: response.statusCode, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined });
+        } catch {
+          reject(new Error('Resposta inválida da instância descartável.'));
+        }
+      });
+    });
+    pending.on('error', reject);
+    pending.end(body);
+  });
+}
+
+async function started(call) {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const health = await call('sys/health').catch(() => null);
+    if (health?.status === 501) return;
+    await sleep(100);
+  }
+  throw new Error('A instância descartável de chaves não iniciou.');
+}
+
+function catalogFor(records, activeVersion) {
+  return {
+    readActive({ workspaceId, purpose }) {
+      return this.readVersion({ workspaceId, purpose, keyId: activeVersion() });
+    },
+    readVersion({ workspaceId, purpose, keyId }) {
+      return records.get(`${workspaceId}/${purpose}/${keyId}`);
+    }
+  };
+}
+
+function contactPair(suffix, id) {
+  return {
+    contact: { id, channel: 'whatsapp', name: `DAT06_PII_Àgata ${suffix}`, address: `DAT06_PII_${suffix}`, email: `${suffix}@example.test` },
+    message: { id, direction: 'in', createdAt: '2026-11-28T13:00:00.000Z', body: `DAT06_PII_Texto ${suffix}`, externalId: `DAT06_PII_${suffix}` }
+  };
+}
+
+async function verifyTransportBounds(options, tls) {
+  let scenario;
+  let hits = 0;
+  const server = createServer(tls, (incoming, response) => {
+    hits += 1;
+    incoming.resume();
+    if (scenario === 'redirect') {
+      response.writeHead(307, { location: '/external', 'content-type': 'application/json' }).end('{}');
+      return;
+    }
+    response.setHeader('content-type', 'application/json');
+    if (scenario === 'over-limit') {
+      response.write(' '.repeat(4600));
+      response.write(' '.repeat(4600));
+    } else if (scenario === 'invalid-key') {
+      response.end(JSON.stringify({ data: { plaintext: Buffer.alloc(31).toString('base64') } }));
+    } else {
+      response.write('{');
+    }
+  });
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const mockOrigin = `https://127.0.0.1:${server.address().port}`;
+  const provider = createTransitKeyProvider({ ...options, origin: mockOrigin, timeoutMs: 250 });
+  const bodyLimitProvider = createTransitKeyProvider({ ...options, origin: mockOrigin, timeoutMs: 4000 });
+  const scope = { workspaceId: workspaceA, purpose: 'contact' };
+  try {
+    let expectedHits = 0;
+    for (scenario of ['redirect', 'over-limit', 'invalid-key', 'stalled-body']) {
+      const before = performance.now();
+      const currentProvider = scenario === 'over-limit' ? bodyLimitProvider : provider;
+      await assert.rejects(currentProvider.getActiveKey(scope), unavailable);
+      expectedHits += 1;
+      assert.equal(hits, expectedHits);
+      assert.ok(performance.now() - before < 2000);
+    }
+    const wrongHost = createTransitKeyProvider({ ...options, origin: `https://localhost:${server.address().port}` });
+    await assert.rejects(wrongHost.getActiveKey(scope), unavailable);
+    const untrustedCertificate = createTransitKeyProvider({ ...options, origin: mockOrigin, ca: undefined });
+    await assert.rejects(untrustedCertificate.getActiveKey(scope), unavailable);
+    assert.equal(hits, expectedHits);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+async function verify(call, ca, key, stop) {
+  const initialized = await call('sys/init', { data: { secret_shares: 1, secret_threshold: 1 } });
+  assert.equal(initialized.status, 200);
+  let authority = initialized.body.root_token;
+  const unseal = await call('sys/unseal', { data: { key: initialized.body.keys_base64[0] } });
+  assert.equal(unseal.status, 200);
+  assert.equal(unseal.body.sealed, false);
+
+  async function provision(path, data, expectedStatus = 204) {
+    const result = await call(path, { token: authority, data });
+    assert.equal(result.status, expectedStatus, `Falha ao provisionar etapa de teste ${path}.`);
+    return result.body;
+  }
+
+  await provision('sys/mounts/transit', { type: 'transit' });
+  await provision(`transit/keys/${keyName}`, { type: 'aes256-gcm96', derived: true }, 200);
+  await provision('sys/policies/acl/crm-decrypt', {
+    policy: `path "transit/decrypt/${keyName}" { capabilities = ["update"] }`
+  });
+  const { auth: { client_token: decryptToken } } = await provision('auth/token/create', {
+    policies: ['crm-decrypt'], no_default_policy: true, renewable: false, ttl: '5m'
+  }, 200);
+
+  for (const [path, data] of [
+    [`transit/keys/${keyName}`], [`transit/keys/${keyName}/rotate`, {}],
+    [`transit/datakey/wrapped/${keyName}`, {}], [`transit/encrypt/${keyName}`, {}],
+    ['transit/decrypt/another-key', {}]
+  ]) {
+    assert.equal((await call(path, { token: decryptToken, data })).status, 403);
+  }
+
+  let activeVersion = version1;
+  let lookupVersions = [version1];
+  const records = new Map();
+  const catalog = catalogFor(records, () => activeVersion);
+  const options = { origin, keyName, ca, catalog, getToken: () => decryptToken };
+  const keyProvider = createTransitKeyProvider(options);
+  const repository = createContactMessageRepository({ pool, keyProvider });
+  const indexedRepository = createContactMessageRepository({ pool, keyProvider, readLookupKeyIds: () => lookupVersions });
+  const findEmail = (workspaceId, value) => indexedRepository.findContactIdsByIdentifier(workspaceId, {
+    kind: 'email', value, allowedContactIds: null
+  });
+
+  async function issue(keyId, wrappingVersion) {
+    for (const workspaceId of [workspaceA, workspaceB]) {
+      for (const purpose of ['contact', 'message', 'message-attachment', contactLookupPurpose]) {
+        const context = transitKeyContext({ workspaceId, purpose, keyId });
+        const generated = await provision(`transit/datakey/wrapped/${keyName}`, {
+          bits: 256, context, associated_data: context
+        }, 200);
+        assert.equal(typeof generated.data.ciphertext, 'string');
+        assert.equal(generated.data.ciphertext.startsWith(`vault:v${wrappingVersion}:`), true);
+        assert.equal(generated.data.plaintext, undefined);
+        records.set(`${workspaceId}/${purpose}/${keyId}`, { id: keyId, wrappedKey: generated.data.ciphertext });
+      }
+    }
+  }
+
+  await issue(version1, 1);
+  const oldPair = contactPair('antigo', '61');
+  const sharedId = { contactId: '61', messageId: '61' };
+  await indexedRepository.createContactWithMessage(workspaceA, oldPair);
+  assert.equal(await repository.getContactWithMessage(workspaceB, sharedId), null);
+  assert.deepEqual(await findEmail(workspaceB, oldPair.contact.email), { contactIds: [], nextCursor: null });
+  const otherWorkspace = contactPair('outra-empresa', '61');
+  await indexedRepository.createContactWithMessage(workspaceB, otherWorkspace);
+
+  await provision(`transit/keys/${keyName}/rotate`, {}, 200);
+  await issue(version2, 2);
+  lookupVersions = [version1, version2];
+  activeVersion = version2;
+  authority = undefined;
+
+  const newPair = contactPair('novo', '62');
+  const newIds = { contactId: '62', messageId: '62' };
+  await indexedRepository.createContactWithMessage(workspaceA, newPair);
+  assert.deepEqual((await repository.getContactWithMessage(workspaceA, newIds)).contact, newPair.contact);
+  assert.deepEqual((await repository.getContactWithMessage(workspaceA, sharedId)).contact, oldPair.contact);
+  assert.deepEqual((await repository.getContactWithMessage(workspaceB, sharedId)).contact, otherWorkspace.contact);
+  assert.deepEqual((await repository.getContactWithMessage(workspaceA, sharedId)).message, { ...oldPair.message, contactId: '61' });
+  console.log('OpenBao: autorização só para abrir a chave e leitura após rotação, com as duas versões em PostgreSQL.');
+
+  assert.deepEqual(await findEmail(workspaceA, newPair.contact.email), { contactIds: ['62'], nextCursor: null });
+  assert.deepEqual(await findEmail(workspaceA, otherWorkspace.contact.email), { contactIds: [], nextCursor: null });
+  assert.deepEqual(await findEmail(workspaceB, otherWorkspace.contact.email), { contactIds: ['61'], nextCursor: null });
+  const lookupTimings = [];
+  for (let sample = 0; sample < 21; sample++) {
+    const start = performance.now();
+    assert.deepEqual(await findEmail(workspaceA, oldPair.contact.email), { contactIds: ['61'], nextCursor: null });
+    lookupTimings.push(performance.now() - start);
+  }
+  lookupTimings.sort((a, b) => a - b);
+  assert.deepEqual(await indexedRepository.reindexContactIdentifiers(workspaceA, '61'), { contactId: '61', identifiers: 1 });
+  lookupVersions = [version2];
+  assert.deepEqual(await findEmail(workspaceA, oldPair.contact.email), { contactIds: ['61'], nextCursor: null });
+  console.log(`OpenBao: 21 buscas exatas com chave do índice no Transit, mediana ${lookupTimings[10].toFixed(2)} ms e p95 ${lookupTimings[19].toFixed(2)} ms.`);
+
+  const oldWrappedKey = catalog.readVersion({ workspaceId: workspaceA, purpose: 'contact', keyId: version1 }).wrappedKey;
+  const tamperedKeyProvider = createTransitKeyProvider({
+    ...options,
+    catalog: {
+      ...catalog,
+      readVersion: ({ keyId }) => ({ id: keyId, wrappedKey: oldWrappedKey })
+    }
+  });
+  for (const scope of [
+    { workspaceId: workspaceB, purpose: 'contact', keyId: version1 },
+    { workspaceId: workspaceA, purpose: 'message', keyId: version1 },
+    { workspaceId: workspaceA, purpose: 'contact', keyId: version2 }
+  ]) {
+    await assert.rejects(tamperedKeyProvider.getKey(scope), unavailable);
+  }
+  console.log('OpenBao: o envelope recusa troca de empresa, finalidade ou versão.');
+
+  const { rows: [originalEnvelope] } = await withWorkspaceTransaction(pool, workspaceA, tx => tx.query(`
+    SELECT envelope_version AS version, key_id AS "keyId", nonce, tag, ciphertext
+      FROM crm.contacts WHERE id = $1
+  `, [sharedId.contactId]));
+  const savedCopy = JSON.stringify({ catalog: [...records], envelope: originalEnvelope });
+  assert.equal(savedCopy.includes(decryptToken), false);
+  assert.equal(savedCopy.includes(oldPair.contact.name), false);
+  const copied = JSON.parse(savedCopy);
+  const copiedCatalog = catalogFor(new Map(copied.catalog), () => version2);
+  const copiedEnvelope = {
+    ...copied.envelope,
+    nonce: Buffer.from(copied.envelope.nonce.data),
+    tag: Buffer.from(copied.envelope.tag.data),
+    ciphertext: Buffer.from(copied.envelope.ciphertext.data)
+  };
+  const contactScope = { workspaceId: workspaceA, purpose: 'contact', recordId: sharedId.contactId };
+  const missingCredential = createTransitKeyProvider({ ...options, catalog: copiedCatalog, getToken: () => undefined });
+  await assert.rejects(createRecordEncryption(missingCredential).open(contactScope, copiedEnvelope), unavailable);
+  const deniedProvider = createTransitKeyProvider({ ...options, catalog: copiedCatalog, getToken: () => 'no-fixture-permission' });
+  await assert.rejects(createRecordEncryption(deniedProvider).open(contactScope, copiedEnvelope), unavailable);
+  const restoreProvider = createTransitKeyProvider({ ...options, catalog: copiedCatalog });
+  const { id: contactId, ...copiedContact } = oldPair.contact;
+  assert.equal(contactId, contactScope.recordId);
+  assert.deepEqual(await createRecordEncryption(restoreProvider).open(contactScope, copiedEnvelope), copiedContact);
+  console.log('OpenBao: o catálogo copiado e os registros cifrados exigem credencial independente.');
+
+  await verifyTransportBounds(options, { cert: ca, key });
+  console.log('OpenBao: cadeia e nome TLS, limite do corpo, chave de tamanho inválido, prazo e recusa de redirecionamento verificados.');
+
+  await stop();
+  const unavailablePair = contactPair('indisponível', '63');
+  await assert.rejects(repository.getContactWithMessage(workspaceA, sharedId), unavailable);
+  await assert.rejects(repository.createContactWithMessage(workspaceA, unavailablePair), unavailable);
+  await assert.rejects(findEmail(workspaceA, oldPair.contact.email), unavailable);
+  const counts = await withWorkspaceTransaction(pool, workspaceA, tx => tx.query(`
+    SELECT (SELECT count(*) FROM crm.contacts) AS contacts, (SELECT count(*) FROM crm.messages) AS messages
+  `));
+  assert.deepEqual(counts.rows, [{ contacts: '2', messages: '2' }]);
+  console.log('OpenBao: indisponibilidade recusa leitura e escrita com transação revertida.');
+}
+
+const directory = mkdtempSync(join(tmpdir(), 'crm-openbao-'));
+let stop = async () => {};
+try {
+  const keyPath = join(directory, 'tls.key');
+  const certificatePath = join(directory, 'tls.crt');
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '1',
+    '-subj', '/CN=crm-openbao-fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-keyout', keyPath, '-out', certificatePath
+  ], { stdio: 'ignore' });
+  const configPath = join(directory, 'fixture.hcl');
+  writeFileSync(configPath, `disable_mlock = true
+api_addr = "${origin}"
+storage "inmem" {}
+listener "tcp" {
+  address = "127.0.0.1:8200"
+  tls_cert_file = "${certificatePath}"
+  tls_key_file = "${keyPath}"
+}
+`, { mode: 0o600 });
+  const child = spawn('bao', ['server', `-config=${configPath}`], { stdio: 'ignore' });
+  const closed = new Promise((resolve, reject) => {
+    child.once('close', resolve);
+    child.once('error', reject);
+  });
+  stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed.catch(() => {});
+  };
+  const ca = readFileSync(certificatePath);
+  const call = api(ca);
+  await Promise.race([started(call), closed.then(() => { throw new Error('O serviço de teste encerrou antes da inicialização.'); })]);
+  await verify(call, ca, readFileSync(keyPath), stop);
+} finally {
+  await stop();
+  await pool.end();
+  rmSync(directory, { recursive: true });
+}

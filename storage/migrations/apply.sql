@@ -1,0 +1,71 @@
+-- Executar com psql -X --single-transaction --set=ON_ERROR_STOP=1.
+\set ON_ERROR_STOP on
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+-- Um savepoint exige uma transação explícita e impede aplicação parcial em autocommit.
+SAVEPOINT crm_migration;
+RELEASE SAVEPOINT crm_migration;
+
+SELECT pg_catalog.pg_advisory_xact_lock(251128, 3) AS migration_lock \gset
+
+CREATE TABLE IF NOT EXISTS crm.schema_migrations (
+  version integer PRIMARY KEY,
+  name text NOT NULL,
+  applied_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+GRANT SELECT ON crm.schema_migrations TO crm_backup;
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 1
+) AS apply_001 \gset
+\if :apply_001
+  \ir 001-tenant-boundary.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (1, 'tenant-boundary');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 2
+) AS apply_002 \gset
+\if :apply_002
+  \ir 002-contact-message.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (2, 'contact-message');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 3
+) AS apply_003 \gset
+\if :apply_003
+  \ir 003-message-attachments.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (3, 'message-attachments');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 4
+) AS apply_004 \gset
+\if :apply_004
+  \ir 004-contact-identifiers.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (4, 'contact-identifiers');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 5
+) AS apply_005 \gset
+\if :apply_005
+  \ir 005-send-intents.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (5, 'send-intents');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 6
+) AS apply_006 \gset
+\if :apply_006
+  \ir 006-send-reconciliation.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (6, 'send-reconciliation');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 7
+) AS apply_007 \gset
+\if :apply_007
+  \ir 007-import-batches.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (7, 'import-batches');
+\endif

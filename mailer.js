@@ -1,0 +1,228 @@
+import nodemailer from 'nodemailer';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { join } from 'node:path';
+import { isPublicAddress } from './workflow.js';
+
+export class MailerError extends Error {
+  constructor(status, message, code = 'mail_error') { super(message); this.status = status; this.code = code; }
+}
+const fail = (status, message, code) => { throw new MailerError(status, message, code); };
+const controls = /[\x00-\x1f\x7f]/;
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+function label(value, maximum, field, fallback = '') {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string' || value.length > maximum || controls.test(value)) fail(400, `${field}: informe um texto válido de até ${maximum} caracteres.`, 'invalid_mail_settings');
+  return value.trim();
+}
+function email(value, field = 'E-mail') {
+  const result = label(value, 254, field).toLowerCase();
+  const [local, domain, extra] = result.split('@');
+  if (!local || local.length > 64 || !domain || extra !== undefined || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local) || local.startsWith('.') || local.endsWith('.') || local.includes('..') || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(domain)) {
+    fail(400, `${field}: informe um único endereço de e-mail válido.`, 'invalid_mail_address');
+  }
+  return result;
+}
+function baseUrl(value) {
+  const raw = label(value, 300, 'Endereço público');
+  let url;
+  try { url = new URL(raw); } catch { fail(400, 'Informe o endereço HTTPS público do CRM.', 'invalid_public_url'); }
+  const localOnly = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
+  if (url.username || url.password || url.search || url.hash || !['', '/'].includes(url.pathname) || (url.protocol !== 'https:' && !(localOnly && url.protocol === 'http:'))) fail(400, 'Use a origem HTTPS do CRM, sem caminho, usuário ou parâmetros. HTTP é permitido apenas em localhost para testes.', 'invalid_public_url');
+  return { publicBaseUrl: url.origin, localOnly };
+}
+function normalize(input, previous) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, 'Informe as configurações de envio de e-mail.', 'invalid_mail_settings');
+  const host = label(input.host, 253, 'Servidor SMTP', previous?.host).toLowerCase();
+  const strippedHost = host.replace(/^\[|\]$/g, '');
+  if (!host || (!isIP(strippedHost) && !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i.test(host))) fail(400, 'Informe o nome ou IP do servidor SMTP, sem protocolo ou caminho.', 'invalid_mail_settings');
+  const port = input.port === undefined ? previous?.port : Number(input.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail(400, 'Informe uma porta SMTP entre 1 e 65535.', 'invalid_mail_settings');
+  const secure = input.secure === undefined ? previous?.secure : input.secure;
+  if (typeof secure !== 'boolean') fail(400, 'Selecione TLS direto ou STARTTLS para o servidor SMTP.', 'invalid_mail_settings');
+  const fromName = label(input.fromName, 120, 'Nome do remetente', previous?.fromName || 'Follow Leadz CRM');
+  const fromEmail = email(input.fromEmail ?? previous?.fromEmail, 'E-mail do remetente');
+  const publicUrl = baseUrl(input.publicBaseUrl ?? previous?.publicBaseUrl);
+  let username = previous?.credentials.username || '', password = previous?.credentials.password || '';
+  if (input.clearAuthentication === true) { username = ''; password = ''; }
+  else {
+    const suppliedUsername = input.username === undefined ? '' : label(input.username, 320, 'Usuário SMTP');
+    if (input.password !== undefined && (typeof input.password !== 'string' || input.password.length > 4096 || /[\r\n\x00]/.test(input.password))) fail(400, 'Informe uma senha SMTP válida.', 'invalid_mail_settings');
+    if (suppliedUsername) {
+      if (suppliedUsername !== username && !input.password) fail(400, 'Informe a senha para o novo usuário SMTP.', 'smtp_password_required');
+      username = suppliedUsername;
+    }
+    if (input.password) password = input.password;
+    if (password && !username) fail(400, 'Informe o usuário SMTP para esta senha.', 'invalid_mail_settings');
+    if (username && !password) fail(400, 'Informe a senha SMTP.', 'smtp_password_required');
+  }
+  return { host: strippedHost, port, secure, fromName, fromEmail, ...publicUrl, credentials: { username, password }, verified: false, verifiedAt: null, lastError: null };
+}
+function safeFailure(error) {
+  // Provider responses can echo credentials. Only fixed, locally authored messages leave this module.
+  if (error instanceof MailerError) return error;
+  const code = String(error?.code || '');
+  if (code === 'EAUTH') return new MailerError(400, 'O servidor SMTP recusou o usuário ou a senha. Confira as credenciais.', 'smtp_authentication');
+  if (/CERT|TLS|SSL/.test(code)) return new MailerError(502, 'Não foi possível validar a conexão segura com o servidor SMTP.', 'smtp_tls');
+  if (['ETIMEDOUT', 'ESOCKET', 'ECONNECTION', 'EDNS', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND'].includes(code)) return new MailerError(502, 'Não foi possível conectar ao servidor SMTP. Confira servidor, porta e TLS.', 'smtp_connection');
+  if (['EENVELOPE', 'EMESSAGE'].includes(code)) return new MailerError(502, 'O servidor SMTP recusou o remetente ou o destinatário. Confira os endereços e as permissões de envio.', 'smtp_recipient');
+  return new MailerError(502, 'O servidor SMTP não confirmou o envio. Verifique a configuração e tente novamente.', 'smtp_failed');
+}
+function maskedUsername(username) {
+  if (!username) return '';
+  const index = username.indexOf('@');
+  return index > 0 ? `${username[0]}***@${username.slice(index + 1)}` : `${username[0]}***`;
+}
+function shell(content, preheader) {
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#F3F6FC;color:#1A2744;font-family:Arial,Helvetica,sans-serif"><div style="display:none;max-height:0;overflow:hidden">${escapeHtml(preheader)}</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:40px 16px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;border:1px solid #DFE7F5;border-radius:20px;background:#fff;overflow:hidden"><tr><td style="padding:30px 36px;background:#0C1738;color:#fff"><table role="presentation" cellspacing="0" cellpadding="0"><tr><td style="width:48px;height:48px;border-radius:12px;background:#3478F6;text-align:center;font-size:29px;font-weight:700;color:#fff">↗</td><td style="padding-left:15px"><div style="font-size:21px;font-weight:700;letter-spacing:-0.4px">Follow Leadz <span style="color:#91B8FF">CRM</span></div><div style="font-size:10px;letter-spacing:2px;color:#91B8FF;margin-top:5px">CONEXÕES QUE CONVERTEM</div></td></tr></table></td></tr><tr><td style="padding:32px 36px;line-height:1.65;font-size:15px">${content}</td></tr><tr><td style="padding:22px 36px;background:#F7F9FD;border-top:1px solid #E5ECF8;font-size:12px;line-height:1.6;color:#66748D">Follow Leadz CRM · Relacionamentos que geram crescimento.<br>Esta é uma mensagem automática. Não compartilhe links de acesso.</td></tr></table></td></tr></table></body></html>`;
+}
+
+/** SMTP acceptance is reported explicitly; acceptance never guarantees delivery to an inbox. */
+export function createMailer({ directory, workspaceId, localTestPort, resolver = lookup,
+  transportFactory = options => nodemailer.createTransport(options) }) {
+  if (!directory || typeof directory !== 'string') throw new TypeError('A mailer directory is required.');
+  if (typeof transportFactory !== 'function') throw new TypeError('A transport factory is required.');
+  const settingsFile = join(directory, 'mailer-settings.json');
+  const keyFile = join(directory, 'mail-vault.key');
+  let current = null, closed = false, queue = Promise.resolve();
+  const storageError = () => new MailerError(500, 'Não foi possível ler ou salvar a configuração protegida de e-mail. Verifique o armazenamento do servidor.', 'mail_storage');
+  function key(create = false) {
+    try {
+      if (!existsSync(keyFile)) {
+        if (!create) throw storageError();
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+        const fd = openSync(keyFile, 'wx', 0o600);
+        try { writeFileSync(fd, randomBytes(32)); } finally { closeSync(fd); }
+      }
+      const value = readFileSync(keyFile);
+      if (value.length !== 32) throw storageError();
+      chmodSync(keyFile, 0o600);
+      return value;
+    } catch { throw storageError(); }
+  }
+  function write(value) {
+    const temporary = `${settingsFile}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key(true), iv);
+      cipher.setAAD(Buffer.from(`follow-leadz-mail:${workspaceId || ''}`));
+      const encrypted = Buffer.concat([cipher.update(JSON.stringify(value.credentials), 'utf8'), cipher.final()]);
+      const { credentials, ...publicSettings } = value;
+      writeFileSync(temporary, JSON.stringify({ version: 1, ...publicSettings, vault: { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext: encrypted.toString('base64') } }), { mode: 0o600 });
+      renameSync(temporary, settingsFile);
+      chmodSync(settingsFile, 0o600);
+    } catch { try { unlinkSync(temporary); } catch {} throw storageError(); }
+  }
+  if (existsSync(settingsFile)) {
+    try {
+      const stored = JSON.parse(readFileSync(settingsFile, 'utf8'));
+      if (stored.version !== 1 || !stored.vault) throw storageError();
+      const decipher = createDecipheriv('aes-256-gcm', key(), Buffer.from(stored.vault.iv, 'base64'));
+      decipher.setAAD(Buffer.from(`follow-leadz-mail:${workspaceId || ''}`));
+      decipher.setAuthTag(Buffer.from(stored.vault.tag, 'base64'));
+      const credentials = JSON.parse(Buffer.concat([decipher.update(Buffer.from(stored.vault.ciphertext, 'base64')), decipher.final()]).toString('utf8'));
+      current = { ...normalize({ ...stored, ...credentials }, null), verified: stored.verified === true, verifiedAt: stored.verifiedAt || null, lastError: stored.lastError || null };
+    } catch { throw storageError(); }
+  }
+  function status() {
+    if (!current) return { configured: false, verified: false, verifiedAt: null, lastError: null, host: '', port: 587, secure: false, fromName: 'Follow Leadz CRM', fromEmail: '', sender: '', usernameMasked: '', passwordConfigured: false, publicBaseUrl: '', localOnly: false };
+    const { host, port, secure, fromName, fromEmail, verified, verifiedAt, lastError, publicBaseUrl, localOnly, credentials } = current;
+    return { configured: true, verified, verifiedAt, lastError, host, port, secure, fromName, fromEmail, sender: fromName ? `${fromName} <${fromEmail}>` : fromEmail, usernameMasked: maskedUsername(credentials.username), passwordConfigured: Boolean(credentials.password), publicBaseUrl, localOnly };
+  }
+  function serial(operation) {
+    const pending = queue.then(() => { if (closed) fail(503, 'O serviço de e-mail está encerrado.', 'mailer_closed'); return operation(); });
+    queue = pending.catch(() => {});
+    return pending;
+  }
+  function configured() {
+    if (!current) fail(409, 'Configure o envio de e-mail antes de enviar convites.', 'mail_not_configured');
+    return current;
+  }
+  async function pinnedHost({ host, port }) {
+    if (host === '127.0.0.1' && port === localTestPort) return host;
+    let timeout;
+    let addresses;
+    try {
+      addresses = isIP(host) ? [{ address: host }] : await Promise.race([
+        resolver(host, { all: true, verbatim: true }),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new MailerError(502, 'A consulta DNS do servidor SMTP excedeu o prazo.', 'smtp_connection')), 10000);
+        })
+      ]);
+    } finally { clearTimeout(timeout); }
+    if (!addresses.length || addresses.some(record => !isPublicAddress(record.address))) {
+      fail(400, 'O servidor SMTP precisa resolver para um endereço público permitido.', 'invalid_mail_host');
+    }
+    return addresses[0].address;
+  }
+  async function withTransport(settings, operation) {
+    let transport;
+    try {
+      const host = await pinnedHost(settings);
+      const tls = { rejectUnauthorized: true, minVersion: 'TLSv1.2' };
+      if (!isIP(settings.host)) tls.servername = settings.host;
+      transport = await transportFactory({ host, port: settings.port, secure: settings.secure, requireTLS: !settings.secure, auth: settings.credentials.username ? { user: settings.credentials.username, pass: settings.credentials.password } : undefined, tls, connectionTimeout: 10000, greetingTimeout: 15000, socketTimeout: 20000, logger: false, debug: false, disableFileAccess: true, disableUrlAccess: true });
+      return await operation(transport);
+    } catch (error) { throw safeFailure(error); }
+    finally { try { transport?.close?.(); } catch {} }
+  }
+  async function send(settings, to, subject, text, html) {
+    return withTransport(settings, async transport => {
+      const result = await transport.sendMail({ from: { name: settings.fromName, address: settings.fromEmail }, to: { address: to }, subject: `[CRM] ${subject}`, text, html, disableFileAccess: true, disableUrlAccess: true });
+      const recipientMatches = entry => String(typeof entry === 'string' ? entry : entry?.address || '').trim().toLowerCase() === to;
+      if (!Array.isArray(result?.accepted) || !result.accepted.some(recipientMatches) || result.rejected?.some(recipientMatches)) fail(502, 'O servidor SMTP não aceitou o destinatário. O convite não foi confirmado como enviado.', 'smtp_not_accepted');
+      const messageId = typeof result.messageId === 'string' && !controls.test(result.messageId) ? result.messageId.slice(0, 250) : null;
+      return { status: 'accepted', accepted: true, sentAt: new Date().toISOString(), messageId };
+    });
+  }
+  return {
+    status,
+    configure(input) { return serial(async () => {
+      const candidate = normalize(input, current);
+      await withTransport(candidate, async transport => { if (await transport.verify() !== true) fail(502, 'O servidor SMTP não confirmou a conexão.', 'smtp_not_verified'); });
+      candidate.verified = true; candidate.verifiedAt = new Date().toISOString();
+      write(candidate); current = candidate;
+      return status();
+    }); },
+    test() { return serial(async () => {
+      const settings = configured();
+      try {
+        await withTransport(settings, async transport => { if (await transport.verify() !== true) fail(502, 'O servidor SMTP não confirmou a conexão.', 'smtp_not_verified'); });
+        const updated = { ...settings, verified: true, verifiedAt: new Date().toISOString(), lastError: null };
+        write(updated); current = updated;
+        return status();
+      } catch (error) {
+        const failure = safeFailure(error);
+        const updated = { ...settings, verified: false, lastError: failure.message };
+        try { write(updated); current = updated; } catch {}
+        throw failure;
+      }
+    }); },
+    sendTest(to) { return serial(async () => {
+      const settings = configured(), recipient = email(to, 'Destinatário');
+      return send(settings, recipient, 'Teste de envio · Follow Leadz CRM', 'Sua configuração de e-mail do Follow Leadz CRM está funcionando.\n\nO servidor SMTP aceitou esta mensagem de teste. A entrega na caixa de entrada depende do provedor e dos filtros do destinatário.', shell('<h1 style="font-size:24px;line-height:1.3;margin:0 0 20px">Conexão de e-mail confirmada</h1><p>Seu servidor SMTP aceitou esta mensagem de teste do <strong>Follow Leadz CRM</strong>.</p><p style="color:#66748D">A entrega na caixa de entrada depende do provedor e dos filtros do destinatário.</p>', 'Teste da configuração de e-mail do Follow Leadz CRM.'));
+    }); },
+    sendInvitation({ to, name, workspaceName, inviterName, roleLabel, permissionsSummary, url, expiresAt }) { return serial(async () => {
+      const settings = configured(), recipient = email(to, 'Destinatário');
+      if (settings.localOnly) fail(409, 'Configure um endereço público HTTPS do CRM antes de enviar convites. Links de localhost funcionam apenas neste computador.', 'public_url_required');
+      let inviteUrl;
+      try { inviteUrl = new URL(url); } catch { fail(400, 'O link de convite não é válido.', 'invalid_invitation_url'); }
+      if (inviteUrl.origin !== settings.publicBaseUrl || inviteUrl.protocol !== 'https:' || inviteUrl.username || inviteUrl.password || inviteUrl.search || !inviteUrl.pathname.startsWith('/invite/') || !/^#token=[^\s]+$/.test(inviteUrl.hash) || (workspaceId && inviteUrl.pathname !== `/invite/${encodeURIComponent(workspaceId)}`)) fail(400, 'O link de convite deve usar o endereço público configurado para esta empresa.', 'invalid_invitation_url');
+      const person = label(name, 160, 'Nome'), company = label(workspaceName, 160, 'Empresa'), inviter = label(inviterName, 160, 'Quem convidou'), role = label(roleLabel, 160, 'Função');
+      const expiry = new Date(expiresAt);
+      if (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now()) fail(400, 'O convite está expirado. Gere um novo convite.', 'invitation_expired');
+      const expiryLabel = expiry.toLocaleString('pt-BR', { dateStyle: 'long', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }) + ' (horário de Brasília)';
+      const summaries = Array.isArray(permissionsSummary) ? permissionsSummary.slice(0, 80).map(item => label(item, 180, 'Permissão')) : permissionsSummary ? [label(permissionsSummary, 1500, 'Permissões')] : [];
+      const permissionText = summaries.length ? `\nPermissões concedidas:\n${summaries.map(item => `• ${item}`).join('\n')}\n` : '';
+      const text = `Olá, ${person || 'você'}!\n\n${inviter || 'A administração'} convidou você para ${company || 'uma equipe'} no Follow Leadz CRM.\nFunção: ${role || 'Integrante da equipe'}.\n${permissionText}\nCrie sua senha e aceite o convite neste link pessoal:\n${inviteUrl.href}\n\nO convite expira em ${expiryLabel}. O link é de uso único. Não o compartilhe.\n\nSe você não esperava este convite, ignore esta mensagem. Sua conta só será ativada quando você aceitar.\n\nFollow Leadz CRM`;
+      const permissionsHtml = summaries.length ? `<div style="padding:18px 20px;background:#F2F6FE;border-radius:12px;margin:24px 0"><strong>Seu acesso</strong><ul style="padding-left:20px;margin:8px 0 0">${summaries.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>` : '';
+      const html = shell(`<h1 style="font-size:26px;line-height:1.3;margin:0 0 20px">Seu próximo passo começa aqui.</h1><p>Olá, <strong>${escapeHtml(person || 'você')}</strong>!</p><p>${escapeHtml(inviter || 'A administração')} convidou você para fazer parte de <strong>${escapeHtml(company || 'uma equipe')}</strong> no Follow Leadz CRM.</p><p><span style="color:#66748D">Função:</span> <strong>${escapeHtml(role || 'Integrante da equipe')}</strong></p>${permissionsHtml}<p>Crie sua senha para entrar no painel com as permissões definidas pela sua empresa.</p><table role="presentation" cellspacing="0" cellpadding="0" style="margin:28px 0"><tr><td style="border-radius:10px;background:#3478F6"><a href="${escapeHtml(inviteUrl.href)}" style="display:inline-block;padding:15px 26px;color:#fff;text-decoration:none;font-weight:700">Aceitar convite e criar senha ↗</a></td></tr></table><p style="font-size:13px;color:#66748D">Este convite expira em <strong>${escapeHtml(expiryLabel)}</strong>. O link é pessoal e só pode ser usado uma vez.</p><p style="font-size:12px;color:#66748D;word-break:break-all">Se o botão não abrir, copie este endereço:<br><a style="color:#3478F6" href="${escapeHtml(inviteUrl.href)}">${escapeHtml(inviteUrl.href)}</a></p><p style="font-size:13px;color:#66748D">Se você não esperava este convite, ignore esta mensagem. Sua conta só será ativada quando você aceitar.</p>`, `Você recebeu um convite para ${company || 'uma equipe'} no Follow Leadz CRM.`);
+      return send(settings, recipient, `Seu convite para ${company || 'a equipe'} · Follow Leadz CRM`, text, html);
+    }); },
+    clear() { return serial(() => { try { if (existsSync(settingsFile)) unlinkSync(settingsFile); } catch { throw storageError(); } current = null; return status(); }); },
+    close() { closed = true; }
+  };
+}

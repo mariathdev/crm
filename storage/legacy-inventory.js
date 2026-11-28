@@ -1,0 +1,179 @@
+import { createHash } from 'node:crypto';
+import { constants, lstatSync, realpathSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { isPostgresWorkspaceId } from './postgres.js';
+
+const workspaceSources = [
+  ['inbox.sqlite', 'leads', 'messages'],
+  ['channels.sqlite', 'whatsapp_channels'],
+  ['ai.sqlite', 'agents'],
+  ['ai-actions.sqlite', 'ai_actions'],
+  ['ai-response-queue.sqlite', 'ai_response_batches'],
+  ['workflows.sqlite', 'workflows'],
+  ['operations.sqlite', 'op_tasks'],
+  ['meeting-transcriptions.sqlite', 'transcript_requests'],
+  ['email.sqlite', 'email_accounts'],
+  ['integration-oauth.sqlite', 'integration_apps'],
+  ['ads-conversions.sqlite', 'ads_connections']
+];
+const journalSuffixes = ['-wal', '-shm', '-journal'];
+const identityFields = ['dev', 'ino', 'size', 'mode', 'mtimeNs', 'ctimeNs'];
+
+function inventoryError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function changed() {
+  return inventoryError('LEGACY_COPY_CHANGED', 'A cópia SQLite foi alterada durante o inventário.');
+}
+
+function invalidPath() {
+  return inventoryError('LEGACY_PATH_INVALID', 'A cópia exige diretórios e arquivos locais sem redirecionamentos.');
+}
+
+function canonicalRoot(directory) {
+  if (typeof directory !== 'string' || !isAbsolute(directory)) throw invalidPath();
+  const path = resolve(directory);
+  if (pathToFileURL(path).host) throw invalidPath();
+  // Resolve Windows short names only after rejecting links in the supplied path.
+  for (let current = path; ; current = dirname(current)) {
+    if (!lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) throw invalidPath();
+    if (dirname(current) === current) return realpathSync.native(path);
+  }
+}
+
+function sameEntry(a, b) {
+  if (!a || !b) return a === b;
+  return identityFields.every(field => a[field] === b[field]);
+}
+
+function readEntry(path, directory) {
+  const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!entry) return undefined;
+  if ((directory ? !entry.isDirectory() : !entry.isFile()) || relative(path, realpathSync.native(path)) !== '') {
+    throw invalidPath();
+  }
+  return entry;
+}
+
+function createCopyGuard() {
+  const observed = new Map();
+  return {
+    watch(path, { directory = false } = {}) {
+      const entry = readEntry(path, directory);
+      observed.set(path, { entry, directory });
+      return entry;
+    },
+    verify() {
+      for (const [path, { entry, directory }] of observed) {
+        if (!sameEntry(entry, readEntry(path, directory))) throw changed();
+      }
+    }
+  };
+}
+
+async function checksum(path, entry) {
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!sameEntry(entry, await file.stat({ bigint: true }))) throw changed();
+    const hash = createHash('sha256');
+    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    if (!sameEntry(entry, await file.stat({ bigint: true }))) throw changed();
+    return hash.digest('hex');
+  } finally {
+    await file.close();
+  }
+}
+
+function databaseInventory(path, expectedTables, readWorkspaces) {
+  const url = pathToFileURL(path);
+  url.searchParams.set('immutable', '1');
+  const database = new DatabaseSync(url.href, { readOnly: true });
+  try {
+    database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
+    if (database.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') throw new Error();
+    const tables = database.prepare('PRAGMA table_list').all()
+      .filter(({ schema, name }) => schema === 'main' && !name.startsWith('sqlite_'));
+    if (expectedTables.some(name => !tables.some(table => table.name === name && table.type === 'table'))) throw new Error();
+    // Count ordinary tables only. Views and virtual tables can evaluate external modules.
+    const counts = tables.filter(({ type }) => type === 'table').map(({ name }) => {
+      if (!/^[a-z][a-z0-9_]{0,79}$/.test(name)) throw new Error();
+      const statement = database.prepare(`SELECT count(*) AS rows FROM main."${name}"`);
+      statement.setReadBigInts(true);
+      return { name, rows: statement.get().rows.toString() };
+    }).sort((a, b) => a.name < b.name ? -1 : 1);
+    const result = {
+      sqliteVersion: database.prepare('SELECT sqlite_version() AS version').get().version,
+      schemaVersion: database.prepare('PRAGMA schema_version').get().schema_version,
+      userVersion: database.prepare('PRAGMA user_version').get().user_version,
+      tables: counts,
+      otherObjects: tables.length - counts.length
+    };
+    if (readWorkspaces) {
+      const ids = database.prepare('SELECT id FROM auth_workspaces ORDER BY id').all().map(row => row.id);
+      if (!ids.includes('default') || new Set(ids).size !== ids.length || !ids.every(isPostgresWorkspaceId)
+        || counts.find(table => table.name === 'auth_owner').rows !== '1') {
+        throw inventoryError('LEGACY_IDENTITY_INVALID', 'A identidade da instalação ou a lista de empresas da cópia é inválida.');
+      }
+      return { ...result, workspaceIds: ['default', ...ids.filter(id => id !== 'default')] };
+    }
+    return result;
+  } finally {
+    database.close();
+  }
+}
+
+/** Produz um inventário de uma cópia consolidada e congelada, sem abrir o runtime legado. */
+export async function inventoryLegacyCopy(directory) {
+  const root = canonicalRoot(directory);
+  const guard = createCopyGuard();
+  if (!guard.watch(root, { directory: true })) throw invalidPath();
+  const reportedPath = path => relative(root, path).split(sep).join('/');
+
+  async function inspect(path, expectedTables, scope, readWorkspaces = false) {
+    const file = reportedPath(path);
+    const entry = guard.watch(path);
+    for (const suffix of journalSuffixes) {
+      const journal = guard.watch(path + suffix);
+      if (journal && (suffix === '-shm' || journal.size > 0n)) {
+        throw inventoryError('LEGACY_JOURNAL_PENDING', `Consolide os arquivos de controle SQLite de ${file} antes de inventariar.`);
+      }
+    }
+    if (!entry) return { file, scope, status: 'missing' };
+    if (entry.size < 100n) throw inventoryError('LEGACY_DATABASE_INVALID', `A cópia de ${file} não é um banco SQLite válido.`);
+    const sha256 = await checksum(path, entry);
+    if (!sameEntry(entry, readEntry(path, false))) throw changed();
+    let details;
+    try {
+      details = databaseInventory(path, expectedTables, readWorkspaces);
+    } catch (error) {
+      if (error.code === 'LEGACY_IDENTITY_INVALID') throw error;
+      throw inventoryError('LEGACY_DATABASE_INVALID', `A cópia de ${file} não é um banco SQLite válido para este domínio.`);
+    }
+    if (sha256 !== await checksum(path, entry)) throw changed();
+    return { file, scope, status: 'present', bytes: entry.size.toString(), sha256, ...details };
+  }
+
+  const { workspaceIds, ...identity } = await inspect(join(root, 'auth.sqlite'), ['auth_owner', 'auth_workspaces'], 'required', true);
+  if (!workspaceIds) throw inventoryError('LEGACY_IDENTITY_MISSING', 'A cópia precisa incluir o banco de autenticação.');
+  const platformDirectory = join(root, 'platform-oauth');
+  guard.watch(platformDirectory, { directory: true });
+  const oauth = await inspect(join(platformDirectory, 'integration-oauth.sqlite'), ['integration_apps'], 'optional');
+  const workspaceDirectory = join(root, 'workspaces');
+  guard.watch(workspaceDirectory, { directory: true });
+  const workspaces = [];
+  for (const id of workspaceIds) {
+    const path = id === 'default' ? root : join(workspaceDirectory, id);
+    const provisioned = id === 'default' || Boolean(guard.watch(path, { directory: true }));
+    const databases = [];
+    for (const [file, ...tables] of workspaceSources) {
+      databases.push(await inspect(join(path, file), tables, file === 'inbox.sqlite' ? 'required' : 'optional'));
+    }
+    workspaces.push({ id, provisioned, databases });
+  }
+  guard.verify();
+  return { formatVersion: 1, installation: [identity, oauth], workspaces };
+}

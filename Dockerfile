@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1.19
+FROM node:24.16.0-bookworm-slim@sha256:2c87ef9bd3c6a3bd4b472b4bec2ce9d16354b0c574f736c476489d09f560a203 AS node-base
+
+FROM node-base AS dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-audit --no-fund
+
+FROM scratch AS source
+COPY --exclude=*.test.js --exclude=tests . /app/
+
+FROM dependencies AS app
+COPY --from=source /app/ ./
+ENV DATA_DIR=/var/lib/follow-leadz
+RUN install -d -m 0700 -o node -g node "$DATA_DIR"
+USER node
+CMD ["node", "server.js"]
+
+FROM app AS test
+COPY *.test.js ./
+COPY tests/*.test.js ./tests/
+COPY tests/private-storage-fixture.js ./tests/
+COPY tests/postgres-context-check.mjs tests/postgres-attachment-check.mjs ./tests/
+CMD ["node", "--test"]
+
+FROM node-base AS browser-tools
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends chromium openssl python3 python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/crm-browser \
+    && /opt/crm-browser/bin/pip install --no-cache-dir playwright==1.62.0
+
+FROM browser-tools AS test-browser
+WORKDIR /app
+COPY --from=dependencies /app/node_modules/ ./node_modules/
+COPY --from=source /app/ ./
+COPY tests/crm-16-integration-smoke.py tests/crm-mfa-smoke.py tests/team-invitations-smoke.py ./tests/
+USER node
+CMD ["/opt/crm-browser/bin/python", "/app/tests/crm-16-integration-smoke.py"]
+
+FROM app AS preview

@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Exercise privileged access through the real HTTPS server with a Chromium CTAP2 fixture."""
+
+import argparse
+import base64
+from contextlib import closing, contextmanager
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPSConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import ssl
+import subprocess
+from tempfile import TemporaryDirectory
+import threading
+import time
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OWNER = 'mfa-owner@example.test'
+MEMBER = 'mfa-member@example.test'
+SESSION = 'follow_leadz_session'
+PENDING = 'follow_leadz_mfa'
+
+
+def spare_port():
+    with socket.socket() as server:
+        server.bind(('127.0.0.1', 0))
+        return server.getsockname()[1]
+
+
+@contextmanager
+def tls_fixture(directory, backend):
+    openssl = shutil.which('openssl')
+    if not openssl and os.name == 'nt' and (git := shutil.which('git')):
+        candidate = Path(git).parent.parent / 'usr/bin/openssl.exe'
+        if candidate.is_file():
+            openssl = str(candidate)
+    if not openssl:
+        raise RuntimeError('Instale OpenSSL para gerar o certificado descartável do teste.')
+    key, cert = directory / 'test-key.pem', directory / 'test-cert.pem'
+    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
+                    '-addext', 'subjectAltName=DNS:localhost', '-days', '1', '-keyout', str(key), '-out', str(cert)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    public = subprocess.check_output([openssl, 'x509', '-in', str(cert), '-pubkey', '-noout'])
+    spki = subprocess.run([openssl, 'pkey', '-pubin', '-outform', 'DER'], input=public, stdout=subprocess.PIPE, check=True).stdout
+    pin = base64.b64encode(sha256(spki).digest()).decode()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == '/fixture-origin':
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b'<!doctype html><title>Origem de teste</title>')
+                return
+            self.forward()
+
+        def do_POST(self):
+            self.forward()
+
+        def do_PATCH(self):
+            self.forward()
+
+        def forward(self):
+            body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            allowed = ('Host', 'Cookie', 'Origin', 'Content-Type', 'X-User-Id', 'X-Workspace-Id')
+            headers = {key: self.headers[key] for key in allowed if key in self.headers}
+            headers['X-Forwarded-Proto'] = 'https'
+            conn = HTTPConnection('127.0.0.1', backend, timeout=20)
+            try:
+                conn.request(self.command, self.path, body=body, headers=headers)
+                response = conn.getresponse()
+                self.send_response(response.status)
+                for name, value in response.getheaders():
+                    if name.lower() not in ('connection', 'transfer-encoding', 'keep-alive'):
+                        self.send_header(name, value)
+                self.end_headers()
+                if response.getheader('Content-Type', '').startswith('text/event-stream'):
+                    while line := response.readline():
+                        self.wfile.write(line)
+                        self.wfile.flush()
+                else:
+                    self.wfile.write(response.read())
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError):
+                pass
+            finally:
+                conn.close()
+
+    proxy = ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
+    proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
+    thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f'https://localhost:{proxy.server_port}', pin, cert.read_text(encoding='ascii')
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        thread.join()
+
+
+@contextmanager
+def crm(directory, backend, origin, *, setup=False):
+    system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
+    env = {key: os.environ[key] for key in system_keys if key in os.environ}
+    env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
+           'CRM_BIND_ADDRESS': '127.0.0.1', 'CRM_PUBLIC_ORIGIN': origin, 'CRM_REQUIRE_PRIVILEGED_MFA': '1',
+           'WHATSAPP_ENABLED': '0'})
+    with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
+        log = Path(temp) / 'startup.log'
+        with log.open('wb') as output:
+            process = subprocess.Popen(['node', 'server.js'], cwd=ROOT, env=env, stdout=output, stderr=output)
+        try:
+            for _ in range(150):
+                lines = log.read_text(encoding='utf-8', errors='replace')
+                link_file = directory / 'setup-private' / 'first-access.txt'
+                link = link_file.read_text(encoding='utf-8').strip() if link_file.is_file() else ''
+                if not link:
+                    match = re.search(r'^https://localhost:\d+/login#setup=[A-Za-z0-9_-]+$', lines, re.MULTILINE)
+                    if match:
+                        link = match.group()
+                if process.poll() is not None:
+                    raise RuntimeError('O servidor do teste MFA não iniciou.')
+                if 'Follow Leadz CRM em ' in lines and (not setup or link.startswith(origin + '/login#setup=')):
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError('O servidor do teste MFA demorou para iniciar.')
+            yield link, env
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def virtual_device(cdp):
+    result = cdp.send('WebAuthn.addVirtualAuthenticator', {'options': {
+        'protocol': 'ctap2', 'transport': 'internal', 'hasResidentKey': True, 'hasUserVerification': True,
+        'isUserVerified': True, 'automaticPresenceSimulation': True
+    }})
+    return result['authenticatorId']
+
+
+def browser_session(browser, origins):
+    ctx = browser.new_context(viewport={'width': 1440, 'height': 900}, service_workers='block')
+    ctx.route('**/*', lambda route: route.continue_() if any(route.request.url.startswith(origin + '/') for origin in origins) else route.abort())
+    page = ctx.new_page()
+    page.set_default_timeout(15000)
+    cdp = ctx.new_cdp_session(page)
+    cdp.send('WebAuthn.enable')
+    return ctx, page, cdp, virtual_device(cdp)
+
+
+def api(context, origin, path, expected=200, *, data=None, method=None, request_origin=None):
+    response = context.request.fetch(origin + '/api' + path, method=method or ('POST' if data is not None else 'GET'),
+                                     data=data, headers={'Origin': request_origin or origin}, max_redirects=0,
+                                     ignore_https_errors=True, timeout=15000)
+    assert response.status == expected, (path, response.status, expected)
+    return response.json()
+
+
+def login_form(page, email, password, *, setup=False):
+    page.locator('#access-email').fill(email)
+    page.locator('#access-password').fill(password)
+    if setup:
+        page.locator('#confirm-password').fill(password)
+    page.locator('#access-submit').press('Enter')
+
+
+def native_assertion(page, challenge, *, user_verification='required'):
+    return page.evaluate('''async ({ challenge, userVerification }) => {
+      const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON({ ...challenge.publicKey, userVerification });
+      return (await navigator.credentials.get({ publicKey })).toJSON();
+    }''', {'challenge': challenge, 'userVerification': user_verification})
+
+
+def cookie_names(ctx, origin):
+    return {cookie['name'] for cookie in ctx.cookies(origin)}
+
+
+def invitation_link(ctx, origin, env, permissions):
+    cookies = '; '.join(f"{cookie['name']}={cookie['value']}" for cookie in ctx.cookies(origin))
+    command = '''
+import { readFileSync } from 'node:fs';
+import { createAuth } from './auth.js';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const auth = createAuth({ directory: process.env.DATA_DIR, requirePrivilegedMfa: true, publicOrigin: process.env.CRM_PUBLIC_ORIGIN });
+try {
+  const { cookies, ...member } = input;
+  const request = { crmTrustedHttps: true, headers: { cookie: cookies } };
+  const invite = auth.createInvitation(member, request, { publicBaseUrl: process.env.CRM_PUBLIC_ORIGIN });
+  process.stdout.write(invite.url);
+} finally { auth.close(); }
+'''
+    payload = {'cookies': cookies, 'email': MEMBER, 'name': 'Membro Sintético', 'jobRole': 'atendente', 'permissions': permissions}
+    result = subprocess.run(['node', '--input-type=module', '-e', command], input=json.dumps(payload),
+                            capture_output=True, text=True, encoding='utf-8', cwd=ROOT, env=env)
+    assert result.returncode == 0, 'Falha ao preparar convite no transporte sintético.'
+    return result.stdout
+
+
+def check_transitions(browser, origin, directory, env, owner, page, cdp, device, password):
+    workspace = api(owner, origin, '/accounts', 201, data={'name': 'Empresa sintética B'})['workspace']['id']
+    with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
+        first_proof = db.execute("SELECT mfa_verified_at FROM auth_sessions WHERE user_id='owner'").fetchone()[0]
+    first_invite = invitation_link(owner, origin, env, ['inbox.view'])
+    api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+    with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
+        assert db.execute("SELECT mfa_verified_at FROM auth_sessions WHERE user_id='owner'").fetchone()[0] == first_proof
+    privileged_invite = invitation_link(owner, origin, env, ['team.manage'])
+
+    member, invite_page, member_cdp, member_device = browser_session(browser, [origin])
+    invite_page.goto(first_invite, wait_until='domcontentloaded')
+    invite_page.locator('#invite-password').fill(password)
+    invite_page.locator('#invite-password-confirm').fill(password)
+    invite_page.locator('#invite-submit').press('Enter')
+    invite_page.wait_for_url(origin + '/')
+    member_id = api(member, origin, '/auth/me')['user']['id']
+    own_workspace = api(member, origin, '/accounts', 201, data={'name': 'Empresa sintética do membro'})['workspace']['id']
+    api(member, origin, '/accounts/switch', 409, data={'workspaceId': own_workspace})
+    invite_page.goto(privileged_invite, wait_until='domcontentloaded')
+    expect(invite_page.locator('#invite-password')).to_be_visible()
+    invite_page.locator('#invite-password').fill(password)
+    invite_page.locator('#invite-submit').press('Enter')
+    expect(invite_page.get_by_role('button', name='Cadastrar chave de acesso')).to_be_focused()
+    assert api(member, origin, '/auth/me')['user']['workspaceId'] == 'default'
+    api(member, origin, '/team', 403)
+    api(member, origin, '/accounts/switch', 409, data={'workspaceId': workspace})
+    assert api(member, origin, '/auth/me')['user']['workspaceId'] == 'default'
+    print('O convite privilegiado aceito preserva a sessão comum e não entra na nova empresa sozinho.')
+
+    invite_page.goto(origin + '/', wait_until='domcontentloaded')
+    invite_page.locator('#workspace-menu').click()
+    member_account = invite_page.locator('#account-center .ac-row').filter(has_text='Empresa sintética B')
+    member_account.get_by_role('button', name='Acessar conta').click()
+    invite_page.wait_for_url(origin + '/login?workspace=' + workspace)
+    login_form(invite_page, MEMBER, password)
+    enroll = invite_page.get_by_role('button', name='Cadastrar chave de acesso')
+    expect(enroll).to_be_focused()
+    assert api(member, origin, '/auth/me')['user']['workspaceId'] == 'default'
+    enroll.press('Enter')
+    invite_page.wait_for_url(origin + '/')
+    assert api(member, origin, '/auth/me')['user']['workspaceId'] == workspace
+    print('A troca para a empresa privilegiada solicitou login no destino e cadastro WebAuthn antes da troca.')
+
+    legacy = browser.new_context()
+    api(legacy, origin, '/auth/login', data={'email': MEMBER, 'password': password, 'workspaceId': 'default'})
+    api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+    api(owner, origin, '/team/' + member_id, data={'permissions': ['team.manage']}, method='PATCH')
+    api(legacy, origin, '/auth/me', 401)
+    api(legacy, origin, '/auth/switch-user', 409, data={'userId': member_id})
+    api(owner, origin, '/team/' + member_id, data={'active': False}, method='PATCH')
+    assert api(member, origin, '/auth/me')['user']['workspaceId'] == workspace
+    api(owner, origin, '/team/' + member_id, data={'active': True}, method='PATCH')
+    api(legacy, origin, '/auth/me', 401)
+    legacy.close()
+    print('Uma sessão emitida só com senha foi recusada após a elevação de permissões.')
+
+    credentials = member_cdp.send('WebAuthn.getCredentials', {'authenticatorId': member_device})['credentials']
+    cdp.send('WebAuthn.addCredential', {'authenticatorId': device, 'credential': credentials[0]})
+    page.goto(origin + '/', wait_until='domcontentloaded')
+    page.locator('#workspace-menu').click()
+    page.locator('[data-account-tab=users]').click()
+    connect = page.locator('#account-center form').filter(has_text='Conectar outro usuário')
+    connect.locator('input[type=email]').fill(MEMBER)
+    connect.locator('input[type=password]').fill(password)
+    connect.get_by_role('button', name='Conectar usuário').click()
+    authenticate = page.get_by_role('button', name='Confirmar chave de acesso')
+    expect(authenticate).to_be_focused()
+    assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+    assert all(item['id'] != member_id for item in api(owner, origin, '/auth/connected')['accounts'])
+    authenticate.press('Enter')
+    expect(page.locator('#account-center').get_by_role('status')).to_contain_text('Usuário conectado.')
+    assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+    api(owner, origin, '/auth/switch-user', data={'userId': member_id})
+    assert api(owner, origin, '/auth/me')['user']['id'] == member_id
+    api(owner, origin, '/auth/switch-user', data={'userId': 'owner'})
+    print('Conectar outro usuário exige sua própria prova e mantém o usuário ativo até a troca explícita.')
+
+    page.goto(origin + '/login', wait_until='domcontentloaded')
+    challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password, 'workspaceId': 'default'})['mfa']
+    credential = native_assertion(page, challenge)
+    api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+    api(owner, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': credential})
+    assert api(owner, origin, '/auth/me')['user']['workspaceId'] == workspace
+    print('Uma troca de empresa invalida uma confirmação pendente vinculada à sessão anterior.')
+    member.close()
+
+
+def check_factor_management(origin, directory, owner, page, cdp, device, password):
+    original = api(owner, origin, '/auth/mfa/credentials')['credentials'][0]['id']
+    api(owner, origin, '/auth/mfa/revoke', 409, data={'id': original, 'password': password})
+    page.goto(origin + '/', wait_until='domcontentloaded')
+    page.locator('#workspace-menu').click()
+    page.locator('[data-account-tab=users]').click()
+    section = page.locator('#account-center form').filter(has_text='Chaves de acesso')
+    section.get_by_label('Sua senha').fill(password)
+    section.get_by_role('button', name='Cadastrar outra chave').click()
+    authenticate = page.get_by_role('button', name='Confirmar chave de acesso')
+    expect(authenticate).to_be_focused()
+    authenticate.press('Enter')
+    register = page.get_by_role('button', name='Cadastrar chave de acesso')
+    expect(register).to_be_focused()
+    cdp.send('WebAuthn.removeVirtualAuthenticator', {'authenticatorId': device})
+    virtual_device(cdp)
+    register.press('Enter')
+    expect(page.locator('#account-center').get_by_role('status')).to_contain_text('Chave de acesso cadastrada.')
+    assert len(api(owner, origin, '/auth/mfa/credentials')['credentials']) == 2
+
+    old_session = next(cookie for cookie in owner.cookies(origin) if cookie['name'] == SESSION)
+    workspace = api(owner, origin, '/auth/me')['user']['workspaceId']
+    section.get_by_label('Sua senha').fill(password)
+    page.once('dialog', lambda prompt: prompt.accept())
+    section.get_by_role('button', name=re.compile('Revogar chave cadastrada')).first.click()
+    expect(authenticate).to_be_focused()
+    authenticate.press('Enter')
+    page.wait_for_url(origin + '/login?workspace=' + workspace)
+    owner.add_cookies([old_session])
+    api(owner, origin, '/auth/me', 401)
+    with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
+        assert db.execute("SELECT COUNT(*) FROM auth_mfa_audit WHERE event='credential_revoked'").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM auth_mfa_credentials WHERE user_id='owner'").fetchone()[0] == 1
+    print('Cadastro de reserva e revogação exigem prova nova, preservam uma chave e encerram sessões.')
+
+    challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']
+    credential = native_assertion(page, challenge)
+    api(owner, origin, '/auth/logout-all', data={})
+    api(owner, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': credential})
+    challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']
+    api(owner, origin, '/auth/mfa/finish', data={'id': challenge['id'], 'credential': native_assertion(page, challenge)})
+    with closing(sqlite3.connect(directory / 'auth.sqlite')) as db, db:
+        db.execute("UPDATE auth_sessions SET mfa_verified_at=0 WHERE user_id='owner'")
+    api(owner, origin, '/auth/me', 401)
+    print('Logout global invalida um desafio em curso e uma prova de sessão expirada não concede acesso.')
+    challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']
+    api(owner, origin, '/auth/mfa/finish', data={'id': challenge['id'], 'credential': native_assertion(page, challenge)})
+    assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+
+
+def check_security(browser, origin, alternate, directory, backend, certificate):
+    password = secrets.token_urlsafe(24)
+    owner, page, cdp, device = browser_session(browser, [origin, alternate])
+    with crm(directory, backend, origin, setup=True) as (setup_link, env):
+        endpoint = urlsplit(origin)
+        client = HTTPSConnection(endpoint.hostname, endpoint.port, context=ssl.create_default_context(cadata=certificate), timeout=5)
+        try:
+            client.request('GET', '/api/auth/status')
+            response = client.getresponse()
+            assert response.status == 200 and response.getheader('Strict-Transport-Security')
+        finally:
+            client.close()
+        page.goto(setup_link, wait_until='domcontentloaded')
+        page.set_viewport_size({'width': 320, 'height': 760})
+        login_form(page, OWNER, password, setup=True)
+        enroll = page.get_by_role('button', name='Cadastrar chave de acesso')
+        expect(enroll).to_be_focused()
+        assert page.locator('.access-card').bounding_box()['width'] <= 320
+        assert cookie_names(owner, origin) == {PENDING}
+        api(owner, origin, '/auth/me', 401)
+        api(owner, origin, '/accounts', 401)
+        enroll.press('Enter')
+        page.wait_for_url(origin + '/')
+        assert api(owner, origin, '/auth/me')['user']['role'] == 'owner'
+        assert SESSION in cookie_names(owner, origin)
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        print('Primeiro acesso em 320 px por teclado. A chave confirmada é exigida antes do cookie do produto.')
+
+        api(owner, origin, '/auth/logout-all', data={})
+        page.goto(origin + '/login', wait_until='domcontentloaded')
+        login_form(page, OWNER, password)
+        verify = page.get_by_role('button', name='Confirmar chave de acesso')
+        expect(verify).to_be_focused()
+        old_pending = next(cookie for cookie in owner.cookies(origin) if cookie['name'] == PENDING)
+        with page.expect_request(lambda request: request.url == origin + '/api/auth/mfa/finish') as attempt:
+            verify.press('Enter')
+        page.wait_for_url(origin + '/')
+        proof = attempt.value.post_data_json
+        owner.add_cookies([old_pending])
+        api(owner, origin, '/auth/mfa/finish', 400, data=proof)
+        with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
+            assert not db.execute('SELECT 1 FROM auth_mfa_challenges WHERE id=?', (proof['id'],)).fetchone()
+        print('Login com WebAuthn válido. O mesmo desafio não pode ser usado novamente.')
+
+        def start_login(ctx=owner):
+            return api(ctx, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']
+
+        challenge = start_login()
+        with closing(sqlite3.connect(directory / 'auth.sqlite')) as db, db:
+            db.execute('UPDATE auth_mfa_challenges SET expires_at=0 WHERE id=?', (challenge['id'],))
+        api(owner, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': native_assertion(page, challenge)})
+
+        challenge = start_login()
+        cdp.send('WebAuthn.setUserVerified', {'authenticatorId': device, 'isUserVerified': False})
+        credential = native_assertion(page, challenge, user_verification='discouraged')
+        api(owner, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': credential})
+        cdp.send('WebAuthn.setUserVerified', {'authenticatorId': device, 'isUserVerified': True})
+
+        challenge = start_login()
+        page.goto(alternate + '/fixture-origin')
+        foreign = native_assertion(page, challenge)
+        api(owner, origin, '/auth/mfa/finish', 403, data={'id': challenge['id'], 'credential': foreign}, request_origin=alternate)
+        api(owner, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': foreign})
+        print('Provas vencidas, sem verificação de usuário e de outra origem HTTPS foram recusadas.')
+
+        page.goto(origin + '/login', wait_until='domcontentloaded')
+        challenge = start_login()
+        credential = native_assertion(page, challenge)
+        other = browser.new_context()
+        api(other, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': credential})
+        other.close()
+        api(owner, origin, '/auth/mfa/finish', data={'id': challenge['id'], 'credential': credential})
+        with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
+            assert db.execute('SELECT COUNT(*) FROM auth_mfa_credentials').fetchone()[0] == 1
+            assert db.execute("SELECT COUNT(*) FROM auth_mfa_audit WHERE event='proof_rejected'").fetchone()[0] >= 3
+        print('A prova permanece vinculada ao navegador que iniciou a confirmação.')
+
+        check_transitions(browser, origin, directory, env, owner, page, cdp, device, password)
+        check_factor_management(origin, directory, owner, page, cdp, device, password)
+
+    subprocess.run(['node', 'auth-reset.mjs', '--confirm'], cwd=ROOT, env=env,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    with crm(directory, backend, origin, setup=True) as (setup_link, _):
+        api(owner, origin, '/auth/me', 401)
+        page.goto(setup_link, wait_until='domcontentloaded')
+        login_form(page, OWNER, secrets.token_urlsafe(24), setup=True)
+        expect(page.get_by_role('button', name='Confirmar chave de acesso')).to_be_focused()
+        api(owner, origin, '/auth/me', 401)
+        page.get_by_role('button', name='Confirmar chave de acesso').press('Enter')
+        page.wait_for_url(origin + '/')
+        assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+        with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
+            assert db.execute("SELECT COUNT(*) FROM auth_mfa_audit WHERE event='password_recovery_prepared' AND operation='local_cli'").fetchone()[0] == 1
+        print('A recuperação da senha revogou o cookie e exigiu a chave já cadastrada.')
+    owner.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--chromium', default=shutil.which('chromium'))
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix='crm-mfa-') as temp, sync_playwright() as playwright:
+        directory = Path(temp)
+        backend = spare_port()
+        with tls_fixture(directory, backend) as (origin, pin, certificate), tls_fixture(directory, backend) as (alternate, alternate_pin, _):
+            browser_env = {**os.environ, 'XDG_CONFIG_HOME': str(directory / 'browser-config'),
+                           'XDG_CACHE_HOME': str(directory / 'browser-cache')}
+            browser = playwright.chromium.launch(executable_path=args.chromium, env=browser_env,
+                                                 args=[f'--ignore-certificate-errors-spki-list={pin},{alternate_pin}'])
+            try:
+                check_security(browser, origin, alternate, directory / 'data', backend, certificate)
+            except BrowserError as error:
+                raise RuntimeError(re.sub(r'(#(?:setup|token)=)[A-Za-z0-9_-]+', r'\1[oculto]', str(error))) from None
+            finally:
+                browser.close()

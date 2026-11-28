@@ -1,0 +1,168 @@
+name: follow-leadz-crm-preview
+
+services:
+  preview:
+    build:
+      context: .
+      target: preview
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CRM_BIND_ADDRESS: 0.0.0.0
+      CRM_OWNER_EMAIL: proprietario@example.test
+      PORT: "4183"
+      WHATSAPP_ENABLED: "0"
+    ports:
+      - "127.0.0.1:4183:4183"
+    volumes:
+      - preview-data:/var/lib/follow-leadz
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    # O primeiro acesso vai para um arquivo privado em memória, acessível pelo operador local.
+    command:
+      - /bin/bash
+      - -c
+      - |
+        umask 077
+        exec node server.js > >(
+          while IFS= read -r line; do
+            case "$$line" in
+              http://127.0.0.1:*/login#setup=*) printf '%s\n' "$$line" > /tmp/follow-leadz-first-access ;;
+              *) printf '%s\n' "$$line" ;;
+            esac
+          done
+        )
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4183/login').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 5s
+
+  staging-app:
+    profiles: [staging]
+    build:
+      context: .
+      target: preview
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CRM_PUBLIC_ORIGIN: https://localhost:4483
+      CRM_REQUIRE_PRIVILEGED_MFA: "${CRM_STAGE_REQUIRE_MFA:-0}"
+      CRM_OWNER_EMAIL: proprietario@example.test
+      PORT: "4184"
+      WHATSAPP_ENABLED: "0"
+    ports:
+      - "127.0.0.1:4483:4483"
+    volumes:
+      - staging-data:/var/lib/follow-leadz
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4184/login').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 5
+
+  staging-proxy:
+    profiles: [staging]
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    network_mode: service:staging-app
+    depends_on:
+      staging-app:
+        condition: service_healthy
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./deploy/staging.Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      - /data:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
+      - /config:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
+
+  test:
+    profiles: [test]
+    build:
+      context: .
+      target: test
+    init: true
+    network_mode: none
+    environment:
+      WHATSAPP_ENABLED: "0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+
+  test-browser:
+    profiles: [test]
+    build:
+      context: .
+      target: test-browser
+    working_dir: /tmp
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+
+  postgres-fixture:
+    profiles: [test-postgres]
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    networks: [postgres-fixture]
+    environment:
+      POSTGRES_DB: crm_fixture
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        export POSTGRES_PASSWORD="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - ./storage/migrations:/migrations:ro
+      - ./storage/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
+      - ./tests/postgres-isolation.sh:/fixtures/postgres-isolation.sh:ro
+      - ./tests/postgres-isolation.sql:/fixtures/postgres-isolation.sql:ro
+    tmpfs:
+      - /var/lib/postgresql:rw,nosuid,nodev
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "crm_fixture"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  postgres-context-check:
+    profiles: [test-postgres]
+    build:
+      context: .
+      target: test
+    networks: [postgres-fixture]
+    depends_on:
+      postgres-fixture:
+        condition: service_healthy
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+      - /var/lib/crm-attachment-fixture:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000,size=128m
+    command: ["node", "tests/postgres-context-check.mjs"]
+
+networks:
+  postgres-fixture:
+    internal: true
+
+volumes:
+  preview-data:
+  staging-data:

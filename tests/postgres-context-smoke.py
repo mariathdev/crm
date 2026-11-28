@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Check scoped encryption, legacy import and attachment restore in an internal Compose project."""
+
+import os
+import secrets
+import subprocess
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RESTORE_READY = "PostgreSQL: cópia de anexos pronta para exportação."
+
+
+def verify():
+    project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
+    compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
+    password = secrets.token_hex(32)
+    environment = {**os.environ, "CRM_TEST_PG_PASSWORD": password}
+
+    def run(*arguments, **options):
+        return subprocess.run([*compose, *arguments], cwd=ROOT, check=True, **options)
+
+    def restore_tables():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.messages",
+            "--table=crm.message_attachments", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"DAT03_PII_", b"DAT05_ATTACHMENT_")
+        if (dump.count(b"INSERT INTO crm.contacts ") != 5
+                or dump.count(b"INSERT INTO crm.messages ") != 5
+                or dump.count(b"INSERT INTO crm.message_attachments ") != 4
+                or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia lógica cifrada contém dados de teste legíveis ou registros insuficientes.")
+        run(*psql, "-d", "crm_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia lógica pelo papel de backup incluiu cinco pares e quatro referências sem expor conteúdo.")
+        run(*psql, "-d", "crm_restore_fixture", "-c", "NOTIFY crm_test_restore_complete")
+
+    try:
+        run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
+        psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
+        run(*psql, "-d", "crm_fixture", "--single-transaction", "-c", "SET ROLE crm_migrator", "-f", "/migrations/apply.sql")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
+        try:
+            run(*psql, "-d", "crm_fixture", "-f", "-", input=f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n",
+                encoding="utf-8", capture_output=True)
+        except subprocess.CalledProcessError:
+            raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
+        command = [*compose, "run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check"]
+        with subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as check:
+            restored = False
+            try:
+                for line in check.stdout:
+                    print(line, end="", flush=True)
+                    if line.strip() == RESTORE_READY:
+                        restore_tables()
+                        restored = True
+                if check.wait() or not restored:
+                    raise RuntimeError("A verificação PostgreSQL descartável não confirmou a restauração.")
+            finally:
+                if check.poll() is None:
+                    check.terminate()
+                    try:
+                        check.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        check.kill()
+                        check.wait()
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-history.test.js", "tests/postgres-contact-identifiers.test.js", env=environment)
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.contact_identifiers", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"dat08_pii_", b"5500000000043")
+        if (dump.count(b"INSERT INTO crm.contact_identifiers ") != 250
+                or any(marker in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia lógica do índice exato diverge da quantidade ou expõe identificadores de teste.")
+        print("PostgreSQL: cópia lógica pelo papel de backup incluiu 250 índices exatos sem texto claro.")
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-http-history.test.js", env=environment)
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)
+        job_dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.send_intents", "--table=crm.send_attempts", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"JOB01A_CONTEUDO_SINTETICO_", b"JOB01B_CONTEUDO_SINTETICO_", b"JOB01B_RECIBO_SINTETICO_")
+        if (job_dump.count(b"INSERT INTO crm.send_intents ") != 13
+                or job_dump.count(b"INSERT INTO crm.send_attempts ") != 6
+                or any(marker in job_dump or marker.hex().encode("ascii") in job_dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia da fila diverge da contagem ou expõe conteúdo ou recibo legível.")
+        print("PostgreSQL: cópia lógica da fila incluiu treze intenções e seis tentativas sem expor conteúdo ou recibo.")
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-import-batches.test.js", env=environment)
+        import_dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", stdout=subprocess.PIPE,
+        ).stdout
+        marker = b"MIG02_CONTEUDO_SINTETICO_"
+        if (import_dump.count(b"INSERT INTO crm.import_batches ") != 4
+                or marker in import_dump or marker.hex().encode("ascii") in import_dump.lower()):
+            raise RuntimeError("A cópia dos checkpoints diverge da contagem ou contém dados do lote.")
+        print("PostgreSQL: cópia lógica incluiu quatro checkpoints de duas empresas, apenas com metadados.")
+    finally:
+        run("down", "--remove-orphans")
+
+
+if __name__ == "__main__":
+    verify()

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# O Compose executa o ensaio como postgres no contêiner descartável.
+as_admin() {
+  psql -X -q --no-password --set=ON_ERROR_STOP=1 \
+    --host=/var/run/postgresql --username=postgres --dbname=crm_fixture "$@"
+}
+
+new_password() {
+  od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+}
+
+as_migrator() {
+  PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_migrator_password" \
+    psql -X -q --no-password --set=ON_ERROR_STOP=1 \
+    --host=127.0.0.1 --username=crm_migrator --dbname=crm_fixture "$@"
+}
+
+as_runtime() {
+  PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_runtime_password" \
+    psql -X -q --no-password --set=ON_ERROR_STOP=1 \
+    --host=127.0.0.1 --username=crm_runtime --dbname=crm_fixture "$@"
+}
+
+as_backup() {
+  PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_backup_password" \
+    psql -X -q --no-password --set=ON_ERROR_STOP=1 \
+    --host=127.0.0.1 --username=crm_backup --dbname=crm_fixture "$@"
+}
+
+server_version="$(as_admin -Atc 'SHOW server_version_num')"
+[[ "$server_version" == 180007 ]]
+printf 'PostgreSQL 18.7 confirmado\n'
+
+fixture_migrator_password="$(new_password)"
+fixture_runtime_password="$(new_password)"
+fixture_backup_password="$(new_password)"
+export fixture_migrator_password fixture_runtime_password fixture_backup_password
+as_admin <<'SQL'
+\getenv migrator_password fixture_migrator_password
+\getenv runtime_password fixture_runtime_password
+\getenv backup_password fixture_backup_password
+BEGIN;
+ALTER ROLE crm_migrator LOGIN PASSWORD :'migrator_password';
+ALTER ROLE crm_runtime LOGIN PASSWORD :'runtime_password';
+ALTER ROLE crm_backup LOGIN PASSWORD :'backup_password';
+COMMIT;
+SQL
+
+migration_exists="$(as_migrator -Atc "SELECT to_regclass('crm.schema_migrations') IS NOT NULL")"
+if [[ "$migration_exists" == f ]]; then
+  migration_error="$(mktemp)"
+  trap 'rm -f "$migration_error"' EXIT
+
+  if as_migrator --single-transaction --set=VERBOSITY=verbose \
+    --file=/migrations/apply.sql --command='SELECT 1 / 0' >"$migration_error" 2>&1; then
+    printf 'A falha induzida deveria abortar a migração.\n' >&2
+    exit 1
+  fi
+  if ! grep -q '22012: division by zero' "$migration_error"; then
+    cat "$migration_error" >&2
+    exit 1
+  fi
+
+  migration_rolled_back="$(as_migrator -Atc "
+    SELECT to_regclass('crm.schema_migrations') IS NULL
+       AND to_regclass('crm.workspace_records') IS NULL
+       AND to_regclass('crm.contacts') IS NULL
+       AND to_regclass('crm.messages') IS NULL
+       AND to_regclass('crm.message_attachments') IS NULL
+       AND to_regclass('crm.contact_identifiers') IS NULL
+       AND to_regclass('crm.send_intents') IS NULL
+       AND to_regclass('crm.send_attempts') IS NULL
+       AND to_regclass('crm.import_batches') IS NULL")"
+  [[ "$migration_rolled_back" == t ]]
+  printf 'DDL e histórico revertidos após falha\n'
+fi
+
+as_migrator --single-transaction --file=/migrations/apply.sql
+first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
+as_migrator --single-transaction --file=/migrations/apply.sql
+second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
+mapfile -t applied_versions <<< "$first_application"
+[[ ${#applied_versions[@]} == 7 ]]
+[[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
+[[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
+[[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
+[[ "${applied_versions[3]}" == 4\|contact-identifiers\|* ]]
+[[ "${applied_versions[4]}" == 5\|send-intents\|* ]]
+[[ "${applied_versions[5]}" == 6\|send-reconciliation\|* ]]
+[[ "${applied_versions[6]}" == 7\|import-batches\|* ]]
+[[ "$first_application" == "$second_application" ]]
+printf 'Migrações 001 a 007 aplicadas uma vez e repetidas sem alteração\n'
+
+as_admin -c 'TRUNCATE TABLE crm.workspace_records'
+as_runtime --file=/fixtures/postgres-isolation.sql
+
+as_migrator <<'SQL'
+BEGIN;
+SET LOCAL crm.workspace_id = 'default';
+DO $$
+BEGIN
+  IF current_user <> 'crm_migrator' OR EXISTS (SELECT FROM crm.workspace_records)
+    OR (SELECT count(*) FROM pg_catalog.pg_class
+        WHERE oid IN ('crm.contacts'::regclass, 'crm.messages'::regclass, 'crm.message_attachments'::regclass,
+                      'crm.contact_identifiers'::regclass, 'crm.send_intents'::regclass, 'crm.send_attempts'::regclass,
+                      'crm.import_batches'::regclass)
+          AND pg_catalog.pg_get_userbyid(relowner) = current_user
+          AND relrowsecurity AND relforcerowsecurity) <> 7 THEN
+    RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
+  END IF;
+END
+$$;
+ROLLBACK;
+SQL
+printf 'FORCE RLS confirmado para o proprietário\n'
+
+as_backup <<'SQL'
+DO $$
+BEGIN
+  IF current_user <> 'crm_backup'
+    OR (SELECT count(*) FROM crm.workspace_records) <> 5
+    OR (SELECT count(DISTINCT workspace_id) FROM crm.workspace_records) <> 2 THEN
+    RAISE EXCEPTION 'O backup deve ler todos os registros das duas empresas';
+  END IF;
+  BEGIN
+    DELETE FROM crm.workspace_records;
+    RAISE EXCEPTION 'O papel de backup não pode alterar registros';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+END
+$$;
+SQL
+
+PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_backup_password" \
+  pg_dump --no-password --host=127.0.0.1 \
+  --username=crm_backup --dbname=crm_fixture --schema=crm --inserts \
+  | awk '/^INSERT INTO crm.workspace_records / { rows++ } END { exit rows != 5 }'
+printf 'Cópia lógica sintética exportou as duas empresas com o papel de leitura\n'
