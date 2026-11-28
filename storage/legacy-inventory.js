@@ -88,7 +88,7 @@ async function checksum(path, entry) {
   }
 }
 
-function databaseInventory(path, expectedTables, readWorkspaces) {
+function databaseInventory(path, expectedTables, readWorkspaces, inspectRows) {
   const url = pathToFileURL(path);
   url.searchParams.set('immutable', '1');
   const database = new DatabaseSync(url.href, { readOnly: true });
@@ -112,6 +112,7 @@ function databaseInventory(path, expectedTables, readWorkspaces) {
       tables: counts,
       otherObjects: tables.length - counts.length
     };
+    inspectRows?.(database, new Set(counts.map(table => table.name)));
     if (readWorkspaces) {
       const ids = database.prepare('SELECT id FROM auth_workspaces ORDER BY id').all().map(row => row.id);
       if (!ids.includes('default') || new Set(ids).size !== ids.length || !ids.every(isPostgresWorkspaceId)
@@ -126,14 +127,14 @@ function databaseInventory(path, expectedTables, readWorkspaces) {
   }
 }
 
-/** Produz um inventário de uma cópia consolidada e congelada, sem abrir o runtime legado. */
-export async function inventoryLegacyCopy(directory) {
+/** Inventaria a cópia congelada e permite uma leitura síncrona antes de verificar novamente cada hash. */
+export async function inventoryLegacyCopy(directory, inspectRows) {
   const root = canonicalRoot(directory);
   const guard = createCopyGuard();
   if (!guard.watch(root, { directory: true })) throw invalidPath();
   const reportedPath = path => relative(root, path).split(sep).join('/');
 
-  async function inspect(path, expectedTables, scope, readWorkspaces = false) {
+  async function inspect(path, { expectedTables, scope, readWorkspaces = false, workspaceId }) {
     const file = reportedPath(path);
     const entry = guard.watch(path);
     for (const suffix of journalSuffixes) {
@@ -148,7 +149,9 @@ export async function inventoryLegacyCopy(directory) {
     if (!sameEntry(entry, readEntry(path, false))) throw changed();
     let details;
     try {
-      details = databaseInventory(path, expectedTables, readWorkspaces);
+      details = databaseInventory(path, expectedTables, readWorkspaces, inspectRows && ((database, tables) => {
+        inspectRows({ database, tables, file, workspaceId });
+      }));
     } catch (error) {
       if (error.code === 'LEGACY_IDENTITY_INVALID') throw error;
       throw inventoryError('LEGACY_DATABASE_INVALID', `A cópia de ${file} não é um banco SQLite válido para este domínio.`);
@@ -157,11 +160,15 @@ export async function inventoryLegacyCopy(directory) {
     return { file, scope, status: 'present', bytes: entry.size.toString(), sha256, ...details };
   }
 
-  const { workspaceIds, ...identity } = await inspect(join(root, 'auth.sqlite'), ['auth_owner', 'auth_workspaces'], 'required', true);
+  const { workspaceIds, ...identity } = await inspect(join(root, 'auth.sqlite'), {
+    expectedTables: ['auth_owner', 'auth_workspaces'], scope: 'required', readWorkspaces: true
+  });
   if (!workspaceIds) throw inventoryError('LEGACY_IDENTITY_MISSING', 'A cópia precisa incluir o banco de autenticação.');
   const platformDirectory = join(root, 'platform-oauth');
   guard.watch(platformDirectory, { directory: true });
-  const oauth = await inspect(join(platformDirectory, 'integration-oauth.sqlite'), ['integration_apps'], 'optional');
+  const oauth = await inspect(join(platformDirectory, 'integration-oauth.sqlite'), {
+    expectedTables: ['integration_apps'], scope: 'optional'
+  });
   const workspaceDirectory = join(root, 'workspaces');
   guard.watch(workspaceDirectory, { directory: true });
   const workspaces = [];
@@ -170,7 +177,9 @@ export async function inventoryLegacyCopy(directory) {
     const provisioned = id === 'default' || Boolean(guard.watch(path, { directory: true }));
     const databases = [];
     for (const [file, ...tables] of workspaceSources) {
-      databases.push(await inspect(join(path, file), tables, file === 'inbox.sqlite' ? 'required' : 'optional'));
+      databases.push(await inspect(join(path, file), {
+        expectedTables: tables, scope: file === 'inbox.sqlite' ? 'required' : 'optional', workspaceId: id
+      }));
     }
     workspaces.push({ id, provisioned, databases });
   }

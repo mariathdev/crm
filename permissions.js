@@ -80,6 +80,9 @@ export function normalizePermissions(value) {
   const chosen = new Set(value);
   return allPermissions.filter(id => chosen.has(id));
 }
+export function normalizeStoredMembershipPermissions(value) {
+  return Array.isArray(value) ? normalizePermissions(value.filter(id => validPermissions.has(id))) : [];
+}
 export function hasPermission(user, permission) {
   return validPermissions.has(permission) && Array.isArray(user?.permissions) && user.permissions.includes(permission);
 }

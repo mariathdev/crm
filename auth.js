@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { allPermissions, roles, permissionPresets, permissionCatalog, normalizePermissions, hasPermission, canDelegate, permissionMetadata } from './permissions.js';
+import { allPermissions, roles, permissionPresets, permissionCatalog, normalizePermissions, normalizeStoredMembershipPermissions, hasPermission, canDelegate, permissionMetadata } from './permissions.js';
 import { configureMfaOrigin, createMfaStore } from './auth-mfa.js';
 
 const COOKIE = 'follow_leadz_session';
@@ -18,6 +18,10 @@ const equalHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.l
   && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 const normalizedEmail = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isCanonicalIdentityEmail(value) {
+  return emailPattern.test(value) && normalizedEmail(value) === value;
+}
 
 export class AuthError extends Error {
   constructor(status, message, code = 'auth_error') { super(message); this.status = status; this.code = code; }
@@ -141,7 +145,7 @@ export function createAuth({
       db.prepare('INSERT INTO auth_owner (id,email,updated_at) VALUES (1,?,?)').run(configuredOwner(), clock());
       installationOwner = owner();
     }
-    if (!emailPattern.test(installationOwner.email) || normalizedEmail(installationOwner.email) !== installationOwner.email) {
+    if (!isCanonicalIdentityEmail(installationOwner.email)) {
       throw new Error('O cadastro do proprietário está inválido. Restaure a base de autenticação antes de continuar.');
     }
     const conflictingOwner = db.prepare("SELECT 1 FROM auth_users WHERE (id='owner' AND email<>?) OR (id<>'owner' AND email=?)")
@@ -225,7 +229,7 @@ export function createAuth({
     return resolve(directory, 'workspaces', id);
   }
   function storedPermissions(row) {
-    try { const value = JSON.parse(row.permissions ?? '[]'); return Array.isArray(value) ? normalizePermissions(value.filter(id => allPermissions.includes(id))) : []; } catch { return []; }
+    try { return normalizeStoredMembershipPermissions(JSON.parse(row.permissions ?? '[]')); } catch { return []; }
   }
   function roleFor(value) {
     const legacy = { admin: 'administrador', agent: 'atendente', administrator: 'administrador', manager: 'gerente', attendant: 'atendente' };

@@ -377,8 +377,21 @@
         "Manter segredos, sessões e artefatos de uso único fora do instantâneo de vínculos."
       ],
       "priority": 29,
+      "passes": true,
+      "notes": "Plano 04-04 verificado com manifesto congelado e revisão independente. O leitor preserva escopo e capacidades, recusa corrupções e não projeta artefatos de autenticação."
+    },
+    {
+      "id": "MIG-04",
+      "title": "Registrar os vínculos conciliados no ensaio PostgreSQL",
+      "description": "A projeção de vínculos da cópia legada precisa chegar ao destino com checkpoint atômico por empresa.",
+      "acceptanceCriteria": [
+        "Aplicar o lote com RLS, manifesto, contagem e revisão de permissões.",
+        "Reaplicar com estabilidade e demonstrar retomada após interrupção antes do commit.",
+        "Conferir vínculos ativos e revogados por empresa e a exclusão de credenciais."
+      ],
+      "priority": 30,
       "passes": false,
-      "notes": "Plano 04-04. Depende do checkpoint de lote."
+      "notes": "Plano 04-05. Depende de MIG-02 e MIG-03."
     }
   ]
 }

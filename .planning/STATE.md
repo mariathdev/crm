@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 21
-  completed_plans: 20
+  total_plans: 22
+  completed_plans: 21
   percent: 95
 ---
 
@@ -18,13 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-04 · a próxima história  
-Status: Intenções, reserva, recibos, inventário SQLite e checkpoints verificados. Reconciliação de identidades e vínculos preparada como próxima história.  
-Last activity: 2026-11-28 — homologação protegida na VPS a partir da revisão `a44cb24`. Fila 11/11 e checkpoints 7/7 em PostgreSQL. Inventário 11/11 em Windows/Linux.
+Plan: 04-05 · lote de vínculos no PostgreSQL
+
+Status: Intenções, recibos, inventário SQLite, checkpoints e reconciliação de identidades verificados. Próximo lote de ensaio liga a projeção de vínculos ao checkpoint PostgreSQL.
+
+Last activity: 2026-11-28 — homologação protegida na VPS a partir da revisão `a44cb24`. MIG-03 com revisão independente aprovada.
 
 ## Próxima sessão
 
-O diário e a fila de [histórias](../prd.json) indicam a próxima verificação de identidade. [Aceite local de identidade](phases/02-identidade/02-VERIFICATION.md) · [Fatia PostgreSQL](phases/03-postgresql/03-VERIFICATION.md) · [Fila durável](phases/04-migracao/04-01-SUMMARY.md) · [Próxima história](phases/04-migracao/04-04-PLAN.md)
+O diário e a fila de [histórias](../prd.json) registram as dependências do lote de vínculos. [Identidade reconciliada](phases/04-migracao/04-04-SUMMARY.md) · [Fatia PostgreSQL](phases/03-postgresql/03-VERIFICATION.md) · [Fila durável](phases/04-migracao/04-01-SUMMARY.md) · [Próxima história](phases/04-migracao/04-05-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
