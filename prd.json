@@ -468,8 +468,21 @@
         "Recusar registros extras no destino e gerar relatório livre de conteúdo."
       ],
       "priority": 36,
+      "passes": true,
+      "notes": "Plano 04-11 aprovado no PostgreSQL isolado e em revisão independente. Foram comprovadas a retomada de cinco checkpoints, a conciliação de três empresas e a recusa de registros extras no destino."
+    },
+    {
+      "id": "MIG-11",
+      "title": "Reconciliar funis, etapas e referências do legado",
+      "description": "Preparar uma projeção por empresa de funis, etapas, regras de roteamento e vínculos de leads a partir da cópia conferida.",
+      "acceptanceCriteria": [
+        "Preservar ordem, funil padrão, estado de arquivamento e resultado de cada etapa.",
+        "Conferir vínculos de leads e regras com os IDs do funil de cada empresa, incluindo esquemas anteriores a múltiplos funis.",
+        "Vincular o relatório técnico ao manifesto e manter nomes, descrições e condições fora da saída."
+      ],
+      "priority": 37,
       "passes": false,
-      "notes": "Plano 04-11. Depende de MIG-04, MIG-06, MIG-08 e MIG-09."
+      "notes": "Plano 04-12. Depende do inventário 04-02 e de MIG-10."
     }
   ]
 }

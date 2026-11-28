@@ -17,10 +17,18 @@ export function legacyMessagePageCheckpoint(scope, contactId, pageNumber, expect
 
 /** Importa os envelopes e referências da página. A carga dos bytes de mídia é independente. */
 export async function importLegacyMessagePage(repository, directory, inventory, selection, position) {
+  return (await importLegacyMessagePageWithReferences(repository, directory, inventory, selection, position)).checkpoint;
+}
+
+/** Retorna somente o checkpoint e as referências necessárias para carregar a mídia da página. */
+export async function importLegacyMessagePageWithReferences(repository, directory, inventory, selection, position) {
   const { scope, contact, pageNumber, messages } = await readLegacyMessagePage(directory, inventory, selection, position);
   const prepared = messages.map(prepareLegacyMessage);
-  return repository.applyMessageImportBatch(scope.workspaceId, {
+  const checkpoint = await repository.applyMessageImportBatch(scope.workspaceId, {
     contact, contactSource: { planSha256: scope.inboxPlanSha256, batchNumber: scope.batchNumber },
     batch: legacyMessagePageCheckpoint(scope, contact.id, pageNumber, prepared.length), messages: prepared
   });
+  const references = messages.filter(message => message.attachment.status === 'ready')
+    .map(message => ({ id: message.attachment.id, messageId: message.id }));
+  return { checkpoint, references };
 }

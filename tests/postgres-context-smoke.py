@@ -16,6 +16,7 @@ def verify():
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
+    backup_password = secrets.token_hex(32)
     environment = {**os.environ, "CRM_TEST_PG_PASSWORD": password}
 
     def run(*arguments, **options):
@@ -82,12 +83,19 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_media_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_inbox_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_inbox_wrong_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_media_restore_fixture TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_inbox_import_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_inbox_import_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_inbox_wrong_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_inbox_wrong_fixture TO crm_backup")
         try:
-            run(*psql, "-d", "crm_fixture", "-f", "-", input=f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n",
+            run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
+                f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
                 encoding="utf-8", capture_output=True)
         except subprocess.CalledProcessError:
             raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
@@ -177,6 +185,8 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-attachment-import.test.js"],
                           MEDIA_RESTORE_READY, restore_imported_media)
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-legacy-inbox-import.test.js", env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 
