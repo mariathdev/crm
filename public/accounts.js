@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { openTeamCenter } from './team.js';
 import { mountMfaPrompt, workspaceLoginUrl } from './auth-webauthn.js';
+import { reauthenticate } from './session.js';
 const make=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(className)e.className=className;return e;};
 const button=(text,fn,className='')=>{const e=make('button',text,className);e.type='button';e.onclick=fn;return e;};
 const field=(text,control,help)=>{const l=make('label',undefined,'ac-field');l.append(make('span',text),control);if(help)l.append(make('small',help));return l;};
@@ -105,7 +106,7 @@ function renderMfaCredentials() {
         password.value = '';
         await mutate(async () => {
           const result = await api('/auth/mfa/revoke', 'POST', payload);
-          accountMfaPrompt(form, result.mfa, () => location.replace(workspaceLoginUrl(state.me.workspaceId)));
+          accountMfaPrompt(form, result.mfa, () => reauthenticate(state.me.workspaceId));
         }, '', event.currentTarget);
       }, 'ac-danger');
       revoke.setAttribute('aria-label', 'Revogar chave cadastrada em ' + enrolledAt);

@@ -20,6 +20,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import threading
 import time
+from traceback import extract_tb
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
@@ -290,12 +291,14 @@ def check_transitions(browser, origin, directory, env, owner, page, cdp, device,
     authenticate.press('Enter')
     expect(page.locator('#account-center').get_by_role('status')).to_contain_text('Usuário conectado.')
     assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+    # API-only switches change the session underneath an open CRM tab, which reloads on an audience mismatch.
+    # Keep the same HTTPS origin and authenticator for the remaining API assertions.
+    page.goto(origin + '/fixture-origin', wait_until='domcontentloaded')
     api(owner, origin, '/auth/switch-user', data={'userId': member_id})
     assert api(owner, origin, '/auth/me')['user']['id'] == member_id
     api(owner, origin, '/auth/switch-user', data={'userId': 'owner'})
     print('Conectar outro usuário exige sua própria prova e mantém o usuário ativo até a troca explícita.')
 
-    page.goto(origin + '/login', wait_until='domcontentloaded')
     challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password, 'workspaceId': 'default'})['mfa']
     credential = native_assertion(page, challenge)
     api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
@@ -327,6 +330,10 @@ def check_factor_management(origin, directory, owner, page, cdp, device, passwor
 
     old_session = next(cookie for cookie in owner.cookies(origin) if cookie['name'] == SESSION)
     workspace = api(owner, origin, '/auth/me')['user']['workspaceId']
+    stale_page = owner.new_page()
+    stale_page.goto(origin + '/', wait_until='domcontentloaded')
+    expect(stale_page.locator('html')).to_have_attribute('data-workspace-id', workspace)
+    page.bring_to_front()
     section.get_by_label('Sua senha').fill(password)
     page.once('dialog', lambda prompt: prompt.accept())
     section.get_by_role('button', name=re.compile('Revogar chave cadastrada')).first.click()
@@ -335,10 +342,23 @@ def check_factor_management(origin, directory, owner, page, cdp, device, passwor
     page.wait_for_url(origin + '/login?workspace=' + workspace)
     owner.add_cookies([old_session])
     api(owner, origin, '/auth/me', 401)
+    stale_page.bring_to_front()
+    stale_page.wait_for_url(origin + '/login?workspace=' + workspace)
+    stale_page.close()
+    page.bring_to_front()
     with closing(sqlite3.connect(directory / 'auth.sqlite')) as db:
         assert db.execute("SELECT COUNT(*) FROM auth_mfa_audit WHERE event='credential_revoked'").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM auth_mfa_credentials WHERE user_id='owner'").fetchone()[0] == 1
     print('Cadastro de reserva e revogação exigem prova nova, preservam uma chave e encerram sessões.')
+
+    other_login = owner.new_page()
+    other_login.goto(origin + '/login?workspace=00000000-0000-4000-8000-000000000000', wait_until='domcontentloaded')
+    login_form(other_login, OWNER, password)
+    other_workspace = other_login.get_by_role('link', name='Entrar em outra conta de trabalho')
+    expect(other_workspace).to_be_visible()
+    other_workspace.click()
+    expect(other_login).to_have_url(origin + '/login')
+    other_login.close()
 
     challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']
     credential = native_assertion(page, challenge)
@@ -467,6 +487,9 @@ if __name__ == '__main__':
             try:
                 check_security(browser, origin, alternate, directory / 'data', backend, certificate)
             except BrowserError as error:
-                raise RuntimeError(re.sub(r'(#(?:setup|token)=)[A-Za-z0-9_-]+', r'\1[oculto]', str(error))) from None
+                steps = ' → '.join(f'{frame.name}:{frame.lineno}' for frame in extract_tb(error.__traceback__)
+                                   if frame.filename == __file__)
+                message = re.sub(r'(#(?:setup|token)=)[A-Za-z0-9_-]+', r'\1[oculto]', str(error))
+                raise RuntimeError(f'{steps}\n{message}') from None
             finally:
                 browser.close()

@@ -82,6 +82,7 @@ byId('access-form').onsubmit = async event => {
   event.preventDefault();
   if (submitting) return;
   showError('access-message');
+  byId('other-workspace').hidden = true;
   const password = byId('access-password').value;
   if (!initialized && password !== byId('confirm-password').value) {
     showError('access-message', 'As senhas não coincidem. Confira os dois campos.');
@@ -115,6 +116,7 @@ byId('access-form').onsubmit = async event => {
     location.replace('/');
   } catch (error) {
     showError('access-message', error.message);
+    byId('other-workspace').hidden = error.code !== 'workspace_unavailable';
     byId('submit-label').textContent = label;
     byId('access-submit').disabled = false;
     submitting = false;
