@@ -1,0 +1,65 @@
+name: followleadz-crm-vps
+
+x-runtime: &runtime
+  init: true
+  read_only: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  app:
+    <<: *runtime
+    image: followleadz-crm:${CRM_RELEASE:?Informe a revisão do CRM}
+    build:
+      context: ..
+      target: app
+    environment:
+      CRM_BIND_ADDRESS: 127.0.0.1
+      CRM_PUBLIC_ORIGIN: https://crm.followleadz.com.br
+      CRM_REQUIRE_PRIVILEGED_MFA: "1"
+      CRM_OWNER_EMAIL: ${CRM_OWNER_EMAIL:-proprietario@example.test}
+      PORT: "4184"
+      WHATSAPP_ENABLED: "0"
+    volumes:
+      - data:/var/lib/follow-leadz
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    networks:
+      edge:
+        aliases: [followleadz-crm-gateway]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4184/login').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      start_period: 10s
+      retries: 5
+
+  gateway:
+    <<: *runtime
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    network_mode: service:app
+    depends_on:
+      app:
+        condition: service_healthy
+        restart: true
+    user: "1000:1000"
+    volumes:
+      - ./vps.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CRM_GATEWAY_USERS_FILE:?Informe o arquivo protegido de credenciais}:/etc/caddy/validation-users:ro
+    tmpfs:
+      - /data:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
+      - /config:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
+
+networks:
+  edge:
+    external: true
+    name: followleadz-production_edge
+
+volumes:
+  data:

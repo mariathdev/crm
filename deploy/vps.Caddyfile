@@ -1,0 +1,28 @@
+{
+	admin off
+	auto_https off
+}
+
+http://crm.followleadz.com.br:8080 {
+	route {
+		@http not header X-Forwarded-Proto https
+		redir @http https://crm.followleadz.com.br{uri} 308
+		header {
+			Strict-Transport-Security "max-age=31536000"
+			Cache-Control "private, no-store"
+		}
+		basic_auth bcrypt "Follow Leadz CRM" {
+			import /etc/caddy/validation-users
+		}
+		reverse_proxy 127.0.0.1:4184 {
+			header_up X-Forwarded-Proto https
+			header_up -Authorization
+			header_up -Forwarded
+			header_down Cache-Control "private, no-store"
+		}
+	}
+}
+
+http://:8080 {
+	respond 404
+}

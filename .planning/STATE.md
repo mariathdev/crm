@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-04 · a próxima história  
 Status: Intenções, reserva, recibos, inventário SQLite e checkpoints verificados. Reconciliação de identidades e vínculos preparada como próxima história.  
-Last activity: 2026-11-28 — fila 11/11 e checkpoints 7/7 em PostgreSQL. Inventário 11/11 em Windows/Linux. Encaminhamento [CRM] confirmado no Gmail com anexo e cópia oculta temporária registrada no cPanel.
+Last activity: 2026-11-28 — homologação protegida na VPS a partir da revisão `a44cb24`. Fila 11/11 e checkpoints 7/7 em PostgreSQL. Inventário 11/11 em Windows/Linux.
 
 ## Próxima sessão
 
 O diário e a fila de [histórias](../prd.json) indicam a próxima verificação de identidade. [Aceite local de identidade](phases/02-identidade/02-VERIFICATION.md) · [Fatia PostgreSQL](phases/03-postgresql/03-VERIFICATION.md) · [Fila durável](phases/04-migracao/04-01-SUMMARY.md) · [Próxima história](phases/04-migracao/04-04-PLAN.md)
 
-A homologação do aplicativo permanece nesta máquina. O nome do CRM foi reservado no Cloudflare e as caixas dedicadas foram configuradas no cPanel. O destino HTTPS externo depende de uma rota protegida. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
+A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
 ## Abrir e reproduzir localmente
 

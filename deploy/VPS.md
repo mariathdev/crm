@@ -1,0 +1,46 @@
+# Homologação do CRM na VPS
+
+A publicação de 28 de novembro de 2026 usa a versão `a44cb2470418046cedef552ff597048c928edad3`. O aplicativo e o Caddy rodam no projeto Docker Compose `followleadz-crm-vps`, em `/opt/followleadz-crm`. O projeto usa um volume exclusivo e a rede externa do conector Cloudflare da VPS. O Caddy escuta na rede do túnel e o Node escuta em loopback no mesmo namespace. O Compose não publica portas no host. [Compose da VPS](vps.compose.yaml) · [Caddyfile](vps.Caddyfile)
+
+O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
+
+## Primeiro acesso
+
+O usuário do desafio do Caddy é `validacao`. Na estação Windows que provisionou a VPS, a senha está no arquivo `CRM VPS acesso.dpapi.txt` em `%LOCALAPPDATA%\FollowLeadz\Credenciais`. O e-mail inicial da homologação é `proprietario@example.test`. O link de configuração, guardado separadamente em `CRM VPS primeiro acesso.dpapi.txt`, vale 30 minutos a partir da emissão e é de uso único. O operador define a senha do aplicativo e cadastra seu próprio autenticador WebAuthn.
+
+Para recuperar a senha do gateway no PowerShell do mesmo usuário do Windows, use:
+
+```powershell
+$crmCredenciais = Join-Path $env:LOCALAPPDATA 'FollowLeadz\Credenciais'
+$crmSenhaProtegida = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM VPS acesso.dpapi.txt') | ConvertTo-SecureString
+([pscredential]::new('validacao', $crmSenhaProtegida)).GetNetworkCredential().Password
+```
+
+Para abrir o primeiro acesso pelo arquivo protegido, use o mesmo PowerShell:
+
+```powershell
+$crmCredenciais = Join-Path $env:LOCALAPPDATA 'FollowLeadz\Credenciais'
+$crmLinkProtegido = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM VPS primeiro acesso.dpapi.txt') | ConvertTo-SecureString
+$crmLink = ([pscredential]::new('validacao', $crmLinkProtegido)).GetNetworkCredential().Password
+if ($crmLink -cmatch '^https://crm\.followleadz\.com\.br/login#setup=[A-Za-z0-9_-]{43}$') {
+    Start-Process -FilePath explorer.exe -ArgumentList $crmLink
+}
+```
+
+Se o primeiro acesso vencer antes da inscrição, reinicie `app` e `gateway` no Compose da VPS e recupere o novo `setup-private/first-access.txt` do volume com um canal administrativo. Proteja a cópia na estação e confira o prazo novamente. O primeiro acesso é apagado do volume após o uso ou a expiração. Para uma conta já inicializada, siga o procedimento de recuperação documentado no README e a política de WebAuthn.
+
+## Atualização e reversão
+
+Envie uma revisão específica do repositório privado usando `git archive`. Confira o SHA-256 após a transferência e extraia com `tar -xpf` em `/opt/followleadz-crm/releases/<revisão>` sob o diretório protegido. Manter as permissões do arquivo permite que o usuário sem privilégios dentro da imagem leia a aplicação. O arquivo `config/release.env` identifica a revisão e o caminho do verificador. Em `config/validation-users`, mantenha apenas o usuário e o hash bcrypt com modo `0440` e grupo `1000` para leitura no contêiner. Os arquivos operacionais ficam fora do Git.
+
+Na pasta da revisão, execute:
+
+```bash
+docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml config -q
+docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml build app
+docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml up -d --wait
+```
+
+Confirme o HTTP 401 para visitantes e credenciais incorretas, o HTTP 200 em `/login` com acesso autorizado, o bloqueio de origem alternativa e a saúde dos serviços do site principal. A verificação do deploy confirmou esses resultados, o redirecionamento HTTP 308, HSTS e `Cache-Control: private, no-store`. A inscrição do autenticador do operador deve ser conferida no primeiro acesso.
+
+Para retirar o CRM da internet, remova apenas a rota desse hostname da configuração do túnel, preservando as rotas do site e o fallback. Confirme o retorno 404 no hostname e pare os dois serviços do projeto Compose. Para reverter código com dados compatíveis, selecione a pasta e a etiqueta da última revisão verificada e aplique o Compose ao mesmo volume. Uma mudança de esquema exige verificar previamente as condições de restauração do plano de migração. [Configuração de túnel Cloudflare](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/subresources/configurations/methods/update/)

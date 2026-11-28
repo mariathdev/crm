@@ -9,11 +9,11 @@ Atualizado em 28 de novembro de 2026.
 | Endereço | `https://crm.followleadz.com.br` |
 | Registro na zona Cloudflare | CNAME `crm` com proxy e TTL automático |
 | Destino DNS | `65503c78-3560-4b2b-8f1f-510125e04c00.cfargotunnel.com` |
-| Estado verificado | O nome resolve e a rota padrão do túnel retorna HTTP 404. A prévia do CRM funciona em `http://127.0.0.1:4183/login`. |
+| Estado verificado | Homologação na VPS na revisão `a44cb2470418046cedef552ff597048c928edad3`. HTTP redireciona para HTTPS. Visitantes sem a credencial da homologação recebem 401. |
 
-O nome está reservado no túnel que já atende o domínio. Para ativar uma homologação externa, provisionar o destino isolado, aplicar Cloudflare Access e definir `CRM_PUBLIC_ORIGIN=https://crm.followleadz.com.br` com MFA privilegiada. Verificar que as origens alternativas recusam acesso, que os cookies são Secure e que a troca de empresa encerra o SSE. A credencial usada para reservar DNS permite ler a configuração do túnel. A consulta a aplicativos Access recebeu HTTP 403. [Roteamento Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/routing/)
+O túnel da VPS tem uma rota exclusiva para `http://followleadz-crm-gateway:8080` antes da regra padrão de 404. As rotas do site principal e de `www` foram preservadas. Como a API de Cloudflare Access retornou HTTP 403, esta homologação usa um desafio de acesso no Caddy, com verificador bcrypt exclusivo. O aplicativo exige WebAuthn para contas privilegiadas. [Publicação e primeiro acesso na VPS](VPS.md) · [Roteamento Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/routing/)
 
-Use um volume de autenticação de homologação iniciado com essa origem. Credenciais WebAuthn cadastradas em `localhost` pertencem à origem local. A inscrição no domínio público passa pela janela de cadastro verificada do projeto.
+A VPS usa um volume dedicado para `https://crm.followleadz.com.br`. As credenciais WebAuthn pertencem à origem em que foram cadastradas. O primeiro acesso à VPS exige inscrição própria, antes de uma sessão privilegiada.
 
 ## Caixas cPanel
 
