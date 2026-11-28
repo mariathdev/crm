@@ -174,12 +174,12 @@ test('migração v0.9 restaura os campos guiados, preserva extras e mantém dado
 
 test('recuperação usa history.text do CRM para continuar o assunto em perguntas curtas',async t=>{
   const {platform}=workspace(t);const agent=platform.createAgent({name:'Contexto'});
-  await platform.addKnowledge(agent.id,upload('geral.txt',('Apresentação geral do atendimento e boas-vindas. '.repeat(50)+'\n').repeat(5)));
-  await platform.addKnowledge(agent.id,upload('implantes.txt','O tratamento odontológico chamado implantes inclui avaliação e acompanhamento especializado.'));
+  await platform.addKnowledge(agent.id,upload('geral.txt','Quanto custa um atendimento geral? Há uma tabela de preços na recepção.'));
+  await platform.addKnowledge(agent.id,upload('implantes.txt','Detalhes sobre implantes odontológicos incluem avaliação e acompanhamento especializado.'));
   const baseline=platform.knowledgeFor(agent.id,'Quanto custa?');
   const continued=platform.knowledgeFor(agent.id,'Quanto custa?',[{role:'user',text:'Estou procurando mais detalhes sobre implantes odontológicos.'}]);
   assert.equal(continued.knowledge[0].name,'implantes.txt');
-  assert.notEqual(baseline.knowledge[0].name,'implantes.txt');
+  assert.equal(baseline.knowledge[0].name,'geral.txt');
 });
 
 for(const provider of ['openai','claude','gemini'])test(`agent test ${provider} receives only approved sendable files and returns a local preview`,async t=>{
