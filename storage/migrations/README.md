@@ -62,6 +62,8 @@ A migração 007 cria `crm.import_batches` com RLS forçada. O checkpoint guarda
 
 Um checkpoint identifica os lotes confirmados e permite retomar a partir da cópia congelada. A reversão de um corte continua dependendo da cópia de origem e da reconciliação das escritas de cada domínio. Restaurar dados e checkpoints requer o mesmo ponto de recuperação. O ensaio `python -X utf8 tests/postgres-context-smoke.py` usa dois processos Node e um banco descartável para verificar interrupção, retomada, concorrência e cópia lógica dos metadados.
 
+A migração 008 registra a projeção de vínculos do legado em `crm.imported_memberships`, com chave composta, referência ao lote, RLS forçada e leitura para backup. A aplicação usa a empresa e o SHA-256 do manifesto para identificar o lote de forma estável. Ela compara a projeção armazenada dentro da transação que confirma o checkpoint e volta a conferir o conteúdo em uma reaplicação. A projeção contém IDs, revisões, estados, papéis e capacidades. A autenticação da homologação continua no armazenamento da instalação legada. [Migração](008-import-memberships.sql) · [Carga](../import-memberships.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

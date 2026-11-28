@@ -109,6 +109,21 @@ def verify():
                 or marker in import_dump or marker.hex().encode("ascii") in import_dump.lower()):
             raise RuntimeError("A cópia dos checkpoints diverge da contagem ou contém dados do lote.")
         print("PostgreSQL: cópia lógica incluiu quatro checkpoints de duas empresas, apenas com metadados.")
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-import-memberships.test.js", env=environment)
+        membership_dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.imported_memberships", "--table=crm.import_batches",
+            stdout=subprocess.PIPE,
+        ).stdout
+        private_markers = (b"mig04-sintetico@example.test", b"mig04-duas@example.test", b"Nome sint", b"password_hash", b"token_hash", b"MIG04")
+        if (membership_dump.count(b"INSERT INTO crm.imported_memberships ") != 5
+                or membership_dump.count(b"INSERT INTO crm.import_batches ") != 6
+                or any(marker in membership_dump or marker.hex().encode("ascii") in membership_dump.lower()
+                       for marker in private_markers)):
+            raise RuntimeError("A cópia dos vínculos diverge do lote ou expõe informações de autenticação.")
+        print("PostgreSQL: cópia lógica incluiu cinco vínculos e seis checkpoints, com os vínculos dentro do manifesto.")
     finally:
         run("down", "--remove-orphans")
 

@@ -69,3 +69,11 @@ SELECT NOT EXISTS (
   \ir 007-import-batches.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (7, 'import-batches');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 8
+) AS apply_008 \gset
+\if :apply_008
+  \ir 008-import-memberships.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (8, 'import-memberships');
+\endif

@@ -390,8 +390,21 @@
         "Conferir vínculos ativos e revogados por empresa e a exclusão de credenciais."
       ],
       "priority": 30,
+      "passes": true,
+      "notes": "Plano 04-05 aprovado no PostgreSQL isolado e em revisão independente. Validados rollback, reaplicação, escopo, backup e preservação de revisões."
+    },
+    {
+      "id": "MIG-05",
+      "title": "Preparar os lotes de caixa de entrada",
+      "description": "O próximo domínio precisa de lotes pequenos, determinísticos e reconciliados antes da carga.",
+      "acceptanceCriteria": [
+        "Formar lotes de IDs legados com ordem estável e escopo exclusivo de empresa.",
+        "Conciliar leads e mensagens com o inventário e recusar referências órfãs.",
+        "Demonstrar duas empresas com IDs coincidentes e plano livre de conteúdo."
+      ],
+      "priority": 31,
       "passes": false,
-      "notes": "Plano 04-05. Depende de MIG-02 e MIG-03."
+      "notes": "Plano 04-06. Depende da identidade reconciliada e do lote de vínculos."
     }
   ]
 }
