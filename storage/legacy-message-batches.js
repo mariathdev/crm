@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { inspectLegacyInboxBatch, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
 import { legacyId, utcTimestamp } from './legacy-snapshot.js';
-import { readSelectedLegacyMessages } from './legacy-history.js';
+import { readSelectedLegacyAttachment, readSelectedLegacyMessages } from './legacy-history.js';
 
 const maximumPageSize = 80;
 const formatVersion = 1;
@@ -96,10 +96,9 @@ export async function planLegacyMessageBatches(directory, inventory, selection, 
   return { ...scope, ...result };
 }
 
-/** Seleciona uma página aceita e projeta seu conteúdo na mesma leitura imutável. */
-export function readLegacyMessagePage(directory, inventory, selection, {
+function inspectLegacyMessagePage(directory, inventory, selection, {
   contactId, pageNumber, historyPlanSha256, pageSize = maximumPageSize
-} = {}) {
+} = {}, inspect) {
   const selected = { ...selection };
   const id = legacyId(contactId);
   const scope = messagePlanScope(selected, pageSize);
@@ -110,11 +109,28 @@ export function readLegacyMessagePage(directory, inventory, selection, {
     const { contacts } = readMessagePages(database, batch, pageSize);
     const page = contacts.find(item => item.contactId === id)?.pages[pageNumber - 1];
     if (!page) throw invalidHistory('A página do contato não consta no plano verificado do histórico.');
+    return inspect(database, scope, id, page);
+  });
+}
+
+/** Seleciona uma página aceita e projeta seu conteúdo na mesma leitura imutável. */
+export function readLegacyMessagePage(directory, inventory, selection, position) {
+  return inspectLegacyMessagePage(directory, inventory, selection, position, (database, scope, id, page) => {
     const [contact] = readSelectedLegacyContacts(database, [id]);
     const messages = readSelectedLegacyMessages(database, scope.workspaceId, id, page.messageIds);
     if (messages.filter(message => message.attachment.status !== 'none').length !== page.attachmentCount) {
       throw invalidHistory('As referências de mídia da página divergem do plano do histórico.');
     }
-    return { scope, contact, pageNumber, messages };
+    return { scope, contact, pageNumber: page.pageNumber, messages };
+  });
+}
+
+/** Seleciona somente o objeto da mensagem que consta na página aceita. */
+export function readLegacyMessageAttachment(directory, inventory, selection, position, messageId) {
+  const selectedMessage = legacyId(messageId);
+  return inspectLegacyMessagePage(directory, inventory, selection, position, (database, scope, id, page) => {
+    if (!page.messageIds.includes(selectedMessage)) throw invalidHistory('A mensagem não consta na página verificada do histórico.');
+    const { message, attachment } = readSelectedLegacyAttachment(database, scope.workspaceId, id, selectedMessage);
+    return { scope, contactId: id, pageNumber: page.pageNumber, pageCount: page.messageIds.length, message, attachment };
   });
 }

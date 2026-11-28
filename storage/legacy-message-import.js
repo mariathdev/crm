@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { prepareLegacyMessage } from './legacy-history-import.js';
 import { readLegacyMessagePage } from './legacy-message-batches.js';
 
-function pageCheckpoint(scope, contactId, pageNumber, expectedCount) {
+export function legacyMessagePageCheckpoint(scope, contactId, pageNumber, expectedCount) {
   const manifestSha256 = createHash('sha256').update(JSON.stringify([
     'follow-leadz.crm.message-import-contact', 1, scope.planSha256, contactId
   ])).digest('hex');
@@ -21,6 +21,6 @@ export async function importLegacyMessagePage(repository, directory, inventory, 
   const prepared = messages.map(prepareLegacyMessage);
   return repository.applyMessageImportBatch(scope.workspaceId, {
     contact, contactSource: { planSha256: scope.inboxPlanSha256, batchNumber: scope.batchNumber },
-    batch: pageCheckpoint(scope, contact.id, pageNumber, prepared.length), messages: prepared
+    batch: legacyMessagePageCheckpoint(scope, contact.id, pageNumber, prepared.length), messages: prepared
   });
 }

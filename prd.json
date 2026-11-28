@@ -455,8 +455,21 @@
         "Restaurar referências e objetos cifrados e comparar seus bytes por mensagem."
       ],
       "priority": 35,
+      "passes": true,
+      "notes": "Plano 04-10 aprovado no PostgreSQL isolado e em revisão independente. Bytes e metadados restaurados por empresa e mensagem, com checkpoint e replay confirmados."
+    },
+    {
+      "id": "MIG-10",
+      "title": "Coordenar e reconciliar a migração da caixa de entrada",
+      "description": "Compor as cargas por empresa e produzir a prova reiniciável da caixa inteira por manifesto.",
+      "acceptanceCriteria": [
+        "Executar as cargas de identidade, contatos, histórico e anexos em duas empresas.",
+        "Retomar após commits parciais e conferir IDs, contagens e checkpoints sem duplicações.",
+        "Recusar registros extras no destino e gerar relatório livre de conteúdo."
+      ],
+      "priority": 36,
       "passes": false,
-      "notes": "Plano 04-10. Depende de MIG-02, MIG-07 e MIG-08."
+      "notes": "Plano 04-11. Depende de MIG-04, MIG-06, MIG-08 e MIG-09."
     }
   ]
 }

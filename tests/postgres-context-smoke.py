@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RESTORE_READY = "PostgreSQL: cópia de anexos pronta para exportação."
+MEDIA_RESTORE_READY = "PostgreSQL: cópia da mídia migrada pronta para exportação."
 
 
 def verify():
@@ -37,28 +38,16 @@ def verify():
         print("PostgreSQL: cópia lógica pelo papel de backup incluiu cinco pares e quatro referências sem expor conteúdo.")
         run(*psql, "-d", "crm_restore_fixture", "-c", "NOTIFY crm_test_restore_complete")
 
-    try:
-        run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
-        psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
-        run(*psql, "-d", "crm_fixture", "--single-transaction", "-c", "SET ROLE crm_migrator", "-f", "/migrations/apply.sql")
-        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
-        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
-        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
-            "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
-        try:
-            run(*psql, "-d", "crm_fixture", "-f", "-", input=f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n",
-                encoding="utf-8", capture_output=True)
-        except subprocess.CalledProcessError:
-            raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
-        command = [*compose, "run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check"]
+    def run_restore_check(arguments, ready, restore):
+        command = [*compose, *arguments]
         with subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as check:
             restored = False
             try:
                 for line in check.stdout:
                     print(line, end="", flush=True)
-                    if line.strip() == RESTORE_READY:
-                        restore_tables()
+                    if line.strip() == ready:
+                        restore()
                         restored = True
                 if check.wait() or not restored:
                     raise RuntimeError("A verificação PostgreSQL descartável não confirmou a restauração.")
@@ -70,6 +59,40 @@ def verify():
                     except subprocess.TimeoutExpired:
                         check.kill()
                         check.wait()
+
+    def restore_imported_media():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.messages",
+            "--table=crm.message_attachments", "--table=crm.import_batches", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG09_ARQUIVO_PRIVADO.pdf", b"MIG09_CONTEUDO_PRIVADO")
+        if (dump.count(b"INSERT INTO crm.message_attachments ") != 7 or dump.count(b"'anexos'") != 3
+                or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia lógica da mídia diverge ou contém dados legíveis.")
+        run(*psql, "-d", "crm_media_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: três checkpoints de mídia e sete referências na cópia cifrada.")
+        run(*psql, "-d", "crm_media_restore_fixture", "-c", "NOTIFY crm_test_media_restore_complete")
+
+    try:
+        run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
+        psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
+        run(*psql, "-d", "crm_fixture", "--single-transaction", "-c", "SET ROLE crm_migrator", "-f", "/migrations/apply.sql")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_media_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_media_restore_fixture TO crm_runtime")
+        try:
+            run(*psql, "-d", "crm_fixture", "-f", "-", input=f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n",
+                encoding="utf-8", capture_output=True)
+        except subprocess.CalledProcessError:
+            raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
+        run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check"],
+                          RESTORE_READY, restore_tables)
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-history.test.js", "tests/postgres-contact-identifiers.test.js", env=environment)
         dump = run(
@@ -151,6 +174,9 @@ def verify():
                        for marker in private_markers)):
             raise RuntimeError("A cópia das páginas de mensagens diverge ou exibe conteúdo legível.")
         print("PostgreSQL: cópia lógica confirmou quatro checkpoints do histórico sem corpo, nome de mídia ou autoria legíveis.")
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-attachment-import.test.js"],
+                          MEDIA_RESTORE_READY, restore_imported_media)
     finally:
         run("down", "--remove-orphans")
 

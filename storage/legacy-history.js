@@ -107,6 +107,29 @@ export function readSelectedLegacyMessages(database, workspaceId, contactId, mes
   return keys.map(id => describeMessage(workspaceId, byId.get(id)));
 }
 
+function attachmentBytesQuery(database) {
+  return database.prepare(`SELECT a.bytes FROM main.messages m JOIN main.audio_clips a ON a.id=m.audio_id
+    WHERE m.lead_id=? AND m.id=? AND typeof(a.bytes)='blob' AND length(a.bytes) BETWEEN 1 AND ?`);
+}
+
+function readAttachmentBytes(query, contactId, sourceMessage, attachment) {
+  const stored = query.get(contactId, sourceMessage, maximumAttachmentBytes)?.bytes;
+  if (!(stored instanceof Uint8Array) || stored.byteLength !== attachment.bytesLength) {
+    throw new Error('O tamanho do anexo mudou durante a leitura do instantâneo legado.');
+  }
+  const bytes = Buffer.from(stored.buffer, stored.byteOffset, stored.byteLength);
+  return { ...attachment, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** Lê um único objeto depois de confirmar a mensagem na cópia imutável. */
+export function readSelectedLegacyAttachment(database, workspaceId, contactId, messageId) {
+  const [message] = readSelectedLegacyMessages(database, workspaceId, contactId, [messageId]);
+  if (message.attachment.status !== 'ready') {
+    throw Object.assign(new Error('A mídia selecionada não está disponível para importação.'), { code: 'LEGACY_INBOX_INVALID' });
+  }
+  return { message, attachment: readAttachmentBytes(attachmentBytesQuery(database), BigInt(contactId), BigInt(messageId), message.attachment) };
+}
+
 /** Lê uma conversa de uma cópia SQLite previamente congelada, com uma transação durante o consumo. */
 export async function withLegacyHistorySnapshot({ filename, workspaceId, contactId }, consume) {
   if (!isPostgresWorkspaceId(workspaceId) || typeof consume !== 'function') {
@@ -130,8 +153,7 @@ export async function withLegacyHistorySnapshot({ filename, workspaceId, contact
       JOIN main.messages anchor ON anchor.lead_id=m.lead_id AND anchor.id=?
       WHERE m.lead_id=? AND (m.created_at, m.id)>(anchor.created_at, anchor.id)
       ORDER BY m.created_at, m.id LIMIT ${historyPageSize + 1}`);
-    const loadBytes = hasMedia ? database.prepare(`SELECT a.bytes FROM main.messages m JOIN main.audio_clips a ON a.id=m.audio_id
-      WHERE m.lead_id=? AND m.id=? AND typeof(a.bytes)='blob' AND length(a.bytes) BETWEEN 1 AND ?`) : null;
+    const loadBytes = hasMedia ? attachmentBytesQuery(database) : null;
 
     const result = await consume({
       contact,
@@ -149,12 +171,7 @@ export async function withLegacyHistorySnapshot({ filename, workspaceId, contact
         if (!row) return { status: 'missing_message' };
         const attachment = describeAttachment(workspaceId, messageKey, row);
         if (attachment.status !== 'ready') return attachment;
-        const stored = loadBytes?.get(sourceId, sourceMessage, maximumAttachmentBytes)?.bytes;
-        if (!(stored instanceof Uint8Array) || stored.byteLength !== attachment.bytesLength) {
-          throw new Error('O tamanho do anexo mudou durante a leitura do instantâneo legado.');
-        }
-        const bytes = Buffer.from(stored.buffer, stored.byteOffset, stored.byteLength);
-        return { ...attachment, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+        return readAttachmentBytes(loadBytes, sourceId, sourceMessage, attachment);
       }
     });
     return { status: 'ready', result };

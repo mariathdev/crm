@@ -127,7 +127,7 @@ async function insertMessage(tx, context, envelope) {
   return { contactId, messageId: recordId };
 }
 
-async function openMessage(encryption, workspaceId, contactId, messageId, row) {
+export async function openMessage(encryption, workspaceId, contactId, messageId, row) {
   const { direction } = row;
   const createdAt = row.created_at.toISOString();
   const { body, externalId, metadata } = await encryption.open(

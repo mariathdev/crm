@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, open, opendir, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { openMessage } from './contact-messages.js';
+import { applyImportBatch } from './import-batches.js';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
@@ -76,6 +79,11 @@ function decodeAttachment(plaintext) {
 
 function digest(bytes) {
   return createHash('sha256').update(bytes).digest();
+}
+
+function samePlaintext(actual, expected) {
+  try { return actual.equals(expected); }
+  finally { actual.fill(0); }
 }
 
 /** O diretório absoluto é um volume privado, provisionado para a identidade do CRM. */
@@ -181,6 +189,33 @@ function selectReference(tx, workspaceId, id, messageId = null) {
   `, [workspaceId, id, messageId]);
 }
 
+function insertReference(tx, workspaceId, id, messageId, objectVersion, envelope, objectDigest) {
+  const { version, keyId, nonce, tag } = envelope;
+  return tx.query(`
+    INSERT INTO crm.message_attachments (
+      workspace_id, id, message_id, object_version, envelope_version, key_id, nonce, tag, object_digest
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+  `, [workspaceId, id, messageId, objectVersion, version, keyId, nonce, tag, objectDigest]);
+}
+
+function attachmentSourceMismatch() {
+  return Object.assign(new Error('A mídia diverge da mensagem ou do checkpoint confirmado.'), { code: 'ATTACHMENT_SOURCE_MISMATCH' });
+}
+
+async function readImportMessage(tx, workspaceId, { contactId, messageId, page }, lock = false) {
+  const { rows: [row] } = await tx.query(`
+    SELECT m.direction, m.created_at, m.envelope_version AS message_version, m.key_id AS message_key_id,
+           m.nonce AS message_nonce, m.tag AS message_tag, m.ciphertext AS message_ciphertext
+      FROM crm.messages m WHERE m.workspace_id = $1 AND m.contact_id = $2 AND m.id = $3 AND EXISTS (
+        SELECT 1 FROM crm.import_batches b WHERE b.workspace_id = m.workspace_id AND b.batch_id = $4
+          AND b.domain = 'mensagens' AND b.manifest_sha256 = $5 AND b.batch_number = $6
+          AND b.transform_version = 1 AND b.record_count = $7
+      ) ${lock ? 'FOR SHARE OF m' : ''}
+  `, [workspaceId, contactId, messageId, page.batchId, Buffer.from(page.manifestSha256, 'hex'), page.batchNumber, page.expectedCount]);
+  if (!row) throw attachmentSourceMismatch();
+  return row;
+}
+
 /** O chamador obteve a empresa pela sessão e autorizou o acesso à mensagem. */
 export function createMessageAttachmentRepository({ pool, keyProvider, store }) {
   const encryption = createRecordEncryption(keyProvider);
@@ -222,13 +257,88 @@ export function createMessageAttachmentRepository({ pool, keyProvider, store }) 
         await store.publish(context, ciphertext);
         const verified = await openObject(context, { version, keyId, nonce, tag }, objectDigest);
         if (!verified.equals(plaintext)) throw invalidObject();
-        await tx.query(`
-          INSERT INTO crm.message_attachments (
-            workspace_id, id, message_id, object_version, envelope_version, key_id, nonce, tag, object_digest
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        `, [workspaceId, id, messageId, objectVersion, version, keyId, nonce, tag, objectDigest]);
+        await insertReference(tx, workspaceId, id, messageId, objectVersion, { version, keyId, nonce, tag }, objectDigest);
         return { id, messageId, objectVersion };
       });
+    },
+
+    async applyAttachmentImport(workspaceId, { attachment, message, contactId, sourcePage, batch }) {
+      if (!isPostgresWorkspaceId(workspaceId) || batch?.domain !== 'anexos' || batch.expectedCount !== 1
+        || typeof sourcePage?.batchId !== 'string' || !attachmentKey.test(sourcePage.batchId)
+        || typeof sourcePage.manifestSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sourcePage.manifestSha256)
+        || !Number.isInteger(sourcePage.batchNumber) || sourcePage.batchNumber < 1 || sourcePage.batchNumber > 2_147_483_647
+        || !Number.isInteger(sourcePage.expectedCount) || sourcePage.expectedCount < 1 || sourcePage.expectedCount > 80) {
+        throw new TypeError('Informe a mídia e o checkpoint da página de mensagens.');
+      }
+      const id = attachmentId(attachment.id);
+      const messageId = postgresRecordId(attachment.messageId);
+      const source = { contactId: postgresRecordId(contactId), messageId, page: { ...sourcePage } };
+      const expected = { ...structuredClone(message), contactId: source.contactId };
+      const metadata = expected.metadata;
+      if (expected.id !== messageId || metadata?.attachmentId !== id || metadata.attachmentName !== attachment.name
+        || metadata.attachmentKind !== attachment.kind || metadata.attachmentMime !== attachment.mime
+        || metadata.legacyAttachmentId !== attachment.legacyAttachmentId
+        || !Buffer.isBuffer(attachment.bytes) || attachment.bytes.length !== attachment.bytesLength
+        || digest(attachment.bytes).toString('hex') !== attachment.sha256) throw attachmentSourceMismatch();
+      const plaintext = encodeAttachment(attachment);
+      const checkpointMetadata = { ...batch };
+
+      async function loadReference(tx) {
+        const { rows: [reference] } = await selectReference(tx, workspaceId, id);
+        if (reference && reference.message_id !== messageId) throw attachmentConflict();
+        return reference;
+      }
+      async function verifyReference(reference) {
+        if (!reference || !samePlaintext(await openReference(workspaceId, id, reference), plaintext)) throw attachmentConflict();
+      }
+      try {
+        const { origin, existing } = await withWorkspaceTransaction(pool, workspaceId, async tx => ({
+          origin: await readImportMessage(tx, workspaceId, source), existing: await loadReference(tx)
+        }));
+        if (!isDeepStrictEqual(await openMessage(encryption, workspaceId, source.contactId, messageId, origin), expected)) {
+          throw attachmentSourceMismatch();
+        }
+        let objectVersion = existing?.object_version;
+        let context;
+        let envelope;
+        let objectDigest;
+        if (existing) {
+          await verifyReference(existing);
+        } else {
+          objectVersion = randomUUID();
+          context = attachmentContext(workspaceId, id, messageId, objectVersion);
+          envelope = await encryption.sealBytes(context, plaintext);
+          objectDigest = digest(envelope.ciphertext);
+          if (!samePlaintext(await encryption.openBytes(context, envelope), plaintext)) throw invalidObject();
+        }
+
+        const checkpoint = await applyImportBatch(pool, workspaceId, checkpointMetadata, async tx => {
+          await lockAttachmentVolume(tx, workspaceId);
+          const locked = await readImportMessage(tx, workspaceId, source, true);
+          if (!isDeepStrictEqual(locked, origin)) throw attachmentSourceMismatch();
+          if (!isDeepStrictEqual(await loadReference(tx), existing)) throw attachmentConflict();
+          if (existing) {
+            const bytes = await store.read(attachmentContext(workspaceId, id, messageId, objectVersion));
+            if (!digest(bytes).equals(existing.object_digest)) throw invalidObject();
+            return 1;
+          }
+          await store.publish(context, envelope.ciphertext);
+          if (!digest(await store.read(context)).equals(objectDigest)) throw invalidObject();
+          return (await insertReference(tx, workspaceId, id, messageId, objectVersion, envelope, objectDigest)).rowCount;
+        });
+        if (checkpoint.replayed) {
+          const replay = await withWorkspaceTransaction(pool, workspaceId, async tx => {
+            const current = await readImportMessage(tx, workspaceId, source);
+            if (!isDeepStrictEqual(current, origin)) throw attachmentSourceMismatch();
+            return loadReference(tx);
+          });
+          await verifyReference(replay);
+          objectVersion = replay.object_version;
+        }
+        return { id, messageId, objectVersion, checkpoint };
+      } finally {
+        plaintext.fill(0);
+      }
     },
 
     async get(workspaceId, ids) {
