@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
 import { legacyId } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const maximumBatchSize = 100;
 const formatVersion = 1;
@@ -48,8 +49,7 @@ function readInboxBatches(database, batchSize) {
   return { leadCount: totalLeads.toString(), messageCount: totalMessages.toString(), batches };
 }
 
-/** Planeja lotes por empresa usando a cópia congelada e seu manifesto aceito. */
-export async function planLegacyInboxBatches(directory, expectedInventory, { batchSize = maximumBatchSize } = {}) {
+async function inspectLegacyInboxPlan(directory, expectedInventory, batchSize, inspectWorkspace) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > maximumBatchSize) {
     throw new TypeError('Informe um tamanho de lote entre 1 e 100.');
   }
@@ -57,7 +57,9 @@ export async function planLegacyInboxBatches(directory, expectedInventory, { bat
   const projections = new Map();
   const { manifestSha256 } = await reconcileLegacyIdentity(directory, manifest, {
     inspectInbox(database, workspaceId) {
-      projections.set(workspaceId, readInboxBatches(database, batchSize));
+      const projection = readInboxBatches(database, batchSize);
+      projections.set(workspaceId, projection);
+      inspectWorkspace?.(database, workspaceId, projection.batches);
     }
   });
   const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
@@ -73,4 +75,37 @@ export async function planLegacyInboxBatches(directory, expectedInventory, { bat
   const planSha256 = createHash('sha256')
     .update(JSON.stringify(['follow-leadz.crm.inbox-batches', formatVersion, manifestSha256, batchSize])).digest('hex');
   return { formatVersion, manifestSha256, planSha256, batchSize, workspaces };
+}
+
+/** Planeja lotes por empresa usando a cópia congelada e seu manifesto aceito. */
+export function planLegacyInboxBatches(directory, expectedInventory, { batchSize = maximumBatchSize } = {}) {
+  return inspectLegacyInboxPlan(directory, expectedInventory, batchSize);
+}
+
+/** Lê apenas a projeção de contatos de um lote aceito, dentro da mesma conferência da cópia. */
+export async function readLegacyInboxContactBatch(directory, expectedInventory, {
+  workspaceId, batchNumber, planSha256, batchSize = maximumBatchSize
+} = {}) {
+  if (!isPostgresWorkspaceId(workspaceId) || !Number.isSafeInteger(batchNumber) || batchNumber < 1
+    || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
+    throw new TypeError('Informe a empresa e a posição no plano aceito da caixa de entrada.');
+  }
+  let contacts;
+  const plan = await inspectLegacyInboxPlan(directory, expectedInventory, batchSize, (database, currentWorkspace, batches) => {
+    if (workspaceId !== currentWorkspace || batchNumber > batches.length) return;
+    const { leadIds } = batches[batchNumber - 1];
+    const columns = database.prepare('PRAGMA main.table_info(leads)').all();
+    const email = columns.some(column => column.name === 'email') ? 'email' : 'NULL AS email';
+    const select = database.prepare(`SELECT id, channel, name, address, ${email} FROM main.leads
+      WHERE id IN (${leadIds.map(() => '?').join(', ')}) ORDER BY id`);
+    select.setReadBigInts(true);
+    contacts = select.all(...leadIds.map(id => BigInt(id))).map(row => ({ ...row, id: legacyId(row.id) }));
+    if (contacts.length !== leadIds.length || contacts.some((contact, index) => contact.id !== leadIds[index])) {
+      throw invalidInbox('Os contatos encontrados divergem da posição prevista no lote.');
+    }
+  });
+  if (plan.planSha256 !== planSha256 || !contacts) {
+    throw invalidInbox('O lote de contatos diverge do plano aceito da caixa de entrada.');
+  }
+  return contacts;
 }

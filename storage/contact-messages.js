@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 import { contactIdentifiers, createContactLookup, normalizeContactIdentifier } from './contact-identifiers.js';
+import { applyImportBatch } from './import-batches.js';
 
 const historyPageSize = 80;
 const contactLookupPageSize = 50;
@@ -41,6 +43,28 @@ async function indexContact(tx, workspaceId, contactId, entries) {
     ON CONFLICT DO NOTHING
   `, [workspaceId, contactId, entries.map(entry => entry.kind), entries.map(entry => entry.keyId),
     entries.map(entry => entry.digest)]);
+}
+
+function prepareContact(contact) {
+  const { channel, name, address, email = null } = contact;
+  if ([channel, name, address].some(value => typeof value !== 'string')
+    || (email !== null && typeof email !== 'string')) {
+    throw new TypeError('Informe os dados do contato.');
+  }
+  return { contactId: postgresRecordId(contact.id), contactData: { channel, name, address, email } };
+}
+
+async function insertContact(tx, workspaceId, contactId, envelope, entries) {
+  const result = await tx.query(`
+    INSERT INTO crm.contacts (workspace_id, id, envelope_version, key_id, nonce, tag, ciphertext)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+  `, [workspaceId, contactId, ...envelopeValues(envelope)]);
+  await indexContact(tx, workspaceId, contactId, entries);
+  return result;
+}
+
+function contactImportMismatch() {
+  return Object.assign(new Error('O destino difere da projeção de contatos aceita.'), { code: 'IMPORT_CONTACTS_MISMATCH' });
 }
 
 const messageMetadataFields = new Set([
@@ -121,16 +145,47 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     return lookup;
   }
 
+  async function verifyImportedContacts(workspaceId, contacts, ids) {
+    const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
+      SELECT c.id::text AS contact_id, c.envelope_version AS contact_version, c.key_id AS contact_key_id,
+             c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext,
+             COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(i.kind, i.key_id, pg_catalog.encode(i.digest, 'hex')))
+               FILTER (WHERE i.kind IS NOT NULL), '[]'::jsonb) AS identifier_entries
+        FROM crm.contacts c LEFT JOIN crm.contact_identifiers i ON i.workspace_id = c.workspace_id AND i.contact_id = c.id
+       WHERE c.workspace_id = $1 AND c.id = ANY($2::bigint[])
+       GROUP BY c.workspace_id, c.id
+    `, [workspaceId, ids]));
+    if (rows.length !== contacts.length) throw contactImportMismatch();
+    const byId = new Map(rows.map(row => [row.contact_id, row]));
+    await withPageEncryption(keyProvider, async readEncryption => {
+      for (const { contactId, contactData } of contacts) {
+        const row = byId.get(contactId);
+        if (!row || !isDeepStrictEqual(await openContact(readEncryption, workspaceId, contactId, row), contactData)) {
+          throw contactImportMismatch();
+        }
+        const actual = new Set(row.identifier_entries.map(entry => JSON.stringify(entry)));
+        const readable = new Set();
+        const expected = new Set();
+        for (const identity of contactIdentifiers(contactData)) {
+          let found = false;
+          for (const { keyId, digest } of await lookup.toSearch(workspaceId, identity)) {
+            const entry = JSON.stringify([identity.kind, keyId, digest.toString('hex')]);
+            readable.add(keyId);
+            expected.add(entry);
+            if (actual.has(entry)) found = true;
+          }
+          if (!found) throw contactImportMismatch();
+        }
+        if ((!readable.size && actual.size) || row.identifier_entries.some(entry =>
+          readable.has(entry[1]) && !expected.has(JSON.stringify(entry)))) throw contactImportMismatch();
+      }
+    });
+  }
+
   return {
     async createContactWithMessage(workspaceId, { contact, message }) {
-      const { channel, name, address, email = null } = contact;
-      const contactId = postgresRecordId(contact.id);
-      if ([channel, name, address].some(value => typeof value !== 'string')
-        || (email !== null && typeof email !== 'string')) {
-        throw new TypeError('Informe os dados do contato.');
-      }
+      const { contactId, contactData } = prepareContact(contact);
       const { context, content } = prepareMessage(workspaceId, contactId, message);
-      const contactData = { channel, name, address, email };
       const entries = lookup ? await lookup.toWrite(workspaceId, contactIdentifiers(contactData)) : [];
 
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
@@ -138,13 +193,42 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
           { workspaceId, purpose: 'contact', recordId: contactId }, contactData
         );
         const messageEnvelope = await encryption.seal(context, content);
-        await tx.query(`
-          INSERT INTO crm.contacts (workspace_id, id, envelope_version, key_id, nonce, tag, ciphertext)
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
-        `, [workspaceId, contactId, ...envelopeValues(contactEnvelope)]);
-        await indexContact(tx, workspaceId, contactId, entries);
+        await insertContact(tx, workspaceId, contactId, contactEnvelope, entries);
         return insertMessage(tx, context, messageEnvelope);
       });
+    },
+
+    async applyContactImportBatch(workspaceId, { batch, contacts }) {
+      const index = requireLookup();
+      if (!isPostgresWorkspaceId(workspaceId) || !Array.isArray(contacts) || contacts.length < 1 || contacts.length > 100
+        || batch?.domain !== 'contatos' || batch.expectedCount !== contacts.length) {
+        throw new TypeError('Informe um lote de contatos reconciliado para a empresa.');
+      }
+      const prepared = contacts.map(prepareContact);
+      const ids = prepared.map(contact => contact.contactId);
+      if (new Set(ids).size !== ids.length) throw new TypeError('O lote contém IDs de contato repetidos.');
+      const envelopes = [];
+      const metadata = { ...batch };
+      for (const { contactId, contactData } of prepared) {
+        const entries = [];
+        for (const identity of contactIdentifiers(contactData)) {
+          // O lote só grava índices que o catálogo atual consegue ler.
+          const [active] = await index.toSearch(workspaceId, identity);
+          entries.push({ kind: identity.kind, ...active });
+        }
+        const envelope = await encryption.seal({ workspaceId, purpose: 'contact', recordId: contactId }, contactData);
+        envelopes.push({ contactId, envelope, entries });
+      }
+      const checkpoint = await applyImportBatch(pool, workspaceId, metadata, async tx => {
+        let written = 0;
+        for (const { contactId, envelope, entries } of envelopes) {
+          const { rowCount } = await insertContact(tx, workspaceId, contactId, envelope, entries);
+          written += rowCount;
+        }
+        return written;
+      });
+      if (checkpoint.replayed) await verifyImportedContacts(workspaceId, prepared, ids);
+      return checkpoint;
     },
 
     /** allowedContactIds igual a null indica que o chamador autorizou a carteira inteira. */

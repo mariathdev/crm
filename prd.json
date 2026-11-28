@@ -416,8 +416,21 @@
         "Confirmar isolamento de empresas e ausência de conteúdo legível na cópia lógica."
       ],
       "priority": 32,
+      "passes": true,
+      "notes": "Plano 04-07 aprovado no PostgreSQL isolado e em revisão independente. Lote vinculado ao manifesto, rollback, falha de catálogo de chaves, reaplicação e cópia lógica verificados."
+    },
+    {
+      "id": "MIG-07",
+      "title": "Planejar páginas verificáveis do histórico",
+      "description": "Limitar a quantidade de mensagens por página para preparar uma carga estável e conciliável por empresa e contato.",
+      "acceptanceCriteria": [
+        "Gerar páginas com ordem em UTC, desempate por ID e vínculo com o manifesto.",
+        "Conferir contagens de mensagens e referências de mídia em duas empresas.",
+        "Recusar cópia divergente ou ordem cronológica que difira do UTC."
+      ],
+      "priority": 33,
       "passes": false,
-      "notes": "Plano 04-07. Depende de MIG-02 e MIG-05."
+      "notes": "Plano 04-08. Depende de MIG-05 e MIG-06."
     }
   ]
 }

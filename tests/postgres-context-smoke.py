@@ -124,6 +124,20 @@ def verify():
                        for marker in private_markers)):
             raise RuntimeError("A cópia dos vínculos diverge do lote ou expõe informações de autenticação.")
         print("PostgreSQL: cópia lógica incluiu cinco vínculos e seis checkpoints, com os vínculos dentro do manifesto.")
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-legacy-contact-import.test.js", env=environment)
+        contact_batch_dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
+            "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.contact_identifiers", "--table=crm.import_batches",
+            stdout=subprocess.PIPE,
+        ).stdout
+        private_markers = (b"MIG06_PRIVADO", b"mig06-contato@example.test", b"mig06-vazio@example.test", b"mig06-outra@example.test")
+        if (contact_batch_dump.count(b"'contatos'") != 2
+                or any(marker in contact_batch_dump or marker.hex().encode("ascii") in contact_batch_dump.lower()
+                       for marker in private_markers)):
+            raise RuntimeError("A cópia dos lotes de contatos diverge ou contém dados legíveis.")
+        print("PostgreSQL: cópia lógica dos lotes cifrados confirmou dois checkpoints de contatos e nenhum marcador legível.")
     finally:
         run("down", "--remove-orphans")
 
