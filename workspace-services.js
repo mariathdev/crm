@@ -42,7 +42,12 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  // The migrated default ID is intentionally stable and is also accepted by pipeline routes.
  if(!found)found=match(path,'/api/pipelines/(default)(?:/(stages))?');
  if(found){const id=found[1];
-  if(found[2]==='stages'&&method==='PUT'){const input=await read(),stages=crm.savePipeline(input.stages,id);runtime.publishUpdate();return respond({stages,pipeline:safePipeline(crm.getPipeline(id))});}
+  if (found[2] === 'stages' && method === 'PUT') {
+   const input = await read();
+   const pipeline = safePipeline(crm.savePipelineStages(input.stages, id));
+   runtime.publishUpdate();
+   return respond({ stages: pipeline.stages, pipeline });
+  }
   if(!found[2]&&method==='GET'){const value=pipelines().find(row=>row.id===id);if(!value)unavailable();return respond({pipeline:safePipeline(value)});}
   if(!found[2]&&method==='PATCH'){const value=crm.updatePipeline(id,await read());runtime.publishUpdate();return respond({pipeline:safePipeline(value)});}
   if(!found[2]&&method==='DELETE'){const value=crm.archivePipeline(id);runtime.publishUpdate();return respond({pipeline:safePipeline(value)});}

@@ -507,8 +507,8 @@
         "Manter mensagens de validação, arquivamento e roteamento em operações comuns."
       ],
       "priority": 39,
-      "passes": false,
-      "notes": "Plano 04-14. Depende de MIG-11. O diagnóstico de leads em funil arquivado permanece no ensaio para conciliar ocorrências anteriores."
+      "passes": true,
+      "notes": "Plano 04-14 aprovado em Windows, Docker Linux, Chromium e revisão independente. Duas conexões confirmaram as decisões sob a mesma transação e o PUT retornou um catálogo consistente."
     },
     {
       "id": "MIG-13",

@@ -163,7 +163,14 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
   const addStage = db.prepare('INSERT INTO pipeline_stages(id,name,position,pipeline_id,outcome) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,position=excluded.position,outcome=excluded.outcome WHERE pipeline_stages.pipeline_id=excluded.pipeline_id');
   const selectStages = db.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
   const pipeline = (pipelineId='default') => selectStages.all(pipelineId).map(({id,name})=>[id,name]);
-  if (!pipeline().length) transaction(() => defaultStages.forEach(([id,name],position)=>addStage.run(id,name,position,'default',id==='ganho'?'won':null)));
+  if (!pipeline().length) {
+    transaction(() => {
+      if (pipeline().length) return;
+      for (const [position, [id, name]] of defaultStages.entries()) {
+        addStage.run(id, name, position, 'default', id === 'ganho' ? 'won' : null);
+      }
+    });
+  }
   const defaultPipelineId = () => db.prepare('SELECT id FROM pipelines WHERE is_default=1 AND active=1').get()?.id || 'default';
   const pipelineError = (message,status=400) => {throw Object.assign(new Error(message),{status,code:'invalid_pipeline'});};
   function getPipeline(id) {
@@ -198,35 +205,68 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
       return {id,name,position,outcome};
     });
   }
-  function savePipeline(rows,pipelineId='default') {
-    const target=getPipeline(pipelineId);if(!target.active)pipelineError('Reative o funil antes de editar suas etapas.');
-    const normalized=stageRows(rows,pipelineId),ids=new Set(normalized.map(row=>row.id));
-    if(target.stages.some(([id])=>!ids.has(id)))pipelineError('Mantenha as etapas existentes para preservar o histórico.');
-    transaction(()=>normalized.forEach(row=>addStage.run(row.id,row.name,row.position,pipelineId,row.outcome)));
-    return pipeline(pipelineId);
+  function savePipelineStages(rows,pipelineId='default') {
+    return transaction(() => {
+      const target = getPipeline(pipelineId);
+      if (!target.active) pipelineError('Reative o funil antes de editar suas etapas.');
+      const normalized = stageRows(rows, pipelineId);
+      const ids = new Set(normalized.map(row => row.id));
+      if (target.stages.some(([id]) => !ids.has(id))) pipelineError('Mantenha as etapas existentes para preservar o histórico.');
+      for (const row of normalized) addStage.run(row.id, row.name, row.position, pipelineId, row.outcome);
+      return getPipeline(pipelineId);
+    });
+  }
+  function savePipeline(rows, pipelineId) {
+    return savePipelineStages(rows, pipelineId).stages;
   }
   function createPipeline(data={}) {
     const checked=checkedPipelineInput(data),id=randomUUID(),time=new Date().toISOString();
-    const rows=stageRows(data.stages||defaultStages.map(([key,name])=>({name,outcome:key==='ganho'?'won':null})),id);
-    transaction(()=>{
-      if(data.isDefault)db.prepare('UPDATE pipelines SET is_default=0').run();
-      db.prepare('INSERT INTO pipelines VALUES(?,?,?,?,?,1,?,?)').run(id,checked.name,checked.description,checked.color,Number(data.isDefault===true),time,time);
-      for(const row of rows)addStage.run(row.id,row.name,row.position,id,row.outcome);
-    });return getPipeline(id);
+    return transaction(() => {
+      const rows = stageRows(data.stages || defaultStages.map(([key, name]) => ({ name, outcome: key === 'ganho' ? 'won' : null })), id);
+      if (data.isDefault) db.prepare('UPDATE pipelines SET is_default=0').run();
+      db.prepare('INSERT INTO pipelines VALUES(?,?,?,?,?,1,?,?)').run(id, checked.name, checked.description, checked.color, Number(data.isDefault === true), time, time);
+      for (const row of rows) addStage.run(row.id, row.name, row.position, id, row.outcome);
+      return getPipeline(id);
+    });
   }
   function updatePipeline(id,data) {
-    const previous=getPipeline(id),checked=checkedPipelineInput(data,previous);
-    if(data.isDefault===true&&(data.active===false||data.active===undefined&&!previous.active))pipelineError('O funil padrão precisa estar ativo. Reative-o antes de defini-lo como padrão.');
-    if(data.active===false)return archivePipeline(id);
-    if(data.isDefault===false&&previous.isDefault)pipelineError('Escolha outro funil padrão antes de remover este padrão.');
-    transaction(()=>{if(data.isDefault)db.prepare('UPDATE pipelines SET is_default=0').run();db.prepare('UPDATE pipelines SET name=?,description=?,color=?,is_default=?,active=?,updated_at=? WHERE id=?').run(checked.name,checked.description,checked.color,Number(data.isDefault??previous.isDefault),Number(data.active??previous.active),new Date().toISOString(),id);});return getPipeline(id);
+    return transaction(() => {
+      const previous = getPipeline(id);
+      const checked = checkedPipelineInput(data, previous);
+      if (data.isDefault === true && (data.active === false || data.active === undefined && !previous.active)) {
+        pipelineError('O funil padrão precisa estar ativo. Reative-o antes de defini-lo como padrão.');
+      }
+      if (data.active === false) return archivePipelineInTransaction(previous);
+      if (data.isDefault === false && previous.isDefault) pipelineError('Escolha outro funil padrão antes de remover este padrão.');
+      if (data.isDefault) db.prepare('UPDATE pipelines SET is_default=0').run();
+      db.prepare('UPDATE pipelines SET name=?,description=?,color=?,is_default=?,active=?,updated_at=? WHERE id=?')
+        .run(checked.name, checked.description, checked.color, Number(data.isDefault ?? previous.isDefault),
+          Number(data.active ?? previous.active), new Date().toISOString(), id);
+      return getPipeline(id);
+    });
+  }
+  function archivePipelineInTransaction({ id, isDefault, leadCount }) {
+    if (isDefault) pipelineError('O funil padrão não pode ser arquivado.');
+    if (leadCount) pipelineError('Transfira os leads deste funil antes de arquivá-lo.');
+    db.prepare('UPDATE pipelines SET active=0,updated_at=? WHERE id=?').run(new Date().toISOString(), id);
+    db.prepare('UPDATE pipeline_routing_rules SET enabled=0 WHERE pipeline_id=?').run(id);
+    return getPipeline(id);
   }
   function archivePipeline(id) {
-    const previous=getPipeline(id);if(previous.isDefault)pipelineError('O funil padrão não pode ser arquivado.');if(previous.leadCount)pipelineError('Transfira os leads deste funil antes de arquivá-lo.');
-    transaction(()=>{db.prepare('UPDATE pipelines SET active=0,updated_at=? WHERE id=?').run(new Date().toISOString(),id);db.prepare('UPDATE pipeline_routing_rules SET enabled=0 WHERE pipeline_id=?').run(id);});return getPipeline(id);
+    return transaction(() => archivePipelineInTransaction(getPipeline(id)));
   }
   function routingRules(){return db.prepare('SELECT * FROM pipeline_routing_rules ORDER BY priority,id').all().map(row=>({id:row.id,name:row.name,enabled:Boolean(row.enabled),priority:row.priority,pipelineId:row.pipeline_id,stageId:row.stage_id,conditions:JSON.parse(row.conditions)}));}
-  function saveRoutingRules(input){const rules=checkedRoutingRules(input,listPipelines({includeArchived:true}));transaction(()=>{db.prepare('DELETE FROM pipeline_routing_rules').run();const insertRule=db.prepare('INSERT INTO pipeline_routing_rules VALUES(?,?,?,?,?,?,?)');for(const rule of rules)insertRule.run(rule.id,rule.name,Number(rule.enabled),rule.priority,rule.pipelineId,rule.stageId,JSON.stringify(rule.conditions));});return routingRules();}
+  function saveRoutingRules(input) {
+    return transaction(() => {
+      const rules = checkedRoutingRules(input, listPipelines({ includeArchived: true }));
+      db.prepare('DELETE FROM pipeline_routing_rules').run();
+      const insertRule = db.prepare('INSERT INTO pipeline_routing_rules VALUES(?,?,?,?,?,?,?)');
+      for (const rule of rules) {
+        insertRule.run(rule.id, rule.name, Number(rule.enabled), rule.priority, rule.pipelineId, rule.stageId, JSON.stringify(rule.conditions));
+      }
+      return routingRules();
+    });
+  }
   function previewRouting(input={}){if(!input||typeof input!=='object'||Array.isArray(input))pipelineError('Informe os campos de origem para testar a distribuição.');return choosePipeline(routingRules(),input,listPipelines(),defaultPipelineId());}
   const terminalStage = (pipelineId,outcome) => db.prepare('SELECT id FROM pipeline_stages WHERE pipeline_id=? AND outcome=? ORDER BY position LIMIT 1').get(pipelineId,outcome)?.id;
 
@@ -314,9 +354,9 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
   `);
 
   function transaction(action) {
+    db.exec('BEGIN IMMEDIATE');
     const previousNotifications = pendingInbound;
     pendingInbound = [];
-    db.exec('BEGIN IMMEDIATE');
     try {
       const result = action();
       db.exec('COMMIT');
@@ -686,7 +726,7 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
       if(input.traffic)recordTouchValue(lead.id,{...input.traffic,channelId:input.channelId??input.traffic.channelId});
       return leadView(get.get(lead.id));
     }),
-    listPipelines,getPipeline,defaultPipelineId,createPipeline,updatePipeline,archivePipeline,routingRules,saveRoutingRules,previewRouting,moveLeadPipeline,updateLead,
+    listPipelines,getPipeline,defaultPipelineId,createPipeline,updatePipeline,archivePipeline,savePipelineStages,routingRules,saveRoutingRules,previewRouting,moveLeadPipeline,updateLead,
     leadsByEmail(email){if(typeof email!=='string'||!email.trim())return [];return db.prepare('SELECT * FROM leads WHERE lower(trim(email))=? OR (channel=\'email\' AND lower(trim(address))=?) ORDER BY id').all(email.trim().toLowerCase(),email.trim().toLowerCase()).map(leadView);},
     sync: events => transaction(() => { for (const event of events) upsert(event); }),
     move: (id,stage,metadata={}) => transaction(()=>moveLead(id,stage,metadata)),

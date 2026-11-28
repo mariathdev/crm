@@ -6,11 +6,129 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openCrm } from './crm.js';
 import { createAnalytics } from './analytics.js';
+import { handleWorkspaceServices } from './workspace-services.js';
+import { temporaryDirectory } from './tests/private-storage-fixture.js';
 
 const wa=(address='5511999999999@s.whatsapp.net',extra={})=>({channel:'whatsapp',address,name:'Contato',body:'Olá',externalId:Math.random().toString(),account:'main@s.whatsapp.net',channelId:'primary',...extra});
 const rule=(pipelineId,conditions,extra={})=>({name:'Rota de entrada',pipelineId,conditions,enabled:true,...extra});
 const condition=(field,value,operator='equals',extra={})=>({field,operator,value,...extra});
 const fresh=t=>{const crm=openCrm(':memory:',{externalAutomations:true});t.after(()=>crm.close());return crm;};
+
+function pipelineConnections(t) {
+ const { directory, resources } = temporaryDirectory(t, 'follow-crm-pipeline-concurrency-');
+ const file = join(directory, 'inbox.sqlite');
+ const first = openCrm(file);
+ resources.defer(() => first.close());
+ const second = openCrm(file);
+ resources.defer(() => second.close());
+ return { first, second };
+}
+
+function beforeNextWrite(t, competingWrite) {
+ const originalExec = DatabaseSync.prototype.exec;
+ let pending = true;
+ // Run an independent commit immediately before the first connection acquires its write lock.
+ t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+  if (pending && sql === 'BEGIN IMMEDIATE') {
+   pending = false;
+   competingWrite();
+  }
+  return originalExec.call(this, sql);
+ });
+}
+
+for (const [method, archive] of [
+ ['arquivar', (crm, id) => crm.archivePipeline(id)],
+ ['arquivar pela edição', (crm, id) => crm.updatePipeline(id, { active: false })]
+]) {
+ test(`uma segunda conexão pode gravar um lead antes de ${method} e impede o arquivamento`, t => {
+  const { first, second } = pipelineConnections(t);
+  const business = first.createPipeline({ name: 'Vendas' });
+  beforeNextWrite(t, () => second.captureLead({ channel: 'email', address: 'concorrencia@example.test', pipelineId: business.id }));
+  assert.throws(() => archive(first, business.id), { status: 400, code: 'invalid_pipeline', message: /Transfira os leads/ });
+  assert.equal(first.getPipeline(business.id).active, true);
+  assert.equal(first.getPipeline(business.id).leadCount, 1);
+ });
+}
+
+test('a gravação concorrente de regras confere o destino já arquivado', t => {
+ const { first, second } = pipelineConnections(t);
+ const business = first.createPipeline({ name: 'Vendas' });
+ const [original] = first.saveRoutingRules([rule(business.id, [condition('channel', 'email')], { id: 'entrada' })]);
+ beforeNextWrite(t, () => second.archivePipeline(business.id));
+ const proposed = { ...original, name: 'Tentativa de reativar' };
+ assert.throws(() => first.saveRoutingRules([proposed]), { status: 400, code: 'invalid_pipeline_rule' });
+ assert.deepEqual(first.routingRules(), [{ ...original, enabled: false }]);
+ assert.equal(first.captureLead({ channel: 'email', address: 'fallback@example.test' }).pipeline_id, 'default');
+
+ second.updatePipeline(business.id, { active: true });
+ assert.equal(first.saveRoutingRules([proposed])[0].enabled, true);
+ assert.equal(first.captureLead({ channel: 'email', address: 'roteado@example.test' }).pipeline_id, business.id);
+});
+
+test('uma edição de metadados não reativa um funil arquivado por outra conexão', t => {
+ const { first, second } = pipelineConnections(t);
+ const business = first.createPipeline({ name: 'Vendas' });
+ beforeNextWrite(t, () => second.archivePipeline(business.id));
+ const renamed = first.updatePipeline(business.id, { name: 'Comercial' });
+ assert.equal(renamed.name, 'Comercial');
+ assert.equal(renamed.active, false);
+});
+
+test('a criação do funil recusa um ID de etapa que outra conexão gravou primeiro', t => {
+ const { first, second } = pipelineConnections(t);
+ const stages = [{ id: 'etapa-compartilhada', name: 'Entrada' }];
+ beforeNextWrite(t, () => second.createPipeline({ name: 'Catálogo confirmado', stages }));
+ assert.throws(() => first.createPipeline({ name: 'Catálogo concorrente', isDefault: true, stages }),
+  { status: 400, code: 'invalid_pipeline', message: /pertence a outro funil/ });
+ assert.equal(first.defaultPipelineId(), 'default');
+ const others = first.listPipelines().filter(pipeline => pipeline.id !== 'default');
+ assert.deepEqual(others.map(pipeline => [pipeline.name, pipeline.stages]), [['Catálogo confirmado', [['etapa-compartilhada', 'Entrada']]]]);
+});
+
+test('a edição de etapas confere o funil após outra conexão arquivá-lo', t => {
+ const { first, second } = pipelineConnections(t);
+ const business = first.createPipeline({ name: 'Vendas' });
+ const stages = [...business.stageDetails, { id: 'retorno', name: 'Retorno' }];
+ beforeNextWrite(t, () => second.archivePipeline(business.id));
+ assert.throws(() => first.savePipeline(stages, business.id),
+  { status: 400, code: 'invalid_pipeline', message: /Reative o funil/ });
+ assert.deepEqual(first.getPipeline(business.id).stageDetails, business.stageDetails);
+});
+
+test('a inicialização preserva as etapas que outra conexão semeou e editou', t => {
+ const { directory, resources } = temporaryDirectory(t, 'follow-crm-pipeline-bootstrap-');
+ const file = join(directory, 'inbox.sqlite');
+ beforeNextWrite(t, () => {
+  const other = openCrm(file);
+  try {
+   other.savePipeline(other.pipeline().map(([id, name]) => [id, id === 'novo' ? 'Entrada confirmada' : name]));
+  } finally { other.close(); }
+ });
+ const crm = openCrm(file);
+ resources.defer(() => crm.close());
+ assert.equal(crm.pipeline().length, 4);
+ assert.deepEqual(crm.pipeline()[0], ['novo', 'Entrada confirmada']);
+});
+
+test('o PUT de etapas retorna a mesma versão do catálogo quando outra conexão grava após o commit', async t => {
+ const { first, second } = pipelineConnections(t);
+ const rename = next => first.pipeline().map(([id, name]) => [id, id === 'novo' ? next : name]);
+ const input = { stages: rename('Primeira edição') };
+ const runtime = { crm: first, publishUpdate() { second.savePipeline(rename('Segunda edição')); } };
+ let status;
+ let payload;
+ const response = { writeHead(value) { status = value; }, end(value) { payload = JSON.parse(value); } };
+ assert.equal(await handleWorkspaceServices({
+  runtime, user: { id: 'owner' }, path: '/api/pipelines/default/stages', method: 'PUT', params: new URLSearchParams(),
+  readJson: async () => input, response
+ }), true);
+ assert.equal(status, 200);
+ assert.deepEqual(payload.stages, input.stages);
+ assert.deepEqual(payload.pipeline.stages, input.stages);
+ assert.equal(payload.pipeline.stageDetails[0].name, 'Primeira edição');
+ assert.deepEqual(first.pipeline()[0], ['novo', 'Segunda edição']);
+});
 
 test('real legacy schema migrates the existing funnel without changing lead, stage, message or relationship IDs',t=>{
  const folder=mkdtempSync(join(tmpdir(),'crm-pipelines-')),file=join(folder,'inbox.sqlite');t.after(()=>rmSync(folder,{recursive:true,force:true}));
