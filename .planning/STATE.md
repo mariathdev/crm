@@ -4,9 +4,9 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 29
-  completed_plans: 28
-  percent: 96
+  total_plans: 31
+  completed_plans: 29
+  percent: 93
 ---
 
 # Estado do projeto
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-12 · inventário do funil comercial
+Plan: 04-13 · carga cifrada do catálogo de funis
 
-Status: A carga completa da caixa de entrada foi retomada após falha e reconciliada por empresa no PostgreSQL isolado. A próxima fatia confere funis, etapas, roteamento e vínculos de leads no legado.
+Status: O inventário verificável do funil comercial preserva ordem, referências e estados da cópia legada. A próxima fatia leva funis e etapas ao PostgreSQL com cifragem e checkpoint por empresa.
 
-Last activity: 2026-11-28 — MIG-10 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-28 — MIG-11 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Ensaio da caixa inteira](phases/04-migracao/04-11-SUMMARY.md) · [Próxima história](phases/04-migracao/04-12-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Inventário de funis](phases/04-migracao/04-12-SUMMARY.md) · [Próxima história](phases/04-migracao/04-13-PLAN.md) · [Concorrência no arquivamento](phases/04-migracao/04-14-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

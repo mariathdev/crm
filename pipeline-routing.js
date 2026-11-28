@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
+export const defaultPipelineStages = Object.freeze([
+  ['novo', 'Novo lead'],
+  ['qualificacao', 'Em qualificação'],
+  ['proposta', 'Proposta enviada'],
+  ['ganho', 'Fechado']
+].map(stage => Object.freeze(stage)));
+
 export const routingFields = Object.freeze(['channel','channelId','emailAccountId','source','utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_id','gclid','gbraid','wbraid','fbclid','fbc','fbp','referrer','landing_url']);
 export const routingOperators = Object.freeze(['equals','contains','starts_with','exists']);
 const fail = message => { throw Object.assign(new Error(message), { status:400, code:'invalid_pipeline_rule' }); };

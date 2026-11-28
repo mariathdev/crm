@@ -481,8 +481,34 @@
         "Vincular o relatório técnico ao manifesto e manter nomes, descrições e condições fora da saída."
       ],
       "priority": 37,
+      "passes": true,
+      "notes": "Plano 04-12 aprovado com esquema antigo e atual e revisão independente. Preserva resultado e proteção contra redistribuição, e sinaliza leads em funis arquivados."
+    },
+    {
+      "id": "MIG-12",
+      "title": "Importar catálogo cifrado de funis e etapas por empresa",
+      "description": "Carregar os funis e etapas do plano conferido, com RLS, cifragem autenticada e checkpoint transacional.",
+      "acceptanceCriteria": [
+        "Preservar IDs, ordem, resultado, arquivamento e funil padrão em duas empresas com IDs locais coincidentes.",
+        "Conferir divergência, compatibilidade com o esquema antigo, falta de chaves, rollback e retomada concorrente no PostgreSQL isolado.",
+        "Confirmar que o backup preserva as relações e armazena nomes e descrições cifrados."
+      ],
+      "priority": 38,
       "passes": false,
-      "notes": "Plano 04-12. Depende do inventário 04-02 e de MIG-10."
+      "notes": "Plano 04-13. Depende de MIG-02 e MIG-11."
+    },
+    {
+      "id": "FUN-02",
+      "title": "Serializar arquivamento de funis com a entrada de leads",
+      "description": "Eliminar a janela entre verificar o catálogo SQLite e gravar o arquivamento ou as regras, preservando a proteção das empresas existentes na transição.",
+      "acceptanceCriteria": [
+        "Demonstrar que um funil não pode ser arquivado se uma segunda conexão já confirmou um lead nele.",
+        "Impedir que uma gravação concorrente reative regras que apontam para um funil arquivado.",
+        "Manter mensagens de validação, arquivamento e roteamento em operações comuns."
+      ],
+      "priority": 39,
+      "passes": false,
+      "notes": "Plano 04-14. Depende de MIG-11. O diagnóstico de leads em funil arquivado permanece no ensaio para conciliar ocorrências anteriores."
     }
   ]
 }

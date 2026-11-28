@@ -143,7 +143,7 @@ export async function reconcileLegacyIdentity(directory, expectedInventory, { in
       }
     } else if (workspaceId && file.endsWith('inbox.sqlite')) {
       authorReferences.push(...readAuthorReferences(database, tables, workspaceId, membersByWorkspace.get(workspaceId)));
-      inspectInbox?.(database, workspaceId);
+      inspectInbox?.(database, workspaceId, tables);
     }
   });
   if (!isDeepStrictEqual(inventory, expectedInventory)) {

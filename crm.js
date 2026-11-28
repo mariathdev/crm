@@ -1,13 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { checkedRoutingRules, choosePipeline, routingContext } from './pipeline-routing.js';
-
-const defaultStages = [
-  ['novo', 'Novo lead'],
-  ['qualificacao', 'Em qualificação'],
-  ['proposta', 'Proposta enviada'],
-  ['ganho', 'Fechado']
-];
+import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, routingContext } from './pipeline-routing.js';
 
 const quotePattern = /\b(pre[cç]o|valor|or[cç]amento)\b/i;
 const humanPattern = /\b(atendente|humano|consultor)\b/i;
