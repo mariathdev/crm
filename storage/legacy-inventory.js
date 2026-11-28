@@ -153,7 +153,7 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
         inspectRows({ database, tables, file, workspaceId });
       }));
     } catch (error) {
-      if (error.code === 'LEGACY_IDENTITY_INVALID') throw error;
+      if (error.code === 'LEGACY_IDENTITY_INVALID' || error.code === 'LEGACY_INBOX_INVALID') throw error;
       throw inventoryError('LEGACY_DATABASE_INVALID', `A cópia de ${file} não é um banco SQLite válido para este domínio.`);
     }
     if (sha256 !== await checksum(path, entry)) throw changed();

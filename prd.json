@@ -403,8 +403,21 @@
         "Demonstrar duas empresas com IDs coincidentes e plano livre de conteúdo."
       ],
       "priority": 31,
+      "passes": true,
+      "notes": "Plano 04-06 aprovado em Windows/Linux e revisão independente. Lotes determinísticos por empresa vinculam manifesto e tamanho e excluem conteúdo."
+    },
+    {
+      "id": "MIG-06",
+      "title": "Carregar contatos cifrados com checkpoint",
+      "description": "Carregar a projeção de contato, inclusive leads sem mensagens, com envelopes, índices e checkpoint na mesma transação por empresa.",
+      "acceptanceCriteria": [
+        "Usar IDs e contagens dos lotes aprovados e preservar a projeção já suportada pelo repositório PostgreSQL.",
+        "Demonstrar rollback, reaplicação, comparação e falha de custódia de chaves no ensaio isolado.",
+        "Confirmar isolamento de empresas e ausência de conteúdo legível na cópia lógica."
+      ],
+      "priority": 32,
       "passes": false,
-      "notes": "Plano 04-06. Depende da identidade reconciliada e do lote de vínculos."
+      "notes": "Plano 04-07. Depende de MIG-02 e MIG-05."
     }
   ]
 }

@@ -57,6 +57,7 @@
 !storage/legacy-history-import.js
 !storage/legacy-inventory.js
 !storage/legacy-identity.js
+!storage/legacy-inbox-batches.js
 !storage/message-attachments.js
 !storage/send-intents.js
 !storage/manual-send-worker.js

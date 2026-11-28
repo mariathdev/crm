@@ -127,7 +127,7 @@ function readAuthorReferences(database, tables, workspaceId, membershipIds) {
 }
 
 /** Reconcilia identidade sem projetar senhas, nomes, endereços ou estado temporário de autenticação. */
-export async function reconcileLegacyIdentity(directory, expectedInventory) {
+export async function reconcileLegacyIdentity(directory, expectedInventory, { inspectInbox } = {}) {
   if (expectedInventory?.formatVersion !== 1) throw new TypeError('Informe o inventário da cópia congelada.');
   let identity;
   const membersByWorkspace = new Map();
@@ -143,6 +143,7 @@ export async function reconcileLegacyIdentity(directory, expectedInventory) {
       }
     } else if (workspaceId && file.endsWith('inbox.sqlite')) {
       authorReferences.push(...readAuthorReferences(database, tables, workspaceId, membersByWorkspace.get(workspaceId)));
+      inspectInbox?.(database, workspaceId);
     }
   });
   if (!isDeepStrictEqual(inventory, expectedInventory)) {
