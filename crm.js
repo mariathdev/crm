@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, routingContext } from './pipeline-routing.js';
+import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, initialPipeline, routingContext } from './pipeline-routing.js';
 
 const quotePattern = /\b(pre[cç]o|valor|or[cç]amento)\b/i;
 const humanPattern = /\b(atendente|humano|consultor)\b/i;
@@ -117,7 +117,8 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     CREATE INDEX IF NOT EXISTS stages_pipeline ON pipeline_stages(pipeline_id,position);
     CREATE UNIQUE INDEX IF NOT EXISTS one_default_pipeline ON pipelines(is_default) WHERE is_default=1;
   `);
-  db.prepare("INSERT OR IGNORE INTO pipelines VALUES('default','Funil principal','','#2463F4',1,1,?,?)").run(new Date().toISOString(),new Date().toISOString());
+  db.prepare('INSERT OR IGNORE INTO pipelines VALUES (?,?,?,?,1,1,?,?)')
+    .run(initialPipeline.id, initialPipeline.name, initialPipeline.description, initialPipeline.color, new Date().toISOString(), new Date().toISOString());
   db.prepare("UPDATE pipeline_stages SET outcome='won' WHERE id='ganho' AND outcome IS NULL").run();
 
   const messageColumns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
-import { createRecordEncryption } from './record-encryption.js';
+import { createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
 import { contactIdentifiers, createContactLookup, normalizeContactIdentifier } from './contact-identifiers.js';
 import { applyImportBatch } from './import-batches.js';
 
@@ -137,26 +137,6 @@ export async function openMessage(encryption, workspaceId, contactId, messageId,
   return { id: messageId, contactId, direction, createdAt, body, externalId, ...(metadata !== undefined && { metadata }) };
 }
 
-async function withPageEncryption(keyProvider, openPage) {
-  const keys = new Map();
-  const encryption = createRecordEncryption({
-    getActiveKey: scope => keyProvider.getActiveKey(scope),
-    async getKey(scope) {
-      const scopeKey = JSON.stringify([scope.workspaceId, scope.purpose, scope.keyId]);
-      if (!keys.has(scopeKey)) {
-        const key = await keyProvider.getKey(scope);
-        if (Buffer.isBuffer(key) && key.length === 32) keys.set(scopeKey, Buffer.from(key));
-      }
-      return keys.get(scopeKey);
-    }
-  });
-  try {
-    return await openPage(encryption);
-  } finally {
-    for (const key of keys.values()) key.fill(0);
-  }
-}
-
 /** O chamador já identificou a empresa e autorizou o acesso ao contato e à mensagem. */
 export function createContactMessageRepository({ pool, keyProvider, readLookupKeyIds }) {
   const encryption = createRecordEncryption(keyProvider);
@@ -181,7 +161,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     `, [workspaceId, ids]));
     if (rows.length !== contacts.length) throw contactImportMismatch();
     const byId = new Map(rows.map(row => [row.contact_id, row]));
-    await withPageEncryption(keyProvider, async readEncryption => {
+    await withBatchRecordEncryption(keyProvider, async readEncryption => {
       for (const { contactId, contactData } of contacts) {
         const row = byId.get(contactId);
         if (!row || !isDeepStrictEqual(await openContact(readEncryption, workspaceId, contactId, row), contactData)) {
@@ -282,7 +262,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
           FROM candidates JOIN crm.contacts c ON c.workspace_id = $1 AND c.id = candidates.contact_id
          ORDER BY c.id
       `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]));
-      return withPageEncryption(keyProvider, async pageEncryption => {
+      return withBatchRecordEncryption(keyProvider, async pageEncryption => {
         const contactIds = [];
         for (const row of rows.slice(0, contactLookupPageSize)) {
           const contact = await openContact(pageEncryption, workspaceId, row.id, row);
@@ -369,7 +349,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
         });
         if (rows.length !== ids.length) throw messageImportMismatch();
         const byId = new Map(rows.map(row => [row.id, row]));
-        await withPageEncryption(keyProvider, async readEncryption => {
+        await withBatchRecordEncryption(keyProvider, async readEncryption => {
           for (const { context, content } of prepared) {
             const { recordId: id, direction, createdAt } = context;
             const row = byId.get(id);
@@ -408,7 +388,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT ${historyPageSize + 1}
       `, parameters));
-      return withPageEncryption(keyProvider, async pageEncryption => {
+      return withBatchRecordEncryption(keyProvider, async pageEncryption => {
         const messages = [];
         for (const row of rows.slice(0, historyPageSize).reverse()) {
           messages.push(await openMessage(pageEncryption, workspaceId, normalizedContactId, row.id, row));

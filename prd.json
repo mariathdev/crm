@@ -494,8 +494,8 @@
         "Confirmar que o backup preserva as relações e armazena nomes e descrições cifrados."
       ],
       "priority": 38,
-      "passes": false,
-      "notes": "Plano 04-13. Depende de MIG-02 e MIG-11."
+      "passes": true,
+      "notes": "Plano 04-13 aprovado em PostgreSQL descartável e revisão independente. Restaurou três funis, nove etapas e dois checkpoints de duas empresas, com IDs editáveis e conteúdo cifrados."
     },
     {
       "id": "FUN-02",
@@ -509,6 +509,19 @@
       "priority": 39,
       "passes": false,
       "notes": "Plano 04-14. Depende de MIG-11. O diagnóstico de leads em funil arquivado permanece no ensaio para conciliar ocorrências anteriores."
+    },
+    {
+      "id": "MIG-13",
+      "title": "Importar regras cifradas de roteamento com destinos verificados",
+      "description": "Cifrar a configuração legada de regras e vincular seus destinos ao catálogo, ao manifesto e à empresa.",
+      "acceptanceCriteria": [
+        "Preservar escolhas, ordem e estado das regras em duas empresas, incluindo destino arquivado de regra desativada.",
+        "Provar falha de custódia, referências cruzadas, transação, reaplicação e empresa sem regras.",
+        "Restaurar configuração e vínculos do backup com a custódia autorizada."
+      ],
+      "priority": 40,
+      "passes": false,
+      "notes": "Plano 04-15. Depende de MIG-11 e MIG-12."
     }
   ]
 }

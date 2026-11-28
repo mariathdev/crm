@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+export const initialPipeline = Object.freeze({ id: 'default', name: 'Funil principal', description: '', color: '#2463F4' });
 export const defaultPipelineStages = Object.freeze([
   ['novo', 'Novo lead'],
   ['qualificacao', 'Em qualificação'],

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { checkedRoutingRules, defaultPipelineStages } from '../pipeline-routing.js';
+import { checkedRoutingRules, defaultPipelineStages, initialPipeline } from '../pipeline-routing.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
 import { legacyId } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const formatVersion = 1;
 const ruleIdPattern = /^[A-Za-z0-9_-]{1,100}$/;
@@ -159,13 +160,14 @@ function readWorkspace(database, tables) {
   };
 }
 
-/** Produz a projeção técnica do funil dentro da conferência da mesma cópia aceita para a caixa. */
-export async function planLegacyPipelines(directory, expectedInventory) {
+async function inspectLegacyPipelines(directory, expectedInventory, inspectWorkspace) {
   const manifest = structuredClone(expectedInventory);
   const projections = new Map();
   const { manifestSha256 } = await reconcileLegacyIdentity(directory, manifest, {
     inspectInbox(database, workspaceId, tables) {
-      projections.set(workspaceId, readWorkspace(database, tables));
+      const projection = readWorkspace(database, tables);
+      projections.set(workspaceId, projection);
+      inspectWorkspace?.(database, workspaceId, projection);
     }
   });
   const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
@@ -181,4 +183,42 @@ export async function planLegacyPipelines(directory, expectedInventory) {
   const planSha256 = createHash('sha256')
     .update(JSON.stringify(['follow-leadz.crm.pipelines', formatVersion, manifestSha256])).digest('hex');
   return { formatVersion, manifestSha256, planSha256, workspaces };
+}
+
+/** Produz a projeção técnica do funil dentro da conferência da mesma cópia aceita para a caixa. */
+export function planLegacyPipelines(directory, expectedInventory) {
+  return inspectLegacyPipelines(directory, expectedInventory);
+}
+
+function readCatalog(database, { pipelines, stages }) {
+  const pipelineDetails = new Map();
+  if (pipelines.some(pipeline => !pipeline.synthesized)) {
+    for (const { id, ...details } of database.prepare(`SELECT id, name, description, color,
+      created_at AS createdAt, updated_at AS updatedAt FROM main.pipelines`).iterate()) pipelineDetails.set(id, details);
+  }
+  const stageNames = new Map();
+  if (stages.some(stage => !stage.synthesized)) {
+    for (const { id, name } of database.prepare('SELECT id, name FROM main.pipeline_stages').iterate()) stageNames.set(id, name);
+  }
+  const defaultNames = new Map(defaultPipelineStages);
+  return {
+    pipelines: pipelines.map(pipeline => ({
+      ...pipeline,
+      ...(pipeline.synthesized ? { ...initialPipeline, createdAt: null, updatedAt: null } : pipelineDetails.get(pipeline.id))
+    })),
+    stages: stages.map(stage => ({ ...stage, name: stage.synthesized ? defaultNames.get(stage.id) : stageNames.get(stage.id) }))
+  };
+}
+
+/** Lê o conteúdo somente para a empresa escolhida no plano aceito, após conferir a cópia inteira. */
+export async function readLegacyPipelineCatalog(directory, expectedInventory, { workspaceId, planSha256 } = {}) {
+  if (!isPostgresWorkspaceId(workspaceId) || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
+    throw new TypeError('Informe a empresa e o plano aceito do catálogo de funis.');
+  }
+  let catalog;
+  const plan = await inspectLegacyPipelines(directory, expectedInventory, (database, currentWorkspace, projection) => {
+    if (workspaceId === currentWorkspace) catalog = readCatalog(database, projection);
+  });
+  if (!catalog || plan.planSha256 !== planSha256) throw invalidPipelines('O catálogo diverge do plano aceito de funis.');
+  return catalog;
 }

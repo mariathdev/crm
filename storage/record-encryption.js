@@ -30,7 +30,7 @@ function authenticatedData(context, formatVersion, keyId, binary) {
   return Buffer.from(JSON.stringify(fields));
 }
 
-export function createRecordEncryption(keyProvider) {
+export function createRecordEncryption(keyProvider, scopeIsActive = () => true) {
   if (typeof keyProvider?.getActiveKey !== 'function' || typeof keyProvider?.getKey !== 'function') {
     throw new TypeError('Informe um provedor de chaves de cifra.');
   }
@@ -43,7 +43,7 @@ export function createRecordEncryption(keyProvider) {
     } catch {
       throw keyUnavailable();
     }
-    if (!validKeyId(activeKey?.id) || !Buffer.isBuffer(activeKey.key) || activeKey.key.length !== 32) {
+    if (!scopeIsActive() || !validKeyId(activeKey?.id) || !Buffer.isBuffer(activeKey.key) || activeKey.key.length !== 32) {
       throw keyUnavailable();
     }
 
@@ -72,7 +72,7 @@ export function createRecordEncryption(keyProvider) {
     } catch {
       throw keyUnavailable();
     }
-    if (!Buffer.isBuffer(key) || key.length !== 32) throw keyUnavailable();
+    if (!scopeIsActive() || !Buffer.isBuffer(key) || key.length !== 32) throw keyUnavailable();
 
     try {
       const decipher = createDecipheriv(algorithm, key, nonce, { authTagLength: tagLength });
@@ -103,4 +103,44 @@ export function createRecordEncryption(keyProvider) {
       return open(context, envelope, true);
     }
   };
+}
+
+/** Cache de chaves restrito a uma leitura ou gravação de lote. Consuma os registros em sequência. */
+export async function withBatchRecordEncryption(keyProvider, operation) {
+  const activeKeys = new Map();
+  const readableKeys = new Map();
+  let activeScope = true;
+  const encryption = createRecordEncryption({
+    async getActiveKey(scope) {
+      if (!activeScope) return undefined;
+      const index = JSON.stringify([scope.workspaceId, scope.purpose]);
+      if (!activeKeys.has(index)) {
+        const active = await keyProvider.getActiveKey(scope);
+        if (!activeScope) return undefined;
+        if (!activeKeys.has(index) && Buffer.isBuffer(active?.key) && active.key.length === 32) {
+          activeKeys.set(index, { id: active.id, key: Buffer.from(active.key) });
+        }
+      }
+      return activeKeys.get(index);
+    },
+    async getKey(scope) {
+      if (!activeScope) return undefined;
+      const index = JSON.stringify([scope.workspaceId, scope.purpose, scope.keyId]);
+      if (!readableKeys.has(index)) {
+        const key = await keyProvider.getKey(scope);
+        if (!activeScope) return undefined;
+        if (!readableKeys.has(index) && Buffer.isBuffer(key) && key.length === 32) readableKeys.set(index, Buffer.from(key));
+      }
+      return readableKeys.get(index);
+    }
+  }, () => activeScope);
+  try {
+    return await operation(encryption);
+  } finally {
+    activeScope = false;
+    for (const { key } of activeKeys.values()) key.fill(0);
+    for (const key of readableKeys.values()) key.fill(0);
+    activeKeys.clear();
+    readableKeys.clear();
+  }
 }

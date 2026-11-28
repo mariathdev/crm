@@ -73,7 +73,9 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.send_intents') IS NULL
        AND to_regclass('crm.send_attempts') IS NULL
        AND to_regclass('crm.import_batches') IS NULL
-       AND to_regclass('crm.imported_memberships') IS NULL")"
+       AND to_regclass('crm.imported_memberships') IS NULL
+       AND to_regclass('crm.pipeline_catalog') IS NULL
+       AND to_regclass('crm.pipeline_catalog_stages') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
 fi
@@ -83,7 +85,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 8 ]]
+[[ ${#applied_versions[@]} == 9 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -92,8 +94,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[5]}" == 6\|send-reconciliation\|* ]]
 [[ "${applied_versions[6]}" == 7\|import-batches\|* ]]
 [[ "${applied_versions[7]}" == 8\|import-memberships\|* ]]
+[[ "${applied_versions[8]}" == 9\|pipeline-catalog\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 008 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 009 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -107,9 +110,10 @@ BEGIN
     OR (SELECT count(*) FROM pg_catalog.pg_class
         WHERE oid IN ('crm.contacts'::regclass, 'crm.messages'::regclass, 'crm.message_attachments'::regclass,
                       'crm.contact_identifiers'::regclass, 'crm.send_intents'::regclass, 'crm.send_attempts'::regclass,
-                      'crm.import_batches'::regclass, 'crm.imported_memberships'::regclass)
+                      'crm.import_batches'::regclass, 'crm.imported_memberships'::regclass,
+                      'crm.pipeline_catalog'::regclass, 'crm.pipeline_catalog_stages'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 8 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 10 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END
