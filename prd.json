@@ -520,8 +520,21 @@
         "Restaurar configuração e vínculos do backup com a custódia autorizada."
       ],
       "priority": 40,
+      "passes": true,
+      "notes": "Plano 04-15 aprovado no PostgreSQL descartável e em revisão independente. Restaurou cinco regras, vínculos e seis checkpoints de três empresas e reproduziu as escolhas do SQLite."
+    },
+    {
+      "id": "MIG-14",
+      "title": "Importar a posição e o estado comercial dos leads",
+      "description": "Carregar os vínculos ao contato, funil e etapa por lote de uma empresa. Preservar o estado comercial e a referência histórica de roteamento.",
+      "acceptanceCriteria": [
+        "Conferir posições, resultados e regras antigas com contatos e catálogos do mesmo manifesto.",
+        "Preservar IDs de 64 bits, campos históricos, resultado e referências encontradas em funis arquivados.",
+        "Verificar cifragem, concorrência, interrupção, referências cruzadas e restauração."
+      ],
+      "priority": 41,
       "passes": false,
-      "notes": "Plano 04-15. Depende de MIG-11 e MIG-12."
+      "notes": "Plano 04-16. Depende de MIG-10, MIG-12 e MIG-13."
     }
   ]
 }

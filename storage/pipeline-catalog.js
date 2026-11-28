@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { applyImportBatch } from './import-batches.js';
+import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { readLegacyPipelineCatalog } from './legacy-pipelines.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
@@ -13,11 +12,14 @@ function catalogMismatch() {
 }
 
 function catalogBatchId(workspaceId, planSha256) {
-  const coordinate = ['follow-leadz.crm.pipeline-catalog', transformVersion, workspaceId, planSha256];
-  const digest = createHash('sha256').update(JSON.stringify(coordinate)).digest().subarray(0, 16);
-  digest[6] = (digest[6] & 0x0f) | 0x80;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  return digest.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+  return deterministicImportBatchId(['follow-leadz.crm.pipeline-catalog', transformVersion, workspaceId, planSha256]);
+}
+
+function checkedBatchId(workspaceId, planSha256) {
+  if (!isPostgresWorkspaceId(workspaceId) || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
+    throw new TypeError('Informe a empresa e o plano aceito do catálogo de funis.');
+  }
+  return catalogBatchId(workspaceId, planSha256);
 }
 
 function isId(value) {
@@ -99,6 +101,17 @@ function readCatalogRows(tx, workspaceId) {
   `, [workspaceId]);
 }
 
+async function readCatalogSnapshot(tx, workspaceId, batchId, planSha256) {
+  const { rows } = await readCatalogRows(tx, workspaceId);
+  const { rows: [checkpoint] } = await tx.query(`
+    SELECT record_count FROM crm.import_batches
+     WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4
+       AND transform_version = $5 AND batch_number = 1
+  `, [workspaceId, batchId, domain, Buffer.from(planSha256, 'hex'), transformVersion]);
+  if (!rows.length || rows.some(row => row.batchId !== batchId) || checkpoint?.record_count !== rows.length) throw catalogMismatch();
+  return rows;
+}
+
 async function writeCatalog(tx, workspaceId, batchId, sealed) {
   const pipeline = await tx.query(`
     INSERT INTO crm.pipeline_catalog (workspace_id, id, batch_id, active, is_default,
@@ -167,11 +180,22 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
 
   return {
     readCatalog(workspaceId, expectedBatchId) { return readCatalog(workspaceId, expectedBatchId); },
+    async verifyCatalog(workspaceId, planSha256, expected) {
+      const batchId = checkedBatchId(workspaceId, planSha256);
+      const rows = await withWorkspaceTransaction(pool, workspaceId, tx => readCatalogSnapshot(tx, workspaceId, batchId, planSha256));
+      const catalog = await withBatchRecordEncryption(keyProvider, encryption => openCatalog(encryption, workspaceId, rows));
+      const prepared = prepareCatalog(catalog, batchId);
+      if (!isDeepStrictEqual(rows.map(catalogCoordinates), prepared.map(record => record.row))
+        || (expected !== undefined && !isDeepStrictEqual(prepared, prepareCatalog(expected, batchId)))) throw catalogMismatch();
+      return {
+        batchId, catalog,
+        async assertUnchanged(tx) {
+          if (!isDeepStrictEqual(await readCatalogSnapshot(tx, workspaceId, batchId, planSha256), rows)) throw catalogMismatch();
+        }
+      };
+    },
     async applyCatalogImport(workspaceId, planSha256, catalog) {
-      if (!isPostgresWorkspaceId(workspaceId) || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
-        throw new TypeError('Informe a empresa e o plano aceito do catálogo de funis.');
-      }
-      const batchId = catalogBatchId(workspaceId, planSha256);
+      const batchId = checkedBatchId(workspaceId, planSha256);
       const prepared = prepareCatalog(catalog, batchId);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCatalog(encryption, workspaceId, prepared));
       const batch = {

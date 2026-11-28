@@ -64,6 +64,7 @@
 !storage/legacy-inbox-import.js
 !storage/legacy-pipelines.js
 !storage/pipeline-catalog.js
+!storage/pipeline-rules.js
 !storage/legacy-contact-import.js
 !storage/message-attachments.js
 !storage/send-intents.js

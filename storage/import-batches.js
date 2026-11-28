@@ -1,9 +1,17 @@
+import { createHash } from 'node:crypto';
 import { withWorkspaceTransaction } from './postgres.js';
 
 const batchKey = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const domainName = /^[a-z][a-z0-9-]{0,47}$/;
 const manifestDigest = /^[0-9a-f]{64}$/;
 const maxInt = 2_147_483_647;
+
+export function deterministicImportBatchId(coordinate) {
+  const digest = createHash('sha256').update(JSON.stringify(coordinate)).digest().subarray(0, 16);
+  digest[6] = (digest[6] & 0x0f) | 0x80;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  return digest.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
 
 function validInteger(value, minimum) {
   return Number.isInteger(value) && value >= minimum && value <= maxInt;

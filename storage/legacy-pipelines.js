@@ -88,12 +88,12 @@ function readRules(database, tables, targets, stages) {
     });
   }
   try {
-    checkedRoutingRules(rules.map(rule => ({ ...rule, conditions: JSON.parse(rule.conditions) })),
-      [...targets.values()]);
+    const parsed = rules.map(rule => ({ ...rule, conditions: JSON.parse(rule.conditions) }));
+    checkedRoutingRules(parsed, [...targets.values()]);
+    return parsed;
   } catch {
     throw invalidPipelines('A cópia tem regras repetidas, condições inválidas ou destino arquivado para regra ativa.');
   }
-  return rules.map(({ conditions, name, ...rule }) => rule);
 }
 
 function readLeadStages(database, stages) {
@@ -149,15 +149,17 @@ function readWorkspace(database, tables) {
   const rules = readRules(database, tables, targets, stages);
   const leadStages = readLeadStages(database, stages);
   const archivedLeadCount = leadStages.reduce((count, lead) => count + Number(!pipelines.get(lead.pipelineId).active), 0);
-  return {
+  const projection = {
     defaultPipelineId: defaults[0].id,
     sourceCounts: {
       pipelines: String(sourcePipelineCount), pipeline_stages: String(sourceStageCount),
       pipeline_routing_rules: String(rules.length), leads: String(leadStages.length)
     },
     archivedLeadCount: String(archivedLeadCount),
-    pipelines: [...pipelines.values()], stages: [...stages.values()], rules, leadStages
+    pipelines: [...pipelines.values()], stages: [...stages.values()],
+    rules: rules.map(({ conditions, name, ...rule }) => rule), leadStages
   };
+  return { projection, rules };
 }
 
 async function inspectLegacyPipelines(directory, expectedInventory, inspectWorkspace) {
@@ -165,9 +167,9 @@ async function inspectLegacyPipelines(directory, expectedInventory, inspectWorks
   const projections = new Map();
   const { manifestSha256 } = await reconcileLegacyIdentity(directory, manifest, {
     inspectInbox(database, workspaceId, tables) {
-      const projection = readWorkspace(database, tables);
+      const { projection, rules } = readWorkspace(database, tables);
       projections.set(workspaceId, projection);
-      inspectWorkspace?.(database, workspaceId, projection);
+      inspectWorkspace?.(database, workspaceId, projection, rules);
     }
   });
   const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
@@ -210,15 +212,25 @@ function readCatalog(database, { pipelines, stages }) {
   };
 }
 
-/** Lê o conteúdo somente para a empresa escolhida no plano aceito, após conferir a cópia inteira. */
-export async function readLegacyPipelineCatalog(directory, expectedInventory, { workspaceId, planSha256 } = {}) {
+async function readPipelineSelection(directory, expectedInventory, { workspaceId, planSha256 } = {}, read) {
   if (!isPostgresWorkspaceId(workspaceId) || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
     throw new TypeError('Informe a empresa e o plano aceito do catálogo de funis.');
   }
-  let catalog;
-  const plan = await inspectLegacyPipelines(directory, expectedInventory, (database, currentWorkspace, projection) => {
-    if (workspaceId === currentWorkspace) catalog = readCatalog(database, projection);
+  let selected;
+  const plan = await inspectLegacyPipelines(directory, expectedInventory, (database, currentWorkspace, projection, rules) => {
+    if (workspaceId === currentWorkspace) selected = read(database, projection, rules);
   });
-  if (!catalog || plan.planSha256 !== planSha256) throw invalidPipelines('O catálogo diverge do plano aceito de funis.');
-  return catalog;
+  if (!selected || plan.planSha256 !== planSha256) throw invalidPipelines('O catálogo diverge do plano aceito de funis.');
+  return selected;
+}
+
+/** Lê o conteúdo somente para a empresa escolhida no plano aceito, após conferir a cópia inteira. */
+export function readLegacyPipelineCatalog(directory, expectedInventory, selection) {
+  return readPipelineSelection(directory, expectedInventory, selection, readCatalog);
+}
+
+export function readLegacyPipelineRouting(directory, expectedInventory, selection) {
+  return readPipelineSelection(directory, expectedInventory, selection, (database, projection, rules) => ({
+    catalog: readCatalog(database, projection), rules
+  }));
 }

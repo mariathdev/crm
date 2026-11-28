@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RESTORE_READY = "PostgreSQL: cópia de anexos pronta para exportação."
 MEDIA_RESTORE_READY = "PostgreSQL: cópia da mídia migrada pronta para exportação."
 PIPELINE_RESTORE_READY = "PostgreSQL: catálogo de funis pronto para exportação."
+RULES_RESTORE_READY = "PostgreSQL: regras de funil prontas para exportação."
 
 
 def verify():
@@ -94,6 +95,24 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou três funis, nove etapas e dois checkpoints.")
         run(*psql, "-d", "crm_pipeline_restore_fixture", "-c", "NOTIFY crm_test_pipeline_restore_complete")
 
+    def restore_pipeline_rules():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_pipeline_rules_fixture",
+            "--data-only", "--inserts", "--table=crm.pipeline_catalog", "--table=crm.pipeline_catalog_stages",
+            "--table=crm.pipeline_routing_rules", "--table=crm.import_batches", stdout=subprocess.PIPE,
+        ).stdout
+        marker = b"mig13_privado"
+        if (dump.count(b"INSERT INTO crm.pipeline_catalog ") != 6
+                or dump.count(b"INSERT INTO crm.pipeline_catalog_stages ") != 15
+                or dump.count(b"INSERT INTO crm.pipeline_routing_rules ") != 5
+                or dump.count(b"'regras-funil'") != 3 or dump.count(b"'catalogo-funis'") != 3
+                or marker in dump.lower() or marker.hex().encode("ascii") in dump.lower()):
+            raise RuntimeError("A cópia de roteamento diverge dos lotes ou contém dados legíveis.")
+        run(*psql, "-d", "crm_pipeline_rules_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou cinco regras e seis checkpoints de catálogo e roteamento.")
+        run(*psql, "-d", "crm_pipeline_rules_restore_fixture", "-c", "NOTIFY crm_test_pipeline_rules_restore_complete")
+
     try:
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
         psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
@@ -105,6 +124,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_inbox_wrong_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_pipeline_import_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_pipeline_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_pipeline_rules_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_pipeline_rules_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -115,6 +136,8 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_inbox_wrong_fixture TO crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_pipeline_import_fixture, crm_pipeline_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_pipeline_import_fixture, crm_pipeline_restore_fixture TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_pipeline_rules_fixture, crm_pipeline_rules_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_pipeline_rules_fixture, crm_pipeline_rules_restore_fixture TO crm_runtime")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -212,6 +235,9 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-pipeline-catalog.test.js"],
                           PIPELINE_RESTORE_READY, restore_pipeline_catalog)
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-pipeline-rules.test.js"],
+                          RULES_RESTORE_READY, restore_pipeline_rules)
     finally:
         run("down", "--remove-orphans")
 
