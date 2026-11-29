@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -48,7 +48,7 @@ async function until(check) {
 }
 
 function fixtureKeys(secret, directory) {
-  const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', secret).update(`${workspaceId}/${purpose}`).digest();
+  const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', Buffer.from(secret, 'base64url')).update(`${workspaceId}/${purpose}`).digest();
   return {
     async getActiveKey(scope) {
       return { id: 'http-fixture-v1', key: keyFor(scope) };
@@ -321,9 +321,82 @@ if (childFixture) {
         });
       }
       await exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces });
+      await exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces });
     } finally {
       await pool.end();
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces }) {
+  const marker = join(dataDirectory, 'postgres-demo-writer.json');
+  writeFileSync(marker, JSON.stringify({ host: 'postgres-fixture', port: 5432, database: 'crm_http_fixture', password: pgPassword,
+    secret: configuration.secret, keyId: 'http-fixture-v1' }), { mode: 0o600, flag: 'wx' });
+  const disabled = () => assert.fail('Um segundo escritor não pode aceitar requisições.');
+  const bootFailure = /CRM encerrou durante a inicialização/;
+  const key = { 'Idempotency-Key': randomUUID() };
+  const draft = ['Mensagem escrita com configuração nativa A', 'Mensagem escrita com configuração nativa B'];
+  const receipts = [];
+  const sourceDigests = () => workspaces.map(({ directory }) =>
+    createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
+  const original = sourceDigests();
+  await assert.rejects(withServer(dataDirectory, null, disabled), bootFailure);
+  await withServer(dataDirectory, null, async api => {
+    await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    let cookie = owner.cookie;
+    assert.equal((await api('/api/leads/2/scheduled', { body: 'Escrita concorrente proibida' }, cookie)).status, 409);
+    assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
+    assert.equal((await api('/api/leads/1', { body: 'Destino fora do ensaio' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 404);
+    for (const [index, workspace] of workspaces.entries()) {
+      if (index) {
+        const switched = await api('/api/accounts/switch', { workspaceId: workspace.id }, cookie);
+        assert.equal(switched.status, 200);
+        cookie = switched.cookie;
+      }
+      const response = await api('/api/leads/2', { body: draft[index] }, cookie, key);
+      assert.equal(response.status, 201, response.body);
+      receipts.push(JSON.parse(response.body).externalId);
+      const opened = await api('/api/leads/2', undefined, cookie);
+      assert.equal(opened.status, 200, opened.body);
+      const history = JSON.parse(opened.body).messages;
+      assert.equal(history.filter(row => row.body === draft[index]).length, 1);
+    }
+    const terminated = await pool.query("SELECT pg_catalog.pg_terminate_backend(pid) AS stopped FROM pg_catalog.pg_stat_activity WHERE application_name='follow-leadz-demo-writer' AND datname=pg_catalog.current_database()");
+    assert.deepEqual(terminated.rows, [{ stopped: true }]);
+    await until(() => api('/api/auth/status').then(() => false, () => true));
+  }, { demoWriter: true });
+  assert.deepEqual(sourceDigests(), original);
+  await withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const replay = await api('/api/leads/2', { body: draft[0] }, owner.cookie, key);
+    assert.equal(replay.status, 201);
+    assert.equal(JSON.parse(replay.body).externalId, receipts[0]);
+  }, { demoWriter: true });
+  for (const [index, workspace] of workspaces.entries()) {
+    const page = await repository.page(workspace.id, 2);
+    const rows = page.messages.filter(message => message.externalId === receipts[index] && message.direction === 'out');
+    assert.equal(rows.length, 1);
+    const [message] = rows;
+    const legacy = openCrm(join(workspace.directory, 'inbox.sqlite'), { externalAutomations: true });
+    try {
+      assert.ok(!legacy.messages(2).some(row => row.raw_external_id === receipts[index]));
+      const { account, channelId, senderUserId, senderKind } = message.metadata;
+      legacy.recordOutbound(2, message.externalId, message.body, false, null, account,
+        { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt });
+    } finally { legacy.close(); }
+  }
+  rmSync(marker);
+  await withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    let cookie = owner.cookie;
+    for (const [index, workspace] of workspaces.entries()) {
+      if (index) cookie = (await api('/api/accounts/switch', { workspaceId: workspace.id }, cookie)).cookie;
+      const opened = await api('/api/leads/2', undefined, cookie);
+      assert.equal(opened.status, 200, opened.body);
+      const history = JSON.parse(opened.body).messages;
+      assert.equal(history.filter(row => row.body === draft[index]).length, 1);
     }
   });
 }
@@ -410,7 +483,7 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
-async function withServer(directory, encrypted, run) {
+async function withServer(directory, encrypted, run, { demoWriter = false } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -418,6 +491,7 @@ async function withServer(directory, encrypted, run) {
   const args = encrypted ? ['--import', fileURLToPath(import.meta.url), fileURLToPath(serverModule)] : [fileURLToPath(serverModule)];
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
+      ...(demoWriter && { CRM_DEMO_POSTGRES: '1', CRM_OWNER_EMAIL: ownerEmail }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },
     stdio: 'ignore'
   });

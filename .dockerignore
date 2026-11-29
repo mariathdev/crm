@@ -139,6 +139,7 @@
 !storage/send-intents.js
 !storage/manual-send-worker.js
 !storage/durable-manual-send.js
+!storage/demo-postgres-writer.js
 !storage/import-batches.js
 !storage/import-memberships.js
 !public/

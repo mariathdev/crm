@@ -1,0 +1,149 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
+import { RequestError } from '../server-utils.js';
+import { createContactMessageRepository } from './contact-messages.js';
+import { createDurableManualSend } from './durable-manual-send.js';
+import { createManualSendAuthorization } from './manual-send-worker.js';
+
+const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const reads = new Set(['/api/auth/status', '/api/auth/me']);
+const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts/switch']);
+const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
+
+export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, ownerEmail }) {
+  if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
+  const filename = join(directory, 'postgres-demo-writer.json');
+  const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
+  if (setting !== '1') {
+    if (file) throw new Error('O diretório está reservado ao escritor PostgreSQL de demonstração.');
+    return null;
+  }
+  if (process.platform !== 'linux' || bindAddress !== '127.0.0.1' || whatsappEnabled || publicOrigin || !ownerEmail?.endsWith('.test')) {
+    throw new Error('O ensaio exige Linux, loopback, proprietário sintético e WhatsApp desativado.');
+  }
+  if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
+    && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
+  let configuration;
+  try {
+    const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = await handle.stat();
+      if (opened.dev !== file.dev || opened.ino !== file.ino || opened.mode !== file.mode || opened.size !== file.size) {
+        throw new Error('O arquivo privado mudou.');
+      }
+      configuration = JSON.parse(await handle.readFile('utf8'));
+    } finally { await handle.close(); }
+  }
+  catch { throw new Error('Configuração inválida do escritor de demonstração.'); }
+  const { host, port, database, password, secret, keyId } = configuration ?? {};
+  if (![host, database, keyId].every(value => typeof value === 'string' && idPattern.test(value))
+    || !Number.isInteger(port) || port < 1 || port > 65535 || typeof password !== 'string' || !password
+    || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)) {
+    throw new Error('Configuração inválida do escritor de demonstração.');
+  }
+
+  const pool = new pg.Pool({ host, port, database, user: 'crm_runtime', password, max: 1, application_name: 'follow-leadz-demo-writer',
+    connectionTimeoutMillis: 5000, statement_timeout: 15000 });
+  let holder;
+  try {
+    holder = await pool.connect();
+    const { rows: [lock] } = await holder.query(
+      "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0)) AS acquired");
+    if (!lock.acquired) throw new Error('Escritor concorrente.');
+    await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
+  } catch {
+    holder?.release(true);
+    await pool.end();
+    throw new Error('O escritor PostgreSQL de demonstração não obteve acesso exclusivo.');
+  }
+  const lost = () => {
+    console.error('O escritor de demonstração perdeu a conexão exclusiva.');
+    process.exit(1);
+  };
+  holder.once('error', lost);
+  holder.once('end', lost);
+  // Every transaction uses the same PostgreSQL session that owns the writer lock.
+  let previous = Promise.resolve();
+  const writerPool = { async connect() {
+    const waiting = previous;
+    const released = Promise.withResolvers();
+    previous = released.promise;
+    await waiting;
+    return {
+      query: (sql, values) => holder.query(sql, values),
+      release(discard) {
+        if (discard) lost();
+        released.resolve();
+      }
+    };
+  } };
+
+  const master = Buffer.from(secret, 'base64url');
+  const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', master).update(`${workspaceId}/${purpose}`).digest();
+  const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
+    getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
+  const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
+
+  return {
+    enforce(path, method, publicPage) {
+      if (method === 'GET' && (reads.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
+      if (method === 'GET' && publicPage) return;
+      if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
+      throw unavailable();
+    },
+    attach({ workspaceId, directory: workspaceDirectory, auth }) {
+      const source = new DatabaseSync(join(workspaceDirectory, 'inbox.sqlite'), { readOnly: true });
+      const lead = source.prepare("SELECT * FROM leads WHERE id=? AND channel='demo'");
+      const stages = source.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
+      const suppression = source.prepare('SELECT 1 FROM opt_out WHERE lead_id=?');
+      const schedules = source.prepare('SELECT * FROM scheduled_messages WHERE lead_id=? ORDER BY due_at,id');
+      const crm = {
+        get: leadId => lead.get(Number(leadId)),
+        canonicalId: record => record.id,
+        pipeline: pipelineId => stages.all(pipelineId).map(row => [row.id, row.name]),
+        getLeadChannels: () => [],
+        schedules: leadId => schedules.all(leadId),
+        async page(leadId, before) {
+          const page = await repository.page(workspaceId, leadId, before || undefined);
+          return { ...page, messages: page.messages.map(({ id, contactId, direction, createdAt, body, externalId, metadata }) => ({
+            id: Number(id), lead_id: Number(contactId), direction, created_at: createdAt, body, external_id: externalId,
+            account: metadata?.account, channel_id: metadata?.channelId, sender_user_id: metadata?.senderUserId,
+            sender_kind: metadata?.senderKind
+          })) };
+        }
+      };
+      const authorize = createManualSendAuthorization({
+        findActor: ({ actorId }) => auth.isMember(workspaceId, actorId) ? auth.team(workspaceId).find(actor => actor.id === actorId) : null,
+        async findLead({ tx, leadId }) {
+          const found = await tx.query('SELECT 1 FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId, leadId]);
+          const lead = crm.get(Number(leadId));
+          return found.rowCount && lead?.channel === 'demo' ? lead : null;
+        },
+        findDestination: () => ({ channelId: 'demo', accountId: 'demo', ready: true }),
+        isSuppressed: ({ leadId }) => Boolean(suppression.get(Number(leadId)))
+      });
+      const durableManualSend = createDurableManualSend({
+        workspaceId, pool: writerPool, keyProvider, authorize,
+        send: ({ leadId, accountId, channelId }) => ({
+          accepted: true, leadId, accountId, channelId, providerReference: 'demo-' + randomUUID()
+        }),
+        recordConfirmation: ({ tx, message }) => repository.appendMessageInTransaction(tx, workspaceId, message.leadId, {
+          direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(),
+          metadata: { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' }
+        })
+      });
+      return {
+        crm, workspaceId, durableManualSend, sending: new Set(), subscribers: new Set(), publishUpdate() {},
+        team: () => auth.team(workspaceId), pool: { listChannels: () => [] }, whatsapp: { account: () => 'demo' },
+        deliveryFor(record, selection) {
+          if (record?.channel !== 'demo' || (selection?.channelId && selection.channelId !== 'demo')) throw unavailable();
+          return { channelId: 'demo', account: 'demo' };
+        }
+      };
+    }
+  };
+}

@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { createPlatformOAuthApps } from './platform-oauth-apps.js';
 import { createAuth } from './auth.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
+import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes } from './integration-oauth-routes.js';
@@ -33,7 +34,13 @@ const originPolicy=createPublicOriginPolicy({configuredOrigin:process.env.CRM_PU
 const mfaSetting=process.env.CRM_REQUIRE_PRIVILEGED_MFA??'0';
 if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA deve ser 0 ou 1.');
 const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
+const demoWriter=await openDemoPostgresWriter({directory,setting:process.env.CRM_DEMO_POSTGRES,bindAddress,whatsappEnabled,
+  publicOrigin:originPolicy.origin,ownerEmail:process.env.CRM_OWNER_EMAIL});
 const auth=createAuth({directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin});
+if(demoWriter){
+  const owner=auth.team('default').find(member=>member.id==='owner');
+  if(!auth.status().initialized||owner?.email!==process.env.CRM_OWNER_EMAIL)throw new Error('Provisione o proprietário sintético antes do ensaio.');
+}
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;
 const firstAccess=bootstrap&&new URL('/login'+new URL(bootstrap).hash,loginOrigin).href;
@@ -45,10 +52,17 @@ if(privateBootstrap&&firstAccess){
   privateBootstrap.write(firstAccess);
   setTimeout(clearPrivateBootstrap,30*60*1000).unref();
 }else clearPrivateBootstrap();
-const platformOAuthApps=createPlatformOAuthApps({directory:resolve(directory,'platform-oauth'),legacyDirectory:directory});
+const platformOAuthApps=demoWriter?null:createPlatformOAuthApps({directory:resolve(directory,'platform-oauth'),legacyDirectory:directory});
 const runtimes=new Map();
 const workspaceRequests=new Map();
-function getRuntime(id){auth.getWorkspace(id);if(!runtimes.has(id))runtimes.set(id,createWorkspaceRuntime({workspaceId:id,directory:auth.workspaceDirectory(id),auth,port,whatsappEnabled,appRegistry:platformOAuthApps}));return runtimes.get(id);}
+function getRuntime(id){
+  auth.getWorkspace(id);
+  if(!runtimes.has(id)){
+    const options={workspaceId:id,directory:auth.workspaceDirectory(id),auth};
+    runtimes.set(id,demoWriter?demoWriter.attach(options):createWorkspaceRuntime({ ...options,port,whatsappEnabled,appRegistry:platformOAuthApps }));
+  }
+  return runtimes.get(id);
+}
 function trackWorkspaceRequest(request, response) {
   const binding=auth.sessionBinding(request);
   const state={active:true};
@@ -139,6 +153,7 @@ const server=createServer(async(request,response)=>{
  applySecurityHeaders(response);
  try{
   const [path,query]=request.url.split('?');const method=request.method;
+  demoWriter?.enforce(path,method,path==='/'||Object.hasOwn(assets,path));
   const capture=/^\/capture\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
   request.crmTrustedHttps=originPolicy.validate(request,{allowCrossOrigin:Boolean(capture)});
   if(request.crmTrustedHttps)applySecurityHeaders(response,{trustedHttps:true});
@@ -758,10 +773,12 @@ const server=createServer(async(request,response)=>{
  }catch(error){if(response.destroyed)return;if(!error.status)console.error('Erro interno ao processar a requisição.',error.code||'');return json(response,error.status||500,{error:error.status?error.message:'Não foi possível concluir a operação.',...(error.code&&{code:error.code})});}
 });
 server.listen(port,bindAddress,()=>{
+ if(!demoWriter){
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
  for(const item of workspaces){const runtime=getRuntime(item.id);void runtime.restore().catch(()=>console.error('Falha ao restaurar um canal de WhatsApp.'));}
  setInterval(()=>{for(const runtime of runtimes.values())void runtime.serviceTick().catch(()=>console.error('Falha ao atualizar uma integração.'));},30000).unref();
  setInterval(()=>{for(const runtime of runtimes.values())void runtime.tick().catch(()=>console.error('Falha ao processar uma fila de automação.'));},1000).unref();
+ }
  console.log(`Follow Leadz CRM em ${loginOrigin}`);
  if(firstAccess&&privateBootstrap)console.log('Primeiro acesso: leia o link no arquivo privado setup-private/first-access.txt na pasta de dados.');
  else if(firstAccess)console.log('Primeiro acesso: abra este link para definir sua senha (válido por 30 minutos):\n'+firstAccess);

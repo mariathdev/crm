@@ -367,7 +367,17 @@ O teste usa o repositório de mensagens do PostgreSQL e um recibo sintético con
 
 O ensaio HTTP conecta a rota real de resposta do lead à porta `createDurableManualSend` em duas empresas sintéticas. O cliente envia `Idempotency-Key` com UUID e conserva a chave ao repetir o mesmo texto. A repetição vincula empresa, ator, lead, texto e canal solicitado. Uma tentativa confirmada devolve o recibo original mesmo com o destino offline. Uma tentativa incerta fica em conciliação. Após parar o escritor PostgreSQL, o ensaio aplica ao SQLite as mensagens confirmadas com seus recibos e reabre o servidor para verificar a exibição. [Ensaio HTTP](../../tests/postgres-http-history.test.js)
 
-O escopo demonstrado é texto com transporte de demonstração. Para ampliar a ativação, integre a porta no runtime, preserve a chave nas tentativas da interface e coordene a autorização vigente, os anexos e os demais escritores. O alocador de ID usa bloqueio transacional por empresa e números compatíveis com a interface. A transição precisa congelar a importação legada e garantir esse alocador para todos os escritores de mensagens no PostgreSQL.
+O escopo demonstrado é texto com transporte de demonstração. O alocador de ID usa bloqueio transacional por empresa e números compatíveis com a interface. A transição precisa congelar a importação legada e garantir esse alocador para todos os escritores de mensagens no PostgreSQL.
+
+### Inicialização do escritor em ensaio
+
+Use uma cópia sintética em Linux ou Compose, com saída externa bloqueada. Encerre os processos que já usam seu diretório SQLite e importe a cópia aceita antes do corte. É obrigatório encerrar os escritores antigos antes de provisionar o marcador, pois um processo já iniciado continua com seus arquivos abertos.
+
+O marcador privado `postgres-demo-writer.json` fica no `DATA_DIR`, com permissão `0600` e dono igual ao processo do CRM. Informe `host`, `port`, `database`, `password`, `keyId` e `secret`. O segredo sintético requer 32 bytes em base64url e a mesma derivação de chaves da carga. A conexão usa o papel `crm_runtime`. Inicie o servidor padrão com `CRM_DEMO_POSTGRES=1`, `WHATSAPP_ENABLED=0`, bind loopback e o mesmo `CRM_OWNER_EMAIL` sintético já provisionado. Mantenha a origem pública desativada.
+
+O processo abre o inbox SQLite somente para leitura. A trava PostgreSQL e todas as transações do ensaio usam a mesma conexão. Perder a conexão encerra o servidor. As rotas de login, troca de empresa e leitura e envio de texto pelo lead demo dão acesso à prova. As outras rotas de negócio e os executores externos ficam pausados.
+
+Para reverter a amostra, pare o escritor PostgreSQL, concilie as tentativas e aplique ao SQLite os envios confirmados com o mesmo recibo, canal, autoria e data. Verifique o conteúdo nas duas empresas antes de retirar o marcador e reiniciar o runtime SQLite. A reversão do ensaio é controlada pela fixture. A operação comercial ainda exige transição e retorno para anexos, autorização corrente, demais filas e domínios. [Ensaio](../../tests/postgres-http-history.test.js)
 
 ## Aplicação e reversão
 
