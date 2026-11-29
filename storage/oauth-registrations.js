@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId } from './import-memberships.js';
-import { legacyOAuthPlanSha256, withLegacyOAuthRegistration } from './legacy-integration-oauth.js';
+import { legacyOAuthPlanSha256, withLegacyOAuthRegistration, withPreparedOAuthRegistration } from './legacy-integration-oauth.js';
 import { isPostgresWorkspaceId, withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
@@ -10,6 +10,9 @@ const version = 1;
 const domain = 'aplicativos-oauth';
 const digest = /^[0-9a-f]{64}$/;
 const archiveFailures = new Map([
+  ['OAUTH_IMPORT_WRITER_REQUIRED', 'O papel PostgreSQL da carga de aplicativos diverge do papel auditado.'],
+  ['OAUTH_IMPORT_AUDIT_DESTINATION_MISMATCH', 'A carga de aplicativos aponta para outra base PostgreSQL.'],
+  ['OAUTH_IMPORT_AUDIT_SESSION_LOST', 'A sessão de auditoria da carga de aplicativos foi encerrada.'],
   ['OAUTH_INSTALLATION_CUSTODY_REQUIRED', 'O aplicativo central exige portas exclusivas da custódia da instalação.'],
   ['RECORD_KEY_UNAVAILABLE', 'A chave do arquivo OAuth está indisponível.'],
   ['RECORD_ENVELOPE_INVALID', 'O envelope do arquivo OAuth não pôde ser autenticado.'],
@@ -162,14 +165,27 @@ export function createOAuthRegistrationRepository({ pool, keyProvider, platformP
     return saved;
   }
 
+  async function importSelected(scope, { status, ordinal, diagnostics, registration }) {
+    if (!registration) return { status, ordinal, diagnostics, checkpoint: null };
+    const saved = await archiveOperation(() => save(scope, registration));
+    return { status, ordinal, diagnostics, configurationPaused: true, checkpoint: saved };
+  }
+
   return {
     async importRegistration(directory, inventory, selection, custody) {
       const scope = oauthRegistrationPosition(selection);
-      return withLegacyOAuthRegistration(directory, inventory, scope, custody, async ({ status, ordinal, diagnostics, registration }) => {
-        if (!registration) return { status, ordinal, diagnostics, checkpoint: null };
-        const saved = await archiveOperation(() => save(scope, registration));
-        return { status, ordinal, diagnostics, configurationPaused: true, checkpoint: saved };
-      });
+      return withLegacyOAuthRegistration(directory, inventory, scope, custody, record => importSelected(scope, record));
+    },
+    async importPreparedRegistration(token, selection) {
+      const scope = oauthRegistrationPosition(selection);
+      return withPreparedOAuthRegistration(token, scope, record => importSelected(scope, record));
+    },
+    async verifyRegistrationSource(selection, registration) {
+      const scope = oauthRegistrationPosition(selection);
+      return archiveOperation(() => readAuthenticated(scope, destination(scope), (stored, bytes) => {
+        const expected = registrationMetadata({ ...registration, configurationPaused: true });
+        if (!isDeepStrictEqual(stored, expected) || !bytes.equals(registration.bytes)) throw mismatch();
+      }));
     },
     async readRegistration(selection) {
       const scope = oauthRegistrationPosition(selection);

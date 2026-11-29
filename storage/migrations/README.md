@@ -161,6 +161,14 @@ A identidade histórica vem da associação entre a linha SQLite e o envelope no
 
 Inclua `crm.oauth_grants`, os arquivos OAuth central e de empresa, `crm.import_batches` e `crm.imported_memberships` no backup. Use `readGrant` com as chaves históricas para recuperar a concessão em escopo autorizado. O chamador libera o buffer privado depois da verificação. [Migração](029-oauth-grants.sql) · [Repositório](../oauth-grants.js)
 
+## Conciliação da carga OAuth
+
+Execute `importLegacyOAuth({ pool, platformPool, auditPool, keyProvider, platformKeyProvider, legacyCustody }, directory, manifest)` na base de ensaio destinada à raiz aceita. Use conexões de sessão PostgreSQL com três pools distintos, já nos papéis `crm_runtime`, `crm_oauth_archive` e `crm_backup`. Os dois serviços de chaves do destino são independentes. A auditoria serializa as cargas coordenadas da base e cada transação confirma a conexão com a sessão auditora. Durante o ensaio, pause as escritas de migração avulsas e os executores de integração.
+
+A pré-verificação autentica registros disponíveis, identidade, envelopes existentes e as chaves necessárias para novas gravações. O importador lê primeiro os aplicativos centrais, depois cada empresa com seus aplicativos antes das concessões. Uma chave indisponível deixa a posição e as concessões dependentes pendentes. Uma chave incorreta, checkpoint excedente ou arquivo já gravado que perdeu sua prova interrompe a conciliação. Corrija a custódia ou o destino indicado no erro técnico e repita com o mesmo manifesto.
+
+O relatório registra os estados arquivados, os vínculos comprovados, as pendências e as contagens de estados temporários destinados ao descarte no corte. Configuração, renovação e recursos seguem pausados. Para verificar o restauro com as chaves históricas, repita a carga na base restaurada e confira as contagens e os checkpoints reaplicados. [Coordenador](../legacy-oauth-import.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-oauth-import.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

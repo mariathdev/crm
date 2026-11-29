@@ -11,6 +11,7 @@ const providers = oauthProviderCatalog.map(({ id }) => id);
 const accountStatuses = ['connected', 'disconnected', 'reconnect_required'];
 const statePhases = ['pending', 'staged', 'used'];
 const databaseFile = 'integration-oauth.sqlite';
+const preparedVaults = new WeakMap();
 export const legacyOAuthRegistrationMaxBytes = 256 * 1024;
 export const legacyOAuthGrantMaxBytes = 1024 * 1024;
 const inventoryFailures = new Map([
@@ -198,7 +199,8 @@ async function buildPlan(directory, manifest) {
       ? await view(directory, workspaceId, accepted, members.get(workspaceId), platform.apps ?? []) : { status: 'absent' };
     workspaces.push({ workspaceId, ...projection });
   }
-  return { formatVersion: 1, manifestSha256, planSha256: legacyOAuthPlanSha256(manifestSha256), grantsPaused: true, platform, workspaces };
+  return { members, plan: { formatVersion: 1, manifestSha256, planSha256: legacyOAuthPlanSha256(manifestSha256),
+    grantsPaused: true, platform, workspaces } };
 }
 
 function copyManifest(acceptedInventory) {
@@ -212,7 +214,7 @@ function copyManifest(acceptedInventory) {
 /** Inventory registration and grant coordinates without opening any encrypted OAuth data. */
 export async function planLegacyIntegrationOAuth(directory, acceptedInventory) {
   const manifest = copyManifest(acceptedInventory);
-  try { return await buildPlan(directory, manifest); }
+  try { return (await buildPlan(directory, manifest)).plan; }
   catch (error) { throw publicReadError(error); }
 }
 
@@ -230,10 +232,11 @@ function registrationConfigurationValid(bytes, provider) {
   } catch { return false; }
 }
 
-async function openLegacyOAuthEnvelope(encrypted, scope, custody) {
+async function openLegacyOAuthEnvelope(encrypted, scope, custody, active = () => true) {
   let provided;
   try { provided = await custody?.getLegacyOAuthKey?.({ workspaceId: scope.workspaceId, sourceManifestSha256: scope.sourceManifestSha256 }); }
   catch { /* Custody details belong to the key provider. */ }
+  if (!active()) throw invalid();
   if (!Buffer.isBuffer(provided) || provided.length !== 32) {
     throw Object.assign(new Error('A chave do cofre OAuth está indisponível para a origem informada.'), { code: 'LEGACY_OAUTH_KEY_UNAVAILABLE' });
   }
@@ -317,12 +320,16 @@ async function inspectOAuthSelection(directory, inventory, scope, read) {
 /** Authorize one registration for an offline callback. The supplied plaintext is cleared when the callback ends. */
 export async function withLegacyOAuthRegistration(directory, inventory, selection, custody, use) {
   const scope = checkedSelection(selection, use, true);
-  const { ordinal } = scope;
   const { selected } = await inspectOAuthSelection(directory, inventory, scope,
-    (database, accepted) => selectedRegistration(database, accepted, ordinal));
+    (database, accepted) => selectedRegistration(database, accepted, scope.ordinal));
+  return useRegistration(selected, scope, custody, use);
+}
+
+async function useRegistration(selected, scope, custody, use, active) {
+  const { ordinal } = scope;
   const { status, diagnostics, app, encrypted } = selected;
   if (!app) return use({ status, ordinal, diagnostics, registration: null });
-  const bytes = await openLegacyOAuthEnvelope(encrypted, scope, custody);
+  const bytes = await openLegacyOAuthEnvelope(encrypted, scope, custody, active);
   try {
     if (bytes.length > legacyOAuthRegistrationMaxBytes || !registrationConfigurationValid(bytes, app.provider)) {
       return await use({ status: 'requires_review', ordinal,
@@ -394,22 +401,25 @@ function grantConfiguration(bytes, { status, provider }) {
   } catch { return null; }
 }
 
-async function grantRegistration(directory, manifest, scope, account, { origin, revision }) {
-  if (account.status === 'disconnected') return { state: 'not_required', origin, revision };
-  if (origin === 'unknown' || revision === null) return { state: 'unverified', origin, revision };
-  const workspaceId = origin === 'platform' ? null : scope.workspaceId;
+async function readRegistrationSource(directory, manifest, workspaceId, provider) {
   const accepted = acceptedVault(manifest, workspaceId === null ? null : manifest.workspaces.find(({ id }) => id === workspaceId));
-  if (accepted?.status !== 'present') return { state: 'missing', origin, revision };
-  let source;
+  if (accepted?.status !== 'present') return null;
   try {
-    source = await inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, database => {
+    return await inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, database => {
       try {
         const apps = readApps(database, () => {});
         if (String(apps.length) !== accepted.tables.find(({ name }) => name === 'integration_apps')?.rows) throw invalid();
-        return apps.find(({ provider }) => provider === account.provider);
+        return apps.find(app => app.provider === provider);
       } catch { throw invalid(); }
     });
   } catch (error) { throw publicReadError(error); }
+}
+
+async function grantRegistration(scope, account, { origin, revision }, findRegistration) {
+  if (account.status === 'disconnected') return { state: 'not_required', origin, revision };
+  if (origin === 'unknown' || revision === null) return { state: 'unverified', origin, revision };
+  const workspaceId = origin === 'platform' ? null : scope.workspaceId;
+  const source = await findRegistration(workspaceId, account.provider);
   if (!source) return { state: 'missing', origin, revision };
   if (source.revision !== null && source.revision !== revision) return { state: 'revision_mismatch', origin, revision };
   if (source.recovery !== 'requires_custody') return { state: 'unverified', origin, revision };
@@ -419,21 +429,128 @@ async function grantRegistration(directory, manifest, scope, account, { origin, 
 /** Read one personal grant under its workspace custody. The callback borrows the plaintext buffer. */
 export async function withLegacyOAuthGrant(directory, inventory, selection, custody, use) {
   const scope = checkedSelection(selection, use, false);
-  const { ordinal } = scope;
   const { selected, manifest } = await inspectOAuthSelection(directory, inventory, scope,
-    (database, accepted, members) => selectedGrant(database, accepted, members, ordinal));
+    (database, accepted, members) => selectedGrant(database, accepted, members, scope.ordinal));
+  return useGrant(selected, scope, custody, (id, provider) => readRegistrationSource(directory, manifest, id, provider), use);
+}
+
+async function useGrant(selected, scope, custody, findRegistration, use, active) {
+  const { ordinal } = scope;
   const { status, diagnostics, account, id, providerId, ownerId, encrypted } = selected;
   if (!account) return use({ status, ordinal, diagnostics, grant: null });
-  const bytes = await openLegacyOAuthEnvelope(encrypted, scope, custody);
+  const bytes = await openLegacyOAuthEnvelope(encrypted, scope, custody, active);
   try {
     const configuration = grantConfiguration(bytes, account);
     if (!configuration) return await use({ status: 'requires_review', ordinal, grant: null,
       diagnostics: [...diagnostics, { code: 'account_configuration_invalid', domain: 'accounts', ordinal }] });
-    const app = await grantRegistration(directory, manifest, scope, account, configuration);
+    const app = await grantRegistration(scope, account, configuration, findRegistration);
     const { contentState } = configuration;
     const issues = contentState === 'consistent' ? diagnostics : [...diagnostics,
       { code: 'account_configuration_requires_review', domain: 'accounts', ordinal }];
     return await use({ status: contentState === 'consistent' ? status : 'requires_review', ordinal, diagnostics: issues,
       grant: { id, providerId, ownerId, account, app, contentState, bytes } });
   } finally { bytes.fill(0); }
+}
+
+async function withPreparedRecord(token, selection, kind, use) {
+  const scope = checkedSelection(selection, use, kind === 'registration');
+  const vault = preparedVaults.get(token);
+  if (!vault?.active() || vault.busy || vault.workspaceId !== scope.workspaceId || vault.plan.manifestSha256 !== scope.sourceManifestSha256
+    || vault.plan.planSha256 !== scope.oauthPlanSha256) throw invalid();
+  vault.busy = true;
+  try {
+    let selected;
+    try {
+      selected = kind === 'registration' ? selectedRegistration(vault.database, vault.accepted, scope.ordinal)
+        : selectedGrant(vault.database, vault.accepted, vault.members, scope.ordinal);
+    } catch { throw invalid(); }
+    const guarded = result => {
+      if (!vault.active()) throw invalid();
+      const bytes = (result.registration ?? result.grant)?.bytes;
+      vault.clear = () => bytes?.fill(0);
+      return use(result);
+    };
+    return kind === 'registration' ? await useRegistration(selected, scope, vault.custody, guarded, vault.active)
+      : await useGrant(selected, scope, vault.custody, vault.findRegistration, guarded, vault.active);
+  } finally {
+    vault.clear?.();
+    vault.clear = null;
+    vault.busy = false;
+  }
+}
+
+export function withPreparedOAuthRegistration(token, selection, use) {
+  return withPreparedRecord(token, selection, 'registration', use);
+}
+
+export function withPreparedOAuthGrant(token, selection, use) {
+  return withPreparedRecord(token, selection, 'grant', use);
+}
+
+/** Scope one immutable copy per vault and pass, with custody keys retained only during authorization. */
+export async function prepareLegacyOAuthImport(directory, inventory) {
+  const manifest = copyManifest(inventory);
+  let prepared;
+  try { prepared = await buildPlan(directory, manifest); }
+  catch (error) { throw publicReadError(error); }
+  const { plan, members } = prepared;
+  const sourcePlans = new Map([[null, plan.platform], ...plan.workspaces.map(workspace => [workspace.workspaceId, workspace])]);
+  return {
+    plan: structuredClone(plan),
+    async authorize(custody, run) {
+      const keys = new Map();
+      let active = true;
+      let opened = false;
+      let current;
+      const localCustody = vaultActive => ({
+        async getLegacyOAuthKey(coordinate) {
+          const { workspaceId } = coordinate;
+          if (!vaultActive() || coordinate.sourceManifestSha256 !== plan.manifestSha256) return null;
+          if (!keys.has(workspaceId)) {
+            let provided;
+            try { provided = await custody?.getLegacyOAuthKey?.({ ...coordinate }); }
+            catch { /* Hold only the key and the technical outcome. */ }
+            if (!vaultActive()) return null;
+            if (!keys.has(workspaceId)) keys.set(workspaceId, Buffer.isBuffer(provided) && provided.length === 32 ? Buffer.from(provided) : null);
+          }
+          return keys.get(workspaceId);
+        }
+      });
+      try {
+        return await run(async (workspaceId, use) => {
+          if (!active || opened || sourcePlans.get(workspaceId)?.status !== 'ready') throw invalid();
+          const source = workspaceId === null ? null : manifest.workspaces.find(({ id }) => id === workspaceId);
+          const accepted = acceptedVault(manifest, source);
+          let callbackFailed = false, callbackError;
+          opened = true;
+          try {
+            return await inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, async database => {
+              if (!active) throw invalid();
+              const token = Object.freeze({});
+              let alive = true;
+              const vaultActive = () => active && alive;
+              current = { workspaceId, database, accepted, members: members.get(workspaceId), plan, custody: localCustody(vaultActive),
+                active: vaultActive, busy: false, clear: null,
+                findRegistration: (id, provider) => sourcePlans.get(id)?.apps?.find(app => app.provider === provider) };
+              preparedVaults.set(token, current);
+              try { return await use(token); }
+              catch (error) { callbackFailed = true; callbackError = error; throw error; }
+              finally {
+                alive = false;
+                current.clear?.();
+                current = null;
+                preparedVaults.delete(token);
+              }
+            });
+          } catch (error) { throw callbackFailed && error === callbackError ? error : publicReadError(error); }
+          finally { opened = false; }
+        });
+      } finally {
+        active = false;
+        current?.clear?.();
+        for (const key of keys.values()) key?.fill(0);
+        keys.clear();
+      }
+    }
+  };
 }

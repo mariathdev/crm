@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyOAuthGrantMaxBytes, legacyOAuthPlanSha256, withLegacyOAuthGrant } from './legacy-integration-oauth.js';
+import { legacyOAuthGrantMaxBytes, legacyOAuthPlanSha256, withLegacyOAuthGrant, withPreparedOAuthGrant } from './legacy-integration-oauth.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
@@ -11,6 +11,9 @@ const digest = /^[0-9a-f]{64}$/;
 const headerBytes = 4;
 const maxCoordinates = 8192;
 const failures = new Map([
+  ['OAUTH_IMPORT_WRITER_REQUIRED', 'O papel PostgreSQL da carga de concessões diverge do papel auditado.'],
+  ['OAUTH_IMPORT_AUDIT_DESTINATION_MISMATCH', 'A carga de concessões aponta para outra base PostgreSQL.'],
+  ['OAUTH_IMPORT_AUDIT_SESSION_LOST', 'A sessão de auditoria da carga de concessões foi encerrada.'],
   ['RECORD_KEY_UNAVAILABLE', 'A chave do arquivo de concessões está indisponível.'],
   ['RECORD_ENVELOPE_INVALID', 'O envelope do arquivo de concessões não pôde ser autenticado.'],
   ['IMPORT_BATCH_CONFLICT', 'O checkpoint diverge da concessão aceita.'],
@@ -201,29 +204,53 @@ export function createOAuthGrantRepository({ pool, keyProvider, registrations } 
     } finally { plaintext.fill(0); }
   }
 
+  async function resolveCoordinates(grant) {
+    if (grant.app.state !== 'candidate') return coordinates(grant, grant.app.state, null);
+    const proof = await verifyApplication(grant.app.selection, grant.account.provider, grant.app.revision);
+    return proof ? coordinates(grant, 'verified', proof) : null;
+  }
+
+  async function importSelected(scope, { status, ordinal, diagnostics, grant }) {
+    if (!grant) return { status, ordinal, diagnostics, checkpoint: null };
+    return archiveOperation(async () => {
+      const row = await resolveCoordinates(grant);
+      if (!row) return { status: 'awaiting_app_archive', ordinal, checkpoint: null,
+        diagnostics: [...diagnostics, { code: 'account_app_archive_missing', domain: 'accounts', ordinal }] };
+      const { appState, sourceStatus, ownerState, contentState } = row;
+      if (!['not_required', 'verified'].includes(appState)) {
+        diagnostics = [...diagnostics, { code: `account_app_${appState}`, domain: 'accounts', ordinal }];
+      }
+      const checkpoint = await save(scope, grant, row);
+      return { status: diagnostics.length ? 'requires_review' : 'ready', ordinal, diagnostics, checkpoint,
+        sourceStatus, ownerState, appState, contentState, renewalPaused: true, resourcesPaused: true };
+    });
+  }
+
   return {
     async importGrant(directory, inventory, selection, custody) {
       const scope = oauthGrantPosition(selection);
-      return withLegacyOAuthGrant(directory, inventory, scope, custody, async ({ status, ordinal, diagnostics, grant }) => {
-        if (!grant) return { status, ordinal, diagnostics, checkpoint: null };
-        return archiveOperation(async () => {
-          let appState = grant.app.state;
-          let proof = null;
-          if (appState === 'candidate') {
-            proof = await verifyApplication(grant.app.selection, grant.account.provider, grant.app.revision);
-            if (!proof) return { status: 'awaiting_app_archive', ordinal, checkpoint: null,
-              diagnostics: [...diagnostics, { code: 'account_app_archive_missing', domain: 'accounts', ordinal }] };
-            appState = 'verified';
-          }
-          if (!['not_required', 'verified'].includes(appState)) {
-            diagnostics = [...diagnostics, { code: `account_app_${appState}`, domain: 'accounts', ordinal }];
-          }
-          const row = coordinates(grant, appState, proof);
-          const checkpoint = await save(scope, grant, row);
-          return { status: diagnostics.length ? 'requires_review' : 'ready', ordinal, diagnostics, checkpoint,
-            sourceStatus: row.sourceStatus, ownerState: row.ownerState, appState, contentState: row.contentState,
-            renewalPaused: true, resourcesPaused: true };
-        });
+      return withLegacyOAuthGrant(directory, inventory, scope, custody, record => importSelected(scope, record));
+    },
+    async importPreparedGrant(token, selection) {
+      const scope = oauthGrantPosition(selection);
+      return withPreparedOAuthGrant(token, scope, record => importSelected(scope, record));
+    },
+    async verifyGrantOwner(selection, grant) {
+      const scope = oauthGrantPosition(selection);
+      return archiveOperation(() => withWorkspaceTransaction(pool, scope.workspaceId,
+        tx => verifyOwner(tx, scope, grant.ownerId, grant.account.owner)));
+    },
+    async verifyGrantSource(selection, grant) {
+      const scope = oauthGrantPosition(selection);
+      return archiveOperation(async () => {
+        const expected = await resolveCoordinates(grant);
+        if (!expected) throw mismatch();
+        const bytes = encode(grant);
+        try {
+          return await readAuthenticated(scope, (stored, _grant, plaintext) => {
+            if (!isDeepStrictEqual(stored, expected) || !plaintext.equals(bytes)) throw mismatch();
+          });
+        } finally { bytes.fill(0); }
       });
     },
     async readGrant(selection) {

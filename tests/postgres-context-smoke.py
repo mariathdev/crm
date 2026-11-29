@@ -31,6 +31,7 @@ COMPANY_MATERIALS_RESTORE_READY = "PostgreSQL: materiais de empresa prontos para
 COMPANY_IMPORT_RESTORE_READY = "PostgreSQL: perfis, materiais e vínculos prontos para exportação."
 OAUTH_REGISTRATION_RESTORE_READY = "PostgreSQL: aplicativos OAuth prontos para exportação."
 OAUTH_GRANT_RESTORE_READY = "PostgreSQL: concessões OAuth prontas para exportação."
+OAUTH_IMPORT_RESTORE_READY = "PostgreSQL: arquivo OAuth coordenado pronto para exportação."
 
 
 def verify():
@@ -392,6 +393,27 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou cinco concessões e dois aplicativos vinculados.")
         run(*psql, "-d", "crm_oauth_grant_restore_fixture", "-c", "NOTIFY crm_test_oauth_grant_restore_complete")
 
+    def restore_oauth_import():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_oauth_import_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.oauth_installation_registrations", "--table=crm.oauth_workspace_registrations", "--table=crm.oauth_grants",
+            stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG43_PRIVADO", b"mig43-private.example.test", b"accessToken", b"refreshToken")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.oauth_installation_registrations ") != 2
+                or dump.count(b"INSERT INTO crm.oauth_workspace_registrations ") != 2
+                or dump.count(b"INSERT INTO crm.oauth_grants ") != 4
+                or dump.count(b"'aplicativos-oauth'") != 2
+                or dump.count(b"'concessoes-oauth'") != 4
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia coordenada de OAuth diverge dos checkpoints ou contém dados privados legíveis.")
+        run(*psql, "-d", "crm_oauth_import_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou quatro aplicativos, quatro concessões e oito checkpoints.")
+        run(*psql, "-d", "crm_oauth_import_restore_fixture", "-c", "NOTIFY crm_test_oauth_import_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -547,6 +569,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_grant_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_grant_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_grant_alternate_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_import_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -623,6 +647,8 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_oauth_grant_fixture, crm_oauth_grant_restore_fixture TO crm_runtime, crm_oauth_archive",
             "-c", "GRANT CONNECT ON DATABASE crm_oauth_grant_alternate_fixture TO crm_oauth_archive",
             "-c", "GRANT CONNECT ON DATABASE crm_oauth_grant_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_oauth_import_fixture, crm_oauth_import_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_oauth_import_fixture, crm_oauth_import_restore_fixture TO crm_runtime, crm_oauth_archive, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -808,6 +834,12 @@ def verify():
                            "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-oauth-grants.test.js"],
                           OAUTH_GRANT_RESTORE_READY, restore_oauth_grants,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
+                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
+                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-oauth-import.test.js"],
+                          OAUTH_IMPORT_RESTORE_READY, restore_oauth_import,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
                                "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
     finally:

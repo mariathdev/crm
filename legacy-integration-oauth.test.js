@@ -3,7 +3,8 @@ import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { legacyOAuthPlanSha256, planLegacyIntegrationOAuth, withLegacyOAuthGrant, withLegacyOAuthRegistration } from './storage/legacy-integration-oauth.js';
+import { legacyOAuthPlanSha256, planLegacyIntegrationOAuth, prepareLegacyOAuthImport, withLegacyOAuthGrant,
+  withLegacyOAuthRegistration, withPreparedOAuthGrant, withPreparedOAuthRegistration } from './storage/legacy-integration-oauth.js';
 import { inspectAcceptedLegacyOAuth, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at } from './tests/legacy-calendar-fixture.js';
 import { file, legacyOAuthFixture as fixture, marker, oauthEdit, privateEmail, privateUrl } from './tests/legacy-oauth-fixture.js';
@@ -264,4 +265,53 @@ test('OAuth grants leave foreign ownership and contradictory revoked credentials
   assert.equal(contradictory.grant, null);
   assert.equal(contradictory.status, 'requires_review');
   assertPrivate([outside, contradictory], [otherMember.id, connected.id, historicalGoogle.id]);
+});
+
+test('prepared OAuth vaults expire and isolate asynchronous custody while reusing keys across passes', async t => {
+  const { directory } = await fixture(t);
+  const manifest = await inventoryLegacyCopy(directory);
+  const prepared = await prepareLegacyOAuthImport(directory, manifest);
+  const key = readFileSync(join(directory, 'integration-oauth.key'));
+  t.after(() => key.fill(0));
+  const selection = { workspaceId: 'default', ordinal: 1, sourceManifestSha256: prepared.plan.manifestSha256,
+    oauthPlanSha256: prepared.plan.planSha256 };
+  prepared.plan.workspaces.length = 0;
+  manifest.workspaces.length = 0;
+  const started = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  const getLegacyOAuthKey = t.mock.fn(({ workspaceId, sourceManifestSha256 }) => {
+    assert.equal(workspaceId, 'default');
+    assert.equal(sourceManifestSha256, selection.sourceManifestSha256);
+    if (getLegacyOAuthKey.mock.callCount() === 0) {
+      started.resolve();
+      return delayed.promise;
+    }
+    return key;
+  });
+  let oldToken, expired, borrowed;
+  const never = () => assert.fail('Um token fora da abertura leu dados privados.');
+  await prepared.authorize({ getLegacyOAuthKey }, async open => {
+    await open('default', async token => {
+      oldToken = token;
+      expired = assert.rejects(withPreparedOAuthRegistration(token, selection, never), { code: 'LEGACY_OAUTH_INVALID' });
+      await started.promise;
+    });
+    await open('default', async token => {
+      await assert.rejects(withPreparedOAuthRegistration(oldToken, selection, never), { code: 'LEGACY_OAUTH_INVALID' });
+      await assert.rejects(withPreparedOAuthRegistration(token, { ...selection, workspaceId: null }, never), { code: 'LEGACY_OAUTH_INVALID' });
+      await withPreparedOAuthRegistration(token, selection, async ({ registration }) => {
+        assert.ok(registration.bytes.includes(marker));
+        borrowed = registration.bytes;
+        registration.bytes = Buffer.alloc(0);
+        await assert.rejects(withPreparedOAuthGrant(token, selection, never), { code: 'LEGACY_OAUTH_INVALID' });
+      });
+      assert.ok(borrowed.every(byte => byte === 0));
+    });
+    delayed.resolve(Buffer.alloc(32, 7));
+    await expired;
+    await open('default', token => withPreparedOAuthGrant(token, selection,
+      ({ grant }) => assert.ok(grant.bytes.includes(marker))));
+  });
+  assert.equal(getLegacyOAuthKey.mock.callCount(), 2);
+  assert.ok(key.some(byte => byte !== 0));
 });

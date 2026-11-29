@@ -949,8 +949,21 @@
         "Ensaiar retomada, pendências, descarte de estados temporários e restauro sem chamadas externas."
       ],
       "priority": 73,
+      "passes": true,
+      "notes": "Plano 04-48 aprovado em revisão independente. Conciliou e restaurou quatro aplicativos, quatro concessões e oito checkpoints, com cinco estados temporários destinados ao descarte."
+    },
+    {
+      "id": "MIG-47",
+      "title": "Inventariar caixas, cursores e histórico de e-mail",
+      "description": "Conferir a cópia legada de e-mail por empresa, classificar caixas e cursores e conciliar a estrutura do histórico e dos anexos.",
+      "acceptanceCriteria": [
+        "Distinguir caixas ativas e arquivadas, privadas e compartilhadas e verificar a titularidade e os vínculos disponíveis.",
+        "Classificar cursores nativos e IMAP, histórico e anexos por ordinal, incluindo pendências e envios de resultado incerto.",
+        "Ensaiar cópia trocada, referências órfãs, ausência de segredos e dados de cliente e inventário sem conexão a provedores."
+      ],
+      "priority": 74,
       "passes": false,
-      "notes": "Plano 04-48. O relatório concilia os dois arquivos e conserva renovação e recursos pausados."
+      "notes": "Plano 04-49. Depende do inventário de identidade e da conciliação OAuth. Sincronização e envio ficam pausados."
     }
   ]
 }
