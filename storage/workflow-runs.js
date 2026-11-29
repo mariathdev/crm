@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { maxWorkflowRunBytes, prepareLegacyWorkflowRunSource, validLegacyWorkflowRun } from './legacy-workflows.js';
-import { importWorkflowArchive, withWorkflowArchive, workflowArchiveFailure, workflowArchivePosition } from './workflow-archive.js';
+import { legacyWorkflowRunFingerprint, maxWorkflowRunBytes, prepareLegacyWorkflowRunSource, validLegacyWorkflowRun } from './legacy-workflows.js';
+import { withWorkspaceTransaction } from './postgres.js';
+import { importWorkflowArchive, openWorkflowEnvelope, readWorkflowEnvelope, withWorkflowArchive, workflowArchiveFailure,
+  workflowArchivePosition } from './workflow-archive.js';
 import { proveWorkflowDefinition } from './workflow-definitions.js';
 
 const paused = { workersPaused: true, effectsPaused: true };
@@ -28,8 +31,8 @@ const archive = {
       return definitions.get(ordinal);
     };
   },
-  async readParent(pool, encryption, scope, row) {
-    const parent = await proveWorkflowDefinition(pool, encryption, { ...scope, ordinal: row.definitionOrdinal });
+  async readParent(pool, encryption, scope, row, definitionDigest) {
+    const parent = await proveWorkflowDefinition(pool, encryption, { ...scope, ordinal: row.definitionOrdinal }, definitionDigest);
     if (!parent || !isDeepStrictEqual(parentFields.map(name => parent.flags[name]), parentFields.map(name => row[name]))) {
       throw workflowArchiveFailure();
     }
@@ -49,4 +52,35 @@ export function importLegacyWorkflowRuns(ports, directory, inventory, options) {
 /** Borrow a run only after authenticating it and its exact definition archive. */
 export function withArchivedWorkflowRun(ports, selection, use) {
   return withWorkflowArchive(archive, ports, selection, use);
+}
+
+function runArchiveCoordinate(row) {
+  const flags = [...parentFields.map(name => row[name]), row.state, row.disposition, Number(row.workersPaused), Number(row.effectsPaused)];
+  const sha256 = createHash('sha256').update(flags.join('|') + '|').update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex');
+  return [row.version, row.keyId, sha256];
+}
+
+/** Borrow only the private coordinates needed to verify an archived run's evidence. */
+export async function proveWorkflowRun(pool, encryption, selection, source) {
+  const scope = workflowRunPosition(selection);
+  const row = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readWorkflowEnvelope(tx, archive, scope, { optional: true }));
+  if (!row) return null;
+  if (source && row.definitionOrdinal !== source.workflowOrdinal) throw workflowArchiveFailure();
+  const expected = runArchiveCoordinate(row);
+  const [runEnvelopeVersion, runKeyId, runArchiveSha256] = expected;
+  const parent = await archive.readParent(pool, encryption, scope, row, source?.definitionDigest);
+  const evidence = await openWorkflowEnvelope(encryption, archive, scope, row, (bytes, payload) => {
+    parent.verifyPayload(payload);
+    if (source && legacyWorkflowRunFingerprint(bytes, row) !== source.runDigest) throw workflowArchiveFailure();
+    return { id: payload.id, flowId: payload.flowId, leadId: payload.leadId, address: payload.account,
+      createdAt: payload.createdAt, definitionOrdinal: row.definitionOrdinal, disposition: row.disposition };
+  });
+  return {
+    evidence,
+    flags: { runOrdinal: scope.ordinal, runBatchId: scope.batchId, runEnvelopeVersion, runKeyId, runArchiveSha256 },
+    async assertUnchanged(tx) {
+      await parent.assertUnchanged(tx);
+      if (!isDeepStrictEqual(expected, runArchiveCoordinate(await readWorkflowEnvelope(tx, archive, scope)))) throw workflowArchiveFailure();
+    }
+  };
 }

@@ -1170,8 +1170,8 @@
         "Ensaiar retomada e restauro de duas empresas com chaves históricas."
       ],
       "priority": 90,
-      "passes": false,
-      "notes": "Plano 04-65. Depende do arquivo de execuções e da conciliação das reservas e efeitos."
+      "passes": true,
+      "notes": "Plano 04-65 aprovado em revisão independente. PostgreSQL restaurou 83 evidências de duas empresas, com vínculos autenticados, checkpoints e chaves históricas."
     },
     {
       "id": "MIG-64",

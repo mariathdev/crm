@@ -100,6 +100,7 @@
 !storage/workflow-archive.js
 !storage/workflow-runs.js
 !storage/workflow-event-evidence.js
+!storage/workflow-events.js
 !storage/email-archive-headers.js
 !storage/email-delivery-evidence.js
 !storage/email-reply-evidence.js

@@ -293,3 +293,11 @@ SELECT NOT EXISTS (
   \ir 035-workflow-runs.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (35, 'workflow-runs');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 36
+) AS apply_036 \gset
+\if :apply_036
+  \ir 036-workflow-event-evidence.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (36, 'workflow-event-evidence');
+\endif

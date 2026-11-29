@@ -180,12 +180,13 @@ async function reconcile(archive, source, scan, pool, audit, encryption, at) {
   await scan(item => at({ workspaceId, stage: archive.stage, ordinal: item.ordinal }, async () => {
     const { ordinal, metadata, bytes, code } = item;
     const scope = workflowArchivePosition(archive.purpose, { ...selection, ordinal });
-    const parent = bytes && resolveParent ? await resolveParent(scope, item) : null;
-    if (!bytes || (resolveParent && !parent)) {
-      pending.push(archive.pending(item, code ?? 'workflow_definition_archive_missing'));
+    const needsParent = resolveParent && (archive.parentRequired?.(item) ?? true);
+    const parent = bytes && needsParent ? await resolveParent(scope, item) : null;
+    if (!bytes || (needsParent && !parent)) {
+      pending.push(archive.pending(item, code ?? archive.missingParentCode ?? 'workflow_definition_archive_missing'));
       return;
     }
-    const flags = { ...metadata, ...parent?.flags };
+    const flags = { ...metadata, ...(parent?.flags ?? archive.emptyParent) };
     const previous = audited.get(ordinal);
     const row = technicalRow(archive, scope, flags, previous?.at(-1) ?? null);
     const plan = { scope, row, flags, parent, report: archive.report(ordinal, flags, item) };
@@ -205,7 +206,7 @@ async function reconcile(archive, source, scan, pool, audit, encryption, at) {
     await scan(({ ordinal, metadata, bytes }) => at({ workspaceId, stage: archive.stage, ordinal }, async () => {
       const plan = planned.get(ordinal);
       if (!plan || audited.has(ordinal)) return;
-      if (!bytes || !isDeepStrictEqual({ ...metadata, ...plan.parent?.flags }, plan.flags)) throw workflowArchiveFailure();
+      if (!bytes || !isDeepStrictEqual({ ...metadata, ...(plan.parent?.flags ?? archive.emptyParent) }, plan.flags)) throw workflowArchiveFailure();
       const saved = await archiveNew(pool, encryption, archive, plan, bytes);
       plan.row = technicalRow(archive, plan.scope, plan.flags, saved.envelope);
       replayed += Number(saved.replayed);

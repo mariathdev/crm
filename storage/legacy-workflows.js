@@ -27,6 +27,9 @@ export const legacyWorkflowDefinitionPlanSha256 = manifestSha256 =>
 export const legacyWorkflowDefinitionFingerprint = (bytes, flags) => createHash('sha256').update(JSON.stringify([
   flags.historicalEnabled, flags.graphState, flags.webhookBinding, flags.triggersPaused, flags.effectsPaused
 ])).update(bytes).digest('hex');
+export const legacyWorkflowRunFingerprint = (bytes, flags) => createHash('sha256').update(JSON.stringify([
+  flags.state, flags.disposition, flags.workersPaused, flags.effectsPaused
+])).update(bytes).digest('hex');
 const upstreamCodes = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH']);
 
@@ -168,7 +171,7 @@ function workflowSources(databases) {
   return { workflow: find('workflows.sqlite'), inbox: find('inbox.sqlite'), channels: find('channels.sqlite') };
 }
 
-async function prepareWorkflowSource(directory, inventory, workspaceId, tableName) {
+async function prepareWorkflowSource(directory, inventory, workspaceId, ...tableNames) {
   if (!isPostgresWorkspaceId(workspaceId)) throw invalid();
   const manifest = structuredClone(inventory);
   const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
@@ -177,11 +180,11 @@ async function prepareWorkflowSource(directory, inventory, workspaceId, tableNam
   const sources = workflowSources(company.databases);
   const { workflow } = sources;
   const status = workflow?.status === 'present' ? 'ready' : company.provisioned ? 'absent' : 'unprovisioned';
-  const table = workflow?.tables?.find(({ name }) => name === tableName);
-  const count = Number(table?.rows ?? 0);
+  const tables = workflow?.tables?.filter(({ name }) => tableNames.includes(name)) ?? [];
+  const count = tables.reduce((total, table) => total + Number(table.rows), 0);
   if (!Number.isInteger(count) || count < 0 || count > 2_147_483_647) throw invalid();
   const selection = Object.freeze({ workspaceId, sourceManifestSha256, workflowPlanSha256: legacyWorkflowDefinitionPlanSha256(sourceManifestSha256) });
-  return { selection, status: status === 'ready' && !table ? 'unrecorded' : status, count, sources };
+  return { selection, status: status === 'ready' && !tables.length ? 'unrecorded' : status, count, sources };
 }
 
 async function withWorkflowScan(directory, scope, sources, scanner, use) {
@@ -608,6 +611,84 @@ export async function prepareLegacyWorkflowRunSource(directory, inventory, works
   return { selection, status, count, withRuns(use) {
     if (status !== 'ready' && status !== 'unrecorded') throw invalid();
     const scan = (database, ...args) => scanPrivateRuns(database, sources, ...args);
+    return withWorkflowScan(directory, scope, sources, scan, use);
+  } };
+}
+
+export const maxWorkflowEventBytes = 512 * 1024;
+
+const privateEventFields = {
+  reservation: { event_key: 16384, created_at: 160 },
+  log: { flow_id: 144, run_id: 144, node_id: 320, type: 40, status: 80, message: 65536, created_at: 160 }
+};
+const nullableLogFields = new Set(['run_id', 'node_id', 'type']);
+const eventTables = { reservation: 'workflow_events', log: 'workflow_logs' };
+
+function* privateEventRows(database, kind, decoder) {
+  const fields = Object.entries(privateEventFields[kind]);
+  if (!table(database, 'main', eventTables[kind], fields.map(([name]) => name), true)) return;
+  const log = kind === 'log';
+  const columns = fields.flatMap(([name, size]) => [`${json(name, size)} AS ${name}`, `${name} IS NULL AS ${name}_missing`]);
+  if (log) columns.push("CASE WHEN typeof(id)='integer' THEN CAST(id AS TEXT) END AS id");
+  const rows = database.prepare(`SELECT ${columns.join(', ')} FROM main.${eventTables[kind]}
+    ORDER BY ${log ? 'workflow_logs.id' : 'workflow_events.event_key COLLATE BINARY'}`).iterate();
+  for (const row of rows) {
+    const source = Object.fromEntries(fields.map(([name]) => [name, decodeText(row[name], decoder)]));
+    if (log) source.id = row.id;
+    const valid = fields.every(([name]) => source[name] !== null || (nullableLogFields.has(name) && row[`${name}_missing`] === 1));
+    yield valid && (!log || row.id !== null) ? source : null;
+  }
+}
+
+async function scanPrivateWorkflowEvents(database, sources, count, consume, active, track) {
+  const evidence = inspect(database, sources, true);
+  const groups = { reservation: evidence.reservations, log: evidence.logs };
+  const links = new Set([...groups.reservation, ...groups.log].flatMap(item => item.runOrdinal ? [item.runOrdinal] : []));
+  const runDigests = new Map();
+  if (links.size) {
+    const runCount = Number(sources.workflow.tables.find(({ name }) => name === 'workflow_runs')?.rows ?? 0);
+    await scanPrivateRuns(database, sources, runCount, ({ ordinal, workflowOrdinal, definitionDigest, metadata, bytes }) => {
+      if (bytes && links.has(ordinal)) runDigests.set(ordinal,
+        { runDigest: legacyWorkflowRunFingerprint(bytes, metadata), workflowOrdinal, definitionDigest });
+    }, active, track);
+  }
+  const decoder = new TextDecoder(database.prepare('PRAGMA main.encoding').get().encoding, { fatal: true, ignoreBOM: true });
+  let ordinal = 0;
+  for (const [kind, items] of Object.entries(groups)) {
+    let seen = 0;
+    for (const source of privateEventRows(database, kind, decoder)) {
+      if (!active()) throw invalid();
+      const assessment = items[seen++];
+      if (!assessment || assessment.ordinal !== seen) throw invalid();
+      ordinal += 1;
+      const run = runDigests.get(assessment.runOrdinal);
+      if (run && run.workflowOrdinal !== assessment.workflowOrdinal) throw invalid();
+      const metadata = { kind, sourceOrdinal: seen, outcome: assessment.status,
+        runBinding: run ? 'archived' : assessment.runOrdinal ? 'source_only' : 'unlinked',
+        workersPaused: true, inputsPaused: true, effectsPaused: true };
+      const bytes = source ? Buffer.from(JSON.stringify({ assessment, source })) : null;
+      track(bytes);
+      try {
+        await consume({ ordinal, metadata, assessment, parentProof: run,
+          ...(bytes && bytes.length <= maxWorkflowEventBytes ? { bytes } : { code: 'workflow_event_payload_requires_review' }) });
+        if (!active()) throw invalid();
+      } finally {
+        bytes?.fill(0);
+        track(null);
+      }
+    }
+    if (seen !== items.length) throw invalid();
+  }
+  if (ordinal !== count) throw invalid();
+}
+
+/** Borrow private reservation and log bytes in their accepted evidence order. */
+export async function prepareLegacyWorkflowEventSource(directory, inventory, workspaceId) {
+  const scope = await prepareWorkflowSource(directory, inventory, workspaceId, 'workflow_events', 'workflow_logs');
+  const { selection, status, count, sources } = scope;
+  return { selection, status, count, withEvents(use) {
+    if (status !== 'ready' && status !== 'unrecorded') throw invalid();
+    const scan = (database, ...args) => scanPrivateWorkflowEvents(database, sources, ...args);
     return withWorkflowScan(directory, scope, sources, scan, use);
   } };
 }

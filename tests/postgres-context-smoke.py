@@ -44,6 +44,7 @@ EMAIL_REMOTE_RESTORE_READY = "PostgreSQL: coordenadas remotas de e-mail prontas 
 EMAIL_DELIVERY_RESTORE_READY = "PostgreSQL: histórico de envio de e-mail pronto para exportação."
 WORKFLOW_DEFINITIONS_RESTORE_READY = "PostgreSQL: definições de automação prontas para exportação."
 WORKFLOW_RUNS_RESTORE_READY = "PostgreSQL: execuções de automação prontas para exportação."
+WORKFLOW_EVENTS_RESTORE_READY = "PostgreSQL: evidências de automação prontas para exportação."
 
 
 def verify():
@@ -652,6 +653,32 @@ def verify():
         print("PostgreSQL: cópia cifrada preservou 26 execuções, 27 definições e seus checkpoints.")
         run(*psql, "-d", "crm_workflow_runs_restore_fixture", "-c", "NOTIFY crm_test_workflow_runs_restore_complete")
 
+    def restore_workflow_events():
+        run(*psql, "-d", "crm_workflow_events_fixture", "-c", """DO $$
+          BEGIN
+            UPDATE crm.workflow_runs r SET tag = pg_catalog.set_byte(r.tag, 0, pg_catalog.get_byte(r.tag, 0) # 1)
+              WHERE EXISTS (SELECT FROM crm.workflow_event_evidence e WHERE e.workspace_id=r.workspace_id AND e.run_batch_id=r.batch_id);
+            RAISE EXCEPTION 'A referência da evidência deve impedir a troca do envelope da execução';
+          EXCEPTION WHEN foreign_key_violation THEN NULL;
+          END $$""", stdout=subprocess.PIPE)
+        count = int(run(*psql, "-d", "crm_workflow_events_fixture", "-Atc",
+                        "SELECT count(*) FROM crm.workflow_event_evidence", stdout=subprocess.PIPE).stdout)
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_workflow_events_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.workflow_definitions", "--table=crm.workflow_runs", "--table=crm.workflow_event_evidence", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG63_EVIDENCIA_PRIVADA", b"MIG59_AUTOMACAO_PRIVADA", b"Fluxo iniciado.", b"5511987654301")
+        lower_dump = dump.lower()
+        if (count == 0 or dump.count(b"INSERT INTO crm.workflow_event_evidence ") != count
+                or dump.count(b"'evidencias-automacao'") != count
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia das evidências de automação diverge dos lotes ou contém dados privados legíveis.")
+        run(*psql, "-d", "crm_workflow_events_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print(f"PostgreSQL: cópia cifrada preservou {count} evidências de automação e seus checkpoints.")
+        run(*psql, "-d", "crm_workflow_events_restore_fixture", "-c", "NOTIFY crm_test_workflow_events_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -834,6 +861,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_definitions_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_runs_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_runs_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_events_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_events_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -949,7 +978,9 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_workflow_definitions_fixture, crm_workflow_definitions_restore_fixture TO crm_runtime, crm_backup")
         run(*psql, "-d", "postgres",
             "-c", "REVOKE CONNECT ON DATABASE crm_workflow_runs_fixture, crm_workflow_runs_restore_fixture FROM PUBLIC",
-            "-c", "GRANT CONNECT ON DATABASE crm_workflow_runs_fixture, crm_workflow_runs_restore_fixture TO crm_runtime, crm_backup")
+            "-c", "GRANT CONNECT ON DATABASE crm_workflow_runs_fixture, crm_workflow_runs_restore_fixture TO crm_runtime, crm_backup",
+            "-c", "REVOKE CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -1202,6 +1233,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-runs.test.js"],
                           WORKFLOW_RUNS_RESTORE_READY, restore_workflow_runs,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-events.test.js"],
+                          WORKFLOW_EVENTS_RESTORE_READY, restore_workflow_events,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
