@@ -315,7 +315,7 @@ const server=createServer(async(request,response)=>{
   };
   const acceptDurableSend = async (data, lead, dueAt) => {
     if (data.channelId !== undefined && typeof data.channelId !== 'string') throw new RequestError(400, 'Informe um canal válido para o envio.');
-    if ((data.upload && !runtime.durableMedia) || data.quickId !== undefined || data.usedDraft === true) {
+    if ((data.upload && !runtime.durableMedia) || data.quickId !== undefined || (data.usedDraft === true && (dueAt || data.upload))) {
       throw new RequestError(409, 'O tipo de envio está indisponível neste ensaio.');
     }
     const commandId = request.headers['idempotency-key'];
@@ -333,7 +333,7 @@ const server=createServer(async(request,response)=>{
       if (!body.isWellFormed()) throw new RequestError(400, 'Informe um texto válido para o envio.');
       await assertCurrent();
       const result = await runtime.durableManualSend({ commandId, actorId: member.id, leadId: String(crm.canonicalId(lead)),
-        channelId: data.channelId, body, upload, dueAt, assertCurrent,
+        channelId: data.channelId, body, upload, dueAt, assertCurrent, usedDraft: data.usedDraft === true,
         resolveDelivery: async () => deliveryFor(await assertCurrent(), { channelId: data.channelId }) });
       await assertCurrent();
       return result;

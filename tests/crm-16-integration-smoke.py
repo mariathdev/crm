@@ -217,26 +217,46 @@ def check_contact_permissions(browser,owner,password,second_workspace):
  export_b=api(creator,'/contact-tools')['rows']
  check('An edit-only operator in a second company can still edit, send and export only its own contacts',contact_b['status']=='criado' and api(creator,demo_path)['messages'][-1]['body']=='Resposta de teste' and [row['nome'] for row in export_b]==['Contato empresa B revisado'] and len(api(owner,'/board')['leads'])==2)
  editor.goto(BASE,wait_until='domcontentloaded')
- editor.evaluate(f'window.crmOpenLead({demo["id"]})')
- expect(editor.locator('#lead-name')).to_have_text('Conversa da empresa B')
  seen_keys={}
+ seen_draft_flags=[]
+ draft='Resposta preservada no reenvio de QA'
+ reply_receipts=[]
+ reply_url=BASE+'/api'+demo_path
+ schedule_url=reply_url+'/scheduled'
  def fail_first_post(route):
   request=route.request
   if request.method!='POST':
+   if request.url==reply_url and not reply_receipts:
+    response=route.fetch();payload=response.json();payload['lead']['draft']=draft
+    route.fulfill(response=response,json=payload);return
    route.continue_();return
   keys=seen_keys.setdefault(urlparse(request.url).path,[])
   keys.append(request.headers.get('idempotency-key'))
+  if request.url==reply_url:
+   seen_draft_flags.append(request.post_data_json['usedDraft'])
+   if len(keys)==1:
+    persisted=route.fetch()
+    if persisted.status!=201:raise AssertionError('O envio de teste não foi confirmado.')
+    reply_receipts.append(persisted.json())
+   else:
+    route.fulfill(status=201,json=reply_receipts[0]);return
   if len(keys)==1:route.fulfill(status=502,json={'error':'Resposta temporariamente indisponível'})
   else:route.continue_()
- reply_url=BASE+'/api'+demo_path
- schedule_url=reply_url+'/scheduled'
  editor.route(reply_url,fail_first_post)
  editor.route(schedule_url,fail_first_post)
- editor.locator('#reply').fill('Resposta preservada no reenvio de QA')
+ editor.evaluate(f'window.crmOpenLead({demo["id"]})')
+ expect(editor.locator('#lead-name')).to_have_text('Conversa da empresa B')
+ expect(editor.locator('#draft')).to_be_visible()
+ editor.locator('#reply').fill(draft)
  editor.locator('#send').click()
  expect(editor.locator('#conversation > .error')).to_contain_text('Resposta temporariamente indisponível')
+ expect(editor.locator('#draft')).to_be_hidden()
+ expect(editor.locator('#reply')).to_have_value(draft)
  editor.locator('#send').click()
- expect(editor.locator('#history')).to_contain_text('Resposta preservada no reenvio de QA')
+ expect(editor.locator('#reply')).to_have_value('')
+ expect(editor.locator('#history')).to_contain_text(draft)
+ check('A confirmation lost after consuming the draft keeps the original send command in the browser',
+  seen_draft_flags==[True,True] and len([message for message in api(creator,demo_path)['messages'] if message['body']==draft])==1)
  editor.locator('#open-schedules').click()
  editor.locator('#schedule-text').fill('Agendamento preservado no reenvio de QA')
  editor.locator('#schedule-date').fill((datetime.now()+timedelta(days=1)).strftime('%Y-%m-%dT%H:%M'))

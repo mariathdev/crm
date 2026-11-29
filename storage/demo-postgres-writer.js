@@ -162,6 +162,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (await repository.hasInboxProfileChanges(id)) {
           throw Object.assign(new Error('As alterações do perfil do contato exigem conciliação antes do retorno.'), { code: 'DEMO_CONTACT_RETURN_UNAVAILABLE' });
         }
+        if (await display.hasConsumedDrafts(id)) {
+          throw Object.assign(new Error('Os rascunhos consumidos exigem conciliação antes do retorno.'), { code: 'DEMO_DRAFT_RETURN_UNAVAILABLE' });
+        }
       }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
       const changes = await authIdentity.planReturnSnapshot(snapshot);
@@ -372,6 +375,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               return { direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(), metadata };
             });
             if (!saved) throw new Error('O histórico confirmado não foi gravado.');
+            if (message.usedDraft === true) await display.consumeDraft(tx, workspaceId, { ...saved, jobId, body: message.body });
             if (attachment) {
               if (await mediaRefs.legacyIdReserved(tx, workspaceId, attachment.mediaId)
                 || await mediaRefs.hasInTransaction(tx, workspaceId, attachment.mediaId)) {

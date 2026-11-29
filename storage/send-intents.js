@@ -29,15 +29,16 @@ function isReference(value) {
 
 function parseCommand(command) {
   if (!command || typeof command !== 'object' || Object.keys(command).length
-    !== 8 + ['media', 'scheduled', 'legacyScheduleId'].filter(field => Object.hasOwn(command, field)).length) {
+    !== 8 + ['media', 'scheduled', 'legacyScheduleId', 'usedDraft'].filter(field => Object.hasOwn(command, field)).length) {
     throw new TypeError('Informe o comando de envio manual completo.');
   }
-  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled, legacyScheduleId } = command;
+  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled, legacyScheduleId, usedDraft } = command;
   if (kind !== 'manual-message' || !isUuid(commandId) || !(actorId === 'owner' || isUuid(actorId))
     || !isReference(channelId) || !isReference(accountId)
     || (Object.hasOwn(command, 'media') && !validSendMediaDescriptor(media))
     || (Object.hasOwn(command, 'scheduled') && scheduled !== true)
     || (Object.hasOwn(command, 'legacyScheduleId') && (!scheduled || !validLegacyScheduleId(legacyScheduleId)))
+    || (Object.hasOwn(command, 'usedDraft') && (usedDraft !== true || media || scheduled))
     || typeof body !== 'string' || body.length > 4000 || (!media && !body.trim()) || !body.isWellFormed()) {
     throw new TypeError('Informe os identificadores e o conteúdo do envio manual.');
   }
@@ -48,7 +49,7 @@ function parseCommand(command) {
   const contact = postgresRecordId(leadId);
   if (BigInt(contact) < 1n) throw new TypeError('Informe um lead válido para o envio.');
   return { kind, commandId, availableAt, payload: { actorId, leadId: contact, channelId, accountId, body,
-    ...(media && { media }), ...(scheduled && { scheduled }), ...(legacyScheduleId && { legacyScheduleId }) } };
+    ...(media && { media }), ...(scheduled && { scheduled }), ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }) } };
 }
 
 function encryptionContext(workspaceId, { id, kind, commandId, availableAt }) {
@@ -116,7 +117,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       checkWorkspace(workspaceId);
       if (typeof applyBusinessChange !== 'function') throw new TypeError('Informe a alteração de negócio transacional.');
       const { kind, commandId, availableAt, payload } = parseCommand(command);
-      if ((payload.media || payload.scheduled) && !recordConfirmation) throw new TypeError('Informe a gravação transacional do histórico.');
+      if ((payload.media || payload.scheduled || payload.usedDraft) && !recordConfirmation) throw new TypeError('Informe a gravação transacional do histórico.');
       if (recordConfirmation) payload.historyRequired = true;
       const intent = { id: randomUUID(), kind, commandId, availableAt };
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(encryptionContext(workspaceId, intent), payload);
@@ -153,7 +154,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
     },
 
     /** The HTTP caller has revalidated access to the lead before matching a previous command. */
-    async findManualReplay(workspaceId, { commandId, actorId, leadId, channelId, body, media, availableAt, scheduled = false, legacyScheduleId }) {
+    async findManualReplay(workspaceId, { commandId, actorId, leadId, channelId, body, media, availableAt, scheduled = false, legacyScheduleId, usedDraft = false }) {
       if (!isUuid(commandId)) throw new TypeError('Informe uma chave de comando válida.');
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         SELECT id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
@@ -163,7 +164,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       const original = describeIntent(row);
       const payload = await encryption.open(encryptionContext(workspaceId, original), envelopeFrom(row));
       if (original.availableAt !== availableAt || Boolean(payload.scheduled) !== scheduled
-        || payload.legacyScheduleId !== legacyScheduleId
+        || payload.legacyScheduleId !== legacyScheduleId || Boolean(payload.usedDraft) !== usedDraft
         || !payload.historyRequired || payload.actorId !== actorId || payload.leadId !== leadId
         || payload.body !== body || !sameSendMedia(payload.media, media) || (channelId && payload.channelId !== channelId)) {
         throw Object.assign(new Error('A chave do comando já está vinculada a outro envio.'), { code: 'SEND_COMMAND_CONFLICT' });
@@ -418,10 +419,11 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
             || payload.accountId !== evidence.accountId) return false;
         if (payload.historyRequired) {
           if (!recordConfirmation) return false;
-          const { actorId, leadId, channelId, accountId, body, media } = payload;
+          const { actorId, leadId, channelId, accountId, body, media, usedDraft } = payload;
           const saved = await recordConfirmation({
             tx, workspaceId, jobId, attemptId,
-            message: Object.freeze({ actorId, leadId, channelId, accountId, body, ...(media && { media }), providerReference: evidence.providerReference })
+            message: Object.freeze({ actorId, leadId, channelId, accountId, body, ...(media && { media }), ...(usedDraft && { usedDraft }),
+              providerReference: evidence.providerReference })
           });
           if (saved?.contactId !== leadId || typeof saved.messageId !== 'string' || BigInt(postgresRecordId(saved.messageId)) < 1n) {
             throw Object.assign(new Error('O histórico da confirmação não foi registrado.'), { code: 'SEND_HISTORY_UNCONFIRMED' });

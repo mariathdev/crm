@@ -65,19 +65,21 @@ async function api(path, method = 'GET', data, headers = {}) {
   return result;
 }
 
-function sendCommand(type, content, attachment) {
+function sendCommand(type, content, attachment, usedDraft) {
   const user = window.crmAccess?.user() ?? window.crmSessionUser?.();
   const signature = JSON.stringify([user?.workspaceId, user?.id, ...content]);
   const previous = sendCommands.get(type);
-  if (previous?.signature === signature && previous.attachment === attachment) return previous.key;
+  if (previous?.signature === signature && previous.attachment === attachment) return previous;
   const key = crypto.randomUUID?.();
-  if (key) sendCommands.set(type, { signature, attachment, key });
-  return key;
+  const command = { signature, attachment, key, usedDraft };
+  if (key) sendCommands.set(type, command);
+  return command;
 }
 
 async function postSend(type, path, data, content, attachment) {
-  const key = sendCommand(type, content, attachment);
-  const result = await api(path, 'POST', data, key ? { 'Idempotency-Key': key } : {});
+  const { key, usedDraft } = sendCommand(type, content, attachment, data.usedDraft);
+  const payload = usedDraft === undefined ? data : { ...data, usedDraft };
+  const result = await api(path, 'POST', payload, key ? { 'Idempotency-Key': key } : {});
   if (sendCommands.get(type)?.key === key) sendCommands.delete(type);
   return result;
 }
@@ -705,7 +707,7 @@ byId('reply-form').onsubmit = async event => {
       const data = await serializeDraft(payload);
       const usedDraft = !payload.attachment && payload.body === draft;
       await postSend('reply', '/leads/' + id, { ...data, ...(sendChannelId && { channelId: sendChannelId }), usedDraft },
-        [id, sendChannelId, payload.body, usedDraft], payload.attachment);
+        [id, sendChannelId, payload.body], payload.attachment);
       confirmed++;
     }
     progress.textContent = batch.length > 1 ? `${confirmed} anexos enviados.` : '';

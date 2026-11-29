@@ -9,13 +9,13 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
   if (typeof recordConfirmation !== 'function') throw new TypeError('Informe a gravação transacional do histórico.');
   const repository = createSendIntentRepository({ pool, keyProvider, recordConfirmation });
   const run = createManualSendWorker({ repository, authorize, send });
-  async function accept({ commandId, actorId, leadId, channelId, body, resolveDelivery, assertCurrent, upload, dueAt }, legacyScheduleId) {
+  async function accept({ commandId, actorId, leadId, channelId, body, resolveDelivery, assertCurrent, upload, dueAt, usedDraft = false }, legacyScheduleId) {
     const availableAt = dueAt ?? immediate;
     let media = upload && describeSendMedia(upload);
     if (media && !mediaStore) throw new TypeError('Informe o volume cifrado da intenção.');
     if (upload?.prepareBytes) media.sourceSha256 = media.sha256;
     const previous = await repository.findManualReplay(workspaceId, { commandId, actorId, leadId, channelId, body, media, availableAt,
-      scheduled: Boolean(dueAt), legacyScheduleId });
+      scheduled: Boolean(dueAt), legacyScheduleId, usedDraft });
     let jobId;
     let replayed = Boolean(previous);
     if (previous) {
@@ -43,7 +43,7 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
         if (upload?.prepareBytes) media = describeSendMedia({ ...upload, bytes, sourceSha256: media.sourceSha256 });
         const queued = await repository.enqueue(workspaceId, { kind: 'manual-message', commandId, availableAt,
           actorId, leadId, channelId: selectedChannel, accountId, body, ...(media && { media }), ...(dueAt && { scheduled: true }),
-          ...(legacyScheduleId && { legacyScheduleId }) }, async (tx, newJobId) => {
+          ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }) }, async (tx, newJobId) => {
           await assertCurrent();
           const denied = await authorize({ tx, workspaceId, actorId, leadId, channelId: selectedChannel, accountId });
           if (denied !== null) throw Object.assign(new Error('O envio perdeu a autorização.'), { code: 'SEND_NOT_AUTHORIZED' });

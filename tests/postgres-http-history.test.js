@@ -136,6 +136,22 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
     }
   };
   syncBuiltinESMExports();
+  if (process.env.CRM_TEST_FAIL_DRAFT_CONFIRMATION === '1') {
+    const display = new URL('../storage/inbox-contact-display.js', import.meta.url).href;
+    const source = `import { createInboxContactDisplay as base } from ${JSON.stringify(display + '?original')};
+      export function createInboxContactDisplay(options) {
+        const repository = base(options);
+        return { ...repository, async consumeDraft(...args) {
+          await repository.consumeDraft(...args);
+          throw new Error('Falha sintética antes da confirmação da transação.');
+        } };
+      }`;
+    const fixture = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+    registerHooks({ resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      return result.url === display ? next(fixture, context) : result;
+    } });
+  }
 } else if (childFixture) {
   const configuration = JSON.parse(childFixture);
   const online = fixturePool();
@@ -1414,6 +1430,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(blockedPipelineReturn.code, 1);
   assert.ok(blockedPipelineReturn.stderr.includes('DEMO_PIPELINE_RETURN_UNAVAILABLE'));
   assert.deepEqual(sourceDigests(), sourceBeforeStageEdit);
+  await withoutLegacyAuth(() => exerciseDraftConfirmation({ dataDirectory, password, pool, draft: protectedDraft }));
   const collidingMessage = historicalMediaId - 2 ** 52;
   await repository.addMessage('default', 2, { id: collidingMessage - 1, direction: 'in',
     externalId: randomUUID(), body: 'Histórico sintético anterior à colisão', createdAt: new Date().toISOString() });
@@ -1509,6 +1526,45 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres', origin);
   assert.equal(blockedReturn.code, 1);
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
+}
+
+async function exerciseDraftConfirmation({ dataDirectory, password, pool, draft }) {
+  const endpoint = '/api/leads/2';
+  const login = api => api('/api/auth/login', { email: ownerEmail, password });
+  const uncertainId = randomUUID();
+  const send = (api, cookie, id, body, usedDraft) => api(endpoint, { body, usedDraft }, cookie, { 'Idempotency-Key': id });
+  await withServer(dataDirectory, null, async api => {
+    const owner = await login(api);
+    assert.equal(owner.status, 200, owner.body);
+    assert.equal((await send(api, owner.cookie, uncertainId, draft, true)).status, 502);
+    assert.equal(JSON.parse((await api(endpoint, undefined, owner.cookie)).body).lead.draft, draft);
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      assert.equal((await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts WHERE contact_id=2')).rowCount, 0);
+      const { rows: [row] } = await tx.query('SELECT state FROM crm.send_intents WHERE command_id=$1', [uncertainId]);
+      assert.equal(row.state, 'uncertain');
+    });
+  }, { demoWriter: true, failDraftConfirmation: true });
+  await withServer(dataDirectory, null, async api => {
+    const owner = await login(api);
+    assert.equal(owner.status, 200, owner.body);
+    assert.equal((await send(api, owner.cookie, uncertainId, draft, true)).status, 502);
+    const mismatchId = randomUUID();
+    assert.equal((await send(api, owner.cookie, mismatchId, 'Mensagem com conteúdo diferente', true)).status, 201);
+    assert.equal(JSON.parse((await api(endpoint, undefined, owner.cookie)).body).lead.draft, draft);
+    const confirmedId = randomUUID();
+    const confirmed = await send(api, owner.cookie, confirmedId, draft, true);
+    assert.equal(confirmed.status, 201, confirmed.body);
+    assert.deepEqual(JSON.parse((await send(api, owner.cookie, confirmedId, draft, true)).body), JSON.parse(confirmed.body));
+    assert.equal((await send(api, owner.cookie, confirmedId, draft, false)).status, 409);
+    const lead = JSON.parse((await api(endpoint, undefined, owner.cookie)).body);
+    assert.equal(lead.lead.draft, null);
+    assert.equal(lead.messages.filter(message => message.body === draft).length, 1);
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      const { rows } = await tx.query(`SELECT job.state,job.command_id FROM crm.inbox_confirmed_drafts draft
+        JOIN crm.send_intents job ON job.workspace_id=draft.workspace_id AND job.id=draft.job_id WHERE draft.contact_id=2`);
+      assert.deepEqual(rows, [{ state: 'confirmed', command_id: confirmedId }]);
+    });
+  }, { demoWriter: true });
 }
 
 async function exercisePipelineStageHistory({ dataDirectory, pool, password, leadsOnlyEmail, workspaceId,
@@ -1793,7 +1849,7 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
-async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin } = {}) {
+async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin, failDraftConfirmation = false } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -1803,6 +1859,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
       ...(demoWriter && { ...demoEnvironment(), CRM_TEST_REJECT_SQLITE: '1' }),
+      ...(failDraftConfirmation && { CRM_TEST_FAIL_DRAFT_CONFIRMATION: '1' }),
       ...mfaEnvironment(mfaOrigin),
       ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },

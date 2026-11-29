@@ -46,7 +46,23 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
     async readInTransaction(tx, workspaceId, id) {
       const frozen = await readFrozen(tx, workspaceId, id);
       const current = await latestLabels(tx, workspaceId, id);
-      return { ...frozen, labels: current?.labels ?? frozen.labels };
+      const consumed = frozen.draft !== null && await tx.query(`SELECT 1 FROM crm.inbox_confirmed_drafts marker
+        JOIN crm.messages message ON message.workspace_id=marker.workspace_id AND message.id=marker.message_id
+          AND message.contact_id=marker.contact_id AND message.direction='out'
+        JOIN crm.send_intents job ON job.workspace_id=marker.workspace_id AND job.id=marker.job_id AND job.state='confirmed'
+        JOIN crm.send_attempts attempt ON attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id
+          AND attempt.lease_id=job.lease_id AND attempt.confirmed_at IS NOT NULL
+        WHERE marker.workspace_id=$1 AND marker.contact_id=$2`, [workspaceId, postgresRecordId(id)]);
+      const draft = consumed?.rowCount ? null : frozen.draft;
+      return { ...frozen, draft, labels: current?.labels ?? frozen.labels };
+    },
+    async consumeDraft(tx, workspaceId, { contactId, jobId, messageId, body }) {
+      const draft = (await readFrozen(tx, workspaceId, contactId)).draft;
+      if (draft === null || draft !== body) return;
+      await tx.query(`INSERT INTO crm.inbox_confirmed_drafts (workspace_id,contact_id,job_id,message_id)
+        SELECT m.workspace_id,m.contact_id,$3,m.id FROM crm.messages m
+        WHERE m.workspace_id=$1 AND m.contact_id=$2 AND m.id=$4 AND m.direction='out'
+        ON CONFLICT (workspace_id, contact_id) DO NOTHING`, [workspaceId, postgresRecordId(contactId), jobId, postgresRecordId(messageId)]);
     },
     async editLabels(tx, workspaceId, id, actorId, { action, value }) {
       const current = await latestLabels(tx, workspaceId, id);
@@ -71,6 +87,10 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
     hasLabelRevisions(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx =>
         (await tx.query('SELECT 1 FROM crm.inbox_contact_label_history WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0);
+    },
+    hasConsumedDrafts(workspaceId) {
+      return withWorkspaceTransaction(pool, workspaceId, async tx =>
+        (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0);
     },
     async assertImported(workspaceId) {
       const result = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`SELECT 1 FROM crm.inbox_contact_authority authority
