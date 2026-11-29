@@ -22,6 +22,7 @@ import { createRecordEncryption } from '../storage/record-encryption.js';
 import { withLegacyHistorySnapshot } from '../storage/legacy-history.js';
 import { importLegacyHistory } from '../storage/legacy-history-import.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from '../storage/message-attachments.js';
+import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 
 const pgPassword = process.env.CRM_TEST_PG_PASSWORD;
@@ -429,6 +430,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     });
   } finally { accounts.close(); }
   const frozen = sourceDigests();
+  const catalog = createPipelineCatalogRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory) });
+  const pipelineName = 'Etapa presente somente no PostgreSQL';
+  await catalog.applyCatalogImport('default', frozen[0], {
+    pipelines: [{ id: 'default', name: 'Funil PostgreSQL', description: '', color: '#2463F4',
+      createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: true }],
+    stages: [{ id: 'pgsql-test-stage', pipelineId: 'default', name: pipelineName, position: 1, outcome: null }]
+  });
   const contactName = 'Nome presente somente no PostgreSQL';
   const { id: contactId, ...contact } = await repository.getContact('default', 2);
   const encryption = createRecordEncryption(fixtureKeys(configuration.secret, configuration.directory));
@@ -627,6 +635,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(response.status, 200, response.body);
       const { lead, messages } = JSON.parse(response.body);
       assert.equal(lead.name, contactName);
+      assert.deepEqual(lead.pipelineStages, [['pgsql-test-stage', pipelineName]]);
       assert.equal(messages.filter(row => row.body === postgresOnlyBody).length, 1);
       assert.equal((await api('/api/media/' + restoredMediaIds[0], undefined, owner.cookie)).body, pdf);
       const imported = await api('/api/leads/3', undefined, owner.cookie);

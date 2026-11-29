@@ -92,7 +92,7 @@ if(demoOperations) {
   process.exit(process.exitCode ?? 0);
 }
 if (demoWriter) {
-  for (const { id } of auth.allWorkspaces()) await demoWriter.assertMediaIndexed(id);
+  for (const { id } of auth.allWorkspaces()) await demoWriter.prepareWorkspace(id);
 }
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;
@@ -362,7 +362,7 @@ const server=createServer(async(request,response)=>{
   if(objectLead) {
     const id = Number(objectLead[1]);
     if (runtime.loadLead) {
-      postgresLead = await runtime.loadLead(id);
+      postgresLead = await runtime.loadLead(id, { commercial: false, canRead: candidate => canAccessLead(currentMember(), candidate) });
       requireLeadAccess(currentMember(), postgresLead);
     } else requireLeadAccess(user, crm.get(id));
   }
@@ -687,7 +687,7 @@ const server=createServer(async(request,response)=>{
       try {
         if (media && (mediaMatch[1] !== 'audio' || media.kind === 'audio')) {
           const lead = media.authorizedLeadId === undefined ? null : runtime.loadLead
-            ? await runtime.loadLead(media.authorizedLeadId) : crm.get(media.authorizedLeadId);
+            ? await runtime.loadLead(media.authorizedLeadId, { commercial: false }) : crm.get(media.authorizedLeadId);
           const member=currentMember();
           allowed=canReadMedia(member) &&
             (media.authorizedLeadId===undefined||canAccessLead(member,lead));
@@ -792,13 +792,14 @@ const server=createServer(async(request,response)=>{
         const viewInbox=hasPermission(user,'inbox.view');
         const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
         const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
-        const refreshed = runtime.loadLead ? await runtime.loadLead(lead.id) : crm.get(lead.id);
+        const refreshed = runtime.loadLead
+          ? await runtime.loadLead(lead.id, { canRead: candidate => canAccessLead(currentMember(), candidate) }) : crm.get(lead.id);
         const member=currentMember();
         const currentLead=requireLeadAccess(member,refreshed);
         const catalog=pool.listChannels({includeArchived:true});
         const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));
         return json(response, 200, {
-          lead: { ...visibleLead(member,currentLead), pipelineStages:crm.pipeline(currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
+          lead: { ...visibleLead(member,currentLead), pipelineStages:crm.pipeline(runtime.loadLead ? currentLead.pipeline_id : currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
           ...page, messages,
           schedules,
           ai: before||!viewInbox ? undefined : runtime.aiStateForLead?.(currentLead.id)

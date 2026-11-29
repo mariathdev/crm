@@ -6,7 +6,7 @@ import { legacyContactBatchMetadata } from './legacy-contact-import.js';
 import { legacyInboxPlanSha256 } from './legacy-inbox-batches.js';
 import { legacyPipelinePlanSha256, readLegacyLeadPipelineBatch } from './legacy-pipelines.js';
 import { createPipelineCatalogRepository } from './pipeline-catalog.js';
-import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
+import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
 const transformVersion = 1;
@@ -82,7 +82,13 @@ function envelopeContext(workspaceId, row) {
   return { workspaceId, purpose: 'lead-pipeline', recordId: JSON.stringify(Object.values(coordinates(row))) };
 }
 
-function readLinkRows(tx, { workspaceId, batchId }) {
+function readLinkRows(tx, { workspaceId, batchId = null, leadId = null }) {
+  const checkpointNumber = leadId === null ? '' : `,
+    (SELECT b.batch_number FROM crm.import_batches b
+     WHERE b.workspace_id=lead_pipeline_links.workspace_id AND b.batch_id=lead_pipeline_links.batch_id
+       AND b.domain=lead_pipeline_links.domain AND b.manifest_sha256=lead_pipeline_links.manifest_sha256
+       AND b.transform_version=1 AND b.record_count=(SELECT count(*) FROM crm.lead_pipeline_links member
+         WHERE member.workspace_id=b.workspace_id AND member.batch_id=b.batch_id)) AS "batchNumber"`;
   return tx.query(`
     SELECT contact_id::text AS "leadId", batch_id::text AS "batchId", contact_batch_id::text AS "contactBatchId",
            catalog_batch_id::text AS "catalogBatchId", pg_catalog.encode(inbox_plan_sha256, 'hex') AS "inboxPlanSha256",
@@ -90,9 +96,10 @@ function readLinkRows(tx, { workspaceId, batchId }) {
            pg_catalog.encode(source_manifest_sha256, 'hex') AS "sourceManifestSha256", inbox_batch_size AS "batchSize",
            pg_catalog.encode(manifest_sha256, 'hex') AS "manifestSha256", pipeline_id AS "pipelineOrdinal", stage_id AS "stageOrdinal",
            envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce, 'hex') AS nonce, pg_catalog.encode(tag, 'hex') AS tag,
-           pg_catalog.encode(ciphertext, 'hex') AS ciphertext
-      FROM crm.lead_pipeline_links WHERE workspace_id = $1 AND batch_id = $2 ORDER BY contact_id
-  `, [workspaceId, batchId]);
+           pg_catalog.encode(ciphertext, 'hex') AS ciphertext${checkpointNumber}
+      FROM crm.lead_pipeline_links WHERE workspace_id=$1 AND ($2::uuid IS NULL OR batch_id=$2)
+        AND ($3::bigint IS NULL OR contact_id=$3) ORDER BY contact_id
+  `, [workspaceId, batchId, leadId]);
 }
 
 async function writeLinks(tx, scope, contactBatchId, catalog, contacts, sealed) {
@@ -167,6 +174,21 @@ export function createLeadPipelineLinkRepository({ pool, keyProvider }) {
   }
 
   return {
+    async readContactInTransaction(tx, workspaceId, id, catalog) {
+      const leadId = postgresRecordId(id);
+      const { rows: [row] } = await readLinkRows(tx, { workspaceId, leadId });
+      if (!row) return null;
+      if (!catalog || row.catalogPlanSha256 !== catalog.planSha256 || row.catalogBatchId !== catalog.batchId
+        || !Number.isInteger(row.batchNumber) || row.batchNumber < 1) throw linksMismatch();
+      const scope = position(workspaceId, { planSha256: row.inboxPlanSha256, catalogPlanSha256: row.catalogPlanSha256,
+        sourceManifestSha256: row.sourceManifestSha256, batchSize: row.batchSize, batchNumber: row.batchNumber });
+      const { batchId: contactBatchId } = legacyContactBatchMetadata(workspaceId, scope.inboxPlanSha256, scope.batchNumber);
+      if (scope.batchId !== row.batchId || contactBatchId !== row.contactBatchId) throw linksMismatch();
+      const [link] = await withBatchRecordEncryption(keyProvider, encryption => openLinks(encryption, workspaceId, [row]));
+      const [prepared] = prepareLinks([link], scope, catalog, contactBatchId);
+      if (!isDeepStrictEqual(prepared.row, coordinates(row))) throw linksMismatch();
+      return prepared.data;
+    },
     async readBatch(workspaceId, selection) {
       const scope = position(workspaceId, selection);
       const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => readLinkRows(tx, scope));

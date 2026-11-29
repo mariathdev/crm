@@ -10,6 +10,8 @@ import { openCrm } from '../crm.js';
 import { importLegacyAiActions } from '../storage/ai-action-archive.js';
 import { importLegacyAiActionRuns, withArchivedAiActionRun } from '../storage/ai-action-run-archive.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
+import { createLeadPipelineLinkRepository } from '../storage/lead-pipeline-links.js';
 import { importLegacyCommercial } from '../storage/legacy-commercial-import.js';
 import { importLegacyInbox } from '../storage/legacy-inbox-import.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
@@ -118,6 +120,13 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
       const actionRuns = await importLegacyAiActionRuns(archivePorts, directory, manifest, options);
       assert.equal(inbox.workspaces.find(row => row.workspaceId === workspaceId).totals.attachments, 1);
       assert.ok(commercial.workspaces.find(row => row.workspaceId === workspaceId).totals.events > 0);
+      const catalog = await createPipelineCatalogRepository(archivePorts).readOperationalCatalog(workspaceId);
+      const links = createLeadPipelineLinkRepository(archivePorts);
+      const commercialLead = await withWorkspaceTransaction(target.pool, workspaceId,
+        tx => links.readContactInTransaction(tx, workspaceId, leads.closed, catalog));
+      assert.equal(commercialLead.outcome, 'won');
+      assert.equal(commercialLead.value, workspaceId === 'default' ? 100 : 200);
+      assert.ok(catalog.catalog.stages.some(({ id, pipelineId }) => id === commercialLead.stageId && pipelineId === commercialLead.pipelineId));
       await verifyContent(target, workspaceId);
       for (const domain of [definitions, runs, events, channel.catalog, actionDefinitions, actionRuns]) {
         assert.ok(domain.archived.length > 0, 'Cada domínio da amostra precisa de registros arquivados.');
