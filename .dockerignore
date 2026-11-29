@@ -95,6 +95,8 @@
 !storage/legacy-email-grants.js
 !storage/legacy-email-leads.js
 !storage/email-reply-evidence.js
+!storage/email-remote-evidence.js
+!storage/legacy-email-remote.js
 !storage/email-mailboxes.js
 !storage/email-cursors.js
 !storage/email-messages.js

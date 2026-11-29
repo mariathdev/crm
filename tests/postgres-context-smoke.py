@@ -40,6 +40,7 @@ EMAIL_IMPORT_RESTORE_READY = "PostgreSQL: arquivo de e-mail coordenado pronto pa
 NATIVE_EMAIL_GRANT_RESTORE_READY = "PostgreSQL: concessões das caixas nativas prontas para exportação."
 EMAIL_LEAD_RESTORE_READY = "PostgreSQL: vínculos de lead do e-mail prontos para exportação."
 EMAIL_REPLY_RESTORE_READY = "PostgreSQL: respostas de e-mail prontas para exportação."
+EMAIL_REMOTE_RESTORE_READY = "PostgreSQL: coordenadas remotas de e-mail prontas para exportação."
 
 
 def verify():
@@ -572,6 +573,25 @@ def verify():
         print("PostgreSQL: cópia cifrada preservou 22 mensagens de e-mail, três contatos e seus checkpoints.")
         run(*psql, "-d", "crm_email_reply_restore_fixture", "-c", "NOTIFY crm_test_email_reply_restore_complete")
 
+    def restore_email_remote():
+        tables = ("import_batches", "imported_memberships", "oauth_installation_registrations", "oauth_workspace_registrations",
+                  "oauth_grants", "email_mailboxes", "email_cursors", "email_messages", "email_attachments")
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_remote_fixture",
+            "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG56_POSICAO_PRIVADA", b"MIG47_PRIVADO", b"3471703518", b"520321", b"nextCursor", b"MIG43_PRIVADO")
+        lower_dump = dump.lower()
+        counts = (("email_messages", 19), ("email_cursors", 11), ("email_mailboxes", 5), ("oauth_grants", 1))
+        if (any(dump.count(f"INSERT INTO crm.{table} ".encode()) != count for table, count in counts)
+                or dump.count(b"'mensagens-email'") != 19 or dump.count(b"'cursores-email'") != 11 or dump.count(b"'concessoes-oauth'") != 1
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia das coordenadas remotas diverge dos arquivos ou contém dados privados legíveis.")
+        run(*psql, "-d", "crm_email_remote_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada preservou 19 mensagens de e-mail, 11 cursores, cinco caixas e uma concessão.")
+        run(*psql, "-d", "crm_email_remote_restore_fixture", "-c", "NOTIFY crm_test_email_remote_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -746,6 +766,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_lead_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_reply_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_reply_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_remote_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_remote_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -850,6 +872,9 @@ def verify():
         run(*psql, "-d", "postgres",
             "-c", "REVOKE CONNECT ON DATABASE crm_email_reply_fixture, crm_email_reply_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_email_reply_fixture, crm_email_reply_restore_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres",
+            "-c", "REVOKE CONNECT ON DATABASE crm_email_remote_fixture, crm_email_remote_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_email_remote_fixture, crm_email_remote_restore_fixture TO crm_runtime, crm_backup, crm_oauth_archive")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -1085,6 +1110,12 @@ def verify():
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-replies.test.js"],
                           EMAIL_REPLY_RESTORE_READY, restore_email_replies,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
+                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-remote.test.js"],
+                          EMAIL_REMOTE_RESTORE_READY, restore_email_remote,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
+                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
     finally:
         run("down", "--remove-orphans")
 

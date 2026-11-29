@@ -245,6 +245,16 @@ O estado `corroborated` identifica uma referência individual exata na mesma cai
 
 Ausência de cabeçalho histórico, formato fora do conjunto reconhecido, colisão, autoassociação, referência em outra caixa, lead distinto ou arquivo incompleto recebem códigos técnicos. A entrega permanece pausada. Reproduza a evidência após restaurar e-mail, caixa de entrada, checkpoints e identidade com as chaves históricas. [Evidência de resposta](../email-reply-evidence.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-replies.test.js)
 
+## Conciliação das coordenadas remotas de e-mail
+
+Execute `reconcileLegacyEmailRemoteCoordinates({ pool, auditPool, keyProvider, platformPool, platformKeyProvider }, directory, manifest, { workspaceId, asOf })` após carregar as caixas, os cursores e as mensagens. A prova de uma caixa nativa ativa também usa a concessão OAuth arquivada. Quando a concessão referencia um aplicativo central, informe as portas da custódia da instalação. Use o mesmo `asOf` em milissegundos UTC para comparar a disponibilidade da concessão após restauro.
+
+No IMAP, a prova usa a mesma caixa, pasta, UID e geração UIDVALIDITY. A comparação reconhece representações decimais equivalentes e desconsidera maiúsculas e minúsculas apenas em `INBOX`. Colisões são contadas na origem inteira, inclusive quando um registro ficou fora do arquivo. Geração desconhecida ou divergente, UID acima do cursor e mudança da caixa após o registro da mensagem ficam pendentes. [IMAP4rev2](https://www.rfc-editor.org/rfc/rfc9051.html)
+
+Nas caixas nativas, a referência exata é vinculada ao provedor, ao cursor e à concessão da mesma caixa. A auditoria verifica a mesma base e confere as dependências antes e depois da autenticação. O estado `corroborated` descreve as coordenadas do arquivo. O campo `historicalEndpoint: 'unrecorded'` registra que o destino remoto histórico não foi documentado. Sincronização, envio e ativação nativa permanecem pausados.
+
+Restaure os arquivos de e-mail e OAuth, os checkpoints e os vínculos de identidade para reproduzir o relatório com as chaves históricas. Pastas, identificadores e valores de continuação permanecem dentro da leitura privada. [Conciliação](../legacy-email-remote.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-remote.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

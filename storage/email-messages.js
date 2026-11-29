@@ -206,6 +206,18 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
   const transact = (scope, operation) => withWorkspaceTransaction(pool, scope.workspaceId, operation);
   const read = scope => transact(scope, tx => snapshot(tx, scope));
 
+  async function verifySource(scope, message, inspectPeers, use) {
+    const row = await read(scope);
+    return inspectArchivedMessage(pool, keyProvider, scope, row, (bytes, source, _assertUnchanged, mailbox) => {
+      if (!message?.bytes || !bytes.equals(message.bytes) || message.mailboxOrdinal !== row.mailboxOrdinal
+        || (inspectPeers && message.sourceMailboxAddress !== mailbox.address)
+        || !isDeepStrictEqual(state(row), state({ ...message, deliveryPaused: true }))) throw mismatch();
+      const proof = { envelope: archiveEnvelopeProof(row),
+        mailboxProof: [mailbox.ordinal, mailbox.envelopeVersion, mailbox.keyId, mailbox.archiveSha256] };
+      return use(row, source, mailbox, proof);
+    }, inspectPeers);
+  }
+
   async function replay(scope, stored, row, message, proof) {
     return useAuthenticatedMessage(scope, stored, keyProvider, async (bytes, { authorId }) => {
       if (!isDeepStrictEqual(metadata(stored), metadata(row)) || !bytes.equals(message.bytes)) throw mismatch();
@@ -263,18 +275,13 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
     },
     async verifyArchivedLeadSource(selection, message) {
       const scope = emailMessagePosition(selection);
-      return archiveOperation(async () => {
-        const row = await read(scope);
-        const inspectPeers = message?.leadState === 'candidate';
-        return inspectArchivedMessage(pool, keyProvider, scope, row, (bytes, { leadId, participants }, _assertUnchanged, mailbox) => {
-          if (!message?.bytes || !bytes.equals(message.bytes) || message.mailboxOrdinal !== row.mailboxOrdinal
-            || (inspectPeers && message.sourceMailboxAddress !== mailbox.address)
-            || !isDeepStrictEqual(state(row), state({ ...message, deliveryPaused: true }))) throw mismatch();
-          const peers = participants?.filter(address => address !== mailbox.address) ?? null;
-          return { leadId, leadState: row.leadState, peers, envelope: archiveEnvelopeProof(row),
-            mailboxProof: [mailbox.ordinal, mailbox.envelopeVersion, mailbox.keyId, mailbox.archiveSha256] };
-        }, inspectPeers);
-      });
+      return archiveOperation(() => verifySource(scope, message, message?.leadState === 'candidate',
+        ({ leadState }, { leadId, participants }, { address }, proof) =>
+          ({ leadId, leadState, peers: participants?.filter(item => item !== address) ?? null, ...proof })));
+    },
+    async verifyArchivedRemoteSource(selection, message) {
+      const scope = emailMessagePosition(selection);
+      return archiveOperation(() => verifySource(scope, message, false, (_row, _source, _mailbox, proof) => proof));
     },
     async withMessage(selection, use) {
       const scope = emailMessagePosition(selection);

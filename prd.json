@@ -1079,8 +1079,21 @@
         "Ensaiar isolamento com posições locais repetidas e reproduzir a prova após restauro com efeitos pausados."
       ],
       "priority": 83,
+      "passes": true,
+      "notes": "Plano 04-58 aprovado em revisão independente. Restaurou 19 mensagens, 11 cursores, cinco caixas e uma concessão de duas empresas. A prova preserva pendências e distingue o destino remoto histórico desconhecido."
+    },
+    {
+      "id": "MIG-57",
+      "title": "Conciliar estados de envio e cópias da pasta Enviados",
+      "description": "Conferir o histórico cifrado de envio e preservar o estado de aceite, resultado inconclusivo e cópias observadas com a mesma prova de caixa.",
+      "acceptanceCriteria": [
+        "Distinguir aceite, envio observado, falha, interrupção e resultado inconclusivo no arquivo da mesma caixa.",
+        "Conferir a origem das cópias e registrar ambiguidades, divergências e cópias pendentes por ordinal.",
+        "Ensaiar restauro com chaves históricas e efeitos pausados."
+      ],
+      "priority": 84,
       "passes": false,
-      "notes": "Plano 04-58. Depende dos arquivos de e-mail e da conciliação das concessões nativas."
+      "notes": "Plano 04-59. Depende dos arquivos de e-mail e das provas das respostas e coordenadas remotas."
     }
   ]
 }

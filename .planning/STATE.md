@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 75
-  completed_plans: 74
+  total_plans: 76
+  completed_plans: 75
   percent: 99
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-58 · conciliação das coordenadas remotas de e-mail
+Plan: 04-59 · conciliação do envio histórico de e-mail
 
-Status: A conciliação das respostas corrobora a referência na mesma caixa e no mesmo lead quando a origem sustenta o vínculo e a cronologia. A próxima fatia confere as coordenadas de mensagens remotas e cursores.
+Status: A conciliação das coordenadas remotas vincula mensagem, caixa, cursor e concessão nativa no mesmo arquivo auditado. A próxima fatia verifica estados de envio e cópias da pasta Enviados.
 
-Last activity: 2026-11-29 — MIG-55 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — MIG-56 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Respostas no histórico de e-mail](phases/04-migracao/04-57-SUMMARY.md) · [Coordenadas remotas de e-mail](phases/04-migracao/04-58-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Coordenadas remotas de e-mail](phases/04-migracao/04-58-SUMMARY.md) · [Envio histórico de e-mail](phases/04-migracao/04-59-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

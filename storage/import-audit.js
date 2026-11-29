@@ -79,8 +79,10 @@ export async function withOAuthImportAudit({ pool, auditPool, platformPool }, ru
   ], 46, 'OAUTH', run);
 }
 
-export async function withEmailImportAudit({ pool, auditPool }, run) {
-  return withSerializedAudit(auditPool, [['pool', pool, 'crm_runtime']], 52, 'EMAIL', run);
+export async function withEmailImportAudit({ pool, auditPool, platformPool }, run) {
+  const writers = [['pool', pool, 'crm_runtime']];
+  if (platformPool) writers.push(['platformPool', platformPool, 'crm_oauth_archive']);
+  return withSerializedAudit(auditPool, writers, 52, 'EMAIL', run);
 }
 
 async function withSerializedAudit(auditPool, writers, coordinate, domain, run) {

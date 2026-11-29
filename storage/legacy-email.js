@@ -882,12 +882,17 @@ const emailReaders = {
 };
 const preparedEmailVaults = new WeakMap();
 
-/** Read technical reply coordinates from the same frozen mailbox snapshot used for message proof. */
-export function readPreparedEmailReplyCoordinates(token, selection) {
+function preparedCoordinateVault(token, selection) {
   const scope = legacyEmailScope({ ...selection, ordinal: 1 });
   const vault = preparedEmailVaults.get(token);
   if (!vault?.active() || vault.busy || vault.workspaceId !== scope.workspaceId
     || vault.manifestSha256 !== scope.sourceManifestSha256) throw invalid();
+  return vault;
+}
+
+/** Read technical reply coordinates from the same frozen mailbox snapshot used for message proof. */
+export function readPreparedEmailReplyCoordinates(token, selection) {
+  const vault = preparedCoordinateVault(token, selection);
   const schema = vault.prepared.schemas.message;
   if (!schema) return [];
   const recorded = schema.columns.has('message_id') && schema.columns.has('in_reply_to');
@@ -909,6 +914,45 @@ export function readPreparedEmailReplyCoordinates(token, selection) {
   }
   if (records.length !== vault.totals.message) throw invalid();
   return records;
+}
+
+function coordinateText(bytes, decoder) {
+  if (!bytes) return null;
+  try { return decoder.decode(bytes); }
+  catch { return null; }
+  finally { bytes.fill(0); }
+}
+
+/** Read all positions, including those omitted from the encrypted archive. */
+export function readPreparedEmailRemoteCoordinates(token, selection) {
+  const { database, totals, prepared: { schemas } } = preparedCoordinateVault(token, selection);
+  const { encoding } = database.prepare('PRAGMA main.encoding').get();
+  const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
+  const field = (name, limit) => `CASE WHEN ${boundedText(name, limit)} THEN CAST(${name} AS BLOB) END`;
+  const scanCoordinates = (kind, sql, map) => {
+    const query = database.prepare(sql);
+    query.setReadBigInts(true);
+    const records = Array.from(query.iterate(), (row, index) => ({ ordinal: index + 1,
+      mailboxOrdinal: row.box === null ? null : Number(row.box), folder: coordinateText(row.folder, decoder),
+      validity: coordinateText(row.validity, decoder), ...map(row) }));
+    if (records.length !== totals[kind]) throw invalid();
+    return records;
+  };
+  const recorded = schemas.message?.columns.has('uid');
+  const messages = schemas.message ? scanCoordinates('message', `WITH ${accountIndex}
+    SELECT a.ordinal AS box, ${messageOrigin(schemas.message.columns)} AS origin,
+      CASE WHEN ${boundedText('m.created_at', 40)} THEN m.created_at END AS stored_at,
+      ${recorded ? `${field('m.folder', 16384)} AS folder, ${field('m.uidvalidity', 2010)} AS validity,
+        CASE WHEN typeof(m.uid)='integer' AND m.uid BETWEEN 1 AND 4294967295 THEN m.uid END AS uid`
+        : 'NULL AS folder, NULL AS validity, NULL AS uid'}
+    FROM main.email_messages m LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=m.account_id ORDER BY m.id COLLATE BINARY`,
+  row => ({ origin: row.origin, uid: row.uid === null ? null : Number(row.uid), storedAt: row.stored_at })) : [];
+  const cursors = schemas.cursor ? scanCoordinates('cursor', `WITH ${accountIndex}
+    SELECT a.ordinal AS box, ${cursorFields}, ${field('c.folder', 16384)} AS folder,
+      ${field('c.uidvalidity', 10)} AS validity, c.last_uid AS last_uid
+    FROM main.email_cursors c LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=c.account_id ORDER BY ${cursorOrder}`,
+  row => ({ ...cursorEvidence(row), lastUid: row.numeric_valid === 1n ? Number(row.last_uid) : null })) : [];
+  return { messages, cursors };
 }
 
 /** Read an accepted record under its live, workspace-scoped source lease. */

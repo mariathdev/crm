@@ -150,7 +150,7 @@ async function useAuthenticatedMailbox(scope, row, keyProvider, verify, use) {
 }
 
 /** Authenticate outside the writer transaction and bind subsequent writes to the same archive and identity. */
-export async function proveEmailMailbox(pool, keyProvider, selection, { includeAddress = false } = {}) {
+export async function proveEmailMailbox(pool, keyProvider, selection, { includeAddress = false, includeSourceUpdatedAt = false } = {}) {
   const scope = emailMailboxPosition(selection);
   const transact = operation => withWorkspaceTransaction(pool, scope.workspaceId, operation);
   const row = await transact(tx => snapshot(tx, scope));
@@ -164,6 +164,7 @@ export async function proveEmailMailbox(pool, keyProvider, selection, { includeA
     const { ownerId } = mailbox;
     return { mailboxId: mailbox.id, connectionKind, lifecycle, ownerState, provider: native?.provider ?? null,
       ...(includeAddress && { address: native?.email ?? mailboxAddress(mailbox.bytes) }),
+      ...(includeSourceUpdatedAt && { sourceUpdatedAt: mailbox.source.updatedAt }),
       archiveSha256, identityBatchId: scope.identityBatchId,
       ordinal: scope.ordinal, batchId: scope.batchId, keyId: row.keyId, envelopeVersion: row.version,
       assertUnchanged: tx => assertUnchanged(tx, ownerId) };

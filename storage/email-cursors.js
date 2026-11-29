@@ -4,7 +4,7 @@ import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { legacyEmailCursorMaxBytes, legacyEmailScope, withLegacyEmailCursor, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption } from './record-encryption.js';
+import { archiveEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'cursores-email';
 const version = 1;
@@ -169,6 +169,17 @@ export function createEmailCursorRepository({ pool, keyProvider } = {}) {
     });
   }
 
+  function inspectCursor(scope, row, use) {
+    return useAuthenticatedCursor(scope, row, keyProvider, async (bytes, { accountId, nextCursor }) => {
+      const proof = await proofFor(scope, row.mailboxOrdinal);
+      if (!proof || proof.mailboxId !== accountId || !validProviderCursor(proof.provider, nextCursor)) throw mismatch();
+      const expected = coordinates(row, proof);
+      if (row.identityBatchId !== expected.identityBatchId || !isDeepStrictEqual(metadata(row), metadata(expected))) throw mismatch();
+      await assertIntact(scope, row, proof);
+      return use(bytes, proof);
+    });
+  }
+
   async function replay(scope, stored, row, cursor, proof) {
     return useAuthenticatedCursor(scope, stored, keyProvider, async bytes => {
       if (stored.identityBatchId !== row.identityBatchId || !isDeepStrictEqual(metadata(stored), metadata(row))
@@ -231,14 +242,19 @@ export function createEmailCursorRepository({ pool, keyProvider } = {}) {
       if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado do cursor de e-mail.');
       return archiveOperation(async () => {
         const row = await read(scope);
-        return useAuthenticatedCursor(scope, row, keyProvider, async (bytes, { accountId, nextCursor }) => {
-          const proof = await proofFor(scope, row.mailboxOrdinal);
-          if (!proof || proof.mailboxId !== accountId || !validProviderCursor(proof.provider, nextCursor)) throw mismatch();
-          const expected = coordinates(row, proof);
-          if (row.identityBatchId !== expected.identityBatchId || !isDeepStrictEqual(metadata(row), metadata(expected))) throw mismatch();
-          await assertIntact(scope, row, proof);
-          return use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal, mailboxOrdinal: row.mailboxOrdinal, kind: row.kind,
-            backfill: row.backfill, synchronizationPaused: true, bytes });
+        return inspectCursor(scope, row, bytes => use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal,
+          mailboxOrdinal: row.mailboxOrdinal, kind: row.kind, backfill: row.backfill, synchronizationPaused: true, bytes }));
+      });
+    },
+    async verifyArchivedRemoteSource(selection, cursor) {
+      const scope = emailCursorPosition(selection);
+      return archiveOperation(async () => {
+        const row = await read(scope);
+        return inspectCursor(scope, row, (bytes, proof) => {
+          if (!cursor?.bytes || !bytes.equals(cursor.bytes) || row.kind !== cursor.kind || row.backfill !== cursor.backfill
+            || row.mailboxOrdinal !== cursor.mailboxOrdinal) throw mismatch();
+          return { envelope: archiveEnvelopeProof(row),
+            mailboxProof: [proof.ordinal, proof.envelopeVersion, proof.keyId, proof.archiveSha256] };
         });
       });
     }

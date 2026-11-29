@@ -16,9 +16,10 @@ const applicationColumns = "ordinal, batch_id, provider, revision::text, source_
 const linkedApplications = `SELECT g.app_batch_id FROM crm.oauth_grants g
   WHERE g.workspace_id=$1 AND g.source_manifest_sha256=$2 AND g.app_state='verified'`;
 const checkpointColumns = "batch_id, domain, batch_number, transform_version, pg_catalog.encode(manifest_sha256,'hex'), record_count";
-const archiveProjection = `jsonb_build_object(
+export const nativeMailboxGrantAuditProjection = `jsonb_build_object(
   'mailboxes', ARRAY(SELECT jsonb_build_array(${archiveColumns}, pg_catalog.encode(email_plan_sha256,'hex'),
-      visibility, lifecycle, verification, owner_state, connection_kind, native_grant, synchronization_paused, send_paused, native_activation_paused)
+      visibility, lifecycle, verification, owner_state, connection_kind, native_grant, synchronization_paused, send_paused, native_activation_paused,
+      pg_catalog.encode(archive_sha256,'hex'))
     FROM crm.email_mailboxes WHERE workspace_id=$1 AND source_manifest_sha256=$2 ORDER BY ordinal),
   'grants', ARRAY(SELECT jsonb_build_array(${archiveColumns}, pg_catalog.encode(oauth_plan_sha256,'hex'), provider, source_status,
       owner_state, source_created_at, source_updated_at, app_origin, app_revision::text, app_state, content_state, platform_app_ordinal,
@@ -81,7 +82,7 @@ function sourceTotal(workspace, file, table) {
   return count;
 }
 
-async function sourceScope(directory, inventory, options) {
+export async function prepareNativeMailboxGrantScope(directory, inventory, options) {
   const { workspaceId, asOf = Date.now() } = options ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isSafeInteger(asOf) || asOf <= 0 || asOf > 8.64e15) {
     throw failure('NATIVE_EMAIL_GRANT_SCOPE_INVALID');
@@ -195,31 +196,38 @@ function report(scope, mailboxes, grants, audited, asOf) {
     synchronizationPaused: true, sendPaused: true, nativeActivationPaused: true, renewalPaused: true, resourcesPaused: true };
 }
 
+/** Check native grant evidence within an existing attested archive snapshot. */
+export async function verifyNativeMailboxGrantSnapshot(scope, observed, dependencies, at) {
+  const { asOf } = scope;
+  const mail = createEmailMailboxRepository(dependencies);
+  const registrations = createOAuthRegistrationRepository(dependencies);
+  const oauth = createOAuthGrantRepository({ ...dependencies, registrations });
+  archiveScope(scope, observed);
+  const mailboxes = await readEvidence(observed.mailboxes, scope, 'mailbox', mail.readNativeGrantEvidence, at);
+  const hasActiveNative = [...mailboxes.values()].some(row => row.connectionKind === 'native' && row.lifecycle === 'active');
+  const grants = hasActiveNative ? await readEvidence(observed.grants, scope, 'grant', oauth.readEmailBindingEvidence, at) : new Map();
+  return report(scope, mailboxes, grants, observed, asOf);
+}
+
 /** Reconcile a workspace's native email bindings from its authenticated, paused archives. */
 export async function reconcileLegacyNativeMailboxGrants(ports, directory, inventory, options) {
   const at = positions();
-  const scope = await at({ stage: 'source' }, () => sourceScope(directory, inventory, options));
-  const { asOf, selection: { workspaceId } } = scope;
+  const scope = await at({ stage: 'source' }, () => prepareNativeMailboxGrantScope(directory, inventory, options));
+  const { selection: { workspaceId } } = scope;
   return at({ workspaceId, stage: 'destination' }, () => {
     const { pool, auditPool, platformPool, keyProvider, platformKeyProvider } = ports ?? {};
     if (!pool || !auditPool || !platformPool || new Set([pool, auditPool, platformPool]).size !== 3
       || !keyProvider || !platformKeyProvider || keyProvider === platformKeyProvider) throw failure('NATIVE_EMAIL_GRANT_PORTS_REQUIRED');
     return withOAuthImportAudit({ pool, auditPool, platformPool }, async ({ pool: writer, platformPool: central, audit }) => {
       const dependencies = { pool: writer, platformPool: central, keyProvider, platformKeyProvider };
-      const mail = createEmailMailboxRepository(dependencies);
-      const registrations = createOAuthRegistrationRepository(dependencies);
-      const oauth = createOAuthGrantRepository({ ...dependencies, registrations });
       const { sourceManifestSha256, emailPlanSha256, oauthPlanSha256 } = scope.selection;
       const params = [workspaceId, ...[sourceManifestSha256, emailPlanSha256, oauthPlanSha256].map(sha => Buffer.from(sha, 'hex')),
         identityBatchId(workspaceId, sourceManifestSha256)];
-      const snapshot = async () => (await audit(archiveProjection, params)).rows[0].workspaces;
+      const snapshot = async () => (await audit(nativeMailboxGrantAuditProjection, params)).rows[0].workspaces;
       const observed = await snapshot();
-      archiveScope(scope, observed);
-      const mailboxes = await readEvidence(observed.mailboxes, scope, 'mailbox', mail.readNativeGrantEvidence, at);
-      const hasActiveNative = [...mailboxes.values()].some(row => row.connectionKind === 'native' && row.lifecycle === 'active');
-      const grants = hasActiveNative ? await readEvidence(observed.grants, scope, 'grant', oauth.readEmailBindingEvidence, at) : new Map();
+      const result = await verifyNativeMailboxGrantSnapshot(scope, observed, dependencies, at);
       if (!isDeepStrictEqual(observed, await snapshot())) throw failure();
-      return report(scope, mailboxes, grants, observed, asOf);
+      return result;
     });
   });
 }
