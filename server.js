@@ -10,6 +10,7 @@ import { createPlatformOAuthApps } from './platform-oauth-apps.js';
 import { createAuth } from './auth.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
+import { importDemoLegacySchedules } from './storage/demo-legacy-schedules.js';
 import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
@@ -44,15 +45,23 @@ if(demoWriter){
   const owner=auth.team('default').find(member=>member.id==='owner');
   if(!auth.status().initialized||owner?.email!==process.env.CRM_OWNER_EMAIL)throw new Error('Provisione o proprietário sintético antes do ensaio.');
 }
-if(process.argv.includes('--revert-demo-postgres')){
-  if(!demoWriter)throw new Error('Ative a configuração de demonstração para executar a reversão.');
+const revertDemo = process.argv.includes('--revert-demo-postgres');
+const importDemoSchedules = process.argv.includes('--import-demo-schedules');
+if(revertDemo || importDemoSchedules) {
+  if (!demoWriter || (revertDemo && importDemoSchedules)) throw new Error('Informe uma operação em modo de demonstração.');
+  const workspaces = auth.allWorkspaces().map(({ id }) => ({ id, directory: auth.workspaceDirectory(id) }));
+  const opened = new Map();
   try {
-    const report=await demoWriter.restoreHistory(auth.allWorkspaces().map(({ id })=>({ id,directory:auth.workspaceDirectory(id) })));
+    const report = revertDemo ? await demoWriter.restoreHistory(workspaces) : await importDemoLegacySchedules(workspaces, workspaceId => {
+      if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, directory: auth.workspaceDirectory(workspaceId), auth }));
+      return opened.get(workspaceId);
+    });
     console.log(JSON.stringify(report));
   } catch(error) {
-    console.error(error.code||'DEMO_ROLLBACK_FAILED');
+    console.error(error.code || (revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_SCHEDULE_IMPORT_FAILED'));
     process.exitCode=1;
   } finally {
+    for (const runtime of opened.values()) runtime.closeSource();
     auth.close();
     await demoWriter.close();
     releaseRuntimeWriter();

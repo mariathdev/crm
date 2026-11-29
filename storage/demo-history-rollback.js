@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { openCrm } from '../crm.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { targetAttachmentId } from './legacy-history.js';
+import { legacyDemoScheduleReaders } from './demo-legacy-schedules.js';
+import { describeSendMedia, sameSendMedia } from './send-media.js';
 
 const receiptPrefix = 'demo-';
 export const demoProviderReference = id => receiptPrefix + id;
@@ -47,6 +49,26 @@ async function useConfirmedMedia(attachments, workspaceId, message, media, consu
   } finally { object?.bytes.fill(0); }
 }
 
+function planLegacySchedules(source, schedules) {
+  if (!schedules.length) return new Map();
+  const readers = legacyDemoScheduleReaders(source);
+  const states = { confirmed: 'sent', cancelled: 'cancelled', blocked: 'blocked' };
+  return new Map(schedules.map(schedule => {
+    const local = readers.get(schedule.legacyScheduleId);
+    try {
+      const status = states[schedule.state];
+      const reason = status === 'blocked' ? schedule.reason : null;
+      const media = local.upload ? describeSendMedia(local.upload) : undefined;
+      if (!status || schedule.accountId !== 'demo' || local.leadId !== schedule.leadId || local.actorId !== schedule.actorId
+        || local.channelId !== schedule.channelId || local.dueAt !== schedule.dueAt || local.body !== schedule.body
+        || !sameSendMedia(media, schedule.media)
+        || (local.state === 'pending' ? local.reason !== null : local.state !== status || local.reason !== reason)) throw mismatch();
+      return [schedule.jobId, { id: Number(schedule.legacyScheduleId), leadId: Number(schedule.leadId), status, reason,
+        pending: local.state === 'pending' }];
+    } finally { local.upload?.bytes.fill(0); }
+  }));
+}
+
 async function planWorkspace({ pool, messages, intents, attachments }, { id: workspaceId, directory }) {
   const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx =>
     tx.query(`SELECT job.id,job.state FROM crm.send_intents job WHERE job.workspace_id=$1
@@ -54,15 +76,16 @@ async function planWorkspace({ pool, messages, intents, attachments }, { id: wor
         WHERE attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id))`, [workspaceId]));
   if (rows.some(row => row.state !== 'confirmed')) throw pending();
   const receipts = new Map();
+  const legacy = await intents.legacySchedulesForRollback(workspaceId);
   for (const { id } of rows) {
     const result = await intents.result(workspaceId, id, { includeMessage: true });
     if (result?.state !== 'confirmed' || !result.externalId.startsWith(receiptPrefix) || receipts.has(result.externalId)) throw mismatch();
-    receipts.set(result.externalId, result);
+    receipts.set(result.externalId, { ...result, jobId: id });
   }
   const filename = join(directory, 'inbox.sqlite');
   if (!existsSync(filename)) {
-    if (receipts.size) throw mismatch();
-    return { filename, changes: [] };
+    if (receipts.size || legacy.length) throw mismatch();
+    return { filename, changes: [], scheduleChanges: [] };
   }
   const source = new DatabaseSync(filename, { readOnly: true });
   try {
@@ -71,6 +94,7 @@ async function planWorkspace({ pool, messages, intents, attachments }, { id: wor
     const occupied = source.prepare('SELECT 1 FROM messages WHERE id=?');
     const localMedia = source.prepare('SELECT a.bytes,d.kind,d.name,d.mime FROM audio_clips a JOIN attachment_details d ON d.id=a.id WHERE a.id=?');
     const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
+    const schedules = planLegacySchedules(source, legacy);
     const changes = [];
     for (const { id } of source.prepare("SELECT id FROM leads WHERE channel='demo' ORDER BY id").iterate()) {
       let page, before;
@@ -83,9 +107,13 @@ async function planWorkspace({ pool, messages, intents, attachments }, { id: wor
             || message.contactId !== receipt.leadId || message.metadata?.channelId !== receipt.channelId
             || message.metadata.account !== receipt.accountId || message.metadata.senderKind !== 'human'
             || message.metadata.senderUserId !== receipt.actorId || message.body !== receipt.body) throw mismatch();
+          const schedule = schedules.get(receipt.jobId);
+          if ((schedule ? String(schedule.id) : undefined) !== receipt.legacyScheduleId || (schedule && schedule.status !== 'sent')) throw mismatch();
+          schedules.delete(receipt.jobId);
           receipts.delete(message.externalId);
           const existing = local.all(id, message.externalId, 'channel:demo:' + message.externalId);
           if (existing.length > 1 || (existing[0] && !matches(existing[0], message))) throw mismatch();
+          if (schedule && !schedule.pending && !existing.length) throw mismatch();
           await useConfirmedMedia(attachments, workspaceId, message, receipt.media, media => {
             if (!media) return;
             if (existing.length) {
@@ -97,14 +125,17 @@ async function planWorkspace({ pool, messages, intents, attachments }, { id: wor
           if (!existing.length) {
             const messageId = Number(message.id);
             if (!Number.isSafeInteger(messageId) || messageId < 1 || occupied.get(messageId)) throw mismatch();
-            changes.push({ id, message, media: receipt.media });
+            changes.push({ id, message, media: receipt.media, schedule });
+          } else if (schedule?.pending) {
+            changes.push({ schedule });
           }
         }
         before = page.messages[0]?.id;
       } while (page.hasMore);
     }
     if (receipts.size) throw mismatch();
-    return { workspaceId, filename, changes };
+    if ([...schedules.values()].some(row => row.status === 'sent')) throw mismatch();
+    return { workspaceId, filename, changes, scheduleChanges: [...schedules.values()].filter(row => row.pending) };
   } finally { source.close(); }
 }
 
@@ -112,20 +143,32 @@ async function planWorkspace({ pool, messages, intents, attachments }, { id: wor
 export async function restoreDemoHistory(ports, workspaces) {
   const plans = [];
   for (const scope of workspaces) plans.push(await planWorkspace(ports, scope));
-  let restored = 0;
-  for (const { workspaceId, filename, changes } of plans) {
-    if (!changes.length) continue;
+  let restored = 0, restoredSchedules = 0;
+  for (const { workspaceId, filename, changes, scheduleChanges } of plans) {
+    if (!changes.length && !scheduleChanges.length) continue;
     const crm = openCrm(filename, { externalAutomations: true });
     try {
-      for (const { id, message, media } of changes) {
+      for (const { id, message, media, schedule } of changes) {
+        if (schedule?.pending) restoredSchedules += 1;
+        if (!message) {
+          crm.restoreLegacyScheduleState(schedule);
+          continue;
+        }
         const { account, channelId, senderUserId, senderKind } = message.metadata;
         await useConfirmedMedia(ports.attachments, workspaceId, message, media, restoredMedia =>
           crm.restoreConfirmedOutbound(Number(message.id), id, message.externalId, message.body, account,
-            { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt }, restoredMedia));
+            { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt }, restoredMedia, schedule));
         restored += 1;
+      }
+      for (const schedule of scheduleChanges) {
+        crm.restoreLegacyScheduleState(schedule);
+        restoredSchedules += 1;
       }
     } finally { crm.close(); }
   }
-  for (const scope of workspaces) if ((await planWorkspace(ports, scope)).changes.length) throw mismatch();
-  return { workspaces: workspaces.length, restored };
+  for (const scope of workspaces) {
+    const verified = await planWorkspace(ports, scope);
+    if (verified.changes.length || verified.scheduleChanges.length) throw mismatch();
+  }
+  return { workspaces: workspaces.length, restored, ...(restoredSchedules && { restoredSchedules }) };
 }

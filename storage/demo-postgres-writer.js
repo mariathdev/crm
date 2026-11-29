@@ -68,7 +68,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0)) AS acquired");
     if (!lock.acquired) throw new Error('Escritor concorrente.');
     await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.manual_scheduled_sends LIMIT 0');
+    await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
   } catch {
     holder?.release(true);
     await pool.end();
@@ -122,7 +122,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && publicPage) return;
       if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
       if (method === 'POST' && /^\/api\/leads\/\d+\/scheduled$/.test(path)) return;
-      if (method === 'DELETE' && /^\/api\/leads\/\d+\/scheduled\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(path)) return;
+      if (method === 'DELETE' && /^\/api\/leads\/\d+\/scheduled\/(?:[1-9]\d{0,15}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(path)) return;
       throw unavailable();
     },
     attach({ workspaceId, directory: workspaceDirectory, auth }) {
@@ -130,7 +130,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const lead = source.prepare("SELECT * FROM leads WHERE id=? AND channel='demo'");
       const stages = source.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
       const suppression = source.prepare('SELECT 1 FROM opt_out WHERE lead_id=?');
-      const schedules = source.prepare('SELECT * FROM scheduled_messages WHERE lead_id=? ORDER BY due_at,id');
+      const schedules = source.prepare('SELECT * FROM scheduled_messages WHERE lead_id=? ORDER BY due_at DESC,id LIMIT 100');
       const mediaReferences = source.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
         JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
       const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
@@ -141,7 +141,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         getLeadChannels: () => [],
         async schedules(leadId) {
           const current = await durable.schedules(leadId);
-          return current.concat(schedules.all(leadId)).slice(0, 100);
+          const transferred = new Set(current.map(job => job.id));
+          return current.concat(schedules.all(leadId).filter(job => !transferred.has(job.id))).slice(0, 100);
         },
         async attachment(mediaId, { canReadLead }) {
           if (!Number.isSafeInteger(mediaId) || mediaId < 1) return null;
@@ -230,6 +231,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       return {
         crm, workspaceId, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
+        closeSource: () => source.close(),
+        importLegacySchedule({ legacyScheduleId, upload, ...command }) {
+          if (upload && !mediaStore) {
+            throw Object.assign(new Error('Provisione o volume privado antes de importar mídia agendada.'), { code: 'DEMO_LEGACY_SCHEDULE_INVALID' });
+          }
+          return durable.importSchedule({ ...command, upload, assertCurrent() {},
+            resolveDelivery: () => ({ account: 'demo', channelId: 'demo' }) }, legacyScheduleId);
+        },
         async tickScheduled() {
           if (ticking) return;
           ticking = true;

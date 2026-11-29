@@ -403,7 +403,11 @@ Com a migração 042 aplicada, a rota `POST /api/leads/:id/scheduled` aceita uma
 
 O executor periódico do ensaio reserva somente intenções vinculadas a um agendamento e compara o vínculo com o envelope antes de iniciar uma tentativa. Reavalia acesso do autor, escopo do lead, destino e supressão. Uma reserva pode ser cancelada até o início da tentativa. Uma associação incoerente fica bloqueada e fora da projeção da conversa. O ambiente de ensaio usa o transporte sintético.
 
-A reversão importa a mensagem confirmada e preserva seus anexos. Uma intenção em aberto interrompe a reversão. Agendamentos cancelados ou bloqueados sem tentativa permanecem no histórico do PostgreSQL. Itens da agenda SQLite ficam disponíveis para consulta da cópia de origem e aguardam uma transferência própria antes da retomada. [Migração](042-manual-scheduled-sends.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+A reversão importa a mensagem confirmada e preserva seus anexos. Uma intenção em aberto interrompe a reversão. Agendamentos novos cancelados ou bloqueados sem tentativa permanecem no histórico do PostgreSQL. Inclua `crm.manual_scheduled_sends`, `crm.send_intents` e `crm.send_attempts` na mesma cópia lógica. [Migração](042-manual-scheduled-sends.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+Com o escritor parado e o marcador privado provisionado, `node server.js --import-demo-schedules` concilia os agendamentos avulsos pendentes dos contatos demo. A migração 043 liga o ID original à intenção autenticada. O comando não inicia os workers e mantém o SQLite em leitura. O relatório informa importados, repetidos e casos em revisão. A repetição autentica o conteúdo já preparado. Se faltar um objeto sem tentativa, a cópia autenticada da origem pode repor seus bytes. Agendas que já estavam em envio ou incertas ficam para conciliação.
+
+Na reversão, o comando confere em todas as empresas o vínculo e o conteúdo do agendamento original. Um envio confirmado restaura a mensagem e a situação `sent` do agendamento na mesma transação SQLite. Cancelamentos e bloqueios retornam no ID original e a execução repetida verifica o resultado. Campanhas, roteiros e outros efeitos aguardam a própria transição. [Vínculo legado](043-legacy-manual-schedule-links.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
 
 ## Aplicação e reversão
 

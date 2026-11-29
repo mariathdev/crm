@@ -144,6 +144,7 @@
 !storage/send-media.js
 !storage/demo-postgres-writer.js
 !storage/demo-history-rollback.js
+!storage/demo-legacy-schedules.js
 !storage/runtime-writer-lock.js
 !storage/import-batches.js
 !storage/import-memberships.js

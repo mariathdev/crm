@@ -349,3 +349,11 @@ SELECT NOT EXISTS (
   \ir 042-manual-scheduled-sends.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (42, 'manual-scheduled-sends');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 43
+) AS apply_043 \gset
+\if :apply_043
+  \ir 043-legacy-manual-schedule-links.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (43, 'legacy-manual-schedule-links');
+\endif

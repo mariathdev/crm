@@ -193,7 +193,7 @@ if (childFixture) {
   });
 } else {
   test('o CRM serve histórico e download equivalentes a partir da fatia PostgreSQL cifrada', {
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 45000
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 60000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
@@ -375,6 +375,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const scheduledBody = 'Mensagem agendada que deve sobreviver ao reinício';
   const blockedBody = 'Mensagem agendada por um ator cujo acesso foi desativado';
   const scheduleKey = { 'Idempotency-Key': randomUUID() };
+  const legacyBody = 'Agendamento legado com anexo';
+  const legacyAttachment = '%PDF-documento-agendado-na-origem';
+  const legacyIds = [];
   let scheduled, blocked, ownerCookie, scheduleInput;
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
@@ -384,7 +387,28 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     assert.equal((await api('/api/auth/status')).status, 200);
   });
+  for (const [index, workspace] of workspaces.entries()) {
+    const crm = openCrm(join(workspace.directory, 'inbox.sqlite'), { externalAutomations: true });
+    try {
+      const media = index ? null : { kind: 'document', name: 'Agendamento.pdf', mime: 'application/pdf', bytes: Buffer.from(legacyAttachment) };
+      const scheduled = crm.addSchedule(2, new Date(Date.now() + (index ? 3600000 : 12000)).toISOString(),
+        legacyBody, media, 'demo', { userId: 'owner', channelId: 'demo' });
+      legacyIds.push(scheduled.id);
+    } finally { crm.close(); }
+  }
   const frozen = sourceDigests();
+  for (const [imported, replayed] of [[2, 0], [0, 2]]) {
+    const report = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
+    assert.equal(report.code, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, imported, replayed, requiresReview: 0 });
+    assert.deepEqual(sourceDigests(), frozen);
+    const { rows: [{ intent_id: legacyIntent }] } = await withWorkspaceTransaction(pool, 'default', tx => tx.query(
+      'SELECT intent_id FROM crm.manual_scheduled_sends WHERE workspace_id=$1 AND legacy_schedule_id=$2', ['default', legacyIds[0]]));
+    const staged = join(configuration.directory, 'objects', 'outgoing', 'default.' + legacyIntent + '.enc');
+    assert.ok(existsSync(staged));
+    assert.ok(!readFileSync(staged).includes(Buffer.from(legacyAttachment)));
+    if (imported) rmSync(staged);
+  }
   await assert.rejects(withServer(dataDirectory, null, disabled), bootFailure);
   await repository.addMessage('default', 1, { id: '12000', direction: 'in', createdAt: timestamp,
     body: 'Sequência temporária do ensaio', externalId: 'fixture-gap' });
@@ -411,6 +435,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const opened = await api('/api/leads/2', undefined, cookie);
       assert.equal(opened.status, 200, opened.body);
       const history = JSON.parse(opened.body).messages;
+      const linked = JSON.parse(opened.body).schedules.filter(row => row.id === legacyIds[index]);
+      assert.equal(linked.length, 1);
+      if (index) {
+        assert.equal((await api(schedulePath + '/' + legacyIds[index], undefined, cookie, {}, 'DELETE')).status, 200);
+      }
       const confirmed = history.filter(row => row.body === draft[index]);
       assert.equal(confirmed.length, 1);
       assert.equal(confirmed[0].attachment.name, payloads[index].upload.name);
@@ -511,8 +540,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const result = await api('/api/leads/2', undefined, defaultOwner.cookie);
       assert.equal(result.status, 200, result.body);
       const { schedules } = JSON.parse(result.body);
-      return schedules.find(row => row.id === scheduledId)?.status === 'sent' && schedules.find(row => row.id === blockedId)?.status === 'blocked';
-    }, 14000);
+      return schedules.find(row => row.id === scheduledId)?.status === 'sent' && schedules.find(row => row.id === blockedId)?.status === 'blocked'
+        && schedules.find(row => row.id === legacyIds[0])?.status === 'sent';
+    }, 18000);
     const scheduledReplay = await api(schedulePath, scheduleInput, defaultOwner.cookie, scheduleKey);
     assert.equal(scheduledReplay.status, 201, scheduledReplay.body);
     assert.equal(JSON.parse(scheduledReplay.body).status, 'sent');
@@ -521,6 +551,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     const opened = JSON.parse((await api('/api/leads/2', undefined, defaultOwner.cookie)).body);
     assert.equal(opened.messages.filter(row => row.body === scheduledBody).length, 1);
     assert.equal(opened.messages.filter(row => row.body === blockedBody).length, 0);
+    const legacySent = opened.messages.filter(row => row.body === legacyBody);
+    assert.equal(legacySent.length, 1);
+    assert.equal((await api('/api/media/' + legacySent[0].audio_id, undefined, defaultOwner.cookie)).body, legacyAttachment);
     assert.equal(opened.schedules.find(row => row.id === blockedId)?.blocked_reason, 'membership_inactive');
     const { rows } = await withWorkspaceTransaction(pool, 'default', tx => tx.query(
       'SELECT state,blocked_reason FROM crm.send_intents WHERE workspace_id=$1 AND id=$2', ['default', unmarked.jobId]));
@@ -538,6 +571,21 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   }
   assert.equal(restoredIds[0], 12001);
   const peer = workspaces[1].id;
+  const tornPool = { async connect() {
+    const client = await pool.connect();
+    return { release: discard => client.release(discard), async query(sql, args) {
+      const result = await client.query(sql, args);
+      if (sql.includes('LEFT JOIN crm.manual_scheduled_sends')) {
+        for (const row of result.rows) if (row.legacy_schedule_id) {
+          row.legacy_schedule_id = null;
+          row.contact_id = null;
+        }
+      }
+      return result;
+    } };
+  } };
+  const torn = createSendIntentRepository({ pool: tornPool, keyProvider: fixtureKeys(configuration.secret, configuration.directory) });
+  await assert.rejects(torn.legacySchedulesForRollback(peer), { code: 'DEMO_ROLLBACK_MISMATCH' });
   const setState = (state, reason) => withWorkspaceTransaction(pool, peer, tx => tx.query(
     'UPDATE crm.send_intents SET state=$3,uncertain_reason=$4 WHERE workspace_id=$1 AND command_id=$2',
     [peer, key['Idempotency-Key'], state, reason]));
@@ -577,10 +625,20 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     editPeer(database => database.prepare("DELETE FROM messages WHERE id=? AND external_id='fixture-conflict'").run(conflictingId));
   }
-  for (const restored of [3, 0]) {
+  editPeer(database => database.prepare('UPDATE scheduled_messages SET body=? WHERE id=?').run('Agendamento alterado na cópia', legacyIds[1]));
+  try {
+    const withConflict = sourceDigests();
+    const blocked = await runConfiguredRollback(dataDirectory);
+    assert.equal(blocked.code, 1);
+    assert.ok(blocked.stderr.includes('DEMO_ROLLBACK_MISMATCH'));
+    assert.deepEqual(sourceDigests(), withConflict);
+  } finally {
+    editPeer(database => database.prepare('UPDATE scheduled_messages SET body=? WHERE id=?').run(legacyBody, legacyIds[1]));
+  }
+  for (const restored of [4, 0]) {
     const report = await runConfiguredRollback(dataDirectory);
     assert.equal(report.code, 0, report.stderr);
-    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored });
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 2 }) });
     assert.ok(existsSync(marker));
   }
   rmSync(marker);
@@ -592,6 +650,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const opened = await api('/api/leads/2', undefined, cookie);
       assert.equal(opened.status, 200, opened.body);
       const history = JSON.parse(opened.body).messages;
+      const linked = JSON.parse(opened.body).schedules.filter(row => row.id === legacyIds[index]);
+      assert.equal(linked.length, 1);
+      assert.equal(linked[0].status, index ? 'cancelled' : 'sent');
+      const legacySent = history.filter(row => row.body === legacyBody);
+      assert.equal(legacySent.length, index ? 0 : 1);
+      if (!index) assert.equal((await api('/api/media/' + legacySent[0].audio_id, undefined, cookie)).body, legacyAttachment);
       assert.deepEqual(history.filter(row => row.body === draft[index]).map(({ id, audio_id }) => [id, audio_id]),
         [[restoredIds[index], restoredMediaIds[index]]]);
       const uploaded = await api('/api/media/' + restoredMediaIds[index], undefined, cookie);
@@ -606,8 +670,8 @@ function demoEnvironment() {
   return { CRM_DEMO_POSTGRES: '1', CRM_OWNER_EMAIL: ownerEmail };
 }
 
-async function runConfiguredRollback(directory) {
-  const child = spawn(process.execPath, [fileURLToPath(serverModule), '--revert-demo-postgres'], {
+async function runConfiguredRollback(directory, operation = '--revert-demo-postgres') {
+  const child = spawn(process.execPath, [fileURLToPath(serverModule), operation], {
     env: { PATH: process.env.PATH, DATA_DIR: directory, WHATSAPP_ENABLED: '0', ...demoEnvironment() },
     stdio: ['ignore', 'pipe', 'pipe']
   });

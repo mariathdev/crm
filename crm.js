@@ -695,6 +695,14 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     if(inserted&&(metadata.senderKind==='human'||metadata.userId)&&get.get(id)?.outcome==='open')openHandling(id,metadata);
   }
 
+  function restoreScheduleState({ id, leadId, status, reason }) {
+    if (!['sent', 'blocked', 'cancelled'].includes(status)
+      || db.prepare(`UPDATE scheduled_messages SET status=?,blocked_reason=? WHERE id=? AND lead_id=? AND status='pending'
+        AND campaign_id IS NULL AND run_id IS NULL AND automation_kind IS NULL AND account='demo'`).run(status, reason, id, leadId).changes !== 1) {
+      throw Object.assign(new Error('O agendamento local diverge da reversão.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
+    }
+  }
+
   return {
     canonicalId: lead => get.get(lead.id)?.id ?? (lead.channel==='whatsapp'?scopedAlias(lead.address,lead)?.id:undefined) ?? lead.id,
     get: id => leadView(get.get(id)),
@@ -946,7 +954,7 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     },
     recordOutbound: (leadId, reference, body, usedDraft, audioId, account, metadata) =>
       transaction(() => recordOutbound(leadId, reference, body, usedDraft, audioId, account, metadata)),
-    restoreConfirmedOutbound(messageId, leadId, reference, body, account, metadata, media) {
+    restoreConfirmedOutbound(messageId, leadId, reference, body, account, metadata, media, schedule) {
       if (!Number.isSafeInteger(messageId) || messageId < 1) throw new TypeError('Informe o ID original da mensagem confirmada.');
       return transaction(() => {
         if (media) {
@@ -954,8 +962,10 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
           addDetails.run(media.id, media.kind, media.name, media.mime);
         }
         recordOutbound(leadId, reference, body, false, media?.id, account, metadata, messageId);
+        if (schedule?.pending) restoreScheduleState(schedule);
       });
     },
+    restoreLegacyScheduleState: schedule => transaction(() => restoreScheduleState(schedule)),
     close: () => db.close()
   };
 }
