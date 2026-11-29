@@ -104,6 +104,8 @@
 !storage/ai-agent-archive.js
 !storage/legacy-ai-action-definitions.js
 !storage/ai-action-archive.js
+!storage/legacy-ai-provider-config.js
+!storage/ai-provider-archive.js
 !storage/workflow-definitions.js
 !storage/workflow-archive.js
 !storage/workflow-runs.js

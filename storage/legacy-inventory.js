@@ -359,6 +359,11 @@ export function inspectAcceptedLegacyAiConfiguration(directory, workspaceId, { a
     { primary: aiSource, recheckSources: true });
 }
 
+/** Open the accepted AI provider database without opening a local custody key. */
+export function inspectAcceptedLegacyAiProviders(directory, workspaceId, accepted, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[aiSource, accepted]], inspect, { primary: aiSource, recheckSources: true });
+}
+
 /** Bind action definitions and calendar coordinates from the same manifest. */
 export function inspectAcceptedLegacyAiActionSources(directory, workspaceId, { actions, operations }, inspect) {
   return inspectAcceptedSources(directory, workspaceId, [[actionSource, actions], [operationsSource, operations]], inspect,

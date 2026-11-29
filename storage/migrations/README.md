@@ -343,6 +343,16 @@ Destinos HTTPS aguardam autorização de uso. A revisão autenticada do HTTPS co
 
 Inclua `crm.ai_action_definitions`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-action-definition`. `withArchivedAiAction` abre os bytes no callback autorizado usando empresa, manifesto, `aiActionPlanSha256` e ordinal. A reexecução da carga verifica a origem com a chave custodiada. A leitura dos envelopes recuperados usa as chaves históricas do destino. [Migração](039-ai-action-definitions.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-action-archive.test.js)
 
+### Arquivo cifrado da configuração dos provedores de IA
+
+Depois da carga de identidades, execute `importLegacyAiProviders({ pool, auditPool, keyProvider, legacyCustody }, directory, manifest, { workspaceId })`. A custódia empresta um Buffer de 32 bytes por `getLegacyAiProviderKey({ workspaceId, sourceManifestSha256 })`, selecionado para a origem aprovada. A credencial conservada fica cifrada com o identificador do provedor. O destino vincula o envelope ao ordinal fixo do catálogo, à empresa, ao manifesto, à identidade e ao checkpoint.
+
+`vault_unbound` indica que o AES-GCM autenticou o conteúdo com a chave custodiada. O formato legado compartilha o cofre com conversas de teste e limita a prova criptográfica aos bytes abertos com a chave. O leitor sinaliza caixas repetidas que encontrar em outro provedor ou em conversas da cópia. A carga trabalha com os dados da cópia aceita. Antes de qualquer uso, uma nova validação deve comprovar o vínculo entre credencial, conta, empresa e provedor.
+
+Uma desativação explícita prevalece no arquivo, inclusive quando falta a chave de origem ou há credencial residual. O estado `recorded_disable` registra o bloqueio de fallback. Uma credencial residual fica em revisão na origem. Na empresa de origem, `provider_environment_unverified` indica falta de credencial armazenada em um catálogo legível e `provider_source_missing` indica ausência do banco. Esses estados aguardam conciliação antes de qualquer fallback. Provedores, geração e efeitos ficam pausados.
+
+Inclua `crm.ai_provider_configurations`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-provider-configuration`. `withArchivedAiProvider` abre os bytes no callback autorizado com empresa, manifesto, `aiProviderPlanSha256` e ordinal. A leitura recuperada requer a chave histórica do destino. A reexecução da carga confere a origem e requer custódia das credenciais de origem admitidas. [Migração](040-ai-provider-configurations.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-provider-archive.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

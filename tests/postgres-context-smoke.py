@@ -48,6 +48,7 @@ WORKFLOW_EVENTS_RESTORE_READY = "PostgreSQL: evidências de automação prontas 
 WHATSAPP_CATALOG_RESTORE_READY = "PostgreSQL: canais de WhatsApp prontos para exportação."
 AI_AGENT_ARCHIVE_RESTORE_READY = "PostgreSQL: agentes de IA prontos para exportação."
 AI_ACTION_ARCHIVE_RESTORE_READY = "PostgreSQL: definições de ações de IA prontas para exportação."
+AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores de IA prontas para exportação."
 
 
 def verify():
@@ -739,6 +740,23 @@ def verify():
         print("PostgreSQL: cópia cifrada preservou quatro definições de ação e seus checkpoints.")
         run(*psql, "-d", "crm_ai_action_archive_restore_fixture", "-c", "NOTIFY crm_test_ai_action_archive_restore_complete")
 
+    def restore_ai_provider_archive():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_ai_provider_archive_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.ai_provider_configurations", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG70_CREDENCIAL_PRIVADA", b"openai", b"claude", b"gemini", "界界界界".encode("utf-8"))
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.ai_provider_configurations ") != 4 or dump.count(b"'configuracoes-provedores-ia'") != 4
+                or dump.count(b"'recorded_disable'") != 2 or dump.count(b"'vault_unbound'") != 2
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia do arquivo de provedores diverge dos checkpoints ou contém conteúdo privado legível.")
+        run(*psql, "-d", "crm_ai_provider_archive_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada preservou duas credenciais, dois bloqueios e seus checkpoints.")
+        run(*psql, "-d", "crm_ai_provider_archive_restore_fixture", "-c", "NOTIFY crm_test_ai_provider_archive_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -929,6 +947,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_agent_archive_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_action_archive_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_action_archive_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_provider_archive_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_provider_archive_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -1054,6 +1074,9 @@ def verify():
         run(*psql, "-d", "postgres",
             "-c", "REVOKE CONNECT ON DATABASE crm_ai_action_archive_fixture, crm_ai_action_archive_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_ai_action_archive_fixture, crm_ai_action_archive_restore_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres",
+            "-c", "REVOKE CONNECT ON DATABASE crm_ai_provider_archive_fixture, crm_ai_provider_archive_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_ai_provider_archive_fixture, crm_ai_provider_archive_restore_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -1322,6 +1345,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-ai-action-archive.test.js"],
                           AI_ACTION_ARCHIVE_RESTORE_READY, restore_ai_action_archive,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-ai-provider-archive.test.js"],
+                          AI_PROVIDER_ARCHIVE_RESTORE_READY, restore_ai_provider_archive,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")

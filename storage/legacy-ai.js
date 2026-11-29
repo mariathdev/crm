@@ -73,9 +73,11 @@ export function validLegacyBase64(value, minimum, exact) {
   finally { bytes.fill(0); }
 }
 
-function providerEnvelope(value) {
+function parseLegacyAiProviderEnvelope(value) {
   const fields = readObject(value);
-  return fields && validLegacyBase64(fields.iv, 12, true) && validLegacyBase64(fields.tag, 16, true) && validLegacyBase64(fields.data, 1);
+  if (!fields || !validLegacyBase64(fields.iv, 12, true) || !validLegacyBase64(fields.tag, 16, true)
+    || !validLegacyBase64(fields.data, 1)) return null;
+  return { iv: fields.iv, tag: fields.tag, data: fields.data };
 }
 
 /** Stream action definitions in inventory order from the verified action database. */
@@ -103,44 +105,74 @@ export function decodeLegacyAiActionRow(database) {
   return row => decodeFields(row, ['id', 'name', 'created_at', 'updated_at'], decoder);
 }
 
-function readProviders(database, filePresent, workspaceId) {
-  if (!filePresent) return { source: 'absent', byId: new Map(), rows: [] };
+/** Collect positive provider coordinates in the fixed legacy catalog order. */
+export function readLegacyAiProviderRows(database) {
   const saved = table(database, 'main', 'credentials', ['provider', 'encrypted']);
   const disabled = table(database, 'main', 'disabled_providers', ['provider']);
-  const byId = new Map(), flags = new Map(), rows = [];
+  const flags = new Map();
+  const decoder = sourceDecoder(database, 'main');
   let unknown = 0;
   for (const [name, statement] of [['credentials', saved], ['disabled_providers', disabled]]) {
     if (!statement) continue;
     const credential = name === 'credentials';
-    for (const row of query(database, `SELECT ${bounded('provider', 96)} AS key,
-      ${credential ? bounded('encrypted', 262144) : 'NULL'} AS encrypted, ${credential ? '1' : '0'} AS stored
-      FROM main.${name} ORDER BY provider COLLATE BINARY`)) {
+    for (const row of query(database, `SELECT ${privateText('provider', 96, true)} AS key,
+      ${credential ? privateText('encrypted', 262144, true) : 'NULL'} AS encrypted FROM main.${name}`)) {
+      decodeFields(row, ['key', 'encrypted'], decoder);
       if (!providerIds.includes(row.key)) {
         unknown += 1;
         continue;
       }
-      const entry = flags.get(row.key) ?? { stored: [], disabled: 0 };
-      if (row.stored === 1n) entry.stored.push(Boolean(providerEnvelope(row.encrypted)));
-      else entry.disabled += 1;
+      const entry = flags.get(row.key) ?? { stored: 0, disabled: 0, invalid: false, envelope: null };
+      if (credential) {
+        const envelope = parseLegacyAiProviderEnvelope(row.encrypted);
+        entry.stored += 1;
+        entry.invalid ||= !envelope;
+        entry.envelope = entry.stored === 1 ? envelope : null;
+      } else entry.disabled += 1;
       flags.set(row.key, entry);
     }
   }
-  for (const [index, key] of providerIds.entries()) {
-    const entry = flags.get(key) ?? { stored: [], disabled: 0 };
+  const source = saved && disabled ? 'present' : 'unrecorded';
+  return { source, unknown, rows: providerIds.map((key, index) => {
+    const entry = flags.get(key) ?? { stored: 0, disabled: 0, envelope: null };
     const codes = [];
-    if (entry.stored.length > 1 || entry.disabled > 1) codes.push('provider_configuration_ambiguous');
-    if (entry.stored.some(valid => !valid)) codes.push('provider_envelope_invalid');
-    if (!saved || !disabled) codes.push('provider_schema_incomplete');
-    const state = entry.disabled > 0 ? 'disabled' : codes.length ? 'requires_review'
-      : entry.stored.length ? 'protected_unverified' : workspaceId === 'default' ? 'environment_unverified' : 'unconfigured';
-    const report = { ordinal: index + 1, state, codes };
+    if (entry.stored > 1 || entry.disabled > 1) codes.push('provider_configuration_ambiguous');
+    if (entry.invalid) codes.push('provider_envelope_invalid');
+    if (source === 'unrecorded') codes.push('provider_schema_incomplete');
+    return { key, ordinal: index + 1, ...entry, codes };
+  }) };
+}
+
+export function lookupLegacyAiProviderEnvelopeConflicts(database) {
+  const envelope = `CASE WHEN ${bounded('encrypted', 262144)} IS NOT NULL THEN CASE WHEN json_valid(encrypted)=1 THEN encrypted END END`;
+  const where = `json_extract(${envelope}, '$.iv')=? AND json_extract(${envelope}, '$.tag')=? AND json_extract(${envelope}, '$.data')=?`;
+  const otherProvider = table(database, 'main', 'credentials', ['provider', 'encrypted'])
+    && database.prepare(`SELECT 1 FROM main.credentials WHERE provider COLLATE BINARY IS NOT ? AND ${where} LIMIT 1`);
+  const conversation = table(database, 'main', 'agent_test_conversations', ['encrypted'])
+    && database.prepare(`SELECT 1 FROM main.agent_test_conversations WHERE ${where} LIMIT 1`);
+  return (provider, { iv, tag, data }) => {
+    const codes = [];
+    if (otherProvider?.get(provider, iv, tag, data)) codes.push('provider_envelope_reused');
+    if (conversation?.get(iv, tag, data)) codes.push('provider_envelope_other_purpose');
+    return codes;
+  };
+}
+
+function readProviders(database, filePresent, workspaceId) {
+  if (!filePresent) return { source: 'absent', byId: new Map(), rows: [] };
+  const catalog = readLegacyAiProviderRows(database);
+  const byId = new Map(), rows = [];
+  for (const { key, ordinal, stored, disabled, codes } of catalog.rows) {
+    const state = disabled > 0 ? 'disabled' : codes.length ? 'requires_review'
+      : stored ? 'protected_unverified' : workspaceId === 'default' ? 'environment_unverified' : 'unconfigured';
+    const report = { ordinal, state, codes };
     byId.set(key, report);
     rows.push(report);
   }
-  for (let index = 0; index < unknown; index += 1) {
+  for (let index = 0; index < catalog.unknown; index += 1) {
     rows.push({ ordinal: rows.length + 1, state: 'requires_review', codes: ['provider_id_unrecognized'] });
   }
-  return { source: saved && disabled ? 'present' : 'unrecorded', byId, rows };
+  return { source: catalog.source, byId, rows };
 }
 
 function actionCatalog(database, filePresent) {

@@ -1261,8 +1261,8 @@
         "Ensaiar duas empresas, ausência, chave divergente, retomada e restauro com a geração pausada."
       ],
       "priority": 97,
-      "passes": false,
-      "notes": "Plano 04-72. O inventário da MIG-66 foi aceito."
+      "passes": true,
+      "notes": "Plano 04-72 aprovado em revisão independente. Duas credenciais e dois bloqueios restaurados de duas empresas com chaves históricas e efeitos pausados."
     },
     {
       "id": "MIG-71",
@@ -1276,6 +1276,19 @@
       "priority": 98,
       "passes": false,
       "notes": "Plano 04-73. Usa o inventário da MIG-66 e as definições autenticadas pela MIG-69."
+    },
+    {
+      "id": "MIG-72",
+      "title": "Arquivar execuções, resultados e deduplicação das ações de IA",
+      "description": "Cifrar o histórico conciliado, registrar a evidência de vínculo e preservar a deduplicação com efeitos pausados.",
+      "acceptanceCriteria": [
+        "Vincular registros autenticados e checkpoints à empresa e à origem.",
+        "Reter resultados, deduplicação, estados incertos e vínculos históricos conforme a prova disponível.",
+        "Ensaiar retomada, duas empresas e restauro com chaves históricas."
+      ],
+      "priority": 99,
+      "passes": false,
+      "notes": "Plano 04-74. Depende da conciliação MIG-71 e do arquivo de definições MIG-69."
     }
   ]
 }

@@ -20,6 +20,9 @@ export class AiPlatformError extends Error {
   constructor(status, message, code = 'ai_error') { super(message); this.status = status; this.code = code; }
 }
 function fail(status, message, code) { throw new AiPlatformError(status, message, code); }
+export function validAiProviderCredential(value) {
+  return typeof value === 'string' && value.trim().length >= 10 && value.length <= 8192 && !/\s/.test(value.trim());
+}
 function text(value, max, label, fallback = '') {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || value.length > max) fail(400, `${label}: use até ${max.toLocaleString('pt-BR')} caracteres.`);
@@ -246,7 +249,7 @@ export function createAiPlatform({ directory, fetcher = fetch, generate = genera
   }
   async function saveCredential(id, token, requestedModel) {
     providerInfo(id);
-    if (typeof token !== 'string' || token.trim().length < 10 || token.length > 8192 || /[\r\n\s]/.test(token.trim())) fail(400, 'Insira um token válido, sem espaços ou quebras de linha.');
+    if (!validAiProviderCredential(token)) fail(400, 'Insira um token válido, sem espaços ou quebras de linha.');
     token = token.trim();
     return serialized(id, async () => {
       const models = await listModels(id,token); const model = chooseTestModel(id,models,requestedModel);
