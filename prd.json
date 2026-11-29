@@ -1209,8 +1209,8 @@
         "Ensaiar dados antigos e conflitantes de duas empresas, sem chamadas a modelos nem conectores."
       ],
       "priority": 93,
-      "passes": false,
-      "notes": "Plano 04-68. As dependências de identidade e inventário de automação já foram aceitas."
+      "passes": true,
+      "notes": "Plano 04-68 aprovado em revisão independente. Agentes, ações, configuração antiga e pendências da fila conciliados em duas empresas com efeitos pausados."
     },
     {
       "id": "MIG-67",
@@ -1224,6 +1224,19 @@
       "priority": 94,
       "passes": false,
       "notes": "Plano 04-69. O inventário de configuração e histórico da MIG-65 foi aceito."
+    },
+    {
+      "id": "MIG-68",
+      "title": "Arquivar e recuperar as configurações de agentes",
+      "description": "Cifrar configuração, referências e treinamento textual de agentes por empresa e manifesto.",
+      "acceptanceCriteria": [
+        "Cifrar o conteúdo privado e autenticar a configuração e o checkpoint no escopo da empresa.",
+        "Preservar seleção padrão e pendências de credenciais, ações e materiais com geração pausada.",
+        "Ensaiar duas empresas, configuração antiga, retomada e restauro com chaves históricas."
+      ],
+      "priority": 95,
+      "passes": false,
+      "notes": "Plano 04-70. O inventário da MIG-66 foi aceito."
     }
   ]
 }

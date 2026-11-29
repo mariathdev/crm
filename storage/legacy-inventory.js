@@ -219,7 +219,11 @@ const oauthSource = 'integration-oauth.sqlite';
 const emailSource = 'email.sqlite';
 const workflowSource = 'workflows.sqlite';
 const channelSource = 'channels.sqlite';
-const attachedSources = [[meetingRequestSource, 'meeting_requests'], [inboxSource, 'inbox'], [channelSource, 'channels']];
+const aiSource = 'ai.sqlite';
+const actionSource = 'ai-actions.sqlite';
+const aiQueueSource = 'ai-response-queue.sqlite';
+const attachedSources = [[meetingRequestSource, 'meeting_requests'], [inboxSource, 'inbox'], [channelSource, 'channels'],
+  [workflowSource, 'workflows'], [actionSource, 'ai_actions'], [aiQueueSource, 'ai_queue']];
 
 function channelSessionPresence(guard, workspaceDirectory, id) {
   if (!isLegacyChannelId(id)) return 'unverified';
@@ -240,7 +244,7 @@ function channelSessionPresence(guard, workspaceDirectory, id) {
 }
 
 async function inspectAcceptedSources(directory, workspaceId, sources, inspect,
-  { installation = false, primary = operationsSource, inspectSessions = false } = {}) {
+  { installation = false, primary = operationsSource, inspectSessions = false, recheckSources = inspectSessions } = {}) {
   if ((!installation && !isPostgresWorkspaceId(workspaceId)) || typeof inspect !== 'function') throw invalidPath();
   const root = canonicalRoot(directory);
   const guard = createCopyGuard();
@@ -254,7 +258,7 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect,
   const files = [];
   for (const [name, accepted] of sources) {
     const path = join(base, name);
-    const missing = inspectSessions && accepted?.status === 'missing';
+    const missing = recheckSources && accepted?.status === 'missing';
     if ((!missing && accepted?.status !== 'present') || relative(root, path).split(sep).join('/') !== accepted.file) throw invalidPath();
     const entry = guard.watch(path);
     for (const suffix of journalSuffixes) {
@@ -291,7 +295,7 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect,
         return channelSessionPresence(guard, base, id);
       } : undefined;
       const result = await inspect(database, session);
-      if (inspectSessions) guard.verify();
+      if (recheckSources) guard.verify();
       return result;
     } finally { active = false; database.close(); }
   } finally {
@@ -340,4 +344,11 @@ export function inspectAcceptedLegacyWorkflowSources(directory, workspaceId, { w
 export function inspectAcceptedLegacyChannelSources(directory, workspaceId, { channels, inbox }, inspect) {
   return inspectAcceptedSources(directory, workspaceId, [[channelSource, channels], [inboxSource, inbox]], inspect,
     { primary: channelSource, inspectSessions: true });
+}
+
+/** Compare frozen AI, workflow and contact evidence within one accepted workspace. */
+export function inspectAcceptedLegacyAiSources(directory, workspaceId, { ai, actions, queue, workflow, inbox, channels }, inspect) {
+  const files = [[aiSource, ai], [actionSource, actions], [aiQueueSource, queue], [workflowSource, workflow],
+    [inboxSource, inbox], [channelSource, channels]];
+  return inspectAcceptedSources(directory, workspaceId, files, inspect, { primary: aiSource, recheckSources: true });
 }

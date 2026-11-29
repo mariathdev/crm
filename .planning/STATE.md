@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 86
-  completed_plans: 84
+  total_plans: 87
+  completed_plans: 85
   percent: 98
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-68 · inventário de agentes e configuração de IA
+Plan: 04-69 · arquivo cifrado da configuração de canais
 
-Status: O inventário por empresa confere a configuração e a origem do histórico dos canais de WhatsApp. A fila avança para agentes, provedores e ações de IA. A configuração cifrada de canais e o ensaio de escritor único continuam na fase de migração.
+Status: O inventário confere os agentes, provedores, ações e pendências das filas de IA por empresa. A fila avança para a recuperação cifrada da configuração dos canais. A cobertura dos domínios e o ensaio de escritor único continuam na fase de migração.
 
-Last activity: 2026-11-29 — MIG-65 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — MIG-66 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Inventário dos canais](phases/04-migracao/04-67-SUMMARY.md) · [Inventário de agentes](phases/04-migracao/04-68-PLAN.md) · [Arquivo cifrado de canais](phases/04-migracao/04-69-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Inventário de agentes](phases/04-migracao/04-68-SUMMARY.md) · [Arquivo de canais](phases/04-migracao/04-69-PLAN.md) · [Arquivo de agentes](phases/04-migracao/04-70-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

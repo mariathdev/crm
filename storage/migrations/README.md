@@ -317,6 +317,12 @@ Use `inventoryLegacyWhatsApp(directory, manifest)` sobre a cópia aceita. O leit
 
 O indicador `present_unverified` descreve a presença de um arquivo regular e não vazio no local esperado para um canal do catálogo ou para a sessão primária antiga. A observação de metadados ocorre durante a leitura e os bancos SQLite continuam vinculados ao manifesto aceito. A funcionalidade da sessão e o vínculo da credencial com uma conta dependem do procedimento autorizado de pareamento no corte. Os conectores e os efeitos permanecem pausados. [Inventário](../legacy-whatsapp.js) · [Ensaio com duas empresas](../../tests/legacy-whatsapp.test.js)
 
+### Inventário da configuração e das filas de IA
+
+Use `inventoryLegacyAi(directory, manifest)` sobre a cópia aceita. O leitor cruza agentes, ações e blocos de automação da mesma empresa. A configuração antiga de `auto_configs` tem estado próprio, e `migration_recorded` descreve o vínculo persistido pela migração anterior. Um agente ausente, um vínculo de outra origem ou um schema incompleto fica registrado para revisão. O conhecimento dos agentes aparece em contagens. O relatório usa ordinais e códigos técnicos. Prompts, modelos selecionados, destinos, chaves e conversas permanecem na cópia privada.
+
+`protected_unverified` descreve um envelope com formato reconhecido. A carga privada deverá autenticar os envelopes com as chaves e vínculos da origem. `environment_unverified` aponta a possibilidade de configuração externa da empresa original. Os processos de recuperação tratam uma confirmação pendente como revisão e um trabalho interrompido ou com resultado persistido como efeito incerto. Uma revisão da fila sem histórico suficiente também fica pendente. As leituras do inventário ocorrem com geração, ações e workers pausados. [Inventário](../legacy-ai.js) · [Ensaio com duas empresas](../../tests/legacy-ai.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

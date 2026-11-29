@@ -1,0 +1,378 @@
+import { isLegacyChannelId, isLegacyWhatsAppAccount, readLegacyChannelRows } from './legacy-channel-source.js';
+import { reconcileLegacyIdentity } from './legacy-identity.js';
+import { inspectAcceptedLegacyAiSources } from './legacy-inventory.js';
+import { legacyUtcMillis } from './legacy-snapshot.js';
+import { readLegacyWorkflowAgentReferences } from './legacy-workflows.js';
+
+const providerIds = ['openai', 'claude', 'gemini'];
+const responseStates = new Set(['pending', 'processing', 'interrupted']);
+const actionRunStates = new Set(['succeeded', 'failed', 'processing', 'uncertain', 'confirmation_required', 'cancelled']);
+const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$(?!\s)/;
+const modelPattern = /^[a-zA-Z0-9_.:-]{0,180}$(?!\s)/;
+const maxRuntimeInteger = BigInt(Number.MAX_SAFE_INTEGER);
+const bounded = (field, maximum = 480) => `CASE WHEN typeof(${field})='text' AND length(CAST(${field} AS BLOB))<=${maximum} THEN ${field} END`;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const id = value => typeof value === 'string' && idPattern.test(value);
+const epoch = value => typeof value === 'bigint' && value >= 0n && value <= 8_640_000_000_000_000n;
+const paused = { generationPaused: true, actionsPaused: true, workersPaused: true, effectsPaused: true };
+const sourceErrors = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
+  'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH']);
+
+function table(database, schema, name, required) {
+  const [entry] = database.prepare('SELECT type FROM pragma_table_list WHERE schema=? AND name COLLATE BINARY=?').all(schema, name);
+  if (entry?.type !== 'table') return null;
+  const columns = new Set(database.prepare('SELECT name FROM pragma_table_info(?,?)').all(name, schema).map(row => row.name));
+  return required.every(column => columns.has(column)) ? columns : null;
+}
+
+function query(database, sql, ...args) {
+  const statement = database.prepare(sql);
+  statement.setReadBigInts(true);
+  return statement.iterate(...args);
+}
+
+function add(index, key, value) {
+  const entries = index.get(key) ?? [];
+  if (!entries.length) index.set(key, entries);
+  entries.push(value);
+}
+
+function readObject(text) {
+  try {
+    const value = JSON.parse(text);
+    return record(value) ? value : null;
+  } catch { return null; }
+}
+
+function period(row) {
+  try { return legacyUtcMillis(row.created_at) <= legacyUtcMillis(row.updated_at); }
+  catch { return false; }
+}
+
+// The encoded envelope is only checked for framing. No vault is opened and no secret is authenticated here.
+function base64(value, minimum, exact) {
+  if (typeof value !== 'string' || !value || value.length % 4 || /[^A-Za-z0-9+/=]/.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64');
+  try { return (exact ? bytes.length === minimum : bytes.length >= minimum) && bytes.toString('base64') === value; }
+  finally { bytes.fill(0); }
+}
+
+function providerEnvelope(value) {
+  const fields = readObject(value);
+  return fields && base64(fields.iv, 12, true) && base64(fields.tag, 16, true) && base64(fields.data, 1);
+}
+
+function readProviders(database, filePresent, workspaceId) {
+  if (!filePresent) return { source: 'absent', byId: new Map(), rows: [] };
+  const saved = table(database, 'main', 'credentials', ['provider', 'encrypted']);
+  const disabled = table(database, 'main', 'disabled_providers', ['provider']);
+  const byId = new Map(), flags = new Map(), rows = [];
+  let unknown = 0;
+  for (const [name, statement] of [['credentials', saved], ['disabled_providers', disabled]]) {
+    if (!statement) continue;
+    const credential = name === 'credentials';
+    for (const row of query(database, `SELECT ${bounded('provider', 96)} AS key,
+      ${credential ? bounded('encrypted', 262144) : 'NULL'} AS encrypted, ${credential ? '1' : '0'} AS stored
+      FROM main.${name} ORDER BY provider COLLATE BINARY`)) {
+      if (!providerIds.includes(row.key)) {
+        unknown += 1;
+        continue;
+      }
+      const entry = flags.get(row.key) ?? { stored: [], disabled: 0 };
+      if (row.stored === 1n) entry.stored.push(Boolean(providerEnvelope(row.encrypted)));
+      else entry.disabled += 1;
+      flags.set(row.key, entry);
+    }
+  }
+  for (const [index, key] of providerIds.entries()) {
+    const entry = flags.get(key) ?? { stored: [], disabled: 0 };
+    const codes = [];
+    if (entry.stored.length > 1 || entry.disabled > 1) codes.push('provider_configuration_ambiguous');
+    if (entry.stored.some(valid => !valid)) codes.push('provider_envelope_invalid');
+    if (!saved || !disabled) codes.push('provider_schema_incomplete');
+    const state = entry.disabled > 0 ? 'disabled' : codes.length ? 'requires_review'
+      : entry.stored.length ? 'protected_unverified' : workspaceId === 'default' ? 'environment_unverified' : 'unconfigured';
+    const report = { ordinal: index + 1, state, codes };
+    byId.set(key, report);
+    rows.push(report);
+  }
+  for (let index = 0; index < unknown; index += 1) {
+    rows.push({ ordinal: rows.length + 1, state: 'requires_review', codes: ['provider_id_unrecognized'] });
+  }
+  return { source: saved && disabled ? 'present' : 'unrecorded', byId, rows };
+}
+
+function actionCatalog(database, filePresent) {
+  const byId = new Map(), rows = [];
+  if (!filePresent) return { source: 'absent', byId, rows };
+  if (!table(database, 'ai_actions', 'ai_actions', ['id', 'encrypted', 'created_at', 'updated_at'])) return { source: 'unrecorded', byId, rows };
+  for (const row of query(database, `SELECT ${bounded('a.id', 144)} AS id, ${bounded('a.encrypted', 2097152)} AS encrypted,
+    ${bounded('a.created_at', 160)} AS created_at, ${bounded('a.updated_at', 160)} AS updated_at
+    FROM ai_actions.ai_actions a ORDER BY a.id COLLATE BINARY`)) {
+    const codes = [];
+    if (!id(row.id)) codes.push('action_id_invalid');
+    if (!period(row)) codes.push('action_time_invalid');
+    if (!base64(row.encrypted, 29)) codes.push('action_envelope_invalid');
+    const report = { ordinal: rows.length + 1, state: codes.length ? 'requires_review' : 'protected_unverified', codes };
+    rows.push(report);
+    if (id(row.id)) add(byId, row.id, report);
+  }
+  for (const entries of byId.values()) if (entries.length > 1) for (const row of entries) {
+    row.state = 'requires_review';
+    row.codes.push('action_id_ambiguous');
+  }
+  return { source: 'present', byId, rows };
+}
+
+function actionReferences(value, catalog) {
+  if (value === undefined) return { source: 'unrecorded', links: [] };
+  if (!Array.isArray(value) || value.length > 20 || !value.every(id) || new Set(value).size !== value.length) {
+    return { source: 'requires_review', links: [] };
+  }
+  const links = value.map((key, index) => {
+    const candidates = catalog.byId.get(key) ?? [];
+    const [action] = candidates;
+    const state = candidates.length > 1 ? 'ambiguous' : !action ? catalog.source === 'present' ? 'missing' : 'unrecorded' : action.state;
+    return { position: index + 1, state, ...(candidates.length === 1 && { actionOrdinal: action.ordinal }) };
+  });
+  return { source: 'present', links };
+}
+
+function agentCatalog(database, filePresent, providers, actions) {
+  const byId = new Map(), rows = [];
+  if (!filePresent) return { source: 'absent', byId, rows };
+  if (!table(database, 'main', 'agents', ['id', 'config', 'created_at', 'updated_at'])) return { source: 'unrecorded', byId, rows };
+  for (const row of query(database, `SELECT ${bounded('a.id', 144)} AS id, ${bounded('a.config', 262144)} AS config,
+    ${bounded('a.created_at', 160)} AS created_at, ${bounded('a.updated_at', 160)} AS updated_at FROM main.agents a ORDER BY a.id COLLATE BINARY`)) {
+    const config = readObject(row.config), codes = [];
+    if (!id(row.id)) codes.push('agent_id_invalid');
+    if (!period(row)) codes.push('agent_time_invalid');
+    if (typeof config?.enabled !== 'boolean' || typeof config?.isDefault !== 'boolean') codes.push('agent_state_unverified');
+    if (config && ['id', 'name'].some(field => Object.hasOwn(config, field))) codes.push('agent_row_coordinate_shadowed');
+    const provider = providers.byId.get(config?.provider);
+    if (!provider) codes.push('agent_provider_invalid');
+    if (config?.model !== undefined && (typeof config.model !== 'string' || !modelPattern.test(config.model))) codes.push('agent_model_invalid');
+    const actionLinks = actionReferences(config?.actionIds, actions);
+    if (actionLinks.source === 'requires_review') codes.push('agent_action_list_invalid');
+    const report = { ordinal: rows.length + 1, state: codes.length ? 'requires_review' : config.enabled ? 'enabled' : 'disabled',
+      default: config?.isDefault === true, provider: provider ? { ordinal: provider.ordinal, state: provider.state } : { state: 'unverified' },
+      actions: actionLinks, codes };
+    rows.push(report);
+    if (id(row.id)) add(byId, row.id, report);
+  }
+  for (const entries of byId.values()) if (entries.length > 1) for (const row of entries) {
+    row.state = 'requires_review';
+    row.codes.push('agent_id_ambiguous');
+  }
+  const selected = rows.filter(row => row.default);
+  if (selected.length > 1) for (const row of selected) {
+    row.state = 'requires_review';
+    row.codes.push('agent_default_ambiguous');
+  }
+  return { source: 'present', byId, rows };
+}
+
+function agentReference(agents, key) {
+  if (!id(key)) return { state: 'invalid' };
+  const candidates = agents.byId.get(key) ?? [];
+  const [agent] = candidates;
+  if (candidates.length > 1) return { state: 'ambiguous' };
+  if (!agent) return { state: agents.source === 'present' ? 'missing' : 'unrecorded' };
+  return { state: agent.state === 'enabled' ? 'recorded' : agent.state, agentOrdinal: agent.ordinal };
+}
+
+function workflowLinks(database, present, agents) {
+  if (!present) return { source: 'absent', rows: [] };
+  if (!table(database, 'workflows', 'workflows', ['id', 'graph_json', 'enabled', 'created_at', 'updated_at'])) {
+    return { source: 'unrecorded', rows: [] };
+  }
+  const rows = [];
+  for (const { references, ...report } of readLegacyWorkflowAgentReferences(database)) {
+    rows.push({ ...report, links: references.map(({ nodeOrdinal, agentId }) => ({ nodeOrdinal,
+      ...(report.state === 'requires_review' ? { state: 'workflow_unverified' } : agentReference(agents, agentId)) })) });
+  }
+  return { source: 'present', rows };
+}
+
+function legacyConfigurations(database, agents) {
+  if (!table(database, 'inbox', 'auto_configs', ['account', 'config'])) return { source: 'unrecorded', rows: [] };
+  const mappings = new Map();
+  if (table(database, 'main', 'migrations', ['source', 'agent_id'])) {
+    for (const row of query(database, `SELECT ${bounded('source')} AS source, ${bounded('agent_id', 144)} AS agent_id FROM main.migrations`)) {
+      if (row.source) add(mappings, row.source, row.agent_id);
+    }
+  }
+  const rows = [];
+  let ordinal = 0;
+  for (const row of query(database, `SELECT ${bounded('c.account')} AS account, ${bounded('c.config', 1048576)} AS config,
+    count(*) OVER(PARTITION BY c.account COLLATE BINARY) AS matches FROM inbox.auto_configs c ORDER BY c.account COLLATE BINARY`)) {
+    ordinal += 1;
+    const config = readObject(row.config);
+    if (config && !Object.hasOwn(config, 'ai')) continue;
+    const candidates = mappings.get(row.account) ?? [];
+    const link = candidates.length === 1 ? agentReference(agents, candidates[0]) : null;
+    const codes = [];
+    if (!record(config?.ai)) codes.push('legacy_ai_config_unverified');
+    if (!row.account || row.matches !== 1n || candidates.length > 1) codes.push('legacy_ai_source_ambiguous');
+    if (link && !['recorded', 'disabled'].includes(link.state)) codes.push('legacy_ai_mapped_agent_unverified');
+    rows.push({ ordinal, state: codes.length ? 'requires_review' : link ? 'migration_recorded' : 'legacy_only', codes,
+      ...(link && { agent: link }) });
+  }
+  return { source: 'present', rows };
+}
+
+const count = (database, schema, name) => database.prepare(`SELECT count(*) AS count FROM ${schema}.${name}`).get().count;
+const noCount = source => ({ source, count: 0 });
+
+function actionHistory(database, actions) {
+  const absent = actions.source === 'absent';
+  const confirmations = table(database, 'ai_actions', 'ai_action_confirmations', ['fingerprint', 'turn_id', 'expires_at']);
+  const candidates = confirmations ? { source: 'present', count: count(database, 'ai_actions', 'ai_action_confirmations'), disposition: 'requires_review' }
+    : noCount(absent ? 'absent' : 'unrecorded');
+  if (!table(database, 'ai_actions', 'ai_action_runs', ['id', 'action_id', 'status', 'created_at', 'updated_at'])) {
+    return { source: absent ? 'absent' : 'unrecorded', rows: [], confirmations: candidates };
+  }
+  const rows = [];
+  for (const row of query(database, `SELECT ${bounded('r.id', 144)} AS id, ${bounded('r.action_id', 144)} AS action_id,
+    ${bounded('r.status', 64)} AS status, r.created_at, r.updated_at, count(*) OVER(PARTITION BY r.id COLLATE BINARY) AS matches
+    FROM ai_actions.ai_action_runs r ORDER BY r.id COLLATE BINARY`)) {
+    const codes = [];
+    const state = actionRunStates.has(row.status) ? row.status : 'unknown';
+    const options = actions.byId.get(row.action_id) ?? [];
+    if (!id(row.id) || row.matches !== 1n) codes.push('action_run_id_unverified');
+    if (!epoch(row.created_at) || !epoch(row.updated_at) || row.created_at > row.updated_at) codes.push('action_run_time_unverified');
+    if (state === 'unknown') codes.push('action_run_state_unrecognized');
+    if (options.length !== 1 || options[0].state !== 'protected_unverified') codes.push('action_run_definition_unverified');
+    const disposition = ['processing', 'uncertain'].includes(state) ? 'effect_uncertain'
+      : codes.length || state === 'confirmation_required' ? 'requires_review' : 'closed_unverified';
+    rows.push({ ordinal: rows.length + 1, state, disposition, codes,
+      ...(options.length === 1 && { actionOrdinal: options[0].ordinal }) });
+  }
+  return { source: 'present', rows, confirmations: candidates };
+}
+
+function queueRoutes(database) {
+  const selectLead = table(database, 'inbox', 'leads', ['id', 'channel'])
+    && database.prepare("SELECT channel FROM inbox.leads WHERE typeof(id)='integer' AND id=? LIMIT 2");
+  const catalog = new Map();
+  for (const row of readLegacyChannelRows(database, 'channels') ?? []) if (isLegacyChannelId(row.id)) add(catalog, row.id, row);
+  return row => {
+    if (typeof row.lead_id !== 'bigint' || row.lead_id <= 0n || row.lead_id > maxRuntimeInteger) return 'queue_lead_unverified';
+    const leads = selectLead ? selectLead.all(row.lead_id) : [];
+    if (leads.length !== 1) return 'queue_lead_unverified';
+    if (leads[0].channel === 'demo') {
+      return row.account === 'demo' && (row.channel_absent === 1n || row.channel_id === 'demo') ? null : 'queue_channel_unverified';
+    }
+    if (leads[0].channel !== 'whatsapp' || !isLegacyWhatsAppAccount(row.account)) return 'queue_channel_unverified';
+    const candidates = catalog.get(row.channel_id) ?? [];
+    const [channel] = candidates;
+    return candidates.length === 1 && channel.account === row.account && channel.archived === 0n && channel.paused === 0n
+      && period(channel) && epoch(row.updated_at) && BigInt(legacyUtcMillis(channel.created_at)) <= row.updated_at
+      ? null : 'queue_channel_unverified';
+  };
+}
+
+function responseQueue(database, present, agents) {
+  const warningSource = table(database, 'ai_queue', 'ai_runtime_warnings', ['id', 'lead_id', 'account']);
+  const warnings = warningSource ? { source: 'present', count: count(database, 'ai_queue', 'ai_runtime_warnings') }
+    : noCount(present ? 'unrecorded' : 'absent');
+  const fields = ['id', 'lead_id', 'account', 'revision', 'agent_id', 'channel_id', 'payload', 'due_at', 'status', 'updated_at'];
+  if (!table(database, 'ai_queue', 'ai_response_batches', fields)) return { source: present ? 'unrecorded' : 'absent', rows: [], warnings };
+  const routeIssue = queueRoutes(database);
+  const rows = [];
+  for (const row of query(database, `WITH batches AS (
+    SELECT ${bounded('b.id', 144)} AS id, b.lead_id, ${bounded('b.account')} AS account, b.revision,
+      ${bounded('b.agent_id', 144)} AS agent_id, ${bounded('b.channel_id', 320)} AS channel_id, b.channel_id IS NULL AS channel_absent,
+      b.due_at, b.updated_at, ${bounded('b.status', 64)} AS status, ${bounded('b.payload', 8388608)} AS payload,
+      count(*) OVER(PARTITION BY b.lead_id,b.account COLLATE BINARY) AS matches,
+      count(*) OVER(PARTITION BY b.id COLLATE BINARY) AS id_matches FROM ai_queue.ai_response_batches b
+    ) SELECT id,lead_id,account,revision,agent_id,channel_id,channel_absent,due_at,updated_at,status,matches,id_matches,
+      CASE WHEN instr(payload,char(0))=0 AND json_valid(payload) THEN CASE WHEN json_type(payload)='object' THEN
+        (SELECT count(*)=6 FROM json_each(payload) WHERE key<>'result')
+        AND NOT EXISTS(SELECT key FROM json_each(payload) GROUP BY key HAVING count(*)<>1 OR CASE key
+          WHEN 'bodies' THEN min(type)<>'array' WHEN 'eventIds' THEN min(type)<>'array' WHEN 'mediaIds' THEN min(type)<>'array'
+          WHEN 'incoming' THEN min(type)<>'text' WHEN 'confirmationText' THEN min(type)<>'text'
+          WHEN 'mediaUnavailable' THEN min(type) NOT IN ('true','false') WHEN 'result' THEN 0 ELSE 1 END)
+        AND NOT EXISTS(SELECT 1 FROM json_each(payload,'$.bodies') WHERE type<>'text')
+        AND NOT EXISTS(SELECT atom FROM json_each(payload,'$.eventIds') GROUP BY atom
+          HAVING count(*)<>1 OR min(type)<>'text' OR atom='')
+        AND json_array_length(payload,'$.mediaIds')<=10
+        AND NOT EXISTS(SELECT 1 FROM json_each(payload,'$.mediaIds') WHERE type<>'integer' OR atom<1 OR atom>9007199254740991)
+        END END AS payload_valid,
+      CASE WHEN instr(payload,char(0))=0 AND json_valid(payload) THEN json_array_length(payload,'$.eventIds') END AS recorded_events,
+      CASE WHEN json_valid(payload) THEN EXISTS(SELECT 1 FROM json_each(payload) WHERE key='result') END AS has_result
+      FROM batches ORDER BY lead_id,account COLLATE BINARY,id COLLATE BINARY`)) {
+    const state = responseStates.has(row.status) ? row.status : 'unknown';
+    const agent = agentReference(agents, row.agent_id);
+    const codes = [];
+    if (!id(row.id) || row.matches !== 1n || row.id_matches !== 1n || typeof row.revision !== 'bigint'
+      || row.revision < 1n || row.revision > maxRuntimeInteger) codes.push('queue_coordinate_unverified');
+    if (!epoch(row.due_at) || !epoch(row.updated_at)) codes.push('queue_time_unverified');
+    if (state === 'unknown') codes.push('queue_state_unrecognized');
+    if (row.payload_valid !== 1n) codes.push('queue_payload_unverified');
+    else if (typeof row.revision === 'bigint' && row.revision > 1n && row.revision > row.recorded_events) {
+      codes.push('queue_revision_history_unverified');
+    }
+    if (agent.state !== 'recorded') codes.push('queue_agent_unverified');
+    else if (!agents.byId.get(row.agent_id)[0].default) codes.push('queue_default_agent_unverified');
+    const route = routeIssue(row);
+    if (route) codes.push(route);
+    const disposition = ['processing', 'interrupted'].includes(state) || row.has_result === 1n ? 'effect_uncertain'
+      : codes.length ? 'requires_review' : 'paused_pending';
+    rows.push({ ordinal: rows.length + 1, state, disposition, agent, codes });
+  }
+  return { source: 'present', rows, warnings };
+}
+
+function knowledge(database, agents, present) {
+  if (!table(database, 'main', 'knowledge', ['id', 'agent_id'])) return noCount(present ? 'unrecorded' : 'absent');
+  const result = { source: 'present', count: 0, unverified: 0 };
+  for (const row of query(database, `SELECT ${bounded('k.id', 144)} AS id, ${bounded('k.agent_id', 144)} AS agent_id,
+    count(*) OVER(PARTITION BY k.id COLLATE BINARY) AS matches FROM main.knowledge k`)) {
+    result.count += 1;
+    if (!id(row.id) || row.matches !== 1n || agents.byId.get(row.agent_id)?.length !== 1) result.unverified += 1;
+  }
+  return result;
+}
+
+function workspaceEvidence(database, sources, workspaceId) {
+  const present = key => sources[key].status === 'present';
+  const providers = readProviders(database, present('ai'), workspaceId);
+  const actions = actionCatalog(database, present('actions'));
+  const agents = agentCatalog(database, present('ai'), providers, actions);
+  const published = ({ source, rows }) => ({ source, rows });
+  return { agents: published(agents), providers: published(providers), actions: published(actions),
+    legacy: legacyConfigurations(database, agents), workflow: workflowLinks(database, present('workflow'), agents),
+    knowledge: knowledge(database, agents, present('ai')), actionHistory: actionHistory(database, actions),
+    queue: responseQueue(database, present('queue'), agents) };
+}
+
+const filenames = { ai: 'ai.sqlite', actions: 'ai-actions.sqlite', queue: 'ai-response-queue.sqlite', workflow: 'workflows.sqlite',
+  inbox: 'inbox.sqlite', channels: 'channels.sqlite' };
+
+/** Inventory a frozen workspace without opening vault keys, running queued work or contacting providers. */
+export async function inventoryLegacyAi(directory, acceptedInventory) {
+  try {
+    const manifest = structuredClone(acceptedInventory);
+    const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
+    const workspaces = [];
+    for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
+      if (!provisioned) {
+        workspaces.push({ workspaceId, status: 'unprovisioned' });
+        continue;
+      }
+      const sources = Object.fromEntries(Object.entries(filenames).map(([key, name]) => [key,
+        databases.find(({ file }) => file === name || file.endsWith(`/${name}`))]));
+      const evidence = await inspectAcceptedLegacyAiSources(directory, workspaceId, sources, database => workspaceEvidence(database, sources, workspaceId));
+      workspaces.push({ workspaceId, status: 'ready', ...evidence });
+    }
+    return { sourceManifestSha256, workspaces, ...paused };
+  } catch (error) {
+    let code = 'LEGACY_AI_INVALID';
+    try {
+      const candidate = error?.code;
+      if (sourceErrors.has(candidate)) code = candidate;
+    } catch { /* Hide opaque storage exceptions. */ }
+    throw Object.assign(new Error('A cópia legada da inteligência artificial não pôde ser conciliada.'), { code });
+  }
+}

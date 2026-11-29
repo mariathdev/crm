@@ -72,8 +72,8 @@ function graphProof(bytes, decoder, { strict, persisted = false }) {
   } catch { return null; }
 }
 
-function definitionRows(database, privateFields = false) {
-  const columns = table(database, 'main', 'workflows', ['id', 'graph_json', 'enabled', 'created_at', 'updated_at',
+function definitionRows(database, privateFields = false, schema = 'main') {
+  const columns = table(database, schema, 'workflows', ['id', 'graph_json', 'enabled', 'created_at', 'updated_at',
     ...(privateFields ? ['name', 'trigger_json'] : [])]);
   const account = columns.has('account') ? (privateFields ? json('account', 480) : bounded('account', 480)) : 'NULL';
   return readBigInts(database.prepare(`SELECT ${bounded('w.id', 144)} AS id, enabled,
@@ -82,13 +82,13 @@ function definitionRows(database, privateFields = false) {
     count(*) OVER(PARTITION BY w.id COLLATE BINARY) AS id_matches${privateFields
       ? `, ${json('name', 400)} AS name, ${json('trigger_json', 65536)} AS trigger,
         ${columns.has('account') ? 'account IS NULL' : '1'} AS account_missing` : ''}
-    FROM main.workflows w ORDER BY w.id COLLATE BINARY`));
+    FROM ${schema}.workflows w ORDER BY w.id COLLATE BINARY`));
 }
 
-function definitions(database, decoder) {
-  const byId = new Map(), result = [];
-  for (const row of definitionRows(database).iterate()) {
-    const ordinal = result.length + 1;
+function* definitionEvidence(database, decoder, schema) {
+  let ordinal = 0;
+  for (const row of definitionRows(database, false, schema).iterate()) {
+    ordinal += 1;
     const validId = uuid.test(row.id ?? '');
     if (row.id_matches > 1n) throw invalid();
     const enabled = row.enabled === 1n;
@@ -99,10 +99,31 @@ function definitions(database, decoder) {
     if (row.enabled !== 1n && row.enabled !== 0n) codes.push('workflow_state_invalid');
     if (!graph && !(row.draft === 1n && row.enabled === 0n)) codes.push('workflow_graph_invalid');
     if (created === null || updated === null || updated < created) codes.push('workflow_time_invalid');
-    result.push({ ordinal, state: codes.length ? 'requires_review' : enabled ? 'enabled' : 'disabled', codes });
-    if (validId) byId.set(row.id, { ordinal, enabled, created, account: row.account, digest: graph?.digest, valid: codes.length === 0 });
+    const report = { ordinal, state: codes.length ? 'requires_review' : enabled ? 'enabled' : 'disabled', codes };
+    yield { row, validId, created, enabled, graph, report };
+  }
+}
+
+function definitions(database, decoder) {
+  const byId = new Map(), result = [];
+  for (const { row, validId, created, enabled, graph, report } of definitionEvidence(database, decoder, 'main')) {
+    result.push(report);
+    if (validId) byId.set(row.id, { ordinal: report.ordinal, enabled, created, account: row.account,
+      digest: graph?.digest, valid: report.codes.length === 0 });
   }
   return { byId, result };
+}
+
+/** Project only agent coordinates from the same validated graph used by the workflow inventory. */
+export function* readLegacyWorkflowAgentReferences(database) {
+  const decoder = new TextDecoder(database.prepare('PRAGMA workflows.encoding').get().encoding, { fatal: true, ignoreBOM: true });
+  for (const { report, graph } of definitionEvidence(database, decoder, 'workflows')) {
+    const references = [];
+    graph?.nodes.forEach((node, index) => {
+      if (node.type === 'ai') references.push({ nodeOrdinal: index + 1, agentId: node.agentId });
+    });
+    if (references.length || report.codes.includes('workflow_graph_invalid')) yield { ...report, references };
+  }
 }
 
 function decodeText(bytes, decoder) {
