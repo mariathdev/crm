@@ -34,6 +34,7 @@
 !mailer.js
 !meeting-transcriber.js
 !operations.js
+!operations-validation.js
 !operations-vault.js
 !permissions.js
 !pipeline-routing.js

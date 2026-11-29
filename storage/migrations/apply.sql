@@ -541,3 +541,11 @@ SELECT NOT EXISTS (
   \ir 066-email-attachment-directory.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (66, 'email-attachment-directory');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 67
+) AS apply_067 \gset
+\if :apply_067
+  \ir 067-operation-task-records.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (67, 'operation-task-records');
+\endif

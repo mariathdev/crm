@@ -208,7 +208,7 @@ test('carga e restaura os alertas cifrados por versão e destinatário com efeit
   const archived = (db, workspaceId, actor, allowLead) => withWorkspaceTransaction(db, workspaceId, tx =>
     repository(db).readArchivedInTransaction(tx, workspaceId, actor, references =>
       createOperationTaskRepository({ pool: db, keyProvider }).readArchivedInTransaction(tx, workspaceId, actor, { mine: '1' },
-        async id => allowLead && id === '1', references)));
+        async id => allowLead && id === '1', { references })));
   const importPage = (page = alertPages[0], db = pool) => repository(db).importBatch(directory, inventory, page, custody);
   const checkpoints = [];
   const counts = async () => (await auditPool.query(`SELECT

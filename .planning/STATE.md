@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou tarefas e alertas históricos no PostgreSQL restaurado.
+Last activity: 2026-11-29 — verificou criação e edição de tarefas cifradas, inclusive a continuidade de uma tarefa importada.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O histórico de tarefas e alertas respeita a carteira, o destinatário e o estado de leitura original. A próxima ação é concluir a criação e edição de tarefas em revisões cifradas e testar a repetição de comandos e a atualização de tarefas importadas. Os transportes de e-mail, os demais provedores, as outras gravações dos domínios operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. A migração 067 grava tarefas e suas revisões cifradas. A alteração conserva o ID importado e exige versão e chave de idempotência. A próxima ação é gerar alertas das revisões atuais com deduplicação e gravar a leitura pelo destinatário. Os transportes de e-mail, os demais provedores, as outras gravações dos domínios operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

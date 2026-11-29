@@ -269,7 +269,7 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
     });
   }
 
-  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, references = null) {
+  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, { references = null, includeArchivePointer = false } = {}) {
     const { id = null, assigneeId = '', status = 'all', search = '' } = input;
     let leadId = null;
     if (input.leadId) {
@@ -309,6 +309,8 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
             OR ($8='overdue' AND t.status IN ('open','in_progress') AND t.due_at_ms<$9))
           AND ($10::bigint IS NULL OR t.due_at_ms>=$10) AND ($11::bigint IS NULL OR t.due_at_ms<$11)
           AND ($12::bigint[] IS NULL OR t.task_ordinal=ANY($12))
+          AND NOT EXISTS (SELECT 1 FROM crm.operation_task_records record WHERE record.workspace_id=t.workspace_id
+            AND record.archive_source_manifest_sha256=t.source_manifest_sha256 AND record.archive_task_ordinal=t.task_ordinal)
         ORDER BY t.task_ordinal LIMIT 3201`,
       [workspaceId, root.sourceManifestSha256, team, member.id, idDigest, assigneeId, leadId, status, at, from, until,
         references?.taskOrdinals ?? null]);
@@ -342,7 +344,8 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
             if (task.linkedLeadId && !leadAccess.get(task.linkedLeadId)) continue;
             const dto = taskDto(task, at);
             if (!needle || `${dto.title} ${dto.description} ${dto.assigneeName}`.toLocaleLowerCase('pt-BR').includes(needle)) {
-              accepted.push(references ? { ...dto, ordinal: task.ordinal } : dto);
+              accepted.push({ ...dto, ...(references && { ordinal: task.ordinal }),
+                ...(includeArchivePointer && { archiveManifest: root.sourceManifestSha256, archiveOrdinal: String(task.ordinal) }) });
             }
           }
         }

@@ -71,6 +71,12 @@ As coordenadas da transformação v1 identificam os checkpoints anteriores. A re
 
 Ao encontrar essa divergência em um ensaio, preserve a base anterior e seus backups como evidência e mantenha os efeitos pausados. Provisione um PostgreSQL isolado, reaplique as migrações e carregue identidade, caixa e dados comerciais a partir da mesma cópia congelada, do mesmo manifesto e da custódia autorizada. Execute `importLegacyOperations` no novo destino e confira as contagens, os checkpoints e o ordinal reportado. Na tarefa conciliada como pendente, confirme que a referência histórica pode ser recuperada do envelope e que a coluna de vínculo de contato fica vazia. O ensaio `python -X utf8 tests/postgres-context-smoke.py` verifica a recusa no destino original e a nova carga com os alertas pausados. [Coordenador](../legacy-operation-import.js)
 
+## Escrita de tarefas e restauro das revisões
+
+O escritor PostgreSQL exige `Idempotency-Key` com UUID na criação e edição de tarefas. Inclua `version` na edição. Uma tentativa idêntica confirma a tarefa e devolve a revisão vigente que o mesmo ator ainda pode ler. Uma chave usada para outro conteúdo ou uma alteração baseada em revisão vencida recebe conflito.
+
+Exporte `crm.operation_task_records`, `crm.operation_task_revisions` e as tarefas históricas referenciadas no mesmo ponto de recuperação. Preserve as chaves de `operation-task-record`. Restaure em uma transação para validar a revisão vigente e a cadeia cifrada completa. Repita uma criação e uma edição com as mesmas chaves e confirme a versão e o resultado original no ensaio `python tests/postgres-context-smoke.py --cutover-only`.
+
 ## Inventário de transcrições
 
 Use `planLegacyMeetingTranscripts(directory, manifest)` com o manifesto aceito da cópia congelada. O leitor confere os hashes de `operations.sqlite` e `meeting-transcriptions.sqlite` da empresa antes de abrir os instantâneos locais de leitura. A comparação entre o texto do cache e o trecho arquivado ocorre dentro do SQLite. O resultado usa ordinais de evento, sessão, trecho, recibo e solicitação. Uma resposta confirmada vazia sem trecho é um estado válido. Pedidos interrompidos, órfãos ou divergentes ficam identificados, com novas solicitações pausadas.

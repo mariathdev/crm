@@ -5,13 +5,13 @@ import { join } from 'node:path';
 import { normalizeCalendarConnector,safeCalendarConnector,callCalendarConnector,eventsToIcs,parseIcs } from './calendar-connectors.js';
 import { openLegacyOperationRecord } from './operations-vault.js';
 
-export class OperationsError extends Error {constructor(status,message,code='operations_error'){super(message);this.status=status;this.code=code;}}
+import { OperationsError, operationText as text, operationInstant as iso } from './operations-validation.js';
+
+export { OperationsError } from './operations-validation.js';
 const fail=(status,message,code)=>{throw new OperationsError(status,message,code);};
 const plain=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const cap=(actor,name)=>Array.isArray(actor?.permissions)&&actor.permissions.includes(name);
-const text=(value,max,label,fallback='')=>{if(value===undefined)return fallback;if(typeof value!=='string'||value.length>max||/[\x00\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))fail(400,`${label}: use um texto válido de até ${max} caracteres.`);return value.trim();};
-const iso=(value,label='Data')=>{const parts=typeof value==='string'&&/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(value);if(!parts||value.length>60||!Number.isFinite(Date.parse(value)))fail(400,`${label}: informe uma data e hora com fuso.`);const expected=parts.slice(1,7).map(item=>Number(item||0)),date=new Date(Date.UTC(expected[0],expected[1]-1,expected[2],expected[3],expected[4],expected[5]));if([date.getUTCFullYear(),date.getUTCMonth()+1,date.getUTCDate(),date.getUTCHours(),date.getUTCMinutes(),date.getUTCSeconds()].some((number,index)=>number!==expected[index]))fail(400,`${label}: informe uma data e hora válidas.`);return new Date(value).toISOString();};
 const zone=value=>{const result=text(value,100,'Fuso','America/Sao_Paulo');try{new Intl.DateTimeFormat('pt-BR',{timeZone:result}).format();}catch{fail(400,'Informe um fuso horário válido, como America/Sao_Paulo.');}return result;};
 const email=value=>{const result=text(value,254,'E-mail').toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result))fail(400,'Informe um e-mail válido.');return result;};
 const color=value=>/^#[a-f\d]{6}$/i.test(value||'')?value:'#2463f4';

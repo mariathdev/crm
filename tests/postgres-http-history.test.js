@@ -1671,6 +1671,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
+  const taskWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
+    exerciseNativeTaskWrites(api, pool, password, emailArchive.task), { demoWriter: true }));
+  const blockedTaskReturn = await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedTaskReturn.code, 1);
+  assert.match(blockedTaskReturn.stderr, /DEMO_TASK_RETURN_UNAVAILABLE/);
   const origin = 'https://crm.example.test';
   const activeFactor = await withoutLegacyAuth(() =>
     exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
@@ -1682,7 +1687,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive });
+      inboundProof, captureProof, emailArchive, taskWrites });
   }
 }
 
@@ -1716,6 +1721,8 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   try {
     task = operations.createTask({ title: 'Retorno comercial arquivado', description: 'Tarefa sintética migrada com o e-mail.',
       dueAt: '2027-02-01T17:00:00.000Z' }, archiveOwner);
+    task.archivedSecond = operations.createTask({ title: 'Tarefa arquivada para reabrir', status: 'cancelled', suggestionKey: 'arquivo:reabrir',
+      dueAt: '2027-03-01T17:00:00.000Z' }, archiveOwner);
     operationTime += 2 * 60 * 60 * 1000;
     assert.equal(operations.checkDue().created, 1);
     [task.archiveAlert] = operations.notifications(archiveOwner);
@@ -1741,7 +1748,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     };
     const taskKeys = { getLegacyKey: () => taskCustody };
     const checkpoint = await createOperationTaskRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, taskScope, taskKeys);
-    assert.equal(checkpoint.expectedCount, 1);
+    assert.equal(checkpoint.expectedCount, 2);
     const alertCheckpoint = await createOperationAlertRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, {
       ...taskScope, alertsPlanSha256: legacyOperationAlertPlanSha256(taskPlan.planSha256)
     }, taskKeys);
@@ -1755,10 +1762,11 @@ async function verifyHttpTaskArchive(api, cookie, expected) {
   assert.equal(context.status, 200, context.body);
   assert.equal(JSON.parse(context.body).taskArchive, true);
   assert.equal(JSON.parse(context.body).taskAlertsArchived, true);
-  const list = await api('/api/tasks?status=open', undefined, cookie);
+  assert.equal(JSON.parse(context.body).taskWrite, true);
+  const list = await api('/api/tasks?' + new URLSearchParams({ status: 'open', search: expected.title }), undefined, cookie);
   assert.equal(list.status, 200, list.body);
   const payload = JSON.parse(list.body);
-  assert.equal(payload.archiveOnly, true);
+  assert.equal(payload.archiveOnly, false);
   assert.deepEqual(payload.tasks.map(task => [task.id, task.title, task.status]), [[expected.id, expected.title, 'open']]);
   const detail = await api('/api/tasks/' + expected.id, undefined, cookie);
   assert.equal(detail.status, 200, detail.body);
@@ -1773,6 +1781,64 @@ async function verifyHttpTaskArchive(api, cookie, expected) {
   assert.equal(result.unreadCount, 1);
   assert.deepEqual(result.alerts.map(({ id, taskId, message }) => [id, taskId, message]),
     [[expected.archiveAlert.id, expected.id, expected.archiveAlert.message]]);
+}
+
+async function exerciseNativeTaskWrites(api, pool, password, seed) {
+  const login = email => api('/api/auth/login', { email, password });
+  const owner = await login(ownerEmail);
+  assert.equal(owner.status, 200);
+  const create = (payload, id = randomUUID(), cookie = owner.cookie) =>
+    api('/api/tasks', payload, cookie, { 'Idempotency-Key': id });
+  const patch = (task, payload, cookie = owner.cookie) =>
+    api('/api/tasks/' + task.id, { ...payload, version: task.version }, cookie, { 'Idempotency-Key': randomUUID() }, 'PATCH');
+  const draft = { title: 'Tarefa nativa cifrada', description: 'Descrição guardada na revisão PostgreSQL.',
+    dueAt: '2027-04-01T12:00:00.000Z', leadId: '2' };
+  const key = randomUUID();
+  assert.equal((await api('/api/tasks', draft, owner.cookie)).status, 400);
+  const replies = await Promise.all([create(draft, key), create(draft, key)]);
+  for (const reply of replies) assert.equal(reply.status, 201, reply.body);
+  const [{ task }, { task: replayed }] = replies.map(reply => JSON.parse(reply.body));
+  assert.deepEqual(replayed, task);
+  assert.equal((await create({ ...draft, title: 'Outro comando' }, key)).status, 409);
+  assert.equal(task.version, 1);
+  const completed = await patch(task, { status: 'done' });
+  assert.equal(completed.status, 200, completed.body);
+  assert.equal(JSON.parse(completed.body).task.version, 2);
+  assert.equal((await api('/api/tasks/' + task.id, { status: 'open' }, owner.cookie,
+    { 'Idempotency-Key': randomUUID() }, 'PATCH')).status, 400);
+  assert.equal((await patch(task, { status: 'open' })).status, 409);
+  const reopened = await create(draft, key);
+  assert.equal(reopened.status, 201, reopened.body);
+  assert.equal(JSON.parse(reopened.body).task.version, 2);
+  await assert.rejects(withWorkspaceTransaction(pool, 'default', tx =>
+    tx.query('UPDATE crm.operation_task_records SET current_revision=1 WHERE workspace_id=$1 AND id=$2', ['default', task.id])),
+  { code: '23514' });
+
+  const original = seed.archivedSecond;
+  const promoted = await patch(original, { status: 'open' });
+  assert.equal(promoted.status, 200, promoted.body);
+  const changed = JSON.parse(promoted.body).task;
+  assert.deepEqual([changed.id, changed.status, changed.version], [original.id, 'open', Number(original.version) + 1]);
+  assert.equal(changed.suggestionKey, original.suggestionKey);
+  const list = await api('/api/tasks?' + new URLSearchParams({ search: original.title }), undefined, owner.cookie);
+  assert.equal(list.status, 200, list.body);
+  assert.deepEqual(JSON.parse(list.body).tasks.map(({ id, status }) => [id, status]), [[original.id, 'open']]);
+
+  const team = (JSON.parse((await api('/api/team', undefined, owner.cookie)).body)).members;
+  const reader = team.find(member => member.email === readerEmail);
+  assert.ok(reader?.id);
+  const patchReader = permissions => api('/api/team/' + reader.id, { permissions }, owner.cookie, {}, 'PATCH');
+  assert.equal((await patchReader([...new Set([...reader.permissions, 'tasks.view', 'tasks.create'])])).status, 200);
+  try {
+    const session = await login(readerEmail);
+    const delegated = await create({ ...draft, leadId: null, assigneeId: reader.id, title: 'Tarefa delegada no PostgreSQL' });
+    assert.equal(delegated.status, 201, delegated.body);
+    const assigned = JSON.parse(delegated.body).task;
+    assert.equal((await patch(assigned, { title: 'Título fora da responsabilidade' }, session.cookie)).status, 403);
+    assert.equal((await patch(assigned, { status: 'done' }, session.cookie)).status, 200);
+    assert.equal((await create({ ...draft, leadId: null, assigneeId: 'owner' }, randomUUID(), session.cookie)).status, 403);
+  } finally { assert.equal((await patchReader(reader.permissions)).status, 200); }
+  return { task: JSON.parse(completed.body).task, promoted: changed };
 }
 
 async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText }) {
@@ -1801,7 +1867,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
-  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive }) {
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -1838,6 +1904,11 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
+      for (const expected of Object.values(taskWrites)) {
+        const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
+        assert.equal(opened.status, 200, opened.body);
+        assert.deepEqual(JSON.parse(opened.body).task, expected);
+      }
       const accounts = JSON.parse((await api('/api/accounts', undefined, signed.cookie, headers)).body).workspaces;
       assert.ok(accounts.some(workspace => workspace.id === provisioned.id && workspace.name === provisioned.name));
       const lead = await api('/api/leads/2', undefined, signed.cookie, headers);

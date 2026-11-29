@@ -69,7 +69,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  if(path==='/api/workspace-context'&&method==='GET'){
   const members=async()=>(await runtime.team()).filter(value=>value.active!==false).map(({id,name})=>({id,name}));
   const leadOption=({id,name,email,pipeline_id,stage})=>({id,name,email,pipeline_id,stage});
-  if(runtime.readArchivedTasks){
+  if(runtime.readOperationalTasks){
    const accessVersion=runtime.leadAccessVersion();
    const viewer=await currentMember();
    const checkAccess=async()=>{
@@ -80,7 +80,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    const team=await members();
    await checkAccess();
    return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true,
-    taskAlertsArchived:Boolean(runtime.readArchivedTaskAlerts)});
+    taskAlertsArchived:Boolean(runtime.readArchivedTaskAlerts),taskWrite:Boolean(runtime.mutateTask)});
   }
   return respond({members:await members(),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(leadOption),pipelines:pipelines()});
  }
@@ -201,10 +201,10 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  if(found&&method==='GET'){const file=email.attachment(found[1]);mailbox(file.accountId);if(file.leadId)lead(file.leadId);writeDownload(response,file);return true;}
 
  const taskArchiveRoute=match(path,'/api/tasks(?:/'+uuid+')?');
- if(runtime.readArchivedTasks&&method==='GET'&&taskArchiveRoute){
+ if(runtime.readOperationalTasks&&method==='GET'&&taskArchiveRoute){
   const accessVersion=runtime.leadAccessVersion();
   const id=taskArchiveRoute[1]??null;
-  const tasks=await runtime.readArchivedTasks(id?{id}:query,async tx=>{
+  const tasks=await runtime.readOperationalTasks(id?{id}:query,async tx=>{
    const member=await currentMember(request,tx);
    enforceRoutePermissions({user:member,path,method,params});
    return member;
@@ -213,9 +213,27 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   runtime.assertLeadAccessVersion(accessVersion);
   if(id){
    if(!tasks.length)unavailable();
-   return respond({task:tasks[0],archiveOnly:true});
+   return respond({task:tasks[0],archiveOnly:!runtime.mutateTask});
   }
-  return respond({tasks,archiveOnly:true});
+  return respond({tasks,archiveOnly:!runtime.mutateTask});
+ }
+ if(runtime.mutateTask&&taskArchiveRoute){
+  const id=taskArchiveRoute[1]??null;
+  const creating=!id&&method==='POST',updating=Boolean(id)&&['PATCH','PUT'].includes(method);
+  if(creating||updating){
+   const input=await read();
+   const commandId=request.headers['idempotency-key'];
+   const accessVersion=runtime.leadAccessVersion();
+   const task=await runtime.mutateTask({id,input,commandId},async tx=>{
+    const member=await currentMember(request,tx);
+    enforceRoutePermissions({user:member,path,method,params});
+    return member;
+   });
+   runtime.publishUpdate();
+   await currentMember();
+   runtime.assertLeadAccessVersion(accessVersion);
+   return respond({task},creating?201:200);
+  }
  }
  if(path==='/api/tasks'){
   if(method==='GET'){if(query.leadId)lead(query.leadId);const values=ops.tasks(query,actor).filter(value=>canReadTask(user,value)&&linked(value));return respond({tasks:values});}
