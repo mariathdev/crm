@@ -429,3 +429,11 @@ SELECT NOT EXISTS (
   \ir 052-pipeline-stage-history.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (52, 'pipeline-stage-history');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 53
+) AS apply_053 \gset
+\if :apply_053
+  \ir 053-inbox-contact-display.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (53, 'inbox-contact-display');
+\endif

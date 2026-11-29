@@ -738,7 +738,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     try { operation(database); }
     finally { database.close(); }
   };
-  editDefault(db => db.prepare('INSERT INTO opt_out(lead_id) VALUES(3)').run());
+  const protectedDraft = 'Rascunho sintético protegido do lead';
+  const protectedLabel = 'Acompanhamento sintético';
+  editDefault(db => {
+    db.prepare('INSERT INTO opt_out(lead_id) VALUES(3)').run();
+    db.prepare('UPDATE leads SET draft=? WHERE id=2').run(protectedDraft);
+    db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('acompanhamento sintetico', protectedLabel);
+    db.prepare('UPDATE leads SET handoff=1 WHERE id=3').run();
+  });
   const authoritySource = sourceDigests();
   for (const [imported, replayed] of [[4, 0], [0, 4]]) {
     const report = await runConfiguredRollback(dataDirectory, '--import-demo-inbox-authority');
@@ -746,6 +753,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, imported, replayed });
     assert.deepEqual(sourceDigests(), authoritySource);
   }
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    const stored = await tx.query('SELECT ciphertext FROM crm.inbox_contact_display WHERE contact_id=2');
+    assert.equal(stored.rowCount, 1);
+    assert.ok(!stored.rows[0].ciphertext.includes(protectedDraft));
+    assert.ok(!stored.rows[0].ciphertext.includes(protectedLabel));
+  });
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
   for (const [indexed, replayed] of [[6, 0], [0, 6]]) {
     const report = await runConfiguredRollback(dataDirectory, '--index-demo-inbox-media');
@@ -1109,6 +1122,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(response.status, 200, response.body);
       const { lead, messages } = JSON.parse(response.body);
       assert.equal(lead.name, contactName);
+      assert.equal(lead.draft, protectedDraft);
+      assert.deepEqual(lead.labels, [protectedLabel]);
       assert.deepEqual(lead.pipelineStages, [['pgsql-test-stage', pipelineName]]);
       assert.equal(messages.filter(row => row.body === postgresOnlyBody).length, 1);
       const board = await api('/api/board', undefined, owner.cookie);
@@ -1120,6 +1135,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(view.selectedPipelineId, 'postgres-default');
       assert.equal(view.pipelines[0].leadCount, 2);
       assert.equal(view.leads[0].name, contactName);
+      assert.equal(view.leads[0].draft, protectedDraft);
+      assert.deepEqual(view.leads[0].labels, [protectedLabel]);
+      assert.equal(view.leads[1].handoff, true);
       assert.equal(view.leads[0].stage, 'pgsql-test-stage');
       assert.equal(view.leads[0].value, 100);
       assert.equal(view.leads[1].stage, null);
@@ -1130,7 +1148,10 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(leadsOnlyBoard.status, 200, leadsOnlyBoard.body);
       const leadsOnlyRows = JSON.parse(leadsOnlyBoard.body).leads;
       assert.deepEqual(leadsOnlyRows.map(row => row.id), [2, 3]);
-      assert.ok(leadsOnlyRows.every(row => !Object.hasOwn(row, 'last_message') && !Object.hasOwn(row, 'last_activity')));
+      assert.ok(leadsOnlyRows.every(row => ['last_message', 'last_activity', 'draft'].every(field => !Object.hasOwn(row, field))));
+      const leadsOnlyContact = await api('/api/leads/2', undefined, leadsOnly.cookie);
+      assert.equal(leadsOnlyContact.status, 200, leadsOnlyContact.body);
+      assert.equal(Object.hasOwn(JSON.parse(leadsOnlyContact.body).lead, 'draft'), false);
       const restrictedBoard = await api('/api/board', undefined, reader.cookie);
       assert.equal(restrictedBoard.status, 200, restrictedBoard.body);
       assert.deepEqual(JSON.parse(restrictedBoard.body).leads, []);

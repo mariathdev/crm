@@ -7,6 +7,7 @@ import pg from 'pg';
 import { RequestError } from '../server-utils.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
+import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs } from './inbox-media-refs.js';
 import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
@@ -122,6 +123,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
+  const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
@@ -161,6 +163,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
     async prepareWorkspace(workspaceId) {
       await mediaRefs.assertIndexed(workspaceId);
+      await display.assertImported(workspaceId);
       const baseline = await catalogs.readOperationalCatalog(workspaceId);
       operationalCatalogs.set(workspaceId, baseline);
       stageHistories.set(workspaceId, await catalogs.readStageHistory(workspaceId, baseline));
@@ -193,13 +196,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     attach({ workspaceId, directory: workspaceDirectory, auth }) {
       const legacyInbox = join(workspaceDirectory, 'inbox.sqlite');
       const source = existsSync(legacyInbox) ? new DatabaseSync(legacyInbox, { readOnly: true }) : null;
-      const lead = source?.prepare("SELECT * FROM leads WHERE id=? AND channel='demo'");
       const recoveredSchedules = source?.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovered_manual_sends' AND type='table'").get();
       const schedules = source?.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
         FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
         WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
       const occupiedMedia = source?.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
-      async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeLegacy = true } = {}) {
+      async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true } = {}) {
         const numericId = Number(id);
         if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
         const access = await authority.getInTransaction(tx, workspaceId, id);
@@ -210,7 +212,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (contact?.channel !== 'demo') return null;
         if (!commercial) return scoped;
         const link = await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId));
-        return { ...(includeLegacy && lead?.get(Number(id))), ...scoped, name: contact.name, address: contact.address, email: contact.email,
+        const presentation = includeDisplay && await display.readInTransaction(tx, workspaceId, id);
+        return { ...presentation, ...scoped, name: contact.name, address: contact.address, email: contact.email,
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
           pipeline_pinned: link?.pinned ?? false, pipeline_routing_state: link?.routingState ?? null,
@@ -228,7 +231,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         .map(({ id, name, position, outcome }) => ({ id, name, position, outcome }));
       const stagePairs = rows => rows.map(({ id, name }) => [id, name]);
       const crm = {
-        get: leadId => lead?.get(Number(leadId)),
         canonicalId: record => record.id,
         pipeline(pipelineId) {
           const catalog = currentCatalog();
@@ -349,11 +351,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const ids = await authority.listIdsInTransaction(tx, workspaceId, after);
               const visible = [];
               for (const id of ids) {
-                const item = await loadLeadInTransaction(tx, id, { commercial: true, canRead, includeLegacy: false });
+                const item = await loadLeadInTransaction(tx, id, { commercial: true, canRead, includeDisplay: includeActivity });
                 if (!item) continue;
                 const recent = includeActivity && await repository.latestMessageInTransaction(tx, workspaceId, id, { includeHistory });
                 visible.push({ activity: recent?.createdAt ?? '', messageId: BigInt(recent?.id ?? 0),
-                  lead: { ...item, labels: [], channels: [], nativeLabels: [],
+                  lead: { ...item, channels: [], nativeLabels: [],
                   ...(recent && includeHistory && {
                     last_message: (recent.body || recent.metadata?.attachmentName || '').slice(0, 240).toWellFormed(),
                     last_activity: recent.createdAt
@@ -385,13 +387,20 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         closeSource: () => source?.close(),
         async importLeadAuthority() {
           let imported = 0, replayed = 0;
-          for (const row of source.prepare(`SELECT l.id,l.address,l.assigned_user_id,l.assigned_user_name,o.lead_id IS NOT NULL AS suppressed
+          const labels = source.prepare('SELECT label FROM lead_labels WHERE lead_id=? ORDER BY label_key');
+          for (const row of source.prepare(`SELECT l.id,l.address,l.assigned_user_id,l.assigned_user_name,o.lead_id IS NOT NULL AS suppressed,
+              l.handoff,l.draft,l.created_at,l.created_source
             FROM leads l LEFT JOIN opt_out o ON o.lead_id=l.id WHERE l.channel='demo' ORDER BY l.id`).iterate()) {
+            const presentation = { handoff: row.handoff === 1 ? true : row.handoff === 0 ? false : null,
+              draft: row.draft, created_at: row.created_at, created_source: row.created_source,
+              labels: labels.all(row.id).map(item => item.label) };
             const fresh = await authority.importFrozen(workspaceId, row.id, {
               assignedUserId: row.assigned_user_id, assignedUserName: row.assigned_user_name, suppressed: Boolean(row.suppressed)
             }, async tx => {
               const contact = await repository.readContactInTransaction(tx, workspaceId, row.id, { lock: true });
-              return contact?.channel === 'demo' && contact.address === row.address;
+              if (contact?.channel !== 'demo' || contact.address !== row.address) return false;
+              await display.importInTransaction(tx, workspaceId, row.id, presentation);
+              return true;
             });
             if (fresh) imported += 1;
             else replayed += 1;
