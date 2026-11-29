@@ -1014,8 +1014,21 @@
         "Ensaiar rollback, isolamento, concorrência, rotação e restauro com os efeitos pausados."
       ],
       "priority": 78,
+      "passes": true,
+      "notes": "Plano 04-53 aprovado em revisão independente. Restaurou quatro anexos, três mensagens e duas caixas com checkpoints, ordem documentada, prova exata e efeitos pausados."
+    },
+    {
+      "id": "MIG-52",
+      "title": "Coordenar a carga de caixas, cursores, mensagens e anexos de e-mail",
+      "description": "Verificar a base auditada, coordenar o arquivo de e-mail e reconciliar a origem com envelopes, vínculos e checkpoints por empresa.",
+      "acceptanceCriteria": [
+        "Conferir a base, os papéis, a custódia e os arquivos existentes antes da primeira nova gravação.",
+        "Carregar caixas, cursores, mensagens e anexos pela ordem de dependência e relatar lacunas por ordinal.",
+        "Ensaiar origem incompleta, checkpoint excedente, retomada concorrente e restauro com todos os efeitos pausados."
+      ],
+      "priority": 79,
       "passes": false,
-      "notes": "Plano 04-53. A carga usa a mensagem cifrada como prova do vínculo e preserva as pendências para conciliação."
+      "notes": "Plano 04-54. Preserva as pendências de titularidade, concessão nativa e vínculos históricos para conciliação posterior."
     }
   ]
 }

@@ -269,3 +269,11 @@ SELECT NOT EXISTS (
   \ir 032-email-messages.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (32, 'email-messages');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 33
+) AS apply_033 \gset
+\if :apply_033
+  \ir 033-email-attachments.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (33, 'email-attachments');
+\endif

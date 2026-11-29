@@ -201,6 +201,14 @@ Endereços, nomes, assunto, texto, horários, coordenadas remotas e referências
 
 Inclua `crm.email_messages`, `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` no backup. Use `withMessage(selection, callback)` com as chaves históricas e o escopo da caixa para verificar os bytes preservados. Anexos têm carga e restauro próprios. [Migração](032-email-messages.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-messages.test.js)
 
+## Carga e restauro dos anexos de e-mail
+
+Execute `createEmailAttachmentRepository({ pool, keyProvider }).importAttachment(directory, manifest, selection)` depois de arquivar a mensagem. Use o ordinal dos anexos no inventário e os identificadores da empresa e do manifesto aceito. O arquivo original deve ter metadados válidos e de 1 byte a 10 MiB. A posição interna da parte segue a ordem registrada pela origem, com diagnóstico quando a ordem depende de um critério alternativo. Arquivos órfãos ou inválidos ficam pendentes.
+
+A carga autentica a mensagem e a caixa, confere a contagem esperada e verifica novamente a prova antes de gravar. O banco liga o anexo aos metadados autenticados e ao envelope exato da mensagem. O anexo preserva a divergência de contagem declarada como pendência técnica. Nome, tipo, identificadores e bytes ficam cifrados sob a finalidade `email-attachment`. A entrega e a publicação permanecem pausadas.
+
+Inclua `crm.email_attachments`, `crm.email_messages`, `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` no backup. Use `withAttachment(selection, callback)` com as chaves históricas para verificar o vínculo e os bytes recuperados. [Migração](033-email-attachments.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-attachments.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

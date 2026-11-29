@@ -26,7 +26,7 @@ const settings = {
 };
 
 async function workspaceMail(directory, workspaceId, nativeOwner,
-  { custom = false, finishBackfill = false, sentFolder = folder, reuseLeadId = false, archiveCustom = false } = {}) {
+  { custom = false, finishBackfill = false, sentFolder = folder, reuseLeadId = false, archiveCustom = false, attachOutgoing = false } = {}) {
   const crm = openCrm(join(directory, 'inbox.sqlite'));
   const lead = crm.captureLead({ name: marker, channel: 'email', address: clientAddress, email: clientAddress, createdAt: at(1) });
   const raw = await new MailComposer({ from: clientAddress, to: mailbox, subject: marker, text: marker,
@@ -62,7 +62,10 @@ async function workspaceMail(directory, workspaceId, nativeOwner,
       imap = await service.createAccount(settings, owner);
       assert.equal((await service.syncAccount(imap.id)).imported, 1);
       imapReceived = service.listMessages({ accountId: imap.id }).messages[0];
-      outgoing = (await service.send({ accountId: imap.id, leadId: lead.id, subject: marker, text: marker, inReplyTo: imapReceived.id }, owner)).message;
+      const sentFiles = attachOutgoing ? [{ name: `${marker} saída.txt`, mime: 'text/plain',
+        base64: Buffer.from(`${marker} saída`).toString('base64') }] : [];
+      outgoing = (await service.send({ accountId: imap.id, leadId: lead.id, subject: marker, text: marker,
+        inReplyTo: imapReceived.id, attachments: sentFiles }, owner)).message;
       pending = (await service.send({ accountId: native.id, leadId: lead.id, subject: marker, text: marker }, nativeOwner)).message;
       service.removeAccount(native.id);
       if (archiveCustom) {
@@ -133,5 +136,15 @@ function messageOrdinal(directory, id) {
     .all().findIndex(row => row.id === id) + 1);
 }
 
-export { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
-  settings, sharedAddress, messageOrdinal };
+function attachmentOrdinal(directory, id) {
+  return edit(directory, filename, db => db.prepare('SELECT id FROM email_attachments ORDER BY id COLLATE BINARY')
+    .all().findIndex(row => row.id === id) + 1);
+}
+
+function attachmentsFor(directory, messageId) {
+  return edit(directory, filename, db => db.prepare('SELECT id FROM email_attachments WHERE message_id=? ORDER BY rowid')
+    .all(messageId).map(({ id }) => id));
+}
+
+export { attachmentOrdinal, attachmentsFor, clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture, mailbox,
+  mailboxOrdinal, marker, remoteId, rfcId, settings, sharedAddress, messageOrdinal };

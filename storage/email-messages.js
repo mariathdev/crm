@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
@@ -84,7 +85,7 @@ function privateCoordinates(bytes, row) {
     || (row.attachmentState === 'unrecorded' && reportedAttachmentCount !== null)) throw mismatch();
   const provider = row.origin === 'native' && typeof uidValidity === 'string' ? /^(google|microsoft):.+/s.exec(uidValidity)?.[1] : null;
   if (row.origin === 'native' && !provider) throw mismatch();
-  return { accountId, authorId, provider };
+  return { messageId: id, accountId, authorId, provider };
 }
 
 function compatibleMailbox(message, { connectionKind, provider }) {
@@ -139,28 +140,53 @@ async function useAuthenticatedMessage(scope, row, keyProvider, use) {
   } finally { bytes.fill(0); }
 }
 
+async function verifyMessageParents(tx, scope, proof, row, authorId) {
+  await proof.assertUnchanged(tx);
+  await verifyAuthor(tx, scope, row.identityBatchId, row.authorState, authorId);
+}
+
+async function verifyMessageSnapshot(tx, scope, row, proof, authorId) {
+  await verifyMessageParents(tx, scope, proof, row, authorId);
+  if (!isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
+}
+
+async function inspectArchivedMessage(pool, keyProvider, scope, row, use) {
+  return useAuthenticatedMessage(scope, row, keyProvider, async (bytes, source) => {
+    const proof = await proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: row.mailboxOrdinal });
+    if (!proof || proof.mailboxId !== source.accountId || !compatibleMailbox({ ...row, provider: source.provider }, proof)
+      || !isDeepStrictEqual(metadata(row), coordinates(row, proof))) throw mismatch();
+    const { authorId } = source;
+    const assertUnchanged = tx => verifyMessageSnapshot(tx, scope, row, proof, authorId);
+    await withWorkspaceTransaction(pool, scope.workspaceId, assertUnchanged);
+    return use(bytes, source, assertUnchanged);
+  });
+}
+
+/** Authenticate the parent message and mailbox without disclosing the message body to dependent archives. */
+export async function proveEmailMessage(pool, keyProvider, selection) {
+  const scope = emailMessagePosition(selection);
+  const row = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
+  if (!row) return null;
+  return inspectArchivedMessage(pool, keyProvider, scope, row, (_bytes, { messageId }, assertUnchanged) => {
+    // The same fixed-order ASCII fields form the generated digest in migration 033.
+    const fields = Object.values(metadata(row)).map(value => value === true ? '1' : String(value)).join('|') + '|';
+    const archiveSha256 = createHash('sha256').update(fields).update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex');
+    return { messageId, archiveSha256, ordinal: scope.ordinal, batchId: scope.batchId, identityBatchId: row.identityBatchId,
+      mailboxOrdinal: row.mailboxOrdinal, attachmentCount: row.attachmentCount, attachmentState: row.attachmentState,
+      keyId: row.keyId, envelopeVersion: row.version, assertUnchanged };
+  });
+}
+
 /** Offline history scoped to a verified mailbox. No message delivery is scheduled by this repository. */
 export function createEmailMessageRepository({ pool, keyProvider } = {}) {
   const proofFor = (scope, mailboxOrdinal) => proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: mailboxOrdinal });
   const transact = (scope, operation) => withWorkspaceTransaction(pool, scope.workspaceId, operation);
   const read = scope => transact(scope, tx => snapshot(tx, scope));
 
-  async function verify(tx, scope, proof, row, authorId) {
-    await proof.assertUnchanged(tx);
-    await verifyAuthor(tx, scope, row.identityBatchId, row.authorState, authorId);
-  }
-
-  function assertIntact(scope, stored, proof, authorId) {
-    return transact(scope, async tx => {
-      await verify(tx, scope, proof, stored, authorId);
-      if (!isDeepStrictEqual(await snapshot(tx, scope), stored)) throw mismatch();
-    });
-  }
-
   async function replay(scope, stored, row, message, proof) {
     return useAuthenticatedMessage(scope, stored, keyProvider, async (bytes, { authorId }) => {
       if (!isDeepStrictEqual(metadata(stored), metadata(row)) || !bytes.equals(message.bytes)) throw mismatch();
-      await assertIntact(scope, stored, proof, authorId);
+      await transact(scope, tx => verifyMessageSnapshot(tx, scope, stored, proof, authorId));
       return { ...emailMessageCheckpoint(scope), recordedAt: stored.recordedAt.toISOString(), replayed: true };
     });
   }
@@ -178,7 +204,7 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
       return sealed;
     });
     const { checkpoint, stored } = await transact(scope, async tx => {
-      await verify(tx, scope, proof, row, authorId);
+      await verifyMessageParents(tx, scope, proof, row, authorId);
       const checkpoint = await applyImportBatchInTransaction(tx, scope.workspaceId, emailMessageCheckpoint(scope),
         tx => writeMessage(tx, scope, { ...row, ...envelope }));
       return { checkpoint, stored: checkpoint.replayed ? await snapshot(tx, scope) : null };
@@ -210,13 +236,8 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
       if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da mensagem de e-mail.');
       return archiveOperation(async () => {
         const row = await read(scope);
-        return useAuthenticatedMessage(scope, row, keyProvider, async (bytes, { accountId, authorId, provider }) => {
-          const proof = await proofFor(scope, row.mailboxOrdinal);
-          if (!proof || proof.mailboxId !== accountId || !compatibleMailbox({ ...row, provider }, proof)
-            || !isDeepStrictEqual(metadata(row), coordinates(row, proof))) throw mismatch();
-          await assertIntact(scope, row, proof, authorId);
-          return use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal, mailboxOrdinal: row.mailboxOrdinal, ...state(row), bytes });
-        });
+        return inspectArchivedMessage(pool, keyProvider, scope, row, bytes =>
+          use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal, mailboxOrdinal: row.mailboxOrdinal, ...state(row), bytes }));
       });
     }
   };

@@ -4,12 +4,13 @@ import { copyFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { sealEmailConfiguration } from './email-vault.js';
-import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailCursor, withLegacyEmailMailbox, withLegacyEmailMessage } from './storage/legacy-email.js';
+import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailAttachment, withLegacyEmailCursor, withLegacyEmailMailbox,
+  withLegacyEmailMessage } from './storage/legacy-email.js';
 import { inspectAcceptedLegacyEmail, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
 
-import { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture as fixture, mailbox, mailboxOrdinal, marker, messageOrdinal, remoteId, rfcId,
-  sharedAddress } from './tests/legacy-email-fixture.js';
+import { attachmentOrdinal, attachmentsFor, clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture as fixture, mailbox,
+  mailboxOrdinal, marker, messageOrdinal, remoteId, rfcId, sharedAddress } from './tests/legacy-email-fixture.js';
 
 const view = (plan, workspaceId = 'default') => plan.workspaces.find(item => item.workspaceId === workspaceId);
 const projection = async directory => planLegacyEmail(directory, await inventoryLegacyCopy(directory));
@@ -417,4 +418,78 @@ test('withholds the private message when a mailbox owner or author is outside it
     assertPrivate(outcome, source);
     updateOwner = true;
   }
+});
+
+test('opens an attachment in historical order and withholds orphaned, invalid and foreign-scope files', async t => {
+  const source = await fixture(t, { attachOutgoing: true });
+  const { directory, peerDirectory, peer, member, defaultMail, peerMail } = source;
+  const [received] = attachmentsFor(directory, defaultMail.imapReceived.id);
+  const [sent] = attachmentsFor(directory, defaultMail.outgoing.id);
+  const [foreign] = attachmentsFor(peerDirectory, peerMail.nativeReceived.id);
+  const extra = '00000000-0000-0000-0000-000000000001';
+  const orphan = randomUUID();
+  const invalidPayload = randomUUID();
+  const invalidName = randomUUID();
+  edit(directory, filename, db => {
+    const insert = db.prepare('INSERT INTO email_attachments VALUES(?,?,?,?,?,?)');
+    const bytes = Buffer.from(marker);
+    insert.run(extra, defaultMail.imapReceived.id, `${marker}.csv`, 'text/csv', bytes.length, bytes);
+    insert.run(orphan, randomUUID(), marker, 'text/plain', bytes.length, bytes);
+    insert.run(invalidPayload, defaultMail.imapReceived.id, marker, 'text/plain', bytes.length + 1, bytes);
+    insert.run(invalidName, defaultMail.imapReceived.id, `../${marker}`, 'text/plain', bytes.length, bytes);
+  });
+  edit(peerDirectory, filename, db => db.prepare('UPDATE email_messages SET actor_user_id=? WHERE id=?').run(member.id, peerMail.nativeReceived.id));
+  const manifest = await inventoryLegacyCopy(directory);
+  const plan = await planLegacyEmail(directory, manifest);
+  const select = (workspaceId, path, id) => ({ workspaceId, ordinal: attachmentOrdinal(path, id),
+    sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 });
+  assert.ok(attachmentOrdinal(directory, extra) < attachmentOrdinal(directory, received));
+  for (const [id, messageId, partNumber, expectedCount, text] of [
+    [received, defaultMail.imapReceived.id, 1, 4, `${marker} anexo`], [extra, defaultMail.imapReceived.id, 2, 4, marker],
+    [sent, defaultMail.outgoing.id, 1, 1, `${marker} saída`]
+  ]) {
+    const borrowed = await withLegacyEmailAttachment(directory, manifest, select('default', directory, id), ({ attachment }) => {
+      assert.deepEqual([attachment.id, attachment.messageId, attachment.messageOrdinal, attachment.partNumber, attachment.expectedCount],
+        [id, messageId, messageOrdinal(directory, messageId), partNumber, expectedCount]);
+      assert.equal(attachment.bytes.toString(), text);
+      const bytes = attachment.bytes;
+      attachment.bytes = Buffer.alloc(0);
+      return bytes;
+    });
+    assert.ok(borrowed.every(byte => byte === 0));
+  }
+  for (const [id, path, asset, issue] of [
+    ['default', directory, orphan, 'attachment_message_unresolved'], ['default', directory, invalidPayload, 'attachment_payload_invalid'],
+    ['default', directory, invalidName, 'attachment_metadata_invalid'], [peer, peerDirectory, foreign, 'attachment_author_outside_scope']
+  ]) {
+    const result = await withLegacyEmailAttachment(directory, manifest, select(id, path, asset), item => item);
+    assert.deepEqual([result.status, result.attachment, result.diagnostics[0].code], ['requires_review', null, issue]);
+    assertPrivate(result, source, [orphan, invalidPayload, invalidName, foreign]);
+  }
+  edit(directory, filename, db => {
+    db.exec('ALTER TABLE email_attachments ADD COLUMN rowid INTEGER; UPDATE email_attachments SET rowid=3');
+    db.prepare('UPDATE email_attachments SET rowid=2 WHERE id=?').run(received);
+    db.prepare("UPDATE email_attachments SET name='   ',rowid=1 WHERE id=?").run(extra);
+  });
+  const historical = await inventoryLegacyCopy(directory);
+  const historicalPlan = await planLegacyEmail(directory, historical);
+  const older = await withLegacyEmailAttachment(directory, historical, { workspaceId: 'default', ordinal: attachmentOrdinal(directory, extra),
+    sourceManifestSha256: historicalPlan.manifestSha256, emailPlanSha256: historicalPlan.planSha256 }, ({ attachment }) => ({
+    partNumber: attachment.partNumber, name: attachment.name, order: attachment.partOrder
+  }));
+  assert.deepEqual(older, { partNumber: 1, name: '   ', order: 'recorded' });
+  edit(directory, filename, db => db.exec(`
+    ALTER TABLE email_attachments RENAME TO old_email_attachments;
+    CREATE TABLE email_attachments(id TEXT PRIMARY KEY, message_id TEXT, name TEXT, mime TEXT, size INTEGER, bytes BLOB) WITHOUT ROWID;
+    INSERT INTO email_attachments SELECT id,message_id,name,mime,size,bytes FROM old_email_attachments;
+    DROP TABLE old_email_attachments;
+  `));
+  const fallback = await inventoryLegacyCopy(directory);
+  const fallbackPlan = await planLegacyEmail(directory, fallback);
+  const uncertainOrder = await withLegacyEmailAttachment(directory, fallback, { workspaceId: 'default', ordinal: attachmentOrdinal(directory, extra),
+    sourceManifestSha256: fallbackPlan.manifestSha256, emailPlanSha256: fallbackPlan.planSha256 }, ({ attachment, diagnostics }) => ({
+    partNumber: attachment.partNumber, name: attachment.name, order: attachment.partOrder, diagnostics
+  }));
+  assert.deepEqual([uncertainOrder.partNumber, uncertainOrder.name, uncertainOrder.order, uncertainOrder.diagnostics[0].code],
+    [1, '   ', 'unverified', 'attachment_order_unverified']);
 });

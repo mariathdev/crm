@@ -16,7 +16,7 @@ const leadStates = ['none', 'present', 'missing', 'invalid', 'requires_review'];
 const actorStates = ['none', 'active', 'inactive', 'outside_scope', 'invalid'];
 const messageOrigins = ['local', 'imap', 'native', 'unrecorded', 'unknown'];
 const replyStates = ['none', 'candidate', 'unresolved', 'ambiguous', 'unrecorded', 'unknown'];
-const attachmentMaxBytes = 10 * 1024 * 1024;
+export const legacyEmailAttachmentMaxBytes = 10 * 1024 * 1024;
 const envelopeMaxChars = 256 * 1024;
 export const legacyEmailConfigurationMaxBytes = 192 * 1024;
 export const legacyEmailCursorMaxBytes = 2 * 1024 * 1024;
@@ -353,31 +353,31 @@ function readMessages(database, schema, attachments, accounts, members, leads, d
   return totals;
 }
 
+const attachmentFields = `${uuid('a.id')} AS valid_id,
+    (typeof(a.size)='integer' AND a.size BETWEEN 1 AND ${legacyEmailAttachmentMaxBytes}
+      AND typeof(a.bytes)='blob' AND length(a.bytes)=a.size) AS valid_payload,
+    (${boundedText('a.name', 180)} AND ${boundedText('a.mime', 120)}) AS valid_metadata`;
+
+function attachmentIssues(row, note) {
+  if (row.valid_id !== 1n) note('attachment_reference_invalid');
+  if (row.linked !== 1n) note('attachment_message_unresolved');
+  if (row.valid_payload !== 1n) note('attachment_payload_invalid');
+  if (row.valid_metadata !== 1n) note('attachment_metadata_invalid');
+}
+
 function readAttachments(database, schema, messageTable, diagnose) {
   const totals = { total: 0, linked: 0, orphaned: 0, invalidPayload: 0, invalidMetadata: 0 };
   if (!schema) return totals;
   const messageMatch = messageTable
     ? `(${uuid('a.message_id')} AND EXISTS(SELECT 1 FROM main.email_messages m WHERE m.id COLLATE BINARY=a.message_id))` : '0';
-  scan(database, schema, `SELECT ${uuid('a.id')} AS valid_id, ${messageMatch} AS linked,
-    (typeof(a.size)='integer' AND a.size BETWEEN 1 AND ${attachmentMaxBytes}
-      AND typeof(a.bytes)='blob' AND length(a.bytes)=a.size) AS valid_payload,
-    (${boundedText('a.name', 180)} AND ${boundedText('a.mime', 120)}) AS valid_metadata
+  scan(database, schema, `SELECT ${attachmentFields}, ${messageMatch} AS linked
     FROM main.email_attachments a ORDER BY a.id COLLATE BINARY`, (row, ordinal) => {
     totals.total += 1;
-    if (row.valid_id !== 1n) diagnose('attachment_reference_invalid', 'attachments', ordinal);
+    attachmentIssues(row, code => diagnose(code, 'attachments', ordinal));
     if (row.linked === 1n) totals.linked += 1;
-    else {
-      totals.orphaned += 1;
-      diagnose('attachment_message_unresolved', 'attachments', ordinal);
-    }
-    if (row.valid_payload !== 1n) {
-      totals.invalidPayload += 1;
-      diagnose('attachment_payload_invalid', 'attachments', ordinal);
-    }
-    if (row.valid_metadata !== 1n) {
-      totals.invalidMetadata += 1;
-      diagnose('attachment_metadata_invalid', 'attachments', ordinal);
-    }
+    else totals.orphaned += 1;
+    if (row.valid_payload !== 1n) totals.invalidPayload += 1;
+    if (row.valid_metadata !== 1n) totals.invalidMetadata += 1;
   });
   return totals;
 }
@@ -744,5 +744,105 @@ export async function withLegacyEmailMessage(directory, inventory, selection, us
   const { status, diagnostics, message } = await readEmailSelection(directory, copyManifest(inventory), scope, selectedMessage, { includeLeads: true });
   const bytes = message?.bytes;
   try { return await use({ status, ordinal, diagnostics, message: message ?? null }); }
+  finally { bytes?.fill(0); }
+}
+
+function attachmentOrder(database, schema) {
+  const info = database.prepare("PRAGMA main.table_list('email_attachments')").get();
+  const recorded = info?.wr === 0 || [...schema.columns].some(column => column.toLowerCase() === 'rowid');
+  return {
+    expression: recorded ? 'a.rowid, a.id COLLATE BINARY' : 'a.id COLLATE BINARY',
+    confirmed: recorded
+      ? '(a.rowid IS NOT NULL AND count(*) OVER (PARTITION BY a.message_id COLLATE BINARY, a.rowid)=1)' : '0'
+  };
+}
+
+export function validLegacyEmailAttachmentMetadata(name, mime) {
+  const text = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit
+    && value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
+  return text(name, 180) && !/[/\\]/.test(name) && text(mime, 120);
+}
+
+function attachmentPayload(database, order) {
+  const selected = database.prepare(`SELECT CAST(a.id AS BLOB) AS id, CAST(a.message_id AS BLOB) AS messageId,
+    CAST(a.name AS BLOB) AS name, CAST(a.mime AS BLOB) AS mime, a.bytes
+    FROM main.email_attachments a ORDER BY a.id COLLATE BINARY LIMIT 1 OFFSET ?`).get(order);
+  try {
+    const { encoding } = database.prepare('PRAGMA main.encoding').get();
+    const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
+    const id = decoder.decode(selected.id);
+    const messageId = decoder.decode(selected.messageId);
+    const name = decoder.decode(selected.name);
+    const mime = decoder.decode(selected.mime);
+    if (!mailboxId.test(id) || !mailboxId.test(messageId) || !validLegacyEmailAttachmentMetadata(name, mime)
+      || !(selected.bytes instanceof Uint8Array) || !selected.bytes.length || selected.bytes.length > legacyEmailAttachmentMaxBytes) throw invalid();
+    return { id, messageId, name, mime, bytes: Buffer.from(selected.bytes) };
+  } finally {
+    for (const value of Object.values(selected)) value?.fill(0);
+  }
+}
+
+function selectedAttachment(database, accepted, members, ordinal) {
+  const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
+  if (!mailboxTable(database, counts)) throw invalid();
+  const schema = attachmentTable(database, counts);
+  if (!schema || schema.count === '0') return { status: 'absent', diagnostics: [] };
+  const messages = messageTable(database, counts);
+  const order = ordinal - 1;
+  const historicalOrder = attachmentOrder(database, schema);
+  const author = messages?.columns.has('actor_user_id') ? boundedActor('m.actor_user_id') : 'NULL';
+  const hasAuthor = messages?.columns.has('actor_user_id') ? 'm.actor_user_id IS NOT NULL' : '0';
+  const source = messages ? `WITH ${accountIndex}, messages AS MATERIALIZED (
+      SELECT m.id, ${uuid('m.id')} AS valid, row_number() OVER(ORDER BY m.id COLLATE BINARY) AS ordinal,
+        box.ordinal AS mailbox_ordinal, box.owner AS mailbox_owner, ${author} AS author, (${hasAuthor}) AS has_author
+      FROM main.email_messages m LEFT JOIN accounts box ON box.valid=1 AND box.id COLLATE BINARY=m.account_id
+    ) SELECT ${attachmentFields}, (m.ordinal IS NOT NULL) AS linked, m.ordinal AS message_ordinal,
+      m.mailbox_ordinal, m.mailbox_owner, m.author, m.has_author,
+      row_number() OVER (PARTITION BY a.message_id COLLATE BINARY ORDER BY ${historicalOrder.expression}) AS part_number,
+      count(*) OVER (PARTITION BY a.message_id COLLATE BINARY) AS expected_count, ${historicalOrder.confirmed} AS recorded_order
+    FROM main.email_attachments a LEFT JOIN messages m ON m.valid=1 AND m.id COLLATE BINARY=a.message_id`
+    : `SELECT ${attachmentFields}, 0 AS linked FROM main.email_attachments a`;
+  const statement = database.prepare(source + ' ORDER BY a.id COLLATE BINARY LIMIT 1 OFFSET ?');
+  statement.setReadBigInts(true);
+  const row = statement.get(order);
+  if (!row) throw invalid();
+  const diagnostics = [];
+  const note = code => diagnostics.push({ code, domain: 'attachments', ordinal });
+  attachmentIssues(row, note);
+  const pending = { status: 'requires_review', diagnostics };
+  if (diagnostics.length) return pending;
+  if (row.mailbox_ordinal === null) {
+    note('attachment_mailbox_unresolved');
+    return pending;
+  }
+  const owner = classifyActor(row.mailbox_owner, members);
+  const authorState = row.has_author === 1n ? classifyActor(row.author, members) : 'none';
+  if (!['active', 'inactive'].includes(owner)) note(`attachment_mailbox_owner_${owner}`);
+  if (!['active', 'inactive', 'none'].includes(authorState)) note(`attachment_author_${authorState}`);
+  if (diagnostics.length) return pending;
+  if (row.expected_count > 2147483647n) {
+    note('attachment_count_invalid');
+    return pending;
+  }
+  let payload;
+  try { payload = attachmentPayload(database, order); }
+  catch {
+    note('attachment_metadata_invalid');
+    return pending;
+  }
+  const partOrder = row.recorded_order === 1n ? 'recorded' : 'unverified';
+  if (partOrder === 'unverified') note('attachment_order_unverified');
+  return { status: diagnostics.length ? 'requires_review' : 'ready', diagnostics, attachment: { ...payload, messageOrdinal: Number(row.message_ordinal),
+    partNumber: Number(row.part_number), expectedCount: Number(row.expected_count), partOrder } };
+}
+
+/** Borrow an attachment from a frozen email database, keeping its private bytes within the callback. */
+export async function withLegacyEmailAttachment(directory, inventory, selection, use) {
+  const scope = legacyEmailScope(selection);
+  if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado do anexo legado.');
+  const { ordinal } = scope;
+  const { status, diagnostics, attachment } = await readEmailSelection(directory, copyManifest(inventory), scope, selectedAttachment);
+  const bytes = attachment?.bytes;
+  try { return await use({ status, ordinal, diagnostics, attachment: attachment ?? null }); }
   finally { bytes?.fill(0); }
 }
