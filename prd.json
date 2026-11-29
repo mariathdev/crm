@@ -1040,8 +1040,21 @@
         "Ensaiar chave histórica, prova substituída e isolamento, preservando a pausa dos efeitos."
       ],
       "priority": 80,
+      "passes": true,
+      "notes": "Plano 04-55 aprovado em revisão independente. Reproduziu a conciliação de dezoito caixas e quinze concessões após restauro, com escopos, chaves históricas e efeitos pausados."
+    },
+    {
+      "id": "MIG-54",
+      "title": "Comprovar os vínculos de lead das mensagens de e-mail",
+      "description": "Confirmar as referências entre a mensagem cifrada e o contato migrado, com proveniência e escopo da mesma empresa e do mesmo manifesto.",
+      "acceptanceCriteria": [
+        "Autenticar a mensagem, a referência de lead e o contato da mesma empresa e raiz.",
+        "Preservar pendências de vínculo tardio, fusão, reuso de ID, contato ausente e prova divergente.",
+        "Ensaiar isolamento com IDs locais iguais, restauro e entrega pausada."
+      ],
+      "priority": 81,
       "passes": false,
-      "notes": "Plano 04-55. Depende da carga coordenada de OAuth e da carga coordenada de e-mail."
+      "notes": "Plano 04-56. Depende da caixa de entrada migrada e da carga coordenada de e-mail."
     }
   ]
 }

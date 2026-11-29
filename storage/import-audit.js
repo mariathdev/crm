@@ -1,8 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { withWorkspaceTransaction } from './postgres.js';
 
 export function checkpointProjection({ batchId, domain, batchNumber, transformVersion, manifestSha256, expectedCount }) {
   return [batchId, domain, batchNumber, transformVersion, manifestSha256, expectedCount];
+}
+
+export function archiveEnvelopeProof({ version, keyId, nonce, tag, ciphertext }) {
+  return [version, keyId, createHash('sha256').update(nonce).update(tag).update(ciphertext).digest('hex')];
 }
 
 /** The projection is a SQL expression defined by the importing module. */

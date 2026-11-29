@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { emailImportAuditError } from './import-audit.js';
+import { normalizeEmail } from '../email-service.js';
+import { archiveEnvelopeProof, emailImportAuditError } from './import-audit.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyEmailConfigurationMaxBytes, legacyEmailMailboxScope, withLegacyEmailMailbox, withPreparedLegacyEmail } from './legacy-email.js';
@@ -100,6 +101,16 @@ function decode(plaintext) {
   return { ...privateFields(values), bytes };
 }
 
+function nativeCoordinates(bytes, lifecycle) {
+  try {
+    const { native, provider, email, oauthAccountId: grantId } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (native === true && ['google', 'microsoft'].includes(provider) && normalizeEmail(email) === email
+      && (lifecycle === 'archived' ? grantId === null : typeof grantId === 'string' && grantId.length > 0
+        && grantId.length <= 2048 && grantId.isWellFormed() && !/[\x00-\x1f\x7f]/.test(grantId))) return { provider, email, grantId };
+  } catch { /* Recovery errors must exclude private configuration. */ }
+  throw mismatch();
+}
+
 const scopeFields = ({ workspaceId, sourceManifestSha256, emailPlanSha256, ordinal, identityBatchId, batchId }) =>
   [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(emailPlanSha256, 'hex'), ordinal, identityBatchId, batchId];
 
@@ -126,7 +137,7 @@ async function useAuthenticatedMailbox(scope, row, keyProvider, verify, use) {
     if (row.synchronizationPaused !== true || row.sendPaused !== true || row.nativeActivationPaused !== true) throw mismatch();
     const recovered = decode(plaintext);
     await verify(recovered.ownerId, row.ownerState);
-    return await use(metadata(row), recovered, plaintext, row.recordedAt);
+    return await use(metadata(row), recovered, plaintext, row.recordedAt, row);
   } finally { plaintext.fill(0); }
 }
 
@@ -139,12 +150,7 @@ export async function proveEmailMailbox(pool, keyProvider, selection) {
   const assertUnchanged = (tx, ownerId) => verifyMailboxSnapshot(tx, scope, row, ownerId);
   return useAuthenticatedMailbox(scope, row, keyProvider, ownerId => transact(tx => assertUnchanged(tx, ownerId)),
     ({ connectionKind, lifecycle, ownerState }, mailbox) => {
-    let provider = null;
-    if (connectionKind === 'native') {
-      try { provider = JSON.parse(mailbox.bytes.toString('utf8')).provider; }
-      catch { throw mismatch(); }
-      if (!['google', 'microsoft'].includes(provider)) throw mismatch();
-    }
+    const provider = connectionKind === 'native' ? nativeCoordinates(mailbox.bytes, lifecycle).provider : null;
     const fields = [row.visibility, row.lifecycle, row.verification, row.ownerState, row.nativeGrant].join('|') + '|';
     const archiveSha256 = createHash('sha256').update(fields).update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex');
     const { ownerId } = mailbox;
@@ -242,6 +248,14 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
       if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da caixa de e-mail.');
       return archiveOperation(() => readAuthenticated(scope, (row, mailbox) => use({ ...row, ...mailbox,
         workspaceId: scope.workspaceId, ordinal: scope.ordinal })));
+    },
+    async readNativeGrantEvidence(selection) {
+      const scope = emailMailboxPosition(selection);
+      return archiveOperation(() => readAuthenticated(scope, ({ connectionKind, ownerState, lifecycle }, { id, ownerId, bytes },
+        _plaintext, _recordedAt, row) => ({
+        mailboxId: id, ownerId, ownerState, lifecycle, connectionKind, envelope: archiveEnvelopeProof(row),
+        ...(connectionKind === 'native' ? nativeCoordinates(bytes, lifecycle) : {})
+      })));
     }
   };
 }

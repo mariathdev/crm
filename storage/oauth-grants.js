@@ -1,4 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { normalizeEmail } from '../email-service.js';
+import { grantedServices } from '../integration-oauth-providers.js';
+import { archiveEnvelopeProof } from './import-audit.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyOAuthGrantMaxBytes, legacyOAuthPlanSha256, withLegacyOAuthGrant, withPreparedOAuthGrant } from './legacy-integration-oauth.js';
@@ -10,6 +13,7 @@ const version = 1;
 const digest = /^[0-9a-f]{64}$/;
 const headerBytes = 4;
 const maxCoordinates = 8192;
+const mailboxId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const failures = new Map([
   ['OAUTH_IMPORT_WRITER_REQUIRED', 'O papel PostgreSQL da carga de concessões diverge do papel auditado.'],
   ['OAUTH_IMPORT_AUDIT_DESTINATION_MISMATCH', 'A carga de concessões aponta para outra base PostgreSQL.'],
@@ -101,6 +105,27 @@ function decode(plaintext) {
   return { ...coordinates, bytes };
 }
 
+function emailAddress(value) {
+  try { return normalizeEmail(value); }
+  catch { return null; }
+}
+
+function emailEvidence(bytes, provider) {
+  let value;
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+  catch { /* An unreadable grant cannot prove the set of mailbox claims. */ }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { claimsKnown: false };
+  const { email, links, services, scopes, expiresAt, refreshToken } = value;
+  const link = links?.email;
+  const reverseMailboxId = typeof link?.id === 'string' && mailboxId.test(link.id) ? link.id : null;
+  const claimsKnown = (links === undefined || (links !== null && typeof links === 'object' && !Array.isArray(links)))
+    && (link === undefined || (link !== null && typeof link === 'object' && !Array.isArray(link) && reverseMailboxId !== null));
+  const emailAuthorized = ['google', 'microsoft'].includes(provider) && Array.isArray(services) && services.includes('email')
+    && Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string') && grantedServices(provider, ['email'], scopes).length === 1;
+  return { email: emailAddress(email), reverseMailboxId, linkEmail: emailAddress(link?.remoteId), claimsKnown, emailAuthorized,
+    expiresAt: Number.isFinite(expiresAt) ? expiresAt : null, renewable: typeof refreshToken === 'string' && refreshToken.length > 0 };
+}
+
 const scopeFields = scope => [scope.workspaceId, Buffer.from(scope.sourceManifestSha256, 'hex'), Buffer.from(scope.oauthPlanSha256, 'hex'),
   scope.ordinal, scope.identityBatchId, scope.batchId];
 
@@ -180,7 +205,7 @@ export function createOAuthGrantRepository({ pool, keyProvider, registrations } 
         if (!proof || proof.keyId !== row.appKeyId || proof.envelopeVersion !== row.appEnvelopeVersion
           || proof.envelopeSha256 !== row.appEnvelopeSha256 || proof.batchId !== row.appBatchId || proof.updatedAt !== row.appUpdatedAt) throw mismatch();
       }
-      return use(metadata(row), grant, plaintext);
+      return await use(metadata(row), grant, plaintext, row);
     } finally { plaintext.fill(0); }
   }
 
@@ -257,6 +282,14 @@ export function createOAuthGrantRepository({ pool, keyProvider, registrations } 
       const scope = oauthGrantPosition(selection);
       return archiveOperation(() => readAuthenticated(scope, (row, grant) => ({ ...row, ...grant, bytes: Buffer.from(grant.bytes),
         appRevision: row.appRevision === null ? null : Number(row.appRevision) })));
+    },
+    async readEmailBindingEvidence(selection) {
+      const scope = oauthGrantPosition(selection);
+      return archiveOperation(() => readAuthenticated(scope, ({ provider, sourceStatus, ownerState, appState, contentState },
+        { id, ownerId, bytes }, _plaintext, row) => ({
+        grantId: id, ownerId, provider, sourceStatus, ownerState, appState, contentState,
+        envelope: archiveEnvelopeProof(row), ...emailEvidence(bytes, provider)
+      })));
     }
   };
 }

@@ -219,6 +219,16 @@ Os totais distinguem registros na origem, registros arquivados e checkpoints con
 
 Inclua `crm.email_mailboxes`, `crm.email_cursors`, `crm.email_messages`, `crm.email_attachments`, `crm.import_batches` e `crm.imported_memberships` no backup. Reaplique o esquema na base isolada de restauro e execute a carga com o manifesto, a custódia da origem e as chaves históricas correspondentes. Compare os totais, pendências e lacunas com o relatório original e confirme que todos os checkpoints foram reaproveitados. [Coordenador](../legacy-email-import.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-import.test.js)
 
+## Conciliação das concessões de caixas nativas
+
+Depois de carregar os arquivos de e-mail e OAuth, execute `reconcileLegacyNativeMailboxGrants({ pool, auditPool, platformPool, keyProvider, platformKeyProvider }, directory, manifest, { workspaceId, asOf })`. Use a cópia congelada, o manifesto aceito e o pool de cada papel. `asOf` é o instante de avaliação em milissegundos UTC e assume o horário atual quando omitido. Use o mesmo instante ao comparar a evidência após o restauro.
+
+A leitura autentica os arquivos e reconcilia os checkpoints da empresa. Ela confere a referência da caixa, o vínculo de volta no OAuth, o provedor, o titular ativo, o endereço, o aplicativo e os escopos de e-mail. A auditoria verifica a mesma base e compara as projeções de caixas, concessões, aplicativos vinculados e identidade antes e depois da autenticação. Quando a origem ou os arquivos deixam a unicidade em aberto, a disponibilidade fica pendente. O relatório usa ordinais e códigos técnicos para distinguir vínculo disponível, removido, pendente, ambíguo ou divergente.
+
+`available` indica que o vínculo arquivado atende às condições locais da avaliação. `renewalRequired` identifica a necessidade de renovação quando a credencial está no intervalo de renovação do serviço e há material arquivado para isso. Sincronização, envio, ativação nativa, renovação e recursos permanecem pausados.
+
+Para repetir a prova após restauro, recupere o arquivo coordenado de e-mail e o arquivo OAuth, seus checkpoints e os vínculos de identidade da mesma raiz. Use as chaves históricas de cada custódia e compare o relatório com o da execução anterior. [Conciliação](../legacy-email-grants.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-grants.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
