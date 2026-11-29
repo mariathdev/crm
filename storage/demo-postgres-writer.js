@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { RequestError } from '../server-utils.js';
@@ -10,6 +10,8 @@ import { createDurableManualSend } from './durable-manual-send.js';
 import { createManualSendAuthorization } from './manual-send-worker.js';
 import { createSendIntentRepository } from './send-intents.js';
 import { demoProviderReference, restoreDemoHistory } from './demo-history-rollback.js';
+import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from './message-attachments.js';
+import { isLegacyAttachmentMetadata, targetAttachmentId } from './legacy-history.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me']);
@@ -41,11 +43,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     } finally { await handle.close(); }
   }
   catch { throw new Error('Configuração inválida do escritor de demonstração.'); }
-  const { host, port, database, password, secret, keyId } = configuration ?? {};
+  const { host, port, database, password, secret, keyId, objectDirectory } = configuration ?? {};
   if (![host, database, keyId].every(value => typeof value === 'string' && idPattern.test(value))
     || !Number.isInteger(port) || port < 1 || port > 65535 || typeof password !== 'string' || !password
     || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)) {
     throw new Error('Configuração inválida do escritor de demonstração.');
+  }
+  let store;
+  if (objectDirectory !== undefined) {
+    if (typeof objectDirectory !== 'string' || !isAbsolute(objectDirectory)) throw new Error('Informe o volume privado de objetos.');
+    store = await createFilesystemAttachmentStore(objectDirectory);
   }
 
   const pool = new pg.Pool({ host, port, database, user: 'crm_runtime', password, max: 1, application_name: 'follow-leadz-demo-writer',
@@ -89,6 +96,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
+  const attachments = store && createMessageAttachmentRepository({ pool: writerPool, keyProvider, store });
 
   return {
     restoreHistory(workspaces) {
@@ -104,6 +112,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     },
     enforce(path, method, publicPage) {
       if (method === 'GET' && (reads.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
+      if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
       if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
       throw unavailable();
@@ -114,18 +123,49 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const stages = source.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
       const suppression = source.prepare('SELECT 1 FROM opt_out WHERE lead_id=?');
       const schedules = source.prepare('SELECT * FROM scheduled_messages WHERE lead_id=? ORDER BY due_at,id');
+      const mediaReferences = source.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
+        JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
       const crm = {
         get: leadId => lead.get(Number(leadId)),
         canonicalId: record => record.id,
         pipeline: pipelineId => stages.all(pipelineId).map(row => [row.id, row.name]),
         getLeadChannels: () => [],
         schedules: leadId => schedules.all(leadId),
+        attachmentAccess(mediaId) {
+          if (!Number.isSafeInteger(mediaId) || mediaId < 1) return { leadIds: [], shared: false };
+          return { leadIds: [...new Set(mediaReferences.all(mediaId).map(row => row.leadId))], shared: false };
+        },
+        async attachment(mediaId, { canReadLead }) {
+          for (const { messageId, leadId } of mediaReferences.all(mediaId)) {
+            if (!canReadLead(leadId)) continue;
+            const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
+            if (!pair) continue;
+            const metadata = pair.message.metadata;
+            const attachmentId = targetAttachmentId(workspaceId, String(messageId), String(mediaId));
+            if (metadata?.legacyAttachmentId !== String(mediaId) || metadata.attachmentId !== attachmentId) return null;
+            if (!isLegacyAttachmentMetadata({ kind: metadata.attachmentKind, name: metadata.attachmentName, mime: metadata.attachmentMime })) return null;
+            if (!canReadLead(leadId)) return null;
+            const object = await attachments.get(workspaceId, { id: attachmentId, messageId }, { canOpen: () => canReadLead(leadId) });
+            if (!object) continue;
+            let allowed = false;
+            try {
+              allowed = object.name === metadata.attachmentName && object.mime === metadata.attachmentMime && canReadLead(leadId);
+              return allowed ? { name: object.name, kind: metadata.attachmentKind, mime: object.mime, bytes: object.bytes,
+                authorizedLeadId: leadId } : null;
+            } finally { if (!allowed) object.bytes.fill(0); }
+          }
+          return null;
+        },
         async page(leadId, before) {
           const page = await repository.page(workspaceId, leadId, before || undefined);
           return { ...page, messages: page.messages.map(({ id, contactId, direction, createdAt, body, externalId, metadata }) => ({
             id: Number(id), lead_id: Number(contactId), direction, created_at: createdAt, body, external_id: externalId,
             account: metadata?.account, channel_id: metadata?.channelId, sender_user_id: metadata?.senderUserId,
-            sender_kind: metadata?.senderKind
+            sender_kind: metadata?.senderKind,
+            ...(attachments && metadata?.legacyAttachmentId && {
+              audio_id: Number(metadata.legacyAttachmentId),
+              attachment: { kind: metadata.attachmentKind, name: metadata.attachmentName, mime: metadata.attachmentMime }
+            })
           })) };
         }
       };

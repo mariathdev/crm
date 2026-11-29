@@ -601,10 +601,16 @@ const server=createServer(async(request,response)=>{
     if (method === 'GET' && mediaMatch) {
       const mediaId=Number(mediaMatch[2]);
       if(!canReadAttachment(user,crm,mediaId))throw new RequestError(404,'Anexo indisponível.');
-      const media = await crm.attachment(mediaId);
-      if (!media || (mediaMatch[1] === 'audio' && media.kind !== 'audio') || !canReadAttachment(currentMember(),crm,mediaId)) {
-        throw new RequestError(404, 'Anexo indisponível.');
-      }
+      const media = await crm.attachment(mediaId, {canReadLead:id=>canAccessLead(currentMember(),crm.get(id))});
+      let allowed=false;
+      try {
+        if (media && (mediaMatch[1] !== 'audio' || media.kind === 'audio')) {
+          const member=currentMember();
+          allowed=canReadAttachment(member,crm,mediaId) &&
+            (media.authorizedLeadId===undefined||canAccessLead(member,crm.get(media.authorizedLeadId)));
+        }
+        if(!allowed)throw new RequestError(404,'Anexo indisponível.');
+      } finally { if(!allowed&&media?.authorizedLeadId!==undefined)media.bytes.fill(0); }
       return sendAttachment(response, media, request.headers.range);
     }
     if (path === '/api/channels') {

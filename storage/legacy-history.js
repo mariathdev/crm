@@ -14,6 +14,12 @@ const mimeType = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 const controlCharacter = /[\x00-\x1f\x7f]/;
 const legacyAudio = { kind: 'audio', name: 'Áudio.ogg', mime: 'audio/ogg' };
 
+export function isLegacyAttachmentMetadata({ kind, name, mime }) {
+  return typeof name === 'string' && name.trim().length > 0 && name.length <= 240 && name.isWellFormed()
+    && !controlCharacter.test(name) && typeof mime === 'string' && mime.length <= 120 && mimeType.test(mime)
+    && (kind === 'document' || Boolean(inlineMedia.get(kind)?.has(mime.toLowerCase())));
+}
+
 const optionalFields = {
   account: 'NULL', channel_id: 'NULL', raw_external_id: 'm.external_id', sender_user_id: 'NULL', sender_user_name: 'NULL',
   sender_kind: "'unknown'", received_kind: "'legacy'", pipeline_id: "'default'", audio_id: 'NULL'
@@ -61,17 +67,13 @@ function describeAttachment(workspaceId, messageId, row) {
   const details = row.media_details_id === null ? legacyAudio : {
     kind: row.media_kind, name: row.media_name, mime: row.media_mime
   };
-  const { kind, name, mime } = details;
   if (row.media_storage !== 'blob' || row.media_length === 0n) {
     return { status: 'unsupported', ...reference, reason: 'invalid_bytes' };
   }
   if (row.media_length > BigInt(maximumAttachmentBytes)) {
     return { status: 'unsupported', ...reference, reason: 'size_limit' };
   }
-  if (typeof name !== 'string' || !name.trim() || name.length > 240
-    || !name.isWellFormed() || controlCharacter.test(name) || typeof mime !== 'string'
-    || mime.length > 120 || !mimeType.test(mime)
-    || (kind !== 'document' && !inlineMedia.get(kind)?.has(mime.toLowerCase()))) {
+  if (!isLegacyAttachmentMetadata(details)) {
     return { status: 'unsupported', ...reference, reason: 'invalid_metadata' };
   }
   return { status: 'ready', ...reference, ...details, bytesLength: Number(row.media_length) };

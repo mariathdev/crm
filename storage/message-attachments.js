@@ -341,12 +341,12 @@ export function createMessageAttachmentRepository({ pool, keyProvider, store }) 
       }
     },
 
-    async get(workspaceId, ids) {
+    async get(workspaceId, ids, { canOpen = () => true } = {}) {
       const id = attachmentId(ids.id);
       const messageId = postgresRecordId(ids.messageId);
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx =>
         selectReference(tx, workspaceId, id, messageId));
-      if (!row) return null;
+      if (!row || !canOpen()) return null;
       const contents = decodeAttachment(await openReference(workspaceId, id, row));
       return { id, messageId, objectVersion: row.object_version, ...contents };
     },

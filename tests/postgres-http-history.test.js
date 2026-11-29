@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -236,6 +236,13 @@ if (childFixture) {
             externalId: 'entrada-demo', createdAt: timestamp, suppressAutomation: true });
           assert.equal(demo.id, 2);
           crm.assignLead(demo.id, { id: 'owner', name: 'Dono sintético' });
+          const demoMedia = crm.receive({ channel: 'demo', address: 'durable-demo-media', name: label, body: 'Entrada com mídia',
+            externalId: 'entrada-midia', createdAt: timestamp, suppressAutomation: true });
+          assert.equal(demoMedia.id, 3);
+          crm.assignLead(demoMedia.id, { id: 'owner', name: 'Dono sintético' });
+          crm.recordOutbound(demoMedia.id, 'documento-demo', 'Documento sintético', false,
+            { kind: 'document', name: 'Amostra.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-demo-' + label) },
+            'demo', { channelId: 'demo', createdAt: timestamp, userId: 'owner', senderKind: 'human' });
         } finally { crm.close(); }
         const source = { filename, workspaceId: workspace.id, contactId };
         const manifest = await withLegacyHistorySnapshot(source, snapshot => snapshot.listMessages().messages
@@ -250,6 +257,7 @@ if (childFixture) {
         }
         assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
         await importLegacyHistory({ repository, attachments }, { ...source, contactId: 2 });
+        await importLegacyHistory({ repository, attachments }, { ...source, contactId: 3 });
         if (index === 0) {
           assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
           await repository.addMessage(workspace.id, contactId, {
@@ -342,7 +350,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
     writeFileSync(marker, JSON.stringify({ host: 'postgres-fixture', port: 5432, database: 'crm_http_fixture', password: pgPassword,
-      secret: configuration.secret, keyId: 'http-fixture-v1' }), { mode: 0o600, flag: 'wx' });
+      secret: configuration.secret, keyId: 'http-fixture-v1', objectDirectory: join(configuration.directory, 'objects') }), { mode: 0o600, flag: 'wx' });
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     assert.equal((await api('/api/auth/status')).status, 200);
   });
@@ -353,6 +361,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await withServer(dataDirectory, null, async api => {
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const restricted = await api('/api/auth/login', { email: readerEmail, password });
     let cookie = owner.cookie;
     assert.equal((await api('/api/leads/2/scheduled', { body: 'Escrita concorrente proibida' }, cookie)).status, 409);
     assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
@@ -370,6 +379,25 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(opened.status, 200, opened.body);
       const history = JSON.parse(opened.body).messages;
       assert.equal(history.filter(row => row.body === draft[index]).length, 1);
+      const mediaHistory = await api('/api/leads/3', undefined, cookie);
+      assert.equal(mediaHistory.status, 200, mediaHistory.body);
+      const { audio_id: mediaId, id: messageId } = JSON.parse(mediaHistory.body).messages.find(row => row.attachment?.kind === 'document');
+      const media = await api('/api/media/' + mediaId, undefined, cookie);
+      assert.equal(media.status, 200);
+      assert.equal(media.body, '%PDF-demo-Empresa ' + (index + 1));
+      if (!index) {
+        assert.equal((await api('/api/media/' + mediaId, undefined, restricted.cookie)).status, 404);
+        assert.equal((await api('/api/media/1', undefined, cookie)).status, 404);
+        const { rows: [{ object_version: version }] } = await withWorkspaceTransaction(pool, workspace.id, tx => tx.query(
+          'SELECT object_version FROM crm.message_attachments WHERE workspace_id=$1 AND message_id=$2', [workspace.id, messageId]));
+        const object = join(configuration.directory, 'objects', workspace.id + '.' + version + '.enc');
+        renameSync(object, object + '.hold');
+        try {
+          const unavailable = await api('/api/media/' + mediaId, undefined, cookie);
+          assert.equal(unavailable.status, 500);
+          assert.ok(!unavailable.body.includes('%PDF-demo-'));
+        } finally { renameSync(object + '.hold', object); }
+      }
     }
     const terminated = await pool.query("SELECT pg_catalog.pg_terminate_backend(pid) AS stopped FROM pg_catalog.pg_stat_activity WHERE application_name='follow-leadz-demo-writer' AND datname=pg_catalog.current_database()");
     assert.deepEqual(terminated.rows, [{ stopped: true }]);
