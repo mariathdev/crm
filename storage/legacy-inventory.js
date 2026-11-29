@@ -223,7 +223,7 @@ const aiSource = 'ai.sqlite';
 const actionSource = 'ai-actions.sqlite';
 const aiQueueSource = 'ai-response-queue.sqlite';
 const attachedSources = [[meetingRequestSource, 'meeting_requests'], [inboxSource, 'inbox'], [channelSource, 'channels'],
-  [workflowSource, 'workflows'], [actionSource, 'ai_actions'], [aiQueueSource, 'ai_queue']];
+  [workflowSource, 'workflows'], [actionSource, 'ai_actions'], [aiQueueSource, 'ai_queue'], [operationsSource, 'operations']];
 
 function channelSessionPresence(guard, workspaceDirectory, id) {
   if (!isLegacyChannelId(id)) return 'unverified';
@@ -357,4 +357,10 @@ export function inspectAcceptedLegacyAiSources(directory, workspaceId, { ai, act
 export function inspectAcceptedLegacyAiConfiguration(directory, workspaceId, { ai, actions, inbox }, inspect) {
   return inspectAcceptedSources(directory, workspaceId, [[aiSource, ai], [actionSource, actions], [inboxSource, inbox]], inspect,
     { primary: aiSource, recheckSources: true });
+}
+
+/** Bind action definitions and calendar coordinates from the same manifest. */
+export function inspectAcceptedLegacyAiActionSources(directory, workspaceId, { actions, operations }, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[actionSource, actions], [operationsSource, operations]], inspect,
+    { primary: null, recheckSources: true });
 }

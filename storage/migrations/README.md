@@ -335,6 +335,14 @@ Depois da carga de identidades, execute `importLegacyAiAgents({ pool, auditPool,
 
 O ordinal do arquivo usa a posição no catálogo de agentes. Para a configuração histórica, ele soma o tamanho desse catálogo à posição em `auto_configs`. Assim posições ocupadas por automações sem configuração de IA podem ficar vazias. `withArchivedAiAgent` abre os bytes autenticados no callback autorizado usando empresa, manifesto, `aiAgentPlanSha256` e ordinal. Inclua `crm.ai_agent_configurations`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-agent-configuration`. A recuperação mantém geração, ações e efeitos pausados. [Migração](038-ai-agent-configurations.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-agent-archive.test.js)
 
+### Arquivo cifrado das definições de ações de IA
+
+Depois da carga de identidades, execute `importLegacyAiActions({ pool, auditPool, keyProvider, legacyCustody }, directory, manifest, { workspaceId })`. O adaptador de custódia empresta um Buffer de 32 bytes por `getLegacyAiActionKey({ workspaceId, sourceManifestSha256 })` para a origem aprovada. O leitor usa uma cópia temporária da chave, que é apagada ao encerrar a leitura, e autentica o envelope original com o contexto da empresa. A cópia aceita fixa os identificadores, nomes e datas. O envelope de destino autentica a empresa, o manifesto, o ordinal e o checkpoint. Definições ilegíveis, divergentes ou sem chave custodiada ficam pendentes por ordinal.
+
+Destinos HTTPS aguardam autorização de uso. A revisão autenticada do HTTPS conserva a ordenação histórica dos cabeçalhos aplicada pelo ambiente de origem. Para ações nativas, os códigos `calendar_*` e `owner_unverified` descrevem as provas disponíveis na agenda e nas permissões da cópia. Uma escrita em agenda externa permanece pendente de verificação. Execuções, confirmações, conectores e efeitos ficam pausados.
+
+Inclua `crm.ai_action_definitions`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-action-definition`. `withArchivedAiAction` abre os bytes no callback autorizado usando empresa, manifesto, `aiActionPlanSha256` e ordinal. A reexecução da carga verifica a origem com a chave custodiada. A leitura dos envelopes recuperados usa as chaves históricas do destino. [Migração](039-ai-action-definitions.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-action-archive.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

@@ -5,6 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { checkedWebhookUrl, isPublicAddress } from './workflow.js';
 import { calendarActionKinds,nativeCalendarFields } from './calendar-ai-actions.js';
 
@@ -101,7 +102,7 @@ function readPath(value, label, fallback = '') {
   if (result && (!pointer.test(result) || result.split('.').some(part => forbidden.has(part)))) fail(400, `${label}: use um caminho como dados.id.`, 'invalid_action');
   return result;
 }
-function configFor(input, previous = {}) {
+function configFor(input, previous = {}, { stored = false } = {}) {
   if (!plainObject(input)) fail(400, 'Configure uma ação válida.', 'invalid_action');
   const name = string(input.name, 64, 'Identificador', previous.name);
   if (!name || !fieldName.test(name) || forbidden.has(name)) fail(400, 'Use um identificador com letras minúsculas, números e sublinhado.', 'invalid_action');
@@ -119,7 +120,8 @@ function configFor(input, previous = {}) {
   }
   const method = input.method ?? previous.method ?? 'POST';
   if (!['GET', 'POST'].includes(method)) fail(400, 'Selecione GET ou POST para a integração.', 'invalid_action');
-  const url = string(input.url, 2048, 'URL', previous.url || '');
+  // A stored canonical URL may contain percent-encoded UTF-8 from the accepted input.
+  const url = string(input.url, stored ? 18432 : 2048, 'URL', previous.url || '');
   let checked; try { checked = checkedWebhookUrl(url); } catch { fail(400, 'Use uma URL HTTPS pública, sem credenciais no endereço, redirecionamento ou destino local.', 'invalid_action_url'); }
   if (/\{\{/.test(url)) fail(400, 'O destino é fixo. Configure os parâmetros nos campos da ação.', 'invalid_action_url');
   const effect = input.effect ?? previous.effect ?? (method === 'GET' ? 'read' : 'write');
@@ -145,6 +147,26 @@ function configFor(input, previous = {}) {
   // Changing labels, formatting or pause state must not bypass operation deduplication.
   config.revision=digest(JSON.stringify({method:config.method,url:config.url,headers:canonical(Object.fromEntries(Object.entries(config.headers).map(([key,value])=>[key.toLowerCase(),value]))),body:config.bodyTemplate?JSON.parse(config.bodyTemplate):null,effect:config.effect}));
   return config;
+}
+
+/** Validate the persisted definition without resolving or contacting an integration. */
+export function validStoredAiActionDefinition(config) {
+  if (!plainObject(config) || !plainObject(config.headers)) return false;
+  try {
+    // Updates can accumulate protected headers across multiple accepted requests.
+    const entries = Object.entries(config.headers);
+    let headers = {};
+    for (let start = 0; start < entries.length; start += 20) {
+      headers = headersFor(Object.fromEntries(entries.slice(start, start + 20)), headers);
+    }
+    const normalized = configFor({ ...config, headers: undefined }, { url: config.url, headers }, { stored: true });
+    // Historical HTTPS revisions include a header order that depends on the writer's locale.
+    if (!normalized.nativeKind) {
+      if (typeof config.revision !== 'string' || !/^[a-f0-9]{64}$/.test(config.revision)) return false;
+      normalized.revision = config.revision;
+    }
+    return isDeepStrictEqual(normalized, config);
+  } catch { return false; }
 }
 function validateTemplate(value, fields) {
   const known = new Set(fields.map(field => field.name));

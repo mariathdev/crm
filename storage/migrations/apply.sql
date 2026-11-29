@@ -317,3 +317,11 @@ SELECT NOT EXISTS (
   \ir 038-ai-agent-configurations.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (38, 'ai-agent-configurations');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 39
+) AS apply_039 \gset
+\if :apply_039
+  \ir 039-ai-action-definitions.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (39, 'ai-action-definitions');
+\endif

@@ -10,6 +10,8 @@ import { readLegacyWorkflowAgentReferences } from './legacy-workflows.js';
 const responseStates = new Set(['pending', 'processing', 'interrupted']);
 const actionRunStates = new Set(['succeeded', 'failed', 'processing', 'uncertain', 'confirmation_required', 'cancelled']);
 const maxRuntimeInteger = BigInt(Number.MAX_SAFE_INTEGER);
+export const maxAiActionArchiveBytes = 24 * 1024 * 1024;
+const maxAiActionEnvelopeText = 4 * Math.ceil((maxAiActionArchiveBytes + 28) / 3);
 const bounded = (field, maximum = 480) => `CASE WHEN typeof(${field})='text' AND length(CAST(${field} AS BLOB))<=${maximum} THEN ${field} END`;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && idPattern.test(value);
@@ -64,7 +66,7 @@ function period(row) {
 }
 
 // The encoded envelope is only checked for framing. No vault is opened and no secret is authenticated here.
-function base64(value, minimum, exact) {
+export function validLegacyBase64(value, minimum, exact) {
   if (typeof value !== 'string' || !value || value.length % 4 || /[^A-Za-z0-9+/=]/.test(value)) return false;
   const bytes = Buffer.from(value, 'base64');
   try { return (exact ? bytes.length === minimum : bytes.length >= minimum) && bytes.toString('base64') === value; }
@@ -73,7 +75,32 @@ function base64(value, minimum, exact) {
 
 function providerEnvelope(value) {
   const fields = readObject(value);
-  return fields && base64(fields.iv, 12, true) && base64(fields.tag, 16, true) && base64(fields.data, 1);
+  return fields && validLegacyBase64(fields.iv, 12, true) && validLegacyBase64(fields.tag, 16, true) && validLegacyBase64(fields.data, 1);
+}
+
+/** Stream action definitions in inventory order from the verified action database. */
+export function readLegacyAiActionRows(database, { configuration = false } = {}) {
+  const fields = ['id', 'encrypted', 'created_at', 'updated_at', ...(configuration ? ['name'] : [])];
+  if (!table(database, 'ai_actions', 'ai_actions', fields)) return null;
+  const text = (field, maximum) => privateText(field, maximum, configuration);
+  return query(database, `SELECT ${text('a.id', 144)} AS id, ${bounded('a.encrypted', maxAiActionEnvelopeText)} AS encrypted,
+    ${text('a.created_at', 160)} AS created_at, ${text('a.updated_at', 160)} AS updated_at${configuration
+      ? `, ${text('a.name', 256)} AS name, count(*) OVER(PARTITION BY a.id COLLATE BINARY) AS id_matches,
+        count(*) OVER(PARTITION BY a.name COLLATE BINARY) AS name_matches` : ''}
+    FROM ai_actions.ai_actions a ORDER BY a.id COLLATE BINARY`);
+}
+
+export function legacyAiActionRowIssues(row) {
+  const codes = [];
+  if (!id(row.id)) codes.push('action_id_invalid');
+  if (!period(row)) codes.push('action_time_invalid');
+  if (!validLegacyBase64(row.encrypted, 29)) codes.push('action_envelope_invalid');
+  return codes;
+}
+
+export function decodeLegacyAiActionRow(database) {
+  const decoder = sourceDecoder(database, 'ai_actions');
+  return row => decodeFields(row, ['id', 'name', 'created_at', 'updated_at'], decoder);
 }
 
 function readProviders(database, filePresent, workspaceId) {
@@ -119,14 +146,10 @@ function readProviders(database, filePresent, workspaceId) {
 function actionCatalog(database, filePresent) {
   const byId = new Map(), rows = [];
   if (!filePresent) return { source: 'absent', byId, rows };
-  if (!table(database, 'ai_actions', 'ai_actions', ['id', 'encrypted', 'created_at', 'updated_at'])) return { source: 'unrecorded', byId, rows };
-  for (const row of query(database, `SELECT ${bounded('a.id', 144)} AS id, ${bounded('a.encrypted', 2097152)} AS encrypted,
-    ${bounded('a.created_at', 160)} AS created_at, ${bounded('a.updated_at', 160)} AS updated_at
-    FROM ai_actions.ai_actions a ORDER BY a.id COLLATE BINARY`)) {
-    const codes = [];
-    if (!id(row.id)) codes.push('action_id_invalid');
-    if (!period(row)) codes.push('action_time_invalid');
-    if (!base64(row.encrypted, 29)) codes.push('action_envelope_invalid');
+  const source = readLegacyAiActionRows(database);
+  if (!source) return { source: 'unrecorded', byId, rows };
+  for (const row of source) {
+    const codes = legacyAiActionRowIssues(row);
     const report = { ordinal: rows.length + 1, state: codes.length ? 'requires_review' : 'protected_unverified', codes };
     rows.push(report);
     if (id(row.id)) add(byId, row.id, report);

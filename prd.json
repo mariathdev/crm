@@ -1248,8 +1248,8 @@
         "Ensaiar ação HTTPS, ação nativa, troca de origem, retomada e restauro com chaves históricas."
       ],
       "priority": 96,
-      "passes": false,
-      "notes": "Plano 04-71. O inventário da MIG-66 foi aceito."
+      "passes": true,
+      "notes": "Plano 04-71 aprovado em revisão independente. Quatro definições de duas empresas restauradas com chaves históricas e efeitos pausados."
     },
     {
       "id": "MIG-70",
@@ -1263,6 +1263,19 @@
       "priority": 97,
       "passes": false,
       "notes": "Plano 04-72. O inventário da MIG-66 foi aceito."
+    },
+    {
+      "id": "MIG-71",
+      "title": "Conciliar execuções e confirmações das ações de IA",
+      "description": "Preservar estados, deduplicação e evidências privadas de ações legadas com execução pausada.",
+      "acceptanceCriteria": [
+        "Inspecionar execuções e confirmações na cópia aceita e autenticar a origem sob custódia quando disponível.",
+        "Registrar vínculos ambíguos, confirmações vencidas e efeitos incertos sem liberar reexecução.",
+        "Ensaiar duas empresas e publicar somente os ordinais, as contagens e os códigos de conciliação."
+      ],
+      "priority": 98,
+      "passes": false,
+      "notes": "Plano 04-73. Usa o inventário da MIG-66 e as definições autenticadas pela MIG-69."
     }
   ]
 }
