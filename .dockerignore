@@ -86,6 +86,7 @@
 !storage/company-materials.js
 !storage/legacy-company-import.js
 !storage/legacy-integration-oauth.js
+!storage/oauth-registrations.js
 !storage/legacy-calendar-import.js
 !storage/legacy-meeting-transcripts.js
 !storage/legacy-meeting-import.js
@@ -124,6 +125,7 @@
 !tests/private-storage-fixture.js
 !tests/legacy-calendar-fixture.js
 !tests/legacy-company-profile-fixture.js
+!tests/legacy-oauth-fixture.js
 !tests/legacy-task-provenance-fixture.js
 !tests/legacy-meeting-fixture.js
 !tests/crm-16-integration-smoke.py

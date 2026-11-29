@@ -923,8 +923,21 @@
         "Ensaiar falha transacional, idempotência, rotação e restauro sem chamadas aos provedores."
       ],
       "priority": 71,
+      "passes": true,
+      "notes": "Plano 04-46 aprovado em revisão independente. Restaurou dois aplicativos centrais e três de empresa com revisão e configuração cifradas, sob papéis e chaves separados."
+    },
+    {
+      "id": "MIG-45",
+      "title": "Importar concessões OAuth com renovação pausada",
+      "description": "Autenticar e cifrar concessões pessoais da empresa com verificação de titularidade, origem e revisão do aplicativo.",
+      "acceptanceCriteria": [
+        "Autenticar o cofre, identificar titular e comparar a configuração vinculada na mesma raiz.",
+        "Conservar estados pendentes e revogados, cifrar conteúdo privado e deixar a renovação pausada.",
+        "Ensaiar falha transacional, retomada concorrente, rotação e restauro sem chamadas aos provedores."
+      ],
+      "priority": 72,
       "passes": false,
-      "notes": "Plano 04-46. Os aplicativos restaurados serão referência para as concessões pessoais."
+      "notes": "Plano 04-47. Os estados transitórios permanecem destinados ao descarte no corte."
     }
   ]
 }

@@ -18,15 +18,8 @@ export function postgresRecordId(value) {
   return value;
 }
 
-/**
- * Run trusted repository queries on one PostgreSQL connection with transaction-local scope.
- * Callers obtain workspaceId from authorization or a persisted job, never from request input.
- */
-export async function withWorkspaceTransaction(pool, workspaceId, operation) {
-  if (!isPostgresWorkspaceId(workspaceId)) {
-    throw new TypeError('Informe um identificador de empresa válido para a transação.');
-  }
-
+/** Run trusted repository queries on one PostgreSQL connection. */
+export async function withPostgresTransaction(pool, operation) {
   const client = await pool.connect();
   let transactionStarted = false;
   let transactionCompleted = false;
@@ -35,7 +28,6 @@ export async function withWorkspaceTransaction(pool, workspaceId, operation) {
   try {
     await client.query('BEGIN');
     transactionStarted = true;
-    await client.query("SELECT pg_catalog.set_config('crm.workspace_id', $1, true)", [workspaceId]);
     active = true;
     const result = await operation({
       query(statement, values) {
@@ -64,4 +56,15 @@ export async function withWorkspaceTransaction(pool, workspaceId, operation) {
   } finally {
     client.release(discard);
   }
+}
+
+/** Callers obtain the workspace from authorization or a persisted job. */
+export async function withWorkspaceTransaction(pool, workspaceId, operation) {
+  if (!isPostgresWorkspaceId(workspaceId)) {
+    throw new TypeError('Informe um identificador de empresa válido para a transação.');
+  }
+  return withPostgresTransaction(pool, async tx => {
+    await tx.query("SELECT pg_catalog.set_config('crm.workspace_id', $1, true)", [workspaceId]);
+    return operation(tx);
+  });
 }

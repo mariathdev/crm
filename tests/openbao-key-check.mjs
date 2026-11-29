@@ -11,7 +11,8 @@ import { contactLookupPurpose } from '../storage/contact-identifiers.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
-import { createTransitKeyProvider, transitKeyContext } from '../storage/transit-key-provider.js';
+import { createOAuthInstallationTransitKeyProvider, createTransitKeyProvider, oauthInstallationTransitKeyContext,
+  transitKeyContext } from '../storage/transit-key-provider.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 if (!/^[a-f0-9]{64}$/.test(password ?? '')) throw new Error('Use o verificador descartável do OpenBao.');
@@ -160,6 +161,40 @@ async function verify(call, ca, key, stop) {
   const { auth: { client_token: decryptToken } } = await provision('auth/token/create', {
     policies: ['crm-decrypt'], no_default_policy: true, renewable: false, ttl: '5m'
   }, 200);
+
+  const oauthKeyName = 'crm-fixture-oauth-archive';
+  const oauthScope = { workspaceId: 'platform', purpose: 'oauth-registration' };
+  await provision(`transit/keys/${oauthKeyName}`, { type: 'aes256-gcm96', derived: true }, 200);
+  await provision('sys/policies/acl/crm-oauth-archive-decrypt', {
+    policy: `path "transit/decrypt/${oauthKeyName}" { capabilities = ["update"] }`
+  });
+  const { auth: { client_token: oauthToken } } = await provision('auth/token/create', {
+    policies: ['crm-oauth-archive-decrypt'], no_default_policy: true, renewable: false, ttl: '5m'
+  }, 200);
+  const oauthRecords = new Map();
+  let oauthActive = version1;
+  const oauthProvider = createOAuthInstallationTransitKeyProvider({ origin, keyName: oauthKeyName, ca,
+    catalog: catalogFor(oauthRecords, () => oauthActive), getToken: () => oauthToken });
+  async function issueOAuth(keyId) {
+    const context = oauthInstallationTransitKeyContext({ ...oauthScope, keyId });
+    const generated = await provision(`transit/datakey/wrapped/${oauthKeyName}`, { bits: 256, context, associated_data: context }, 200);
+    const ciphertext = generated.data.ciphertext;
+    oauthRecords.set(`platform/oauth-registration/${keyId}`, { id: keyId, wrappedKey: ciphertext });
+    const denied = await call(`transit/decrypt/${oauthKeyName}`, { token: decryptToken, data: { ciphertext, context, associated_data: context } });
+    assert.equal(denied.status, 403);
+  }
+  await issueOAuth(version1);
+  const oauthEncryption = createRecordEncryption(oauthProvider);
+  const oauthRecord = { ...oauthScope, recordId: 'aplicativo-sintetico' };
+  const oauthValue = { application: 'MIG44_APLICATIVO_SINTETICO' };
+  const historicalOAuth = await oauthEncryption.seal(oauthRecord, oauthValue);
+  await provision(`transit/keys/${oauthKeyName}/rotate`, {}, 200);
+  await issueOAuth(version2);
+  oauthActive = version2;
+  assert.equal((await oauthEncryption.seal(oauthRecord, oauthValue)).keyId, version2);
+  assert.deepEqual(await oauthEncryption.open(oauthRecord, historicalOAuth), oauthValue);
+  assert.equal((await call(`transit/decrypt/${keyName}`, { token: oauthToken, data: {} })).status, 403);
+  console.log('OpenBao: custódia de aplicativos OAuth isolada e chave histórica recuperada.');
 
   for (const [path, data] of [
     [`transit/keys/${keyName}`], [`transit/keys/${keyName}/rotate`, {}],

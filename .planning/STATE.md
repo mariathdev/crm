@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 63
-  completed_plans: 62
+  total_plans: 64
+  completed_plans: 63
   percent: 98
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-46 · carga cifrada dos aplicativos OAuth
+Plan: 04-47 · carga cifrada das concessões OAuth
 
-Status: O inventário OAuth classifica os aplicativos centrais e legados e as concessões pessoais por empresa. A próxima fatia abre os aplicativos sob custódia e arquiva as configurações cifradas.
+Status: Os aplicativos OAuth centrais e legados são arquivados sob papéis e chaves separados. A próxima fatia autentica as concessões pessoais e confronta a origem e revisão de cada aplicativo.
 
-Last activity: 2026-11-29 — MIG-43 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — MIG-44 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Inventário OAuth](phases/04-migracao/04-45-SUMMARY.md) · [Carga cifrada de aplicativos](phases/04-migracao/04-46-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Carga cifrada de aplicativos OAuth](phases/04-migracao/04-46-SUMMARY.md) · [Carga cifrada de concessões](phases/04-migracao/04-47-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

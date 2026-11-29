@@ -28,6 +28,20 @@ function checkedScope(workspaceId, purpose) {
 /** Contexto fixo para emissão e abertura dos envelopes de chaves no Transit. */
 export function transitKeyContext({ workspaceId, purpose, keyId }) {
   checkedScope(workspaceId, purpose);
+  return encodeKeyContext(workspaceId, purpose, keyId);
+}
+
+function installationOAuthScope(workspaceId, purpose) {
+  if (workspaceId !== 'platform' || purpose !== 'oauth-registration') throw unavailable();
+  return { workspaceId, purpose };
+}
+
+export function oauthInstallationTransitKeyContext({ workspaceId, purpose, keyId }) {
+  installationOAuthScope(workspaceId, purpose);
+  return encodeKeyContext(workspaceId, purpose, keyId);
+}
+
+function encodeKeyContext(workspaceId, purpose, keyId) {
   checkedId(keyId);
   return Buffer.from(JSON.stringify(['follow-leadz.crm.dek', 1, workspaceId, purpose, keyId]), 'utf8').toString('base64');
 }
@@ -87,7 +101,17 @@ function openWrappedKey(url, { agent, ca, token, context, wrappedKey, signal }) 
 }
 
 /** O catálogo retorna { id, wrappedKey } e tem seu próprio orçamento de conexão. */
-export function createTransitKeyProvider({ origin, mount = 'transit', keyName, ca, catalog, getToken, timeoutMs = 2500 } = {}) {
+export function createTransitKeyProvider(options) {
+  return createBoundTransitProvider(options, checkedScope, transitKeyContext);
+}
+
+/** Prover um serviço Transit próprio, com a credencial da custódia da instalação. */
+export function createOAuthInstallationTransitKeyProvider(options) {
+  return createBoundTransitProvider(options, installationOAuthScope, oauthInstallationTransitKeyContext);
+}
+
+function createBoundTransitProvider({ origin, mount = 'transit', keyName, ca, catalog, getToken, timeoutMs = 2500 } = {},
+  validateScope, buildContext) {
   const url = decryptUrl(origin, mount, keyName);
   if (typeof catalog?.readActive !== 'function' || typeof catalog?.readVersion !== 'function'
     || typeof getToken !== 'function' || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10000
@@ -109,7 +133,7 @@ export function createTransitKeyProvider({ origin, mount = 'transit', keyName, c
     });
 
     const operation = async () => {
-      const scope = checkedScope(workspaceId, purpose);
+      const scope = validateScope(workspaceId, purpose);
       const record = requestedId === undefined
         ? await catalog.readActive(scope, { signal })
         : await catalog.readVersion({ ...scope, keyId: requestedId }, { signal });
@@ -124,7 +148,7 @@ export function createTransitKeyProvider({ origin, mount = 'transit', keyName, c
       const token = await getToken({ signal });
       signal.throwIfAborted();
       if (typeof token !== 'string' || !tokenPattern.test(token)) throw unavailable();
-      const context = transitKeyContext({ workspaceId, purpose, keyId: id });
+      const context = buildContext({ workspaceId, purpose, keyId: id });
       const key = await openWrappedKey(url, { agent, ca: trustedCa, token, context, wrappedKey, signal });
       return { id, key };
     };

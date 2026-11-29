@@ -15,6 +15,7 @@ docker compose -p follow-leadz-crm-pg-base01 --profile test-postgres down
 | `crm_migrator` | Possui o esquema `crm`, aplica DDL e registra versões. `FORCE ROW LEVEL SECURITY` também afeta suas consultas normais. |
 | `crm_runtime` | Tem uso do esquema e CRUD nas tabelas concedidas. Cada transação recebe `crm.workspace_id` com `set_config(..., true)`. A sessão da aplicação ou o vínculo persistido do trabalho define a empresa antes dessa chamada. |
 | `crm_backup` | Usa `BYPASSRLS` e permissões explícitas de leitura para exportar todas as empresas. O provisionamento cria o papel com `NOLOGIN`. Uma identidade operacional separada pode assumi-lo com `pg_dump --role=crm_backup` após receber a concessão para `SET ROLE`. |
+| `crm_oauth_archive` | Arquiva e recupera os aplicativos centrais da instalação. O papel usa `NOLOGIN` e recebe leitura e inserção no arquivo central. |
 
 O papel de execução recebe acesso apenas às tabelas com políticas por empresa. A transação sem configuração tem zero linhas visíveis e a política bloqueia inserções. O papel SQL pode configurar a própria sessão, portanto a aplicação precisa originar o escopo da autorização verificada e usar queries parametrizadas. As chaves primária e estrangeira da tabela de referência combinam o identificador da empresa com o identificador local. O tipo textual comporta os IDs existentes, inclusive `default`. Nas referências de anexo, os privilégios de execução são leitura e inserção.
 
@@ -141,6 +142,14 @@ Proteja e restaure `crm.company_logo_links` junto com os perfis, materiais, chec
 Execute `planLegacyIntegrationOAuth(directory, manifest)` com o manifesto da cópia SQLite congelada. O plano distingue o cofre central da instalação e os cofres das empresas. Mostra provedores, revisões, instantes, estados de autorização e titularidade por ordinal. O plano marca as concessões para carga com renovação pausada. O campo de aplicativo indica as configurações candidatas encontradas na instalação e na empresa. A origem exata e a revisão usadas pela concessão exigem leitura sob custódia.
 
 A verificação do envelope confere o formato Base64 da origem e o tamanho mínimo da cifra autenticada. A chave da instalação ou da empresa é necessária para autenticar o conteúdo na carga privada. Os estados temporários aparecem em contagens por fase com descarte previsto no corte. Tokens, segredos, identificadores de contas, códigos, sessões e conteúdo cifrado ficam sob custódia. [Inventário](../legacy-integration-oauth.js)
+
+## Carga e restauro dos aplicativos OAuth
+
+Em uma base existente, execute `provision-oauth-archive.sql` com a identidade de provisionamento PostgreSQL antes da migração 028. No ensaio Compose, a inicialização do banco executa esse passo automaticamente. Use um pool da instalação autorizado a assumir `crm_oauth_archive` e um pool das empresas autorizado a assumir `crm_runtime`. A custódia de chaves central usa `createOAuthInstallationTransitKeyProvider`, catálogo próprio e chave e credencial Transit com política exclusiva de decifração do arquivo central.
+
+Execute `createOAuthRegistrationRepository({ pool, keyProvider, platformPool, platformKeyProvider }).importRegistration` no destino isolado. Informe a cópia congelada, o manifesto, a seleção com `workspaceId`, `sourceManifestSha256`, `oauthPlanSha256` e `ordinal`, e a custódia `getLegacyOAuthKey`. Use `workspaceId: null` para o cofre da instalação. A leitura privada autentica o contexto histórico e o ordinal antes de abrir a configuração. Divergências de metadados e de configuração ficam sob custódia, com diagnóstico por ordinal. A configuração arquivada fica pausada.
+
+Inclua `crm.oauth_installation_registrations`, `crm.oauth_workspace_registrations`, `crm.import_batches` e `crm.imported_memberships` na cópia lógica. A linha central contém seu checkpoint e a gravação de empresa usa o checkpoint transacional do mesmo manifesto. Verifique as duas cópias com `readRegistration`, os papéis autorizados e as chaves históricas. A recuperação é privada e o chamador libera o buffer depois da conferência. [Provisionamento](provision-oauth-archive.sql) · [Migração](028-oauth-registrations.sql) · [Repositório](../oauth-registrations.js)
 
 ## Aplicação e reversão
 

@@ -33,6 +33,16 @@ server_version="$(as_admin -Atc 'SHOW server_version_num')"
 [[ "$server_version" == 180007 ]]
 printf 'PostgreSQL 18.7 confirmado\n'
 
+as_admin --file=/migrations/provision-oauth-archive.sql
+as_admin -c 'GRANT crm_runtime TO crm_oauth_archive'
+if as_admin --file=/migrations/provision-oauth-archive.sql >/dev/null 2>&1; then
+  printf 'O provisionamento aceitou privilégios de empresa no papel central.\n' >&2
+  exit 1
+fi
+as_admin -c 'REVOKE crm_runtime FROM crm_oauth_archive'
+as_admin --file=/migrations/provision-oauth-archive.sql
+printf 'Papel OAuth isolado e provisionamento repetível\n'
+
 fixture_migrator_password="$(new_password)"
 fixture_runtime_password="$(new_password)"
 fixture_backup_password="$(new_password)"
@@ -100,7 +110,9 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.meeting_transcript_requests') IS NULL
        AND to_regclass('crm.company_profiles') IS NULL
        AND to_regclass('crm.company_materials') IS NULL
-       AND to_regclass('crm.company_logo_links') IS NULL")"
+       AND to_regclass('crm.company_logo_links') IS NULL
+       AND to_regclass('crm.oauth_installation_registrations') IS NULL
+       AND to_regclass('crm.oauth_workspace_registrations') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
 fi
@@ -110,7 +122,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 27 ]]
+[[ ${#applied_versions[@]} == 28 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -138,8 +150,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[24]}" == 25\|company-profiles\|* ]]
 [[ "${applied_versions[25]}" == 26\|company-materials\|* ]]
 [[ "${applied_versions[26]}" == 27\|company-logo-links\|* ]]
+[[ "${applied_versions[27]}" == 28\|oauth-registrations\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 027 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 028 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -165,9 +178,10 @@ BEGIN
                       'crm.calendar_settings'::regclass, 'crm.calendar_event_import_keys'::regclass, 'crm.calendar_events'::regclass,
                       'crm.meeting_transcript_import_sources'::regclass, 'crm.meeting_transcript_records'::regclass,
                       'crm.meeting_transcript_receipts'::regclass, 'crm.meeting_transcript_requests'::regclass,
-                      'crm.company_profiles'::regclass, 'crm.company_materials'::regclass, 'crm.company_logo_links'::regclass)
+                      'crm.company_profiles'::regclass, 'crm.company_materials'::regclass, 'crm.company_logo_links'::regclass,
+                      'crm.oauth_installation_registrations'::regclass, 'crm.oauth_workspace_registrations'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 35 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 37 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

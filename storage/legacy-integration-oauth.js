@@ -1,14 +1,17 @@
-import { createHash } from 'node:crypto';
-import { oauthProviderCatalog } from '../integration-oauth-providers.js';
+import { createDecipheriv, createHash } from 'node:crypto';
+import { oauthProviderCatalog, providerSpec } from '../integration-oauth-providers.js';
+import { publicBase } from '../integration-oauth.js';
 import { isLegacyActorId } from './import-memberships.js';
 import { inspectAcceptedLegacyOAuth } from './legacy-inventory.js';
 import { hasOperationTable, legacyTextFitsSql, reconcileLegacyOperationScope } from './legacy-operations-source.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const providers = oauthProviderCatalog.map(({ id }) => id);
 const accountStatuses = ['connected', 'disconnected', 'reconnect_required'];
 const statePhases = ['pending', 'staged', 'used'];
 const databaseFile = 'integration-oauth.sqlite';
+export const legacyOAuthRegistrationMaxBytes = 256 * 1024;
 const inventoryFailures = new Map([
   ['LEGACY_PATH_INVALID', 'A cópia OAuth exige diretórios e arquivos locais sem redirecionamentos.'],
   ['LEGACY_COPY_CHANGED', 'A cópia foi alterada durante o inventário OAuth.'],
@@ -23,6 +26,16 @@ const inventoryFailures = new Map([
 function invalid() {
   return Object.assign(new Error('A cópia contém estrutura ou contagens incompatíveis com o inventário OAuth.'),
     { code: 'LEGACY_OAUTH_INVALID' });
+}
+
+function publicReadError(error) {
+  let code;
+  try { code = error?.code; }
+  catch { /* Dependency errors can carry untrusted details. */ }
+  if (code === 'LEGACY_OAUTH_INVALID') return invalid();
+  const message = inventoryFailures.get(code);
+  if (message) return Object.assign(new Error(message), { code });
+  return Object.assign(new Error('Não foi possível ler a cópia para o inventário OAuth.'), { code: 'LEGACY_OAUTH_READ_FAILED' });
 }
 
 // Expressions are restricted to the columns and constant enumerations of this module.
@@ -187,20 +200,116 @@ async function buildPlan(directory, manifest) {
   return { formatVersion: 1, manifestSha256, planSha256: legacyOAuthPlanSha256(manifestSha256), grantsPaused: true, platform, workspaces };
 }
 
-/** Inventory registration and grant coordinates without opening any encrypted OAuth data. */
-export async function planLegacyIntegrationOAuth(directory, acceptedInventory) {
+function copyManifest(acceptedInventory) {
   let manifest;
   try { manifest = structuredClone(acceptedInventory); }
   catch { /* Malformed input is rejected without caller-provided details. */ }
   if (manifest?.formatVersion !== 1) throw new TypeError('Informe o manifesto congelado para o inventário OAuth.');
+  return manifest;
+}
+
+/** Inventory registration and grant coordinates without opening any encrypted OAuth data. */
+export async function planLegacyIntegrationOAuth(directory, acceptedInventory) {
+  const manifest = copyManifest(acceptedInventory);
   try { return await buildPlan(directory, manifest); }
-  catch (error) {
-    let code;
-    try { code = error?.code; }
-    catch { /* Dependency errors can carry untrusted details. */ }
-    if (code === 'LEGACY_OAUTH_INVALID') throw invalid();
-    const message = inventoryFailures.get(code);
-    if (message) throw Object.assign(new Error(message), { code });
-    throw Object.assign(new Error('Não foi possível ler a cópia para o inventário OAuth.'), { code: 'LEGACY_OAUTH_READ_FAILED' });
+  catch (error) { throw publicReadError(error); }
+}
+
+function registrationConfigurationValid(bytes, provider) {
+  const text = (value, maximum) => typeof value === 'string' && value.length > 0 && value.length <= maximum
+    && value === value.trim() && value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
+  try {
+    const config = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+    if (!config || Array.isArray(config) || !text(config.clientId, 500) || !text(config.clientSecret, 8192)
+      || typeof config.publicBaseUrl !== 'string'
+      || (config.developerToken !== undefined && config.developerToken !== '' && !text(config.developerToken, 8192))) return false;
+    publicBase(config.publicBaseUrl);
+    providerSpec(provider, config);
+    return true;
+  } catch { return false; }
+}
+
+async function openRegistration(encrypted, scope, custody) {
+  let provided;
+  try { provided = await custody?.getLegacyOAuthKey?.({ workspaceId: scope.workspaceId, sourceManifestSha256: scope.sourceManifestSha256 }); }
+  catch { /* Custody details belong to the key provider. */ }
+  if (!Buffer.isBuffer(provided) || provided.length !== 32) {
+    throw Object.assign(new Error('A chave do cofre OAuth está indisponível para a origem informada.'), { code: 'LEGACY_OAUTH_KEY_UNAVAILABLE' });
   }
+  const key = Buffer.from(provided);
+  const frame = Buffer.from(encrypted, 'base64');
+  let part, final;
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, frame.subarray(0, 12), { authTagLength: 16 });
+    decipher.setAAD(Buffer.from('follow-leadz-oauth:' + (scope.workspaceId ?? 'platform')));
+    decipher.setAuthTag(frame.subarray(-16));
+    part = decipher.update(frame.subarray(12, -16));
+    final = decipher.final();
+    return Buffer.concat([part, final]);
+  } catch {
+    throw Object.assign(new Error('O envelope não pôde ser autenticado no escopo do cofre OAuth.'), { code: 'LEGACY_OAUTH_AUTHENTICATION_FAILED' });
+  } finally {
+    key.fill(0);
+    frame.fill(0);
+    part?.fill(0);
+    final?.fill(0);
+  }
+}
+
+function selectedRegistration(database, accepted, ordinal) {
+  const diagnostics = [];
+  const diagnose = (code, domain, position) => diagnostics.push({ code, domain, ordinal: position });
+  const apps = readApps(database, diagnose);
+  if (String(apps.length) !== accepted.tables.find(({ name }) => name === 'integration_apps')?.rows) throw invalid();
+  const app = apps[ordinal - 1];
+  if (!app) {
+    if (!apps.length) return { status: 'absent', diagnostics: [] };
+    throw invalid();
+  }
+  const issues = diagnostics.filter(item => item.ordinal === ordinal);
+  const pending = { status: 'requires_review', diagnostics: issues };
+  if (app.recovery !== 'requires_custody') return pending;
+  const maxEnvelope = 4 * Math.ceil((legacyOAuthRegistrationMaxBytes + 28) / 3);
+  const { encrypted } = database.prepare(`SELECT CASE WHEN length(encrypted) <= ? THEN encrypted END AS encrypted
+    FROM main.integration_apps WHERE provider COLLATE BINARY=?`).get(maxEnvelope, app.provider);
+  if (typeof encrypted !== 'string') {
+    issues.push({ code: 'app_envelope_size_exceeds_limit', domain: 'apps', ordinal });
+    return pending;
+  }
+  return { status: 'ready', diagnostics: [], app, encrypted };
+}
+
+/** Authorize one registration for an offline callback. The supplied plaintext is cleared when the callback ends. */
+export async function withLegacyOAuthRegistration(directory, inventory, selection, custody, use) {
+  const { workspaceId, sourceManifestSha256, oauthPlanSha256, ordinal } = selection ?? {};
+  if ((workspaceId !== null && !isPostgresWorkspaceId(workspaceId)) || !Number.isInteger(ordinal) || ordinal < 1
+    || ordinal > 2_147_483_647 || typeof use !== 'function') throw new TypeError('Informe a origem e o ordinal do aplicativo OAuth.');
+  const scope = { workspaceId, sourceManifestSha256 };
+  const manifest = copyManifest(inventory);
+  let selected;
+  try {
+    const { manifestSha256 } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads: false });
+    if (sourceManifestSha256 !== manifestSha256 || oauthPlanSha256 !== legacyOAuthPlanSha256(manifestSha256)) throw invalid();
+    const source = workspaceId === null ? null : manifest.workspaces.find(({ id }) => id === workspaceId);
+    if (workspaceId !== null && !source) throw invalid();
+    const accepted = workspaceId === null ? manifest.installation.find(({ file }) => file === `platform-oauth/${databaseFile}`)
+      : source.databases.find(({ file }) => file === databaseFile || file.endsWith(`/${databaseFile}`));
+    if (source && !source.provisioned) selected = { status: 'unprovisioned', diagnostics: [] };
+    else if (accepted?.status !== 'present') selected = { status: 'absent', diagnostics: [] };
+    else selected = await inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, database => {
+      try { return selectedRegistration(database, accepted, ordinal); }
+      catch { throw invalid(); }
+    });
+  } catch (error) { throw publicReadError(error); }
+  const { status, diagnostics, app, encrypted } = selected;
+  if (!app) return use({ status, ordinal, diagnostics, registration: null });
+  const bytes = await openRegistration(encrypted, scope, custody);
+  try {
+    if (bytes.length > legacyOAuthRegistrationMaxBytes || !registrationConfigurationValid(bytes, app.provider)) {
+      return await use({ status: 'requires_review', ordinal,
+        diagnostics: [{ code: 'app_configuration_invalid', domain: 'apps', ordinal }], registration: null });
+    }
+    const { provider, revision, updatedAt } = app;
+    return await use({ status, ordinal, diagnostics, registration: { provider, revision, updatedAt, bytes } });
+  } finally { bytes.fill(0); }
 }

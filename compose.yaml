@@ -130,6 +130,7 @@ services:
     volumes:
       - ./storage/migrations:/migrations:ro
       - ./storage/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
+      - ./storage/migrations/provision-oauth-archive.sql:/docker-entrypoint-initdb.d/11-crm-oauth-archive.sql:ro
       - ./tests/postgres-isolation.sh:/fixtures/postgres-isolation.sh:ro
       - ./tests/postgres-isolation.sql:/fixtures/postgres-isolation.sql:ro
     tmpfs:

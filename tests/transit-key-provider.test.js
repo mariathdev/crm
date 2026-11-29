@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
-import { createTransitKeyProvider, transitKeyContext } from '../storage/transit-key-provider.js';
+import { createOAuthInstallationTransitKeyProvider, createTransitKeyProvider, oauthInstallationTransitKeyContext,
+  transitKeyContext } from '../storage/transit-key-provider.js';
 
 const scope = { workspaceId: 'default', purpose: 'contact' };
 const keyId = 'fixture-v1';
@@ -39,6 +40,21 @@ test('Transit usa codificação inequívoca e versionada para identificar o enve
   assert.notEqual(transitKeyContext({ ...input, workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }), context);
   assert.notEqual(transitKeyContext({ ...input, purpose: 'message' }), context);
   assert.notEqual(transitKeyContext({ ...input, keyId: 'fixture-v2' }), context);
+});
+
+test('Transit da instalação OAuth recusa propósitos e empresas fora do escopo antes do catálogo', async () => {
+  const central = { workspaceId: 'platform', purpose: 'oauth-registration' };
+  let reads = 0;
+  const readActive = () => { reads += 1; };
+  const options = { ...providerOptions(), catalog: { ...providerOptions().catalog, readActive } };
+  assert.deepEqual(JSON.parse(Buffer.from(oauthInstallationTransitKeyContext({ ...central, keyId }), 'base64')),
+    ['follow-leadz.crm.dek', 1, 'platform', 'oauth-registration', keyId]);
+  assert.throws(() => transitKeyContext({ ...central, keyId }), unavailable);
+  await assert.rejects(createTransitKeyProvider(options).getActiveKey(central), unavailable);
+  const registration = createOAuthInstallationTransitKeyProvider(options);
+  await assert.rejects(registration.getActiveKey({ ...central, workspaceId: 'default' }), unavailable);
+  await assert.rejects(registration.getActiveKey({ ...central, purpose: 'contact' }), unavailable);
+  assert.equal(reads, 0);
 });
 
 test('Transit recusa catálogo ausente, envelopes inválidos ou versões divergentes antes de consultar a credencial', async () => {

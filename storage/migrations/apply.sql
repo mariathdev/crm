@@ -229,3 +229,11 @@ SELECT NOT EXISTS (
   \ir 027-company-logo-links.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (27, 'company-logo-links');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 28
+) AS apply_028 \gset
+\if :apply_028
+  \ir 028-oauth-registrations.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (28, 'oauth-registrations');
+\endif
