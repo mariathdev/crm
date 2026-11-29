@@ -1302,6 +1302,42 @@
       "priority": 100,
       "passes": false,
       "notes": "Plano 04-75. O escritor de demonstração passou as jornadas já migradas com abertura SQLite bloqueada. A história permanece aberta até cobrir os demais fluxos e filas do PRD e demonstrar o corte no ambiente de homologação."
+    },
+    {
+      "id": "QA-01",
+      "title": "Verificar biblioteca e automação por teclado",
+      "description": "Exercitar duas larguras de tela na prévia PostgreSQL com massa sintética.",
+      "acceptanceCriteria": [
+        "Navegar por teclado até o documento da segunda página e baixar os bytes esperados.",
+        "Simular o rascunho com o texto da biblioteca e comprovar que a revisão e os gatilhos permanecem no estado original."
+      ],
+      "priority": 101,
+      "passes": true,
+      "notes": "Plano 05-01 verificado no Chromium com 1440 e 390 px. A fase 5 ainda depende das demais jornadas e perfis."
+    },
+    {
+      "id": "OPS-04",
+      "title": "Medir a linha de base das leituras PostgreSQL",
+      "description": "Medir leitura concorrente na prévia sintética com carga controlada.",
+      "acceptanceCriteria": [
+        "Medir seis rotas em seis clientes concorrentes.",
+        "Registrar erros, mediana, p95 e maior resposta por rota, sem conteúdo de cliente."
+      ],
+      "priority": 102,
+      "passes": true,
+      "notes": "Plano 07-01 verificado com 288 respostas HTTP 200. O volume do piloto depende de carga mista e critérios operacionais acordados."
+    },
+    {
+      "id": "HML-01",
+      "title": "Ensaiar e-mail localmente antes da homologação por provedor",
+      "description": "Verificar persistência PostgreSQL e contratos de e-mail e OAuth com adaptadores sintéticos.",
+      "acceptanceCriteria": [
+        "Recuperar caixas, cadastro, mensagens, anexos e vínculos no PostgreSQL.",
+        "Confirmar autorização por caixa, revogação e transporte inconclusivo sem novo envio automático."
+      ],
+      "priority": 103,
+      "passes": true,
+      "notes": "Plano 06-01 verificado com 32 testes PostgreSQL e 53 testes de e-mail e OAuth. A homologação externa continua pendente."
     }
   ]
 }

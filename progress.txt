@@ -874,3 +874,9 @@ Passaram 49 testes locais, duas sondas independentes e 15 verificações integra
 
 2026-11-29 | MIG-73 em execução | Biblioteca de mensagens salvas
 A migração 079 leva texto, identificadores e anexos da biblioteca ao PostgreSQL. A raiz e os checkpoints vinculam o inventário e a listagem só abre o arquivo completo. O download força o tratamento como anexo e a simulação reaproveita o texto de referências autorizadas. Passaram revisão independente, 15 verificações integradas e teste de cópia SQLite com UTF inválido, CSV e limpeza dos bytes emprestados. O Chromium confirmou paginação e download em desktop e celular na porta 4195. A escrita da biblioteca e a execução durável de automações ainda exigem trabalho. As verificações independentes da fase 5 avançam no runtime PostgreSQL.
+
+2026-11-29 | Fases 5 e 7 em paralelo | QA-01 e OPS-04 aceitos
+O teste de produto executou biblioteca, paginação, teclado, download e simulador de automação no Chromium a 1440 e 390 px. Confirmou bytes do CSV e preservação da revisão do rascunho. O teste de operação obteve 288 respostas HTTP 200 em 2,280 s, com seis conexões concorrentes. O p95 variou de 49,67 ms no catálogo de automações a 107,87 ms no quadro. Os planos 05-01 e 07-01 registram os resultados e os limites do teste local.
+
+2026-11-29 | Fase 6 em paralelo | HML-01 aceito
+O perfil de arquivo e restauro de e-mail passou 32 testes PostgreSQL. Os contratos de SMTP, caixa e OAuth passaram outros 53 testes locais com provedores simulados. A homologação com contas externas, a avaliação independente e as decisões de privacidade permanecem pendentes. A próxima ação em desenvolvimento é gravar e retirar mensagens salvas no PostgreSQL, incluindo anexos, recibos de idempotência e recuperação.

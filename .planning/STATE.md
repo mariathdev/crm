@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 92
-  completed_plans: 91
+  total_plans: 95
+  completed_plans: 94
   percent: 99
 ---
 
@@ -20,9 +20,9 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente e segue em paralelo às frentes de qualidade, provedores e operação. Os recortes 05-01, 06-01 e 07-01 já foram verificados no PostgreSQL.
 
-Last activity: 2026-11-29 — verificou a biblioteca PostgreSQL e o restauro dos anexos cifrados.
+Last activity: 2026-11-29 — concluiu os recortes de teclado, recuperação sintética de e-mail e leitura concorrente.
 
 ## Próxima sessão
 
