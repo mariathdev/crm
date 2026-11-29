@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
+import { lstat, mkdir, open } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
@@ -9,9 +9,10 @@ import { createContactMessageRepository } from './contact-messages.js';
 import { createDurableManualSend } from './durable-manual-send.js';
 import { createManualSendAuthorization } from './manual-send-worker.js';
 import { createSendIntentRepository } from './send-intents.js';
-import { demoProviderReference, restoreDemoHistory } from './demo-history-rollback.js';
+import { demoMediaId, demoMediaOffset, demoProviderReference, restoreDemoHistory } from './demo-history-rollback.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from './message-attachments.js';
 import { isLegacyAttachmentMetadata, targetAttachmentId } from './legacy-history.js';
+import { createSendMediaStore } from './send-media.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me']);
@@ -49,10 +50,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)) {
     throw new Error('Configuração inválida do escritor de demonstração.');
   }
-  let store;
+  let store, stagingStore;
   if (objectDirectory !== undefined) {
     if (typeof objectDirectory !== 'string' || !isAbsolute(objectDirectory)) throw new Error('Informe o volume privado de objetos.');
     store = await createFilesystemAttachmentStore(objectDirectory);
+    const stagingDirectory = join(objectDirectory, 'outgoing');
+    await mkdir(stagingDirectory, { recursive: true, mode: 0o700 });
+    stagingStore = await createFilesystemAttachmentStore(stagingDirectory);
   }
 
   const pool = new pg.Pool({ host, port, database, user: 'crm_runtime', password, max: 1, application_name: 'follow-leadz-demo-writer',
@@ -97,11 +101,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
   const attachments = store && createMessageAttachmentRepository({ pool: writerPool, keyProvider, store });
+  const mediaStore = stagingStore && createSendMediaStore({ store: stagingStore, keyProvider });
 
   return {
     restoreHistory(workspaces) {
       const intents = createSendIntentRepository({ pool: writerPool, keyProvider });
-      return restoreDemoHistory({ pool: writerPool, messages: repository, intents }, workspaces);
+      return restoreDemoHistory({ pool: writerPool, messages: repository, intents, attachments }, workspaces);
     },
     async close() {
       holder.removeListener('error', lost);
@@ -125,18 +130,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const schedules = source.prepare('SELECT * FROM scheduled_messages WHERE lead_id=? ORDER BY due_at,id');
       const mediaReferences = source.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
         JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
+      const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
       const crm = {
         get: leadId => lead.get(Number(leadId)),
         canonicalId: record => record.id,
         pipeline: pipelineId => stages.all(pipelineId).map(row => [row.id, row.name]),
         getLeadChannels: () => [],
         schedules: leadId => schedules.all(leadId),
-        attachmentAccess(mediaId) {
-          if (!Number.isSafeInteger(mediaId) || mediaId < 1) return { leadIds: [], shared: false };
-          return { leadIds: [...new Set(mediaReferences.all(mediaId).map(row => row.leadId))], shared: false };
-        },
         async attachment(mediaId, { canReadLead }) {
-          for (const { messageId, leadId } of mediaReferences.all(mediaId)) {
+          if (!Number.isSafeInteger(mediaId) || mediaId < 1) return null;
+          const references = mediaReferences.all(mediaId);
+          if (mediaId > demoMediaOffset && !references.length) {
+            const messageId = String(mediaId - demoMediaOffset);
+            const leadId = await repository.contactIdForMessage(workspaceId, messageId);
+            if (leadId) references.push({ messageId, leadId: Number(leadId) });
+          }
+          for (const { messageId, leadId } of references) {
             if (!canReadLead(leadId)) continue;
             const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
             if (!pair) continue;
@@ -180,17 +189,36 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         isSuppressed: ({ leadId }) => Boolean(suppression.get(Number(leadId)))
       });
       const durableManualSend = createDurableManualSend({
-        workspaceId, pool: writerPool, keyProvider, authorize,
-        send: ({ leadId, accountId, channelId }) => ({
-          accepted: true, leadId, accountId, channelId, providerReference: demoProviderReference(randomUUID())
-        }),
-        recordConfirmation: ({ tx, message }) => repository.appendMessageInTransaction(tx, workspaceId, message.leadId, {
-          direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(),
-          metadata: { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' }
-        })
+        workspaceId, pool: writerPool, keyProvider, authorize, mediaStore,
+        async send({ jobId, leadId, accountId, channelId, media }) {
+          if (media) await mediaStore.use(workspaceId, jobId, media, () => {});
+          return { accepted: true, leadId, accountId, channelId, providerReference: demoProviderReference(randomUUID()) };
+        },
+        recordConfirmation({ tx, jobId, message }) {
+          const { media } = message;
+          const save = async bytes => {
+            let attachment;
+            const saved = await repository.appendMessageInTransaction(tx, workspaceId, message.leadId, messageId => {
+              const metadata = { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' };
+              if (media) {
+                const mediaId = demoMediaId(messageId);
+                if (occupiedMedia.get(Number(mediaId), Number(mediaId))) throw new Error('Identificador de anexo ocupado na origem.');
+                const id = targetAttachmentId(workspaceId, messageId, mediaId);
+                attachment = { id, messageId, name: media.name, mime: media.mime, bytes };
+                Object.assign(metadata, { legacyAttachmentId: mediaId, attachmentId: id, attachmentKind: media.kind,
+                  attachmentName: media.name, attachmentMime: media.mime });
+              }
+              return { direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(), metadata };
+            });
+            if (!saved) throw new Error('O histórico confirmado não foi gravado.');
+            if (attachment) await attachments.createInTransaction(tx, workspaceId, attachment);
+            return saved;
+          };
+          return media ? mediaStore.use(workspaceId, jobId, media, save) : save();
+        }
       });
       return {
-        crm, workspaceId, durableManualSend, sending: new Set(), subscribers: new Set(), publishUpdate() {},
+        crm, workspaceId, durableManualSend, durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
         team: () => auth.team(workspaceId), pool: { listChannels: () => [] }, whatsapp: { account: () => 'demo' },
         deliveryFor(record, selection) {
           if (record?.channel !== 'demo' || (selection?.channelId && selection.channelId !== 'demo')) throw unavailable();

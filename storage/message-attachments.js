@@ -232,35 +232,43 @@ export function createMessageAttachmentRepository({ pool, keyProvider, store }) 
       { version: envelope_version, keyId: key_id, nonce, tag }, object_digest);
   }
 
-  return {
-    async create(workspaceId, attachment) {
-      const id = attachmentId(attachment.id);
-      const messageId = postgresRecordId(attachment.messageId);
-      const plaintext = encodeAttachment(attachment);
-      return withWorkspaceTransaction(pool, workspaceId, async tx => {
-        await lockAttachmentVolume(tx, workspaceId);
-        const { rows: [existing] } = await selectReference(tx, workspaceId, id);
-        if (existing) {
-          if (existing.message_id !== messageId) throw attachmentConflict();
-          if (!(await openReference(workspaceId, id, existing)).equals(plaintext)) throw attachmentConflict();
-          return { id, messageId, objectVersion: existing.object_version };
-        }
-        const message = await tx.query('SELECT id FROM crm.messages WHERE workspace_id = $1 AND id = $2', [workspaceId, messageId]);
-        if (!message.rowCount) {
-          throw Object.assign(new Error('A mensagem do anexo está indisponível.'), { code: 'ATTACHMENT_MESSAGE_MISSING' });
-        }
+  async function createInTransaction(tx, workspaceId, attachment) {
+    const id = attachmentId(attachment.id);
+    const messageId = postgresRecordId(attachment.messageId);
+    const plaintext = encodeAttachment(attachment);
+    try {
+      await lockAttachmentVolume(tx, workspaceId);
+      const { rows: [existing] } = await selectReference(tx, workspaceId, id);
+      if (existing) {
+        if (existing.message_id !== messageId) throw attachmentConflict();
+        const opened = await openReference(workspaceId, id, existing);
+        try { if (!opened.equals(plaintext)) throw attachmentConflict(); }
+        finally { opened.fill(0); }
+        return { id, messageId, objectVersion: existing.object_version };
+      }
+      const message = await tx.query('SELECT id FROM crm.messages WHERE workspace_id = $1 AND id = $2', [workspaceId, messageId]);
+      if (!message.rowCount) {
+        throw Object.assign(new Error('A mensagem do anexo está indisponível.'), { code: 'ATTACHMENT_MESSAGE_MISSING' });
+      }
 
-        const objectVersion = randomUUID();
-        const context = attachmentContext(workspaceId, id, messageId, objectVersion);
-        const { version, keyId, nonce, tag, ciphertext } = await encryption.sealBytes(context, plaintext);
-        const objectDigest = digest(ciphertext);
-        await store.publish(context, ciphertext);
-        const verified = await openObject(context, { version, keyId, nonce, tag }, objectDigest);
-        if (!verified.equals(plaintext)) throw invalidObject();
-        await insertReference(tx, workspaceId, id, messageId, objectVersion, { version, keyId, nonce, tag }, objectDigest);
-        return { id, messageId, objectVersion };
-      });
+      const objectVersion = randomUUID();
+      const context = attachmentContext(workspaceId, id, messageId, objectVersion);
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.sealBytes(context, plaintext);
+      const objectDigest = digest(ciphertext);
+      await store.publish(context, ciphertext);
+      const verified = await openObject(context, { version, keyId, nonce, tag }, objectDigest);
+      try { if (!verified.equals(plaintext)) throw invalidObject(); }
+      finally { verified.fill(0); }
+      await insertReference(tx, workspaceId, id, messageId, objectVersion, { version, keyId, nonce, tag }, objectDigest);
+      return { id, messageId, objectVersion };
+    } finally { plaintext.fill(0); }
+  }
+
+  return {
+    create(workspaceId, attachment) {
+      return withWorkspaceTransaction(pool, workspaceId, tx => createInTransaction(tx, workspaceId, attachment));
     },
+    createInTransaction,
 
     async applyAttachmentImport(workspaceId, { attachment, message, contactId, sourcePage, batch }) {
       if (!isPostgresWorkspaceId(workspaceId) || batch?.domain !== 'anexos' || batch.expectedCount !== 1

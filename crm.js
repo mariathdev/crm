@@ -946,9 +946,15 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     },
     recordOutbound: (leadId, reference, body, usedDraft, audioId, account, metadata) =>
       transaction(() => recordOutbound(leadId, reference, body, usedDraft, audioId, account, metadata)),
-    restoreConfirmedOutbound(messageId, leadId, reference, body, account, metadata) {
+    restoreConfirmedOutbound(messageId, leadId, reference, body, account, metadata, media) {
       if (!Number.isSafeInteger(messageId) || messageId < 1) throw new TypeError('Informe o ID original da mensagem confirmada.');
-      return transaction(() => recordOutbound(leadId, reference, body, false, null, account, metadata, messageId));
+      return transaction(() => {
+        if (media) {
+          db.prepare('INSERT INTO audio_clips(id,bytes) VALUES (?,?)').run(media.id, media.bytes);
+          addDetails.run(media.id, media.kind, media.name, media.mime);
+        }
+        recordOutbound(leadId, reference, body, false, media?.id, account, metadata, messageId);
+      });
     },
     close: () => db.close()
   };

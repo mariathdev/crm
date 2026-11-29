@@ -75,7 +75,7 @@ export function sendAttachment(response, media, rangeHeader) {
   return response.end(media.bytes);
 }
 
-export async function uploadedAttachment({ name, mime, mode, data }) {
+export async function uploadedAttachment({ name, mime, mode, data }, { deferAudio = false } = {}) {
   const filename = requiredText(name, 240).replace(/[\x00-\x1f\x7f/\\]/g, '_').toWellFormed();
   if (typeof data !== 'string' || data.length > 4 * Math.ceil(mediaLimit / 3)
       || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
@@ -84,9 +84,13 @@ export async function uploadedAttachment({ name, mime, mode, data }) {
   const bytes = Buffer.from(data, 'base64');
   if (!bytes.length || bytes.length > mediaLimit) throw new RequestError(400, 'Selecione um arquivo de até 24 MB.');
   if (mode === 'audio') {
-    if (bytes.length > 8 * 1024 * 1024) throw new RequestError(400, 'Selecione um áudio de até 8 MB.');
-    const converted = await convertVoiceNote(bytes).catch(error => { throw new RequestError(422, error.message); });
-    return { kind: 'audio', bytes: converted, name: filename, mime: 'audio/ogg' };
+    const prepareBytes = () => convertVoiceNote(bytes).catch(error => { throw new RequestError(422, error.message); });
+    let converted;
+    try {
+      if (bytes.length > 8 * 1024 * 1024) throw new RequestError(400, 'Selecione um áudio de até 8 MB.');
+      converted = deferAudio ? bytes : await prepareBytes();
+      return { kind: 'audio', bytes: converted, name: filename, mime: 'audio/ogg', ...(deferAudio && { prepareBytes }) };
+    } finally { if (converted !== bytes) bytes.fill(0); }
   }
   if (mode === 'media') {
     if (bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) return { kind: 'image', bytes, name: filename, mime: 'image/jpeg' };
@@ -98,5 +102,10 @@ export async function uploadedAttachment({ name, mime, mode, data }) {
   const safeMime = typeof mime === 'string' && mime.length <= 120 && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mime)
     ? mime : 'application/octet-stream';
   return { kind: 'document', bytes, name: filename, mime: safeMime };
+}
+
+export function attachmentMessageBody(caption, { kind, name }) {
+  if (typeof caption !== 'string' || caption.trim().length > 4000) throw new RequestError(400, 'Use até 4000 caracteres na legenda.');
+  return kind === 'audio' ? '[Áudio] ' + name : caption.trim();
 }
 

@@ -22,7 +22,7 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou reversão demo preservando IDs e download autorizado de anexos do volume cifrado.
+Last activity: 2026-11-29 — validou envio de documento e áudio no escritor demo com repetição idempotente e reversão preservando IDs e bytes.
 
 ## Próxima sessão
 

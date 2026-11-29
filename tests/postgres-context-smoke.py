@@ -889,10 +889,14 @@ def verify(*, cutover_only=False):
                            "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-cutover-rehearsal.test.js"],
                           "PostgreSQL: cópia conjunta do ensaio pronta para exportação.", restore_cutover,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-http-history.test.js", env=environment)
         if cutover_only:
+            run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+                "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)
             return
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
-        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_media_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_inbox_import_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_inbox_wrong_fixture TEMPLATE crm_fixture")
@@ -1127,8 +1131,6 @@ def verify(*, cutover_only=False):
                 or any(marker in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
             raise RuntimeError("A cópia lógica do índice exato diverge da quantidade ou expõe identificadores de teste.")
         print("PostgreSQL: cópia lógica pelo papel de backup incluiu 250 índices exatos sem texto claro.")
-        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
-            "node", "--test", "tests/postgres-http-history.test.js", env=environment)
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)
         job_dump = run(
@@ -1386,5 +1388,5 @@ def verify(*, cutover_only=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cutover-only", action="store_true", help="executa apenas o ensaio conjunto de migração e restauro")
+    parser.add_argument("--cutover-only", action="store_true", help="executa o ensaio de migração, restauro, escritor HTTP e fila de envios")
     verify(cutover_only=parser.parse_args().cutover_only)

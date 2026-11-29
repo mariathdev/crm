@@ -360,8 +360,16 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       `, [workspaceId]);
       const id = BigInt(row?.id ?? 0) + 1n;
       if (id > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('O identificador da mensagem excede o limite da aplicação.');
-      const { context, envelope } = await sealedMessage(workspaceId, contactId, { ...message, id: id.toString() });
+      const messageId = id.toString();
+      const prepared = typeof message === 'function' ? message(messageId) : message;
+      const { context, envelope } = await sealedMessage(workspaceId, contactId, { ...prepared, id: messageId });
       return insertMessage(tx, context, envelope);
+    },
+
+    async contactIdForMessage(workspaceId, messageId) {
+      const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(
+        'SELECT contact_id::text FROM crm.messages WHERE workspace_id=$1 AND id=$2', [workspaceId, postgresRecordId(messageId)]));
+      return row?.contact_id ?? null;
     },
 
     async applyMessageImportBatch(workspaceId, { batch, contactSource, contact, messages }) {

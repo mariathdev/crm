@@ -16,7 +16,7 @@ import { createAnalytics } from './analytics.js';
 import { createMailer } from './mailer.js';
 import { createAiActions } from './ai-actions.js';
 import { createAiResponseQueue, DEFAULT_HANDOFF_MESSAGE, responseDelay } from './ai-response-queue.js';
-import { RequestError, requiredText, uploadedAttachment } from './server-utils.js';
+import { RequestError, requiredText, uploadedAttachment, attachmentMessageBody } from './server-utils.js';
 import { canAccessLead, hasPermission } from './permissions.js';
 
 /** Every company owns its databases, queues, subscriptions, credentials and WhatsApp sessions. */
@@ -234,10 +234,8 @@ async function messagePayload(data) {
   if (data.quickId !== undefined && !saved?.audio_id) throw new RequestError(400, 'Selecione uma mensagem salva com anexo.');
   const media = data.upload ? await uploadedAttachment(data.upload) : saved ? crm.attachment(saved.audio_id) : null;
   if (!media) return { body: requiredText(data.body, 4000), audio_id: null };
-  const caption = data.body ?? saved?.body ?? '';
-  if (typeof caption !== 'string' || caption.trim().length > 4000) throw new RequestError(400, 'Use até 4000 caracteres na legenda.');
   return {
-    body: media.kind === 'audio' ? '[Áudio] ' + (saved?.title ?? media.name) : caption.trim(),
+    body: attachmentMessageBody(data.body ?? saved?.body ?? '', { kind: media.kind, name: saved?.title ?? media.name }),
     audio_id: saved ? saved.audio_id : media,
     media
   };

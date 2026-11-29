@@ -343,9 +343,31 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const disabled = () => assert.fail('Um segundo escritor não pode aceitar requisições.');
   const bootFailure = /CRM encerrou durante a inicialização/;
   const key = { 'Idempotency-Key': randomUUID() };
-  const draft = ['Mensagem escrita com configuração nativa A', 'Mensagem escrita com configuração nativa B'];
+  const draft = ['Mensagem escrita com configuração nativa A', '[Áudio] Voz de confirmação.wav'];
+  const waveform = Buffer.alloc(1644);
+  waveform.write('RIFF');
+  waveform.writeUInt32LE(waveform.length - 8, 4);
+  waveform.write('WAVEfmt ', 8);
+  waveform.writeUInt32LE(16, 16);
+  waveform.writeUInt16LE(1, 20);
+  waveform.writeUInt16LE(1, 22);
+  waveform.writeUInt32LE(8000, 24);
+  waveform.writeUInt32LE(16000, 28);
+  waveform.writeUInt16LE(2, 32);
+  waveform.writeUInt16LE(16, 34);
+  waveform.write('data', 36);
+  waveform.writeUInt32LE(waveform.length - 44, 40);
+  const pdf = '%PDF-confirmado-empresa-1';
+  const payloads = [
+    { body: draft[0], upload: { name: 'Documento confirmado.pdf', mode: 'document',
+      mime: 'application/pdf', data: Buffer.from(pdf).toString('base64') } },
+    { body: '   ', upload: { name: 'Voz de confirmação.wav', mode: 'audio',
+      mime: 'audio/wav', data: waveform.toString('base64') } }
+  ];
   const receipts = [];
   const restoredIds = [];
+  const restoredMediaIds = [];
+  const restoredMediaBytes = [];
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
@@ -372,13 +394,24 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
         assert.equal(switched.status, 200);
         cookie = switched.cookie;
       }
-      const response = await api('/api/leads/2', { body: draft[index] }, cookie, key);
+      const response = await api('/api/leads/2', payloads[index], cookie, key);
       assert.equal(response.status, 201, response.body);
       receipts.push(JSON.parse(response.body).externalId);
+      const repeated = await api('/api/leads/2', payloads[index], cookie, key);
+      assert.equal(repeated.status, 201, repeated.body);
+      assert.equal(JSON.parse(repeated.body).externalId, receipts[index]);
       const opened = await api('/api/leads/2', undefined, cookie);
       assert.equal(opened.status, 200, opened.body);
       const history = JSON.parse(opened.body).messages;
-      assert.equal(history.filter(row => row.body === draft[index]).length, 1);
+      const confirmed = history.filter(row => row.body === draft[index]);
+      assert.equal(confirmed.length, 1);
+      assert.equal(confirmed[0].attachment.name, payloads[index].upload.name);
+      restoredMediaIds.push(confirmed[0].audio_id);
+      const uploaded = await api('/api/media/' + confirmed[0].audio_id, undefined, cookie);
+      assert.equal(uploaded.status, 200);
+      if (index) assert.equal(uploaded.bytes.toString('ascii', 0, 4), 'OggS');
+      else assert.equal(uploaded.body, pdf);
+      restoredMediaBytes.push(uploaded.bytes);
       const mediaHistory = await api('/api/leads/3', undefined, cookie);
       assert.equal(mediaHistory.status, 200, mediaHistory.body);
       const { audio_id: mediaId, id: messageId } = JSON.parse(mediaHistory.body).messages.find(row => row.attachment?.kind === 'document');
@@ -386,6 +419,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(media.status, 200);
       assert.equal(media.body, '%PDF-demo-Empresa ' + (index + 1));
       if (!index) {
+        assert.equal((await api('/api/media/' + confirmed[0].audio_id, undefined, restricted.cookie)).status, 404);
+        const edited = { ...payloads[index], upload: { ...payloads[index].upload, data: Buffer.from(pdf + '-alterado').toString('base64') } };
+        assert.equal((await api('/api/leads/2', edited, cookie, key)).status, 409);
         assert.equal((await api('/api/media/' + mediaId, undefined, restricted.cookie)).status, 404);
         assert.equal((await api('/api/media/1', undefined, cookie)).status, 404);
         const { rows: [{ object_version: version }] } = await withWorkspaceTransaction(pool, workspace.id, tx => tx.query(
@@ -407,10 +443,16 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['12000']));
   await withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
-    const replay = await api('/api/leads/2', { body: draft[0] }, owner.cookie, key);
+    const replay = await api('/api/leads/2', payloads[0], owner.cookie, key);
     assert.equal(replay.status, 201);
     assert.equal(JSON.parse(replay.body).externalId, receipts[0]);
-  }, { demoWriter: true });
+    const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+    const replayVoice = await api('/api/leads/2', payloads[1], switched.cookie, key);
+    assert.equal(replayVoice.status, 201, replayVoice.body);
+    assert.equal(JSON.parse(replayVoice.body).externalId, receipts[1]);
+    const newVoice = await api('/api/leads/2', payloads[1], switched.cookie, { 'Idempotency-Key': randomUUID() });
+    assert.equal(newVoice.status, 422, newVoice.body);
+  }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') });
   for (const [index, workspace] of workspaces.entries()) {
     const page = await repository.page(workspace.id, 2);
     const rows = page.messages.filter(message => message.externalId === receipts[index] && message.direction === 'out');
@@ -431,6 +473,16 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     await setState('confirmed', null);
   }
+  const { rows: [{ object_version: peerVersion }] } = await withWorkspaceTransaction(pool, peer, tx => tx.query(
+    'SELECT object_version FROM crm.message_attachments WHERE workspace_id=$1 AND message_id=$2', [peer, restoredIds[1]]));
+  const peerObject = join(configuration.directory, 'objects', peer + '.' + peerVersion + '.enc');
+  renameSync(peerObject, peerObject + '.hold');
+  try {
+    const blocked = await runConfiguredRollback(dataDirectory);
+    assert.equal(blocked.code, 1);
+    assert.ok(blocked.stderr.includes('ATTACHMENT_OBJECT_MISSING'));
+    assert.deepEqual(sourceDigests(), frozen);
+  } finally { renameSync(peerObject + '.hold', peerObject); }
   const peerFile = join(workspaces[1].directory, 'inbox.sqlite');
   const conflictingId = restoredIds[1];
   const editPeer = operation => {
@@ -463,7 +515,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const opened = await api('/api/leads/2', undefined, cookie);
       assert.equal(opened.status, 200, opened.body);
       const history = JSON.parse(opened.body).messages;
-      assert.deepEqual(history.filter(row => row.body === draft[index]).map(({ id }) => id), [restoredIds[index]]);
+      assert.deepEqual(history.filter(row => row.body === draft[index]).map(({ id, audio_id }) => [id, audio_id]),
+        [[restoredIds[index], restoredMediaIds[index]]]);
+      const uploaded = await api('/api/media/' + restoredMediaIds[index], undefined, cookie);
+      assert.equal(uploaded.status, 200);
+      assert.deepEqual(uploaded.bytes, restoredMediaBytes[index]);
     }
   });
 }
@@ -566,7 +622,7 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
-async function withServer(directory, encrypted, run, { demoWriter = false } = {}) {
+async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -575,6 +631,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false } = {}
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
       ...(demoWriter && demoEnvironment()),
+      ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },
     stdio: 'ignore'
   });

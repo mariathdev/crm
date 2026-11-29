@@ -1,21 +1,53 @@
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openCrm } from '../crm.js';
 import { withWorkspaceTransaction } from './postgres.js';
+import { targetAttachmentId } from './legacy-history.js';
 
 const receiptPrefix = 'demo-';
 export const demoProviderReference = id => receiptPrefix + id;
 const pending = () => Object.assign(new Error('Existem envios sem conciliação no escritor PostgreSQL.'), { code: 'DEMO_ROLLBACK_PENDING' });
 const mismatch = () => Object.assign(new Error('O histórico local diverge dos envios confirmados.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
 
+export const demoMediaOffset = 2 ** 52;
+export function demoMediaId(messageId) {
+  const id = Number(messageId);
+  if (!Number.isSafeInteger(id) || id < 1 || id >= demoMediaOffset) throw mismatch();
+  return String(demoMediaOffset + id);
+}
+
 function matches(row, message) {
   const { account, channelId, senderUserId, senderKind } = message.metadata;
   return String(row.id) === message.id && row.body === message.body && row.created_at === message.createdAt && row.account === account
-    && row.channel_id === channelId && row.sender_user_id === senderUserId && row.sender_kind === senderKind;
+    && row.channel_id === channelId && row.sender_user_id === senderUserId && row.sender_kind === senderKind
+    && (row.audio_id === null ? undefined : String(row.audio_id)) === message.metadata.legacyAttachmentId;
 }
 
-async function planWorkspace({ pool, messages, intents }, { id: workspaceId, directory }) {
+function matchesMedia(object, media) {
+  return object?.bytes?.length === media.length && object.kind === media.kind && object.name === media.name && object.mime === media.mime
+    && createHash('sha256').update(object.bytes).digest('hex') === media.sha256;
+}
+
+async function useConfirmedMedia(attachments, workspaceId, message, media, consume) {
+  if (!media) {
+    if (message.metadata.legacyAttachmentId !== undefined || message.metadata.attachmentId !== undefined) throw mismatch();
+    return consume();
+  }
+  const mediaId = demoMediaId(message.id);
+  const id = targetAttachmentId(workspaceId, message.id, mediaId);
+  const metadata = message.metadata;
+  if (!attachments || metadata.legacyAttachmentId !== mediaId || metadata.attachmentId !== id
+    || metadata.attachmentKind !== media.kind || metadata.attachmentName !== media.name || metadata.attachmentMime !== media.mime) throw mismatch();
+  const object = await attachments.get(workspaceId, { id, messageId: message.id });
+  try {
+    if (!matchesMedia(object && { ...object, kind: media.kind }, media)) throw mismatch();
+    return await consume({ ...object, id: Number(mediaId), kind: media.kind });
+  } finally { object?.bytes.fill(0); }
+}
+
+async function planWorkspace({ pool, messages, intents, attachments }, { id: workspaceId, directory }) {
   const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx =>
     tx.query(`SELECT job.id,job.state FROM crm.send_intents job WHERE job.workspace_id=$1
       AND (job.state<>'blocked' OR EXISTS (SELECT 1 FROM crm.send_attempts attempt
@@ -34,9 +66,11 @@ async function planWorkspace({ pool, messages, intents }, { id: workspaceId, dir
   }
   const source = new DatabaseSync(filename, { readOnly: true });
   try {
-    const local = source.prepare(`SELECT id, body, created_at, account, channel_id, sender_user_id, sender_kind FROM messages
+    const local = source.prepare(`SELECT id, body, created_at, account, channel_id, sender_user_id, sender_kind, audio_id FROM messages
       WHERE lead_id=? AND direction='out' AND (raw_external_id=? OR external_id=?)`);
     const occupied = source.prepare('SELECT 1 FROM messages WHERE id=?');
+    const localMedia = source.prepare('SELECT a.bytes,d.kind,d.name,d.mime FROM audio_clips a JOIN attachment_details d ON d.id=a.id WHERE a.id=?');
+    const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
     const changes = [];
     for (const { id } of source.prepare("SELECT id FROM leads WHERE channel='demo' ORDER BY id").iterate()) {
       let page, before;
@@ -52,17 +86,25 @@ async function planWorkspace({ pool, messages, intents }, { id: workspaceId, dir
           receipts.delete(message.externalId);
           const existing = local.all(id, message.externalId, 'channel:demo:' + message.externalId);
           if (existing.length > 1 || (existing[0] && !matches(existing[0], message))) throw mismatch();
+          await useConfirmedMedia(attachments, workspaceId, message, receipt.media, media => {
+            if (!media) return;
+            if (existing.length) {
+              const previous = localMedia.get(media.id);
+              try { if (!matchesMedia(previous, receipt.media)) throw mismatch(); }
+              finally { previous?.bytes.fill(0); }
+            } else if (occupiedMedia.get(media.id, media.id)) throw mismatch();
+          });
           if (!existing.length) {
             const messageId = Number(message.id);
             if (!Number.isSafeInteger(messageId) || messageId < 1 || occupied.get(messageId)) throw mismatch();
-            changes.push({ id, message });
+            changes.push({ id, message, media: receipt.media });
           }
         }
         before = page.messages[0]?.id;
       } while (page.hasMore);
     }
     if (receipts.size) throw mismatch();
-    return { filename, changes };
+    return { workspaceId, filename, changes };
   } finally { source.close(); }
 }
 
@@ -71,14 +113,15 @@ export async function restoreDemoHistory(ports, workspaces) {
   const plans = [];
   for (const scope of workspaces) plans.push(await planWorkspace(ports, scope));
   let restored = 0;
-  for (const { filename, changes } of plans) {
+  for (const { workspaceId, filename, changes } of plans) {
     if (!changes.length) continue;
     const crm = openCrm(filename, { externalAutomations: true });
     try {
-      for (const { id, message } of changes) {
+      for (const { id, message, media } of changes) {
         const { account, channelId, senderUserId, senderKind } = message.metadata;
-        crm.restoreConfirmedOutbound(Number(message.id), id, message.externalId, message.body, account,
-          { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt });
+        await useConfirmedMedia(ports.attachments, workspaceId, message, media, restoredMedia =>
+          crm.restoreConfirmedOutbound(Number(message.id), id, message.externalId, message.body, account,
+            { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt }, restoredMedia));
         restored += 1;
       }
     } finally { crm.close(); }

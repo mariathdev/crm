@@ -25,7 +25,7 @@ import { visibleWorkflow,prepareWorkflowInput } from './workflow-access.js';
 import { enforceRoutePermissions } from './route-permissions.js';
 import { requireLeadAccess, visibleLead, scopedAnalytics, canReadAttachment } from './access-scope.js';
 import { convertVoiceNote } from './audio.js';
-import { RequestError,json,readJson,requiredText,uploadedAttachment,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit } from './server-utils.js';
+import { RequestError,json,readJson,requiredText,uploadedAttachment,attachmentMessageBody,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit } from './server-utils.js';
 
 const directory=resolve(process.env.DATA_DIR||'data');
 const port=Number(process.env.PORT??3000);if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT inválida');
@@ -600,13 +600,17 @@ const server=createServer(async(request,response)=>{
     const mediaMatch = path.match(/^\/api\/(audio|media)\/(\d+)$/);
     if (method === 'GET' && mediaMatch) {
       const mediaId=Number(mediaMatch[2]);
-      if(!canReadAttachment(user,crm,mediaId))throw new RequestError(404,'Anexo indisponível.');
-      const media = await crm.attachment(mediaId, {canReadLead:id=>canAccessLead(currentMember(),crm.get(id))});
+      const canReadMedia = member => demoWriter ? hasPermission(member,'inbox.view') : canReadAttachment(member,crm,mediaId);
+      if(!canReadMedia(user))throw new RequestError(404,'Anexo indisponível.');
+      const media = await crm.attachment(mediaId, {canReadLead:id=>{
+        const member=currentMember();
+        return canReadMedia(member)&&canAccessLead(member,crm.get(id));
+      }});
       let allowed=false;
       try {
         if (media && (mediaMatch[1] !== 'audio' || media.kind === 'audio')) {
           const member=currentMember();
-          allowed=canReadAttachment(member,crm,mediaId) &&
+          allowed=canReadMedia(member) &&
             (media.authorizedLeadId===undefined||canAccessLead(member,crm.get(media.authorizedLeadId)));
         }
         if(!allowed)throw new RequestError(404,'Anexo indisponível.');
@@ -748,22 +752,28 @@ const server=createServer(async(request,response)=>{
         }
         if (sending.has(lead.id)) throw new RequestError(409, 'Já há uma resposta em processamento.');
         sending.add(lead.id);
+        let upload;
         try {
           if (runtime.durableManualSend) {
-            if (data.upload || data.quickId !== undefined || data.usedDraft === true) {
-              throw new RequestError(409,'O envio durável desta empresa aceita mensagens de texto sem anexo ou baixa de rascunho.');
+            if ((data.upload && !runtime.durableMedia) || data.quickId !== undefined || data.usedDraft === true) {
+              throw new RequestError(409,'O tipo de envio está indisponível neste ensaio.');
             }
             const commandId=request.headers['idempotency-key'];
             if (typeof commandId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(commandId)) {
               throw new RequestError(400,'Informe uma chave de idempotência válida para o envio.');
             }
-            const body=requiredText(data.body,4000);
-            if (!body.isWellFormed()) throw new RequestError(400,'Informe um texto válido para o envio.');
+            if (data.upload && (typeof data.upload !== 'object' || Array.isArray(data.upload))) {
+              throw new RequestError(400,'Informe um anexo válido.');
+            }
             const member=currentMember();
             requireLeadAccess(member,crm.get(lead.id));
             const assertCurrent=()=>requireLeadAccess(currentMember(),crm.get(lead.id));
+            if (data.upload) upload=await uploadedAttachment(data.upload, { deferAudio: true });
+            const body = upload ? attachmentMessageBody(data.body ?? '', upload) : requiredText(data.body,4000);
+            if (!body.isWellFormed()) throw new RequestError(400,'Informe um texto válido para o envio.');
+            assertCurrent();
             const result=await runtime.durableManualSend({ commandId, actorId:member.id, leadId:String(crm.canonicalId(lead)),
-              channelId:data.channelId, body, assertCurrent, resolveDelivery:()=>deliveryFor(assertCurrent(),{channelId:data.channelId}) }).catch(error => {
+              channelId:data.channelId, body, upload, assertCurrent, resolveDelivery:()=>deliveryFor(assertCurrent(),{channelId:data.channelId}) }).catch(error => {
               assertCurrent();
               if (error.code==='SEND_COMMAND_CONFLICT') throw new RequestError(409,'A chave já pertence a outro envio.');
               if (error.code==='SEND_NOT_AUTHORIZED') throw new RequestError(403,'O envio perdeu a autorização.');
@@ -788,6 +798,7 @@ const server=createServer(async(request,response)=>{
           publishUpdate();
           return json(response, 201, { externalId });
         } finally {
+          upload?.bytes.fill(0);
           sending.delete(lead.id);
         }
       }
