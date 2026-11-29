@@ -1,10 +1,15 @@
-import { legacyCalendarEventOrder } from './legacy-calendars.js';
-import { inspectAcceptedLegacyMeetingSources } from './legacy-inventory.js';
+import { createHash } from 'node:crypto';
+import { legacyCalendarEventOrder, legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256 } from './legacy-calendars.js';
+import { inspectAcceptedLegacyMeetingSources, inspectAcceptedLegacyOperations } from './legacy-inventory.js';
 import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTrimCharactersSql, operationsVaultMarker,
-  reconcileLegacyOperationScope } from './legacy-operations-source.js';
+  reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
-const sessionStates = ['recording', 'complete', 'failed'];
+export const legacyMeetingSessionStates = Object.freeze(['recording', 'complete', 'failed']);
+export const legacyMeetingTranscriptMaxBatch = 16;
+export const legacyMeetingChunkOrder = 'transcript_id COLLATE BINARY, sequence';
+const sessionOrder = 'created_at, id COLLATE BINARY';
 const requestStates = ['processing', 'interrupted', 'complete', 'failed'];
 const audioProviders = ['openai', 'gemini'];
 const requestFile = file => file === 'meeting-transcriptions.sqlite' || file.endsWith('/meeting-transcriptions.sqlite');
@@ -105,7 +110,7 @@ function readSessions(database, hasSessions, events, members, leads, diagnose) {
           AND length(session_key) > length(event_id || ':') THEN 'capture'
         ELSE 'unknown'
       END AS origin
-    FROM main.op_transcripts ORDER BY created_at, id COLLATE BINARY`;
+    FROM main.op_transcripts ORDER BY ${sessionOrder}`;
   for (const row of rows(database, sql)) {
     const ordinal = index.size + 1;
     const note = code => diagnose(code, 'sessions', ordinal);
@@ -113,7 +118,7 @@ function readSessions(database, hasSessions, events, members, leads, diagnose) {
     if (!event?.inScope) note('session_event_unavailable');
     const createdAt = instant(row.created_at, note, 'session_creation_invalid');
     const completedAt = instant(row.completed_at, note, 'session_completion_invalid', { optional: true });
-    const status = sessionStates.includes(row.status) ? row.status : 'unknown';
+    const status = legacyMeetingSessionStates.includes(row.status) ? row.status : 'unknown';
     if (status === 'unknown') note('session_state_unknown');
     if ((status === 'recording' && row.completed_at !== null)
       || (['complete', 'failed'].includes(status) && completedAt === null)
@@ -139,7 +144,7 @@ function readChunks(database, hasChunks, sessions, diagnose) {
   return Array.from(rows(database, `SELECT transcript_id, sequence, provider, started_at, ended_at,
       typeof(text) = 'text' AND length(CAST(trim(text, ${legacyTrimCharactersSql}) AS BLOB)) > 0
         AND instr(text, char(0)) = 0 AND text NOT GLOB ('*[' || char(8,11,12,14) || '-' || char(31,127) || ']*') AS has_text
-    FROM main.op_transcript_chunks ORDER BY transcript_id COLLATE BINARY, sequence`), (row, index) => {
+    FROM main.op_transcript_chunks ORDER BY ${legacyMeetingChunkOrder}`), (row, index) => {
     const ordinal = index + 1;
     const note = code => diagnose(code, 'chunks', ordinal);
     const session = sessions.get(row.transcript_id);
@@ -261,19 +266,24 @@ function readRequests(database, hasRequests, hasChunks, sessions, diagnose) {
   });
 }
 
+function projectArchive(database, tables, members, leads, diagnose) {
+  const hasSessions = hasOperationTable(database, tables, 'op_transcripts', invalid);
+  const hasChunks = hasOperationTable(database, tables, 'op_transcript_chunks', invalid);
+  const events = readEvents(database, tables, members);
+  const sessions = readSessions(database, hasSessions, events, members, leads, diagnose);
+  const chunks = readChunks(database, hasChunks, sessions, diagnose);
+  addGaps(sessions, diagnose);
+  return { hasSessions, hasChunks, events, sessions, chunks };
+}
+
 function projectWorkspace(database, operations, requests, members, leads) {
   const counts = new Map(operations?.tables?.map(({ name, rows }) => [name, rows]));
   const tables = new Set(counts.keys());
   const diagnostics = [];
   const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
-  const hasSessions = hasOperationTable(database, tables, 'op_transcripts', invalid);
-  const hasChunks = hasOperationTable(database, tables, 'op_transcript_chunks', invalid);
+  const { hasSessions, hasChunks, events, sessions, chunks } = projectArchive(database, tables, members, leads, diagnose);
   const hasReceipts = hasOperationTable(database, tables, 'op_meeting_receipts', invalid);
   const hasRequests = requests?.status === 'present';
-  const events = readEvents(database, tables, members);
-  const sessions = readSessions(database, hasSessions, events, members, leads, diagnose);
-  const chunks = readChunks(database, hasChunks, sessions, diagnose);
-  addGaps(sessions, diagnose);
   const receipts = readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, diagnose);
   const requestRows = readRequests(database, hasRequests, hasChunks, sessions, diagnose);
   const totals = { sessions: sessions.size, chunks: chunks.length, receipts: receipts.length, requests: requestRows.length };
@@ -312,4 +322,102 @@ export async function planLegacyMeetingTranscripts(directory, acceptedInventory)
     workspaces.push({ workspaceId, ...projection });
   }
   return { formatVersion: 1, manifestSha256, workspaces };
+}
+
+export function legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize) {
+  return createHash('sha256').update(JSON.stringify([
+    'follow-leadz.crm.meeting-transcripts', 1, sourceManifestSha256, eventsPlanSha256, batchSize
+  ])).digest('hex');
+}
+
+function privateText(value, maximum, optional = false) {
+  if (value === null && optional) return value;
+  if (typeof value !== 'string' || !value.isWellFormed() || value.length > maximum) throw invalid();
+  return value;
+}
+
+function privateNumber(value, optional = false) {
+  if (value === null && optional) return value;
+  if (typeof value !== 'bigint') throw invalid();
+  return value.toString();
+}
+
+function sessionPayload(row, record) {
+  const leadId = privateNumber(row.lead_id, true);
+  return { ...record, id: privateText(row.id, 1024), eventId: privateText(row.event_id, 1024),
+    leadId, linkedLeadId: record.lead === 'verified' ? leadId : null,
+    createdBy: privateText(row.created_by, 1024, true), sessionKey: privateText(row.session_key, 1024, true),
+    title: privateText(row.title, 200), sourceStatus: privateText(row.status, 1024), sourceProvider: privateText(row.provider, 100),
+    sourceCreatedAt: privateText(row.created_at, 1024), sourceCompletedAt: privateText(row.completed_at, 1024, true) };
+}
+
+function chunkPayload(row, record) {
+  return { ...record, transcriptId: privateText(row.transcript_id, 1024), sourceSequence: privateNumber(row.sequence),
+    text: privateText(row.text, 1_000_000), sourceProvider: privateText(row.provider, 100),
+    sourceStartedAt: privateText(row.started_at, 1024, true), sourceEndedAt: privateText(row.ended_at, 1024, true) };
+}
+
+function privatePage(database, archive, diagnostics, { type, batchSize, batchNumber }) {
+  const offset = (batchNumber - 1) * batchSize;
+  const sessions = type === 'session';
+  const domain = sessions ? 'sessions' : 'chunks';
+  const records = sessions ? Array.from(archive.sessions.values(), ({ record }) => record) : archive.chunks;
+  const page = records.slice(offset, offset + batchSize);
+  if (!page.length) throw invalid();
+  const sql = sessions
+    ? `SELECT id,event_id,lead_id,title,created_by,session_key,status,provider,created_at,completed_at
+       FROM main.op_transcripts ORDER BY ${sessionOrder} LIMIT ? OFFSET ?`
+    : `SELECT transcript_id,sequence,text,provider,started_at,ended_at
+       FROM main.op_transcript_chunks ORDER BY ${legacyMeetingChunkOrder} LIMIT ? OFFSET ?`;
+  const statement = database.prepare(sql);
+  statement.setReadBigInts(true);
+  const lookup = new Map(page.map(({ ordinal }) => [ordinal, []]));
+  for (const { code, domain: scope, ordinal } of diagnostics) {
+    if (scope === domain && lookup.has(ordinal)) lookup.get(ordinal).push(code);
+  }
+  const project = sessions ? sessionPayload : chunkPayload;
+  const selected = Array.from(statement.iterate(batchSize, offset), (row, index) => {
+    const record = page[index];
+    if (!record) throw invalid();
+    return { ...project(row, record), issues: lookup.get(record.ordinal) };
+  });
+  if (selected.length !== page.length) throw invalid();
+  return selected;
+}
+
+/** Only the selected archive page may leave the checked SQLite copy after operations custody. */
+export async function readLegacyPrivateMeetingTranscriptBatch(directory, inventory, selection, { getLegacyKey } = {}) {
+  const chosen = { ...selection };
+  const { workspaceId, type, batchSize = 16, batchNumber, transcriptPlanSha256, calendarBatchSize = 100 } = chosen;
+  if (!isPostgresWorkspaceId(workspaceId) || !['session', 'chunk'].includes(type)
+    || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > legacyMeetingTranscriptMaxBatch
+    || !Number.isInteger(calendarBatchSize) || calendarBatchSize < 1 || calendarBatchSize > 100
+    || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647) {
+    throw new TypeError('Informe a empresa e a página do plano aceito de transcrições.');
+  }
+  const manifest = structuredClone(inventory);
+  const { manifestSha256: sourceManifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
+  const calendarPlanSha256 = legacyCalendarPlanSha256(sourceManifestSha256, calendarBatchSize);
+  const eventsPlanSha256 = legacyCalendarEventsPlanSha256(calendarPlanSha256);
+  const operations = manifest.workspaces.find(item => item.id === workspaceId)?.databases.find(({ file }) => isOperationsFile(file));
+  if (operations?.status !== 'present' || transcriptPlanSha256 !== legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize)
+    || (chosen.sourceManifestSha256 !== undefined && chosen.sourceManifestSha256 !== sourceManifestSha256)) throw invalid();
+  const scope = { workspaceId, sourceManifestSha256 };
+  const records = await inspectAcceptedLegacyOperations(directory, workspaceId, operations, async database => {
+    const tables = new Set(operations.tables.map(({ name }) => name));
+    const diagnostics = [];
+    const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
+    let archive, marker;
+    try {
+      archive = projectArchive(database, tables, members.get(workspaceId), leads.get(workspaceId), diagnose);
+      marker = operationsVaultMarker(database, tables, invalid, { includeValue: true });
+      const count = type === 'session' ? archive.sessions.size : archive.chunks.length;
+      if ((batchNumber - 1) * batchSize >= count) throw invalid();
+    } catch { throw invalid(); }
+    return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, () => {
+      try { return privatePage(database, archive, diagnostics, { type, batchSize, batchNumber }); }
+      catch { throw invalid(); }
+    });
+  });
+  return { sourceManifestSha256, records };
 }

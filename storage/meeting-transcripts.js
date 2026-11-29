@@ -1,0 +1,288 @@
+import { isDeepStrictEqual } from 'node:util';
+import { calendarEventsPosition, createCalendarEventRepository } from './calendar-events.js';
+import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
+import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
+import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256 } from './legacy-calendars.js';
+import { legacyMeetingSessionStates, legacyMeetingTranscriptMaxBatch, legacyMeetingTranscriptPlanSha256,
+  readLegacyPrivateMeetingTranscriptBatch } from './legacy-meeting-transcripts.js';
+import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
+import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+
+const version = 1;
+const domains = new Map([['session', 'sessoes-transcricao'], ['chunk', 'trechos-transcricao']]);
+const identityPurpose = 'meeting-transcript-identity';
+const emptyReferences = { items: new Map(), async assertUnchanged() {} };
+
+function mismatch() {
+  return Object.assign(new Error('O destino diverge da página aceita de transcrições.'), { code: 'IMPORT_MEETING_TRANSCRIPTS_MISMATCH' });
+}
+
+export function meetingTranscriptPosition({ workspaceId, sourceManifestSha256, transcriptPlanSha256, type,
+  batchSize = 16, batchNumber, calendarBatchSize = 100 } = {}) {
+  if (!isPostgresWorkspaceId(workspaceId) || !domains.has(type) || !Number.isInteger(batchSize)
+    || batchSize < 1 || batchSize > legacyMeetingTranscriptMaxBatch || !Number.isInteger(calendarBatchSize)
+    || calendarBatchSize < 1 || calendarBatchSize > 100 || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
+    || typeof sourceManifestSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sourceManifestSha256)) {
+    throw new TypeError('Informe a empresa e a página do plano aceito de transcrições.');
+  }
+  const calendarPlanSha256 = legacyCalendarPlanSha256(sourceManifestSha256, calendarBatchSize);
+  const eventsPlanSha256 = legacyCalendarEventsPlanSha256(calendarPlanSha256);
+  if (legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize) !== transcriptPlanSha256) throw mismatch();
+  const calendarSelection = calendarEventsPosition({
+    workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, batchSize: calendarBatchSize, batchNumber: 1
+  });
+  const batchId = deterministicImportBatchId(['follow-leadz.crm.meeting-transcript-batch',
+    version, workspaceId, transcriptPlanSha256, type, batchNumber]);
+  return { workspaceId, sourceManifestSha256, eventsPlanSha256, transcriptPlanSha256, type, batchSize, batchNumber, calendarBatchSize,
+    batchId, calendarSelection, identityBatchId: calendarSelection.identityBatchId };
+}
+
+function checkpoint(scope, expectedCount) {
+  return { batchId: scope.batchId, domain: domains.get(scope.type), manifestSha256: scope.transcriptPlanSha256,
+    batchNumber: scope.batchNumber, transformVersion: version, expectedCount };
+}
+
+function coordinates({ ordinal, batchPosition, idDigest, sessionKeyDigest, eventOrdinal, authorId, linkedLeadId,
+  status, sessionOrdinal, sequence, effectsPaused }) {
+  return { ordinal, batchPosition, idDigest, sessionKeyDigest, eventOrdinal, authorId, linkedLeadId, status, sessionOrdinal, sequence, effectsPaused };
+}
+
+function context(scope, pin, row) {
+  const { workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId, type, batchId, batchNumber, batchSize } = scope;
+  return { workspaceId, purpose: 'meeting-transcript-' + type,
+    recordId: JSON.stringify([sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId, batchId, batchNumber, batchSize, pin.id,
+      ...Object.values(coordinates(row))]) };
+}
+
+const optionalOrdinal = value => value === null || (Number.isSafeInteger(value) && value > 0);
+
+function canonicalTime(value) {
+  try { return new Date(legacyUtcMillis(value)).toISOString(); }
+  catch { return null; }
+}
+
+function sessionFields(data, parents, identityDigest) {
+  const { id, eventId, eventOrdinal, author, createdBy, sessionKey, lead, leadId, linkedLeadId, sourceStatus } = data;
+  const authorId = ['active', 'inactive'].includes(author) ? createdBy : null;
+  const parent = parents.get(eventOrdinal);
+  const status = legacyMeetingSessionStates.includes(sourceStatus) ? sourceStatus : 'unknown';
+  if (typeof id !== 'string' || !id || id.includes('\0') || typeof eventId !== 'string'
+    || !optionalOrdinal(eventOrdinal) || (eventOrdinal !== null && parent?.id !== eventId)
+    || !['active', 'inactive', 'outside_scope', 'absent'].includes(author) || ((author === 'absent') !== (createdBy === null))
+    || (['active', 'inactive'].includes(author) && !isLegacyActorId(authorId))
+    || (sessionKey !== null && typeof sessionKey !== 'string')
+    || !['verified', 'requires_reconciliation', 'unavailable', 'absent'].includes(lead)
+    || (lead === 'verified' ? (linkedLeadId === null || linkedLeadId !== leadId || parent?.linkedLeadId !== linkedLeadId) : linkedLeadId !== null)
+    || status !== data.status || canonicalTime(data.sourceCreatedAt) !== data.createdAt || canonicalTime(data.sourceCompletedAt) !== data.completedAt) {
+    throw mismatch();
+  }
+  return { idDigest: identityDigest('id', id), sessionKeyDigest: sessionKey === null ? null : identityDigest('key', sessionKey),
+    eventOrdinal: eventOrdinal === null ? null : String(eventOrdinal), authorId, linkedLeadId, status, sessionOrdinal: null, sequence: null };
+}
+
+function chunkFields(data, parents) {
+  const { sessionOrdinal, transcriptId, sourceSequence } = data;
+  const sequence = /^(?:0|[1-9][0-9]{0,3})$/.test(sourceSequence) && Number(sourceSequence) <= 5000 ? Number(sourceSequence) : null;
+  if (typeof transcriptId !== 'string' || typeof sourceSequence !== 'string' || !optionalOrdinal(sessionOrdinal)
+    || (sessionOrdinal !== null && parents.get(sessionOrdinal) !== transcriptId) || sequence !== data.sequence
+    || canonicalTime(data.sourceStartedAt) !== data.startedAt || canonicalTime(data.sourceEndedAt) !== data.endedAt) throw mismatch();
+  return { idDigest: null, sessionKeyDigest: null, eventOrdinal: null, authorId: null, linkedLeadId: null, status: null,
+    sessionOrdinal: sessionOrdinal === null ? null : String(sessionOrdinal), sequence };
+}
+
+function prepareRecords(records, scope, parents, digest, ordinals) {
+  if (!Array.isArray(records) || !records.length || records.length > scope.batchSize) throw mismatch();
+  const { workspaceId, sourceManifestSha256, type, batchSize, batchNumber } = scope;
+  const offset = (batchNumber - 1) * batchSize;
+  const identityDigest = (kind, value) => digest(['follow-leadz.crm.meeting-transcript-identity',
+    version, workspaceId, sourceManifestSha256, kind, value]);
+  return records.map((data, index) => {
+    const ordinal = ordinals ? ordinals[index] : offset + index + 1;
+    const batchPosition = ordinal - offset;
+    if (data?.ordinal !== ordinal || batchPosition < 1 || batchPosition > batchSize) throw mismatch();
+    const fields = type === 'session' ? sessionFields(data, parents, identityDigest) : chunkFields(data, parents);
+    return { data, row: { ordinal: String(ordinal), batchPosition, ...fields, effectsPaused: true } };
+  });
+}
+
+function sourceParameters({ workspaceId, sourceManifestSha256, eventsPlanSha256, transcriptPlanSha256, batchSize, identityBatchId }) {
+  return [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(eventsPlanSha256, 'hex'),
+    Buffer.from(transcriptPlanSha256, 'hex'), batchSize, identityBatchId];
+}
+
+function scopedPin(pin, { eventsPlanSha256, transcriptPlanSha256, batchSize, calendarBatchSize, calendarSelection, identityBatchId }) {
+  return { ...pin, eventsPlanSha256, transcriptPlanSha256, batchSize, calendarBatchSize, calendarPlanSha256: calendarSelection.calendarPlanSha256, identityBatchId };
+}
+
+async function readPin(tx, scope) {
+  const { rows: [pin] } = await tx.query(`SELECT identity_key_id AS id, pg_catalog.encode(verification_tag,'hex') AS "verificationTag",
+    pg_catalog.encode(events_plan_sha256,'hex') AS "eventsPlanSha256", pg_catalog.encode(transcript_plan_sha256,'hex') AS "transcriptPlanSha256",
+    batch_size AS "batchSize", calendar_batch_size AS "calendarBatchSize",
+    pg_catalog.encode(calendar_plan_sha256,'hex') AS "calendarPlanSha256", identity_batch_id::text AS "identityBatchId"
+    FROM crm.meeting_transcript_import_sources WHERE workspace_id=$1 AND source_manifest_sha256=$2`, sourceParameters(scope).slice(0, 2));
+  return pin ?? null;
+}
+
+const pageFilter = `FROM crm.meeting_transcript_records WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND events_plan_sha256=$3
+  AND transcript_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7
+  AND record_type=$8 AND batch_id=$9 AND batch_number=$10`;
+const pageParameters = (scope, pin) => [...sourceParameters(scope), pin.id, scope.type, scope.batchId, scope.batchNumber];
+
+async function readRows(tx, scope, pin, ordinals) {
+  const filter = ordinals ? 'AND record_ordinal=ANY($11::bigint[])' : '';
+  const parameters = pageParameters(scope, pin);
+  if (ordinals) parameters.push(ordinals);
+  const { rows } = await tx.query(`SELECT record_ordinal::text AS ordinal, batch_position AS "batchPosition",
+    pg_catalog.encode(session_id_digest,'hex') AS "idDigest", pg_catalog.encode(session_key_digest,'hex') AS "sessionKeyDigest",
+    event_ordinal::text AS "eventOrdinal", author_user_id AS "authorId", contact_id::text AS "linkedLeadId", original_status AS status,
+    session_ordinal::text AS "sessionOrdinal", sequence, effects_paused AS "effectsPaused",
+    envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce,'hex') AS nonce,
+    pg_catalog.encode(tag,'hex') AS tag, pg_catalog.encode(ciphertext,'hex') AS ciphertext
+    ${pageFilter} ${filter} ORDER BY batch_position`, parameters);
+  return rows;
+}
+
+async function readSnapshot(tx, scope, pin, ordinals) {
+  const { batchId, workspaceId, transcriptPlanSha256, batchNumber, type } = scope;
+  const { rows: [saved] } = await tx.query(`SELECT record_count FROM crm.import_batches
+    WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
+  [workspaceId, batchId, domains.get(type), Buffer.from(transcriptPlanSha256, 'hex'), version, batchNumber]);
+  const rows = await readRows(tx, scope, pin, ordinals);
+  let count = rows.length;
+  if (ordinals) {
+    if (count !== ordinals.length) throw mismatch();
+    const { rows: [total] } = await tx.query(`SELECT count(*)::int AS count ${pageFilter}`, pageParameters(scope, pin));
+    count = total.count;
+  }
+  if (!rows.length || saved?.record_count !== count) throw mismatch();
+  return rows;
+}
+
+async function checkParents(tx, scope, parents, entries) {
+  await parents.assertUnchanged(tx);
+  const authors = entries.filter(({ row }) => row.authorId !== null).map(({ row, data }) => [row.authorId, data.author === 'active']);
+  if (authors.length && !await matchesImportedActivity(tx, scope, authors)) throw mismatch();
+}
+
+async function writeRows(tx, scope, pin, parents, entries, sealed) {
+  await checkParents(tx, scope, parents, entries);
+  await tx.query(`INSERT INTO crm.meeting_transcript_import_sources (workspace_id, source_manifest_sha256, events_plan_sha256,
+    transcript_plan_sha256, batch_size, identity_batch_id, identity_key_id, verification_tag, calendar_batch_size, calendar_plan_sha256)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,pg_catalog.decode($8,'hex'),$9,$10) ON CONFLICT (workspace_id,source_manifest_sha256) DO NOTHING`,
+  [...sourceParameters(scope), pin.id, pin.verificationTag, scope.calendarBatchSize, Buffer.from(scope.calendarSelection.calendarPlanSha256, 'hex')]);
+  if (!isDeepStrictEqual(await readPin(tx, scope), scopedPin(pin, scope))) throw mismatch();
+  const { rowCount } = await tx.query(`INSERT INTO crm.meeting_transcript_records (workspace_id, source_manifest_sha256,
+    events_plan_sha256, transcript_plan_sha256, batch_size, identity_batch_id, identity_key_id, record_type, batch_id, batch_number,
+    record_ordinal, batch_position, session_id_digest, session_key_digest, event_ordinal, author_user_id, contact_id, original_status,
+    session_ordinal, sequence, effects_paused, envelope_version, key_id, nonce, tag, ciphertext)
+    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,ordinal,"batchPosition",pg_catalog.decode("idDigest",'hex'),pg_catalog.decode("sessionKeyDigest",'hex'),
+      "eventOrdinal","authorId","linkedLeadId",status,"sessionOrdinal",sequence,"effectsPaused",version,"keyId",
+      pg_catalog.decode(nonce,'hex'),pg_catalog.decode(tag,'hex'),pg_catalog.decode(ciphertext,'hex')
+    FROM pg_catalog.jsonb_to_recordset($11::jsonb) AS data (ordinal bigint, "batchPosition" integer, "idDigest" text, "sessionKeyDigest" text,
+      "eventOrdinal" bigint, "authorId" text, "linkedLeadId" bigint, status text, "sessionOrdinal" bigint, sequence integer, "effectsPaused" boolean,
+      version smallint, "keyId" text, nonce text, tag text, ciphertext text)`, [...pageParameters(scope, pin), JSON.stringify(sealed)]);
+  if (!isDeepStrictEqual(await readRows(tx, scope, pin), sealed)) throw mismatch();
+  return rowCount;
+}
+
+/** Offline storage for paused and authenticated meeting archives. */
+export function createMeetingTranscriptRepository({ pool, keyProvider }) {
+  const calendar = createCalendarEventRepository({ pool, keyProvider });
+
+  async function withIdentity(scope, allowNew, operation) {
+    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+    if (stored ? !isDeepStrictEqual(stored, scopedPin({ id: stored.id, verificationTag: stored.verificationTag }, scope)) : !allowNew) throw mismatch();
+    const { workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId } = scope;
+    return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
+      ['follow-leadz.crm.meeting-transcript-key-pin', version, workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId],
+      operation);
+  }
+
+  async function sessionReferences(scope, identity, ordinals) {
+    const grouped = new Map();
+    for (const ordinal of ordinals) {
+      const batchNumber = Math.ceil(ordinal / scope.batchSize);
+      if (!grouped.has(batchNumber)) grouped.set(batchNumber, []);
+      grouped.get(batchNumber).push(ordinal);
+    }
+    const items = new Map();
+    const pages = [];
+    for (const [batchNumber, ids] of grouped) {
+      const page = await authenticatePage(meetingTranscriptPosition({ ...scope, type: 'session', batchNumber }), identity, ids);
+      for (const { ordinal, id } of page.records) items.set(ordinal, id);
+      pages.push(page);
+    }
+    return { items, async assertUnchanged(tx) {
+      for (const page of pages) await assertPageUnchanged(tx, page, identity.pin);
+    } };
+  }
+
+  async function getReferences(scope, records, identity) {
+    const field = scope.type === 'session' ? 'eventOrdinal' : 'sessionOrdinal';
+    const ordinals = [...new Set(records.map(data => data[field]).filter(value => value !== null))].sort((first, second) => first - second);
+    if (ordinals.some(ordinal => !optionalOrdinal(ordinal))) throw mismatch();
+    if (!ordinals.length) return emptyReferences;
+    if (scope.type === 'chunk') return sessionReferences(scope, identity, ordinals);
+    const { events: items, assertUnchanged } = await calendar.verifyCalendarEventReferences(scope.calendarSelection, ordinals);
+    return { items, assertUnchanged };
+  }
+
+  async function authenticatePage(scope, identity, ordinals) {
+    const { pin, digest } = identity;
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readSnapshot(tx, scope, pin, ordinals));
+    const records = await withBatchRecordEncryption(keyProvider, async encryption => {
+      const data = [];
+      for (const row of rows) data.push(await openImportRecord(encryption, context(scope, pin, row), row));
+      return data;
+    });
+    const parents = await getReferences(scope, records, identity);
+    const entries = prepareRecords(records, scope, parents.items, digest, ordinals);
+    if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
+    return { scope, rows, records, ordinals, parents, entries };
+  }
+
+  async function assertPageUnchanged(tx, { scope, rows, ordinals, parents, entries }, pin) {
+    await checkParents(tx, scope, parents, entries);
+    if (!isDeepStrictEqual(await readPin(tx, scope), scopedPin(pin, scope))
+      || !isDeepStrictEqual(await readSnapshot(tx, scope, pin, ordinals), rows)) throw mismatch();
+  }
+
+  async function readVerified(scope, identity) {
+    const page = await authenticatePage(scope, identity);
+    await withWorkspaceTransaction(pool, scope.workspaceId, tx => assertPageUnchanged(tx, page, identity.pin));
+    return page.records;
+  }
+
+  return {
+    async readBatch(selection) {
+      const scope = meetingTranscriptPosition(selection);
+      const records = await withIdentity(scope, false, identity => readVerified(scope, identity));
+      return records.map(record => ({ ...record, effectsPaused: true }));
+    },
+    async importBatch(directory, inventory, selection, custody) {
+      const chosen = { ...selection };
+      const { sourceManifestSha256, records } = await readLegacyPrivateMeetingTranscriptBatch(directory, inventory, chosen, custody);
+      const scope = meetingTranscriptPosition({ ...chosen, sourceManifestSha256 });
+      return withIdentity(scope, true, async identity => {
+        const parents = await getReferences(scope, records, identity);
+        const entries = prepareRecords(records, scope, parents.items, identity.digest);
+        const sealed = await withBatchRecordEncryption(keyProvider, async encryption => {
+          const rows = [];
+          for (const { row, data } of entries) rows.push({ ...row, ...await sealImportRecord(encryption, context(scope, identity.pin, row), data) });
+          return rows;
+        });
+        let saved;
+        try {
+          saved = await applyImportBatch(pool, scope.workspaceId, checkpoint(scope, entries.length),
+            tx => writeRows(tx, scope, identity.pin, parents, entries, sealed));
+        } catch (error) {
+          if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+          throw error;
+        }
+        if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), records)) throw mismatch();
+        return saved;
+      });
+    }
+  };
+}

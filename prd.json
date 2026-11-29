@@ -793,8 +793,21 @@
         "Ensaiar rollback, replay concorrente, isolamento por empresa, rotação e restauro em PostgreSQL descartável."
       ],
       "priority": 61,
+      "passes": true,
+      "notes": "Plano 04-36 aprovado em revisão independente. Restaurou quatro sessões, cinco trechos, duas chaves de índice e nove checkpoints de duas empresas com efeitos pausados."
+    },
+    {
+      "id": "MIG-35",
+      "title": "Importar recibos de transcrição por callback em PostgreSQL",
+      "description": "Vincular recibos cifrados à sessão e ao compromisso confirmados da mesma empresa, preservando a idempotência e o estado de conciliação.",
+      "acceptanceCriteria": [
+        "Ler a página de recibos sob custódia, cifrar a chave original, o horário e as referências de origem.",
+        "Autenticar o vínculo a callback e arquivo, mantendo recibos ambíguos pendentes e todos os efeitos pausados.",
+        "Ensaiar repetição concorrente, deduplicação entre páginas, rotação e restauro sob chaves históricas."
+      ],
+      "priority": 62,
       "passes": false,
-      "notes": "Plano 04-36. Sessões e trechos antecedem a carga dos recibos e das solicitações."
+      "notes": "Plano 04-37. A carga de recibos antecede a carga do cache de solicitações."
     }
   ]
 }

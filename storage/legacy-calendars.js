@@ -346,7 +346,7 @@ export function readLegacyPrivateCalendarEventBatch(directory, inventory, select
     const issues = new Map(workspace.diagnostics.filter(({ code }) => calendarEventLeadIssues.includes(code))
       .map(({ ordinal, code }) => [ordinal, code]));
     const statement = database.prepare(`SELECT id, calendar_id, external_id, request_id, payload, start_at, end_at, created_at, updated_at
-      FROM main.op_events ORDER BY start_at, id COLLATE BINARY LIMIT ? OFFSET ?`);
+      FROM main.op_events ORDER BY ${legacyCalendarEventOrder} LIMIT ? OFFSET ?`);
     const events = Array.from(statement.iterate(batchSize, (batch.batchNumber - 1) * batchSize), (row, index) => {
       const coordinate = batch.records[index];
       if (!coordinate) throw invalid('A página de compromissos diverge do plano aceito.');

@@ -63,14 +63,15 @@ function interval(data) {
   } catch { throw mismatch(); }
 }
 
-function prepareEvents(events, scope, references, digest) {
+function prepareEvents(events, scope, references, digest, ordinals) {
   if (!Array.isArray(events) || !events.length || events.length > scope.batchSize) throw mismatch();
   const { workspaceId, sourceManifestSha256, batchSize, batchNumber } = scope;
   const identityDigest = (type, ...values) => digest(['follow-leadz.crm.calendar-event-identity', version, workspaceId, sourceManifestSha256, type, ...values]);
   return events.map((data, index) => {
-    const batchPosition = index + 1;
-    const ordinal = (batchNumber - 1) * batchSize + batchPosition;
-    if (data?.ordinal !== ordinal) throw mismatch();
+    const offset = (batchNumber - 1) * batchSize;
+    const ordinal = ordinals ? ordinals[index] : offset + index + 1;
+    const batchPosition = ordinal - offset;
+    if (data?.ordinal !== ordinal || batchPosition < 1 || batchPosition > batchSize) throw mismatch();
     const { id, calendarId, calendarOrdinal, ownerUserId, leadId, linkedLeadId, leadIssue, payload, requestId, externalId, status, syncStatus, source } = data;
     const validLead = leadIssue === null ? linkedLeadId === leadId
       : leadId !== null && linkedLeadId === null && calendarEventLeadIssues.includes(leadIssue);
@@ -107,16 +108,21 @@ function readPin(tx, scope) {
     .then(({ rows: [pin] }) => pin ?? null);
 }
 
-function readRows(tx, scope, pin) {
+const pageFilter = `FROM crm.calendar_events WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3
+  AND events_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7 AND batch_id=$8 AND batch_number=$9`;
+const pageParameters = (scope, pin) => [...rootParameters(scope), pin.id, scope.batchId, scope.batchNumber];
+
+function readRows(tx, scope, pin, ordinals) {
+  const filter = ordinals ? 'AND event_ordinal=ANY($10::bigint[])' : '';
+  const parameters = pageParameters(scope, pin);
+  if (ordinals) parameters.push(ordinals);
   return tx.query(`SELECT event_ordinal::text AS ordinal, batch_position AS "batchPosition", calendar_ordinal::text AS "calendarOrdinal",
     owner_user_id AS "ownerUserId", contact_id::text AS "linkedLeadId", pg_catalog.encode(event_id_digest,'hex') AS "idDigest",
     pg_catalog.encode(request_digest,'hex') AS "requestDigest", pg_catalog.encode(external_digest,'hex') AS "externalDigest",
     start_at_ms::text AS "startMs", end_at_ms::text AS "endMs", original_status AS status, original_sync_status AS "syncStatus",
     origin_kind AS source, recovery, sync_paused AS "syncPaused", envelope_version AS version, key_id AS "keyId",
     pg_catalog.encode(nonce,'hex') AS nonce, pg_catalog.encode(tag,'hex') AS tag, pg_catalog.encode(ciphertext,'hex') AS ciphertext
-    FROM crm.calendar_events WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3 AND events_plan_sha256=$4
-      AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7 AND batch_id=$8 AND batch_number=$9 ORDER BY batch_position`,
-  [...rootParameters(scope), pin.id, scope.batchId, scope.batchNumber]);
+    ${pageFilter} ${filter} ORDER BY batch_position`, parameters);
 }
 
 async function checkParents(tx, scope, references, entries) {
@@ -171,31 +177,69 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       ['follow-leadz.crm.calendar-event-key-pin', version, workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId], operation);
   }
 
-  async function snapshot(tx, scope, pin) {
+  async function snapshot(tx, scope, pin, ordinals) {
     const { workspaceId, batchId, eventsPlanSha256, batchNumber } = scope;
     const { rows: [saved] } = await tx.query(`SELECT record_count FROM crm.import_batches
       WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
     [workspaceId, batchId, domain, Buffer.from(eventsPlanSha256, 'hex'), version, batchNumber]);
-    const { rows } = await readRows(tx, scope, pin);
-    if (!rows.length || saved?.record_count !== rows.length) throw mismatch();
+    const { rows } = await readRows(tx, scope, pin, ordinals);
+    let count = rows.length;
+    if (ordinals) {
+      if (rows.length !== ordinals.length) throw mismatch();
+      const { rows: [total] } = await tx.query(`SELECT count(*)::int AS count ${pageFilter}`, pageParameters(scope, pin));
+      count = total.count;
+    }
+    if (!rows.length || saved?.record_count !== count) throw mismatch();
     return rows;
   }
 
-  async function readVerified(scope, { pin, digest }) {
-    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope, pin));
+  async function authenticatedPage(scope, { pin, digest }, ordinals) {
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope, pin, ordinals));
     const events = await withBatchRecordEncryption(keyProvider, encryption => openEvents(encryption, scope, pin, rows));
     const references = await referencesFor(scope, events);
-    const entries = prepareEvents(events, scope, references.calendars, digest);
+    const entries = prepareEvents(events, scope, references.calendars, digest, ordinals);
     if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
-    await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
-      await checkParents(tx, scope, references, entries);
-      if (!isDeepStrictEqual(await readPin(tx, scope), pinForScope(pin, scope))
-        || !isDeepStrictEqual(await snapshot(tx, scope, pin), rows)) throw mismatch();
-    });
+    return { events, scope, rows, ordinals, references, entries };
+  }
+
+  async function assertPagesUnchanged(tx, scope, pin, pages) {
+    if (!isDeepStrictEqual(await readPin(tx, scope), pinForScope(pin, scope))) throw mismatch();
+    for (const page of pages) {
+      await checkParents(tx, page.scope, page.references, page.entries);
+      if (!isDeepStrictEqual(await snapshot(tx, page.scope, pin, page.ordinals), page.rows)) throw mismatch();
+    }
+  }
+
+  async function readVerified(scope, identity) {
+    const page = await authenticatedPage(scope, identity);
+    await withWorkspaceTransaction(pool, scope.workspaceId, tx => assertPagesUnchanged(tx, scope, identity.pin, [page]));
+    const { events } = page;
     return events;
   }
 
   return {
+    /** Authenticate just the appointments cited by the dependent batch. */
+    async verifyCalendarEventReferences(selection, ordinals) {
+      const scope = calendarEventsPosition(selection);
+      const requested = [...new Set(ordinals)].sort((first, second) => first - second);
+      if (!requested.length || requested.length > 100 || requested.some(ordinal => !Number.isSafeInteger(ordinal) || ordinal < 1)) throw mismatch();
+      return withIdentity(scope, false, async identity => {
+        const grouped = new Map();
+        for (const ordinal of requested) {
+          const batchNumber = Math.ceil(ordinal / scope.batchSize);
+          if (!grouped.has(batchNumber)) grouped.set(batchNumber, []);
+          grouped.get(batchNumber).push(ordinal);
+        }
+        const events = new Map();
+        const pages = [];
+        for (const [batchNumber, ids] of grouped) {
+          const page = await authenticatedPage(calendarEventsPosition({ ...scope, batchNumber }), identity, ids);
+          for (const { ordinal, id, linkedLeadId } of page.events) events.set(ordinal, { id, linkedLeadId });
+          pages.push(page);
+        }
+        return { events, assertUnchanged: tx => assertPagesUnchanged(tx, scope, identity.pin, pages) };
+      });
+    },
     async readBatch(selection) {
       const scope = calendarEventsPosition(selection);
       const events = await withIdentity(scope, false, identity => readVerified(scope, identity));

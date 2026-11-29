@@ -76,6 +76,12 @@ Use `planLegacyMeetingTranscripts(directory, manifest)` com o manifesto aceito d
 
 O cache legado de solicitações depende da coleta por empresa e do manifesto aceito para estabelecer a origem. Preserve esses dois vínculos no ensaio de corte. A área temporária deve ficar protegida pelo usuário de execução e usar armazenamento cifrado quando persistente, pois os instantâneos SQLite contêm texto privado. O inventário remove as cópias temporárias ao concluir a leitura. [Inventário de transcrições](../legacy-meeting-transcripts.js)
 
+## Carga e restauro de sessões e trechos
+
+O repositório importa páginas de até 16 registros com tipos `session` e `chunk`. Use o tamanho da página do plano de compromissos e importe os compromissos e a identidade antes das sessões vinculadas. A raiz e o plano fixam o tamanho de ambas as páginas. Importe as sessões antes dos trechos vinculados. Identificadores legados, títulos, texto, provedores e horários originais permanecem recuperáveis nos envelopes. Referências que exigem conciliação são preservadas no envelope. Os efeitos ficam pausados em todas as linhas.
+
+A cópia lógica deve incluir a raiz, os checkpoints das sessões e dos trechos, os vínculos de identidade, as referências comerciais, as agendas e os compromissos. Restaure no mesmo ponto de recuperação em uma transação e adie a verificação da FK `crm.meeting_transcript_session_fk` até o commit. Antes de liberar acesso, confira contagens, chaves históricas e leia amostras das páginas sob custódia, incluindo trechos com lacunas e sessões pendentes. O ensaio `python -X utf8 tests/postgres-context-smoke.py` restaura as linhas em ordem inversa para verificar essa dependência. [Migração](022-import-meeting-transcripts.sql) · [Repositório](../meeting-transcripts.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

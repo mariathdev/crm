@@ -93,7 +93,9 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.calendar_import_sources') IS NULL
        AND to_regclass('crm.calendar_settings') IS NULL
        AND to_regclass('crm.calendar_event_import_keys') IS NULL
-       AND to_regclass('crm.calendar_events') IS NULL")"
+       AND to_regclass('crm.calendar_events') IS NULL
+       AND to_regclass('crm.meeting_transcript_import_sources') IS NULL
+       AND to_regclass('crm.meeting_transcript_records') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
 fi
@@ -103,7 +105,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 21 ]]
+[[ ${#applied_versions[@]} == 22 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -125,8 +127,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[18]}" == 19\|operation-alerts\|* ]]
 [[ "${applied_versions[19]}" == 20\|calendar-settings\|* ]]
 [[ "${applied_versions[20]}" == 21\|calendar-events\|* ]]
+[[ "${applied_versions[21]}" == 22\|meeting-transcripts\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 021 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 022 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -149,9 +152,10 @@ BEGIN
                       'crm.ad_conversion_sales'::regclass, 'crm.ad_delivery_import_keys'::regclass,
                       'crm.ad_conversion_deliveries'::regclass, 'crm.operation_task_import_keys'::regclass,
                       'crm.operation_tasks'::regclass, 'crm.operation_alerts'::regclass, 'crm.calendar_import_sources'::regclass,
-                      'crm.calendar_settings'::regclass, 'crm.calendar_event_import_keys'::regclass, 'crm.calendar_events'::regclass)
+                      'crm.calendar_settings'::regclass, 'crm.calendar_event_import_keys'::regclass, 'crm.calendar_events'::regclass,
+                      'crm.meeting_transcript_import_sources'::regclass, 'crm.meeting_transcript_records'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 28 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 30 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

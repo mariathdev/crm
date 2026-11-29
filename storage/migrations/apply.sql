@@ -181,3 +181,11 @@ SELECT NOT EXISTS (
   \ir 021-calendar-events.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (21, 'calendar-events');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 22
+) AS apply_022 \gset
+\if :apply_022
+  \ir 022-import-meeting-transcripts.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (22, 'meeting-transcripts');
+\endif

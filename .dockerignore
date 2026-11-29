@@ -81,6 +81,8 @@
 !storage/legacy-operation-tasks.js
 !storage/legacy-operations-source.js
 !storage/legacy-calendars.js
+!storage/legacy-meeting-transcripts.js
+!storage/meeting-transcripts.js
 !storage/calendar-settings.js
 !storage/calendar-events.js
 !storage/operation-tasks.js
@@ -113,6 +115,7 @@
 !tests/private-storage-fixture.js
 !tests/legacy-calendar-fixture.js
 !tests/legacy-task-provenance-fixture.js
+!tests/legacy-meeting-fixture.js
 !tests/crm-16-integration-smoke.py
 !tests/crm-mfa-smoke.py
 !tests/team-invitations-smoke.py
