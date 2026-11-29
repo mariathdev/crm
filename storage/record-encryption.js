@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const version = 1;
 const algorithm = 'aes-256-gcm';
@@ -143,4 +143,26 @@ export async function withBatchRecordEncryption(keyProvider, operation) {
     activeKeys.clear();
     readableKeys.clear();
   }
+}
+
+/** Keep equality indexes stable across rotation, while verifying the material read by its pinned ID. */
+export async function withPinnedImportKey(keyProvider, keyScope, stored, coordinate, operation) {
+  let id, provided;
+  try {
+    const active = stored ? null : await keyProvider.getActiveKey(keyScope);
+    id = stored?.id ?? active?.id;
+    if (!validKeyId(id)) throw keyUnavailable();
+    provided = await keyProvider.getKey({ ...keyScope, keyId: id });
+    if (!Buffer.isBuffer(provided) || provided.length !== 32
+      || (!stored && (!Buffer.isBuffer(active?.key) || active.key.length !== 32 || !timingSafeEqual(active.key, provided)))) {
+      throw keyUnavailable();
+    }
+  } catch { throw keyUnavailable(); }
+  const key = Buffer.from(provided);
+  try {
+    const digest = values => createHmac('sha256', key).update(JSON.stringify(values)).digest('hex');
+    const verificationTag = digest([...coordinate, id]);
+    if (stored && stored.verificationTag !== verificationTag) throw keyUnavailable();
+    return await operation({ pin: { id, verificationTag }, digest });
+  } finally { key.fill(0); }
 }

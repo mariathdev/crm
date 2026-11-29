@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { authenticateLegacyOperationRecord } from '../operations-vault.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
-import { inventoryLegacyCopy } from './legacy-inventory.js';
+import { inspectAcceptedLegacyOperations, inventoryLegacyCopy } from './legacy-inventory.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const formatVersion = 1;
 const fileName = 'operations.sqlite';
@@ -216,7 +217,7 @@ export async function planLegacyOperationTasks(directory, expectedInventory, { b
 
 /** Confirm the workspace AAD using the custodian's key and the frozen SQLite copy. */
 export async function verifyLegacyOperationTaskSource(directory, expectedInventory, { workspaceId, getLegacyKey } = {}) {
-  if (typeof workspaceId !== 'string' || !workspaceId || typeof getLegacyKey !== 'function') {
+  if (!isPostgresWorkspaceId(workspaceId) || typeof getLegacyKey !== 'function') {
     throw new TypeError('Informe a empresa e a custódia da chave de operações.');
   }
   const manifest = structuredClone(expectedInventory);
@@ -239,4 +240,52 @@ export async function verifyLegacyOperationTaskSource(directory, expectedInvento
   catch { throw invalid('O marcador cifrado de operações não confirma a empresa da cópia.'); }
   finally { key.fill(0); }
   return { workspaceId, sourceManifestSha256 };
+}
+
+function privateTasks(database, batch, issues, batchSize) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(op_tasks)').all().map(row => row.name));
+  const suggestion = columns.has('suggestion_key') ? 'suggestion_key' : 'NULL AS suggestion_key';
+  const found = database.prepare(`SELECT id, payload, ${suggestion}, due_at, created_at, updated_at
+    FROM main.op_tasks ORDER BY due_at, created_at, id COLLATE BINARY LIMIT ? OFFSET ?`)
+    .all(batchSize, (batch.batchNumber - 1) * batchSize);
+  if (found.length !== batch.records.length) throw invalid('A página privada diverge do plano aceito de tarefas.');
+  return found.map((row, index) => {
+    const task = batch.records[index];
+    let content;
+    try {
+      if (typeof row.payload !== 'string') throw new TypeError();
+      content = JSON.parse(row.payload);
+    } catch { throw invalid('O conteúdo da tarefa legada é inválido.'); }
+    const { title, description = null, assigneeName = null } = content;
+    if (typeof title !== 'string' || !title.trim() || title.length > 200
+      || (description !== null && (typeof description !== 'string' || description.length > 10000))
+      || (assigneeName !== null && typeof assigneeName !== 'string')) {
+      throw invalid('O conteúdo da tarefa legada é inválido.');
+    }
+    return { ...task, id: row.id, title, description, assigneeName, suggestionKey: row.suggestion_key,
+      sourceDueAt: row.due_at, sourceCreatedAt: row.created_at, sourceUpdatedAt: row.updated_at,
+      leadIssue: issues.get(task.ordinal) ?? null };
+  });
+}
+
+/** Authorize one task page from the accepted copy before selecting any private task content. */
+export async function readLegacyOperationTaskBatch(directory, expectedInventory, selection, { getLegacyKey } = {}) {
+  const { workspaceId, tasksPlanSha256, batchSize = 100, batchNumber } = selection ?? {};
+  if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
+    || typeof tasksPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(tasksPlanSha256)) {
+    throw new TypeError('Informe a empresa e a página do plano aceito de tarefas.');
+  }
+  const manifest = structuredClone(expectedInventory);
+  const plan = await planLegacyOperationTasks(directory, manifest, { batchSize });
+  const workspace = plan.workspaces.find(item => item.workspaceId === workspaceId);
+  const batch = workspace?.tasks?.[batchNumber - 1];
+  if (plan.planSha256 !== tasksPlanSha256 || !batch || workspace.origin !== 'custody_required') {
+    throw invalid('A página ou a origem da cópia de tarefas não consta no plano aceito.');
+  }
+  const { sourceManifestSha256 } = await verifyLegacyOperationTaskSource(directory, manifest, { workspaceId, getLegacyKey });
+  const accepted = manifest.workspaces.find(item => item.id === workspaceId).databases
+    .find(({ file }) => operationFile(file));
+  const issues = new Map(workspace.diagnostics.filter(({ domain }) => domain === 'tasks').map(({ ordinal, code }) => [ordinal, code]));
+  const tasks = await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => privateTasks(database, batch, issues, batchSize));
+  return { sourceManifestSha256, tasks };
 }

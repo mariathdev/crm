@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { constants, lstatSync, realpathSync } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { constants, createWriteStream, lstatSync, realpathSync } from 'node:fs';
+import { mkdtemp, open, rmdir, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { isPostgresWorkspaceId } from './postgres.js';
 
@@ -75,12 +77,23 @@ function createCopyGuard() {
   };
 }
 
-async function checksum(path, entry) {
+async function checksum(path, entry, copyTo) {
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     if (!sameEntry(entry, await file.stat({ bigint: true }))) throw changed();
     const hash = createHash('sha256');
-    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    const stream = file.createReadStream({ autoClose: false });
+    if (copyTo) {
+      async function* hashAndCopy(chunks) {
+        for await (const chunk of chunks) {
+          hash.update(chunk);
+          yield chunk;
+        }
+      }
+      await pipeline(stream, hashAndCopy, createWriteStream(copyTo, { flags: 'wx', mode: 0o600 }));
+    } else {
+      for await (const chunk of stream) hash.update(chunk);
+    }
     if (!sameEntry(entry, await file.stat({ bigint: true }))) throw changed();
     return hash.digest('hex');
   } finally {
@@ -88,10 +101,14 @@ async function checksum(path, entry) {
   }
 }
 
-function databaseInventory(path, expectedTables, readWorkspaces, inspectRows) {
+function openImmutable(path) {
   const url = pathToFileURL(path);
   url.searchParams.set('immutable', '1');
-  const database = new DatabaseSync(url.href, { readOnly: true });
+  return new DatabaseSync(url.href, { readOnly: true });
+}
+
+function databaseInventory(path, expectedTables, readWorkspaces, inspectRows) {
+  const database = openImmutable(path);
   try {
     database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
     if (database.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') throw new Error();
@@ -186,4 +203,42 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
   }
   guard.verify();
   return { formatVersion: 1, installation: [identity, oauth], workspaces };
+}
+
+/** Give a private page reader a local snapshot whose bytes match the accepted operations file. */
+export async function inspectAcceptedLegacyOperations(directory, workspaceId, accepted, inspect) {
+  if (!isPostgresWorkspaceId(workspaceId) || accepted?.status !== 'present' || typeof inspect !== 'function') throw invalidPath();
+  const root = canonicalRoot(directory);
+  const guard = createCopyGuard();
+  guard.watch(root, { directory: true });
+  const base = workspaceId === 'default' ? root : join(root, 'workspaces', workspaceId);
+  if (base !== root) {
+    guard.watch(join(root, 'workspaces'), { directory: true });
+    guard.watch(base, { directory: true });
+  }
+  const path = join(base, 'operations.sqlite');
+  if (relative(root, path).split(sep).join('/') !== accepted.file) throw invalidPath();
+  const entry = guard.watch(path);
+  for (const suffix of journalSuffixes) {
+    const journal = guard.watch(path + suffix);
+    if (journal && (suffix === '-shm' || journal.size > 0n)) throw changed();
+  }
+  if (!entry || entry.size.toString() !== accepted.bytes) throw changed();
+
+  const scratch = await mkdtemp(join(tmpdir(), 'follow-crm-operation-read-'));
+  const filename = join(scratch, 'operations.sqlite');
+  try {
+    const hash = await checksum(path, entry, filename);
+    guard.verify();
+    if (hash !== accepted.sha256) throw changed();
+    const database = openImmutable(filename);
+    try {
+      database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
+      return inspect(database);
+    } finally { database.close(); }
+  } finally {
+    try { await unlink(filename); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    finally { await rmdir(scratch); }
+  }
 }

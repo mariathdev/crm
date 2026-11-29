@@ -1,4 +1,3 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { adConversionConfigPosition } from './ad-conversion-config.js';
 import { createAdConversionSalesRepository } from './ad-conversion-sales.js';
@@ -6,12 +5,11 @@ import { applyImportBatch, deterministicImportBatchId } from './import-batches.j
 import { legacyAdDeliveryPlanSha256, legacyAdDeliveryState, legacyAdSalesPlanSha256, readLegacyAdDeliveryBatch } from './legacy-ad-conversions.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption } from './record-encryption.js';
+import { withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
 
 const domain = 'entregas-conversoes';
 const transformVersion = 1;
 const maxInt = 2_147_483_647;
-const keyIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const eventKeyPattern = /^[A-Za-z0-9_.:-]{1,180}$/;
 const targetPattern = /^(?:meta:[0-9]{3,30}|google:[0-9]{10}:[0-9]{3,30}|webhook:[0-9a-f]{64})$/;
 const identityPurpose = 'ad-delivery-identity';
@@ -120,27 +118,12 @@ async function readPin(tx, { workspaceId, configBatchId }) {
 async function withIdentityKey(pool, keyProvider, scope, allowNew, operation) {
   const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
   if (!stored && !allowNew) throw mismatch();
-  const keyScope = { workspaceId: scope.workspaceId, purpose: identityPurpose };
-  let id, key;
-  try {
-    const active = stored ? null : await keyProvider.getActiveKey(keyScope);
-    id = stored?.id ?? active?.id;
-    if (typeof id !== 'string' || !keyIdPattern.test(id)) throw keyUnavailable();
-    key = await keyProvider.getKey({ ...keyScope, keyId: id });
-    if (!Buffer.isBuffer(key) || key.length !== 32
-      || (!stored && (!Buffer.isBuffer(active?.key) || active.key.length !== 32 || !timingSafeEqual(active.key, key)))) throw keyUnavailable();
-  } catch { throw keyUnavailable(); }
-  const scopedKey = Buffer.from(key);
-  try {
-    const verificationTag = createHmac('sha256', scopedKey).update(JSON.stringify(['follow-leadz.crm.ad-delivery-key-pin',
-      transformVersion, scope.workspaceId, scope.configBatchId, id])).digest('hex');
-    if (stored && stored.verificationTag !== verificationTag) throw keyUnavailable();
-    const pin = { id, verificationTag };
-    return await operation({ pin, id, digest(eventKey) {
-      return createHmac('sha256', scopedKey).update(JSON.stringify(['follow-leadz.crm.ad-delivery-identity', transformVersion,
-        scope.workspaceId, scope.configBatchId, eventKey])).digest('hex');
-    } });
-  } finally { scopedKey.fill(0); }
+  const { workspaceId, configBatchId } = scope;
+  return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
+    ['follow-leadz.crm.ad-delivery-key-pin', transformVersion, workspaceId, configBatchId],
+    ({ pin, digest }) => operation({ pin, id: pin.id, digest(eventKey) {
+      return digest(['follow-leadz.crm.ad-delivery-identity', transformVersion, workspaceId, configBatchId, eventKey]);
+    } }));
 }
 
 function readRows(tx, { workspaceId, batchId, configBatchId, batchNumber, batchSize }) {

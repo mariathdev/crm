@@ -689,8 +689,21 @@
         "Comprovar rollback, repetição concorrente, rotação de chave e restauro com a execução de alertas desativada."
       ],
       "priority": 53,
+      "passes": true,
+      "notes": "Plano 04-28 aprovado em revisão independente. Restauro confirmou cinco tarefas, dois vínculos de chave e cinco checkpoints em duas empresas, com efeitos pausados."
+    },
+    {
+      "id": "MIG-27",
+      "title": "Restaurar alertas com vínculo, versão e leitura originais",
+      "description": "Carregar alertas cifrados e vinculá-los às tarefas e aos destinatários já conciliados pela mesma empresa e raiz.",
+      "acceptanceCriteria": [
+        "Preservar mensagem, prazo informado, tipo, versão, destinatário, datas e estado de leitura originais.",
+        "Distinguir vigência, histórico e versões futuras, com efeitos pausados e unicidade por tarefa, versão e tipo entre páginas.",
+        "Verificar rollback, repetição concorrente e restauro com as chaves históricas de duas empresas."
+      ],
+      "priority": 54,
       "passes": false,
-      "notes": "Plano 04-28. Depende do inventário de tarefas, da identidade, da caixa e da custódia sintética da mesma empresa."
+      "notes": "Plano 04-29. Depende do inventário aceito de tarefas e alertas e dos checkpoints de tarefas cifradas e identidade."
     }
   ]
 }

@@ -79,6 +79,7 @@
 !storage/ad-conversion-deliveries.js
 !storage/legacy-ad-conversion-import.js
 !storage/legacy-operation-tasks.js
+!storage/operation-tasks.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js
