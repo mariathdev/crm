@@ -311,6 +311,12 @@ Um vínculo `archived` autentica os envelopes da execução e da definição e c
 
 Inclua `crm.workflow_event_evidence`, `crm.workflow_runs`, `crm.workflow_definitions`, `crm.import_batches` e `crm.imported_memberships` no backup. Preserve as chaves históricas dos três tipos de envelope. Com `withArchivedWorkflowEvent` e a seleção de empresa, manifesto, `workflowPlanSha256` e ordinal do arquivo, o callback autorizado recebe os bytes autenticados durante seu uso. A restauração mantém entradas, workers e efeitos pausados. `effect_reported` mantém pendente a confirmação do provedor. [Migração](036-workflow-event-evidence.sql) · [Ensaio PostgreSQL](../../tests/postgres-workflow-events.test.js)
 
+### Inventário dos canais de WhatsApp
+
+Use `inventoryLegacyWhatsApp(directory, manifest)` sobre a cópia aceita. O leitor reaproveita a prova de origem da automação e confere catálogo, seleção padrão, vínculos de mensagens, agendamentos e escopos de destinatário por empresa. O catálogo usa ordinais e as referências históricas usam contagens por código. Mensagens de provedores podem anteceder o cadastro do canal, pois a referência explícita mostra a rota pela qual o histórico entrou. Uma conta sem canal explícito, um destinatário ambíguo ou um agendamento incompatível com a criação do canal fica em revisão.
+
+O indicador `present_unverified` descreve a presença de um arquivo regular e não vazio no local esperado para um canal do catálogo ou para a sessão primária antiga. A observação de metadados ocorre durante a leitura e os bancos SQLite continuam vinculados ao manifesto aceito. A funcionalidade da sessão e o vínculo da credencial com uma conta dependem do procedimento autorizado de pareamento no corte. Os conectores e os efeitos permanecem pausados. [Inventário](../legacy-whatsapp.js) · [Ensaio com duas empresas](../../tests/legacy-whatsapp.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

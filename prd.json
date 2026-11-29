@@ -1196,8 +1196,8 @@
         "Ensaiar duas empresas com IDs repetidos, sessão primária antiga, canal secundário e origem alterada."
       ],
       "priority": 92,
-      "passes": false,
-      "notes": "Plano 04-67. Reusa o manifesto e a prova de escopo de canal da automação."
+      "passes": true,
+      "notes": "Plano 04-67 aprovado em revisão independente. Catálogo e histórico conciliados em duas empresas. Sessões observadas só por metadados, com conectores pausados."
     },
     {
       "id": "MIG-66",
@@ -1211,6 +1211,19 @@
       "priority": 93,
       "passes": false,
       "notes": "Plano 04-68. As dependências de identidade e inventário de automação já foram aceitas."
+    },
+    {
+      "id": "MIG-67",
+      "title": "Arquivar e recuperar o catálogo de canais de WhatsApp",
+      "description": "Cifrar configuração e seleção padrão por empresa e manifesto, com histórico de pausa e pareamento pendente.",
+      "acceptanceCriteria": [
+        "Autenticar os envelopes e checkpoints e preservar a seleção padrão e o estado de cada canal.",
+        "Manter as sessões sob custódia e os conectores e efeitos pausados.",
+        "Ensaiar duas empresas, retomada e restauro com chaves históricas."
+      ],
+      "priority": 94,
+      "passes": false,
+      "notes": "Plano 04-69. O inventário de configuração e histórico da MIG-65 foi aceito."
     }
   ]
 }

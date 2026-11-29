@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
+import { isLegacyChannelId } from './legacy-channel-source.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
 const workspaceSources = [
@@ -22,7 +23,7 @@ const workspaceSources = [
   ['ads-conversions.sqlite', 'ads_connections']
 ];
 const journalSuffixes = ['-wal', '-shm', '-journal'];
-const identityFields = ['dev', 'ino', 'size', 'mode', 'mtimeNs', 'ctimeNs'];
+const identityFields = ['dev', 'ino', 'size', 'mode', 'mtimeNs', 'ctimeNs', 'nlink'];
 
 function inventoryError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -66,7 +67,9 @@ function createCopyGuard() {
   return {
     watch(path, { directory = false } = {}) {
       const entry = readEntry(path, directory);
-      observed.set(path, { entry, directory });
+      const previous = observed.get(path);
+      if (previous && (previous.directory !== directory || !sameEntry(previous.entry, entry))) throw changed();
+      if (!previous) observed.set(path, { entry, directory });
       return entry;
     },
     verify() {
@@ -218,7 +221,26 @@ const workflowSource = 'workflows.sqlite';
 const channelSource = 'channels.sqlite';
 const attachedSources = [[meetingRequestSource, 'meeting_requests'], [inboxSource, 'inbox'], [channelSource, 'channels']];
 
-async function inspectAcceptedSources(directory, workspaceId, sources, inspect, { installation = false, primary = operationsSource } = {}) {
+function channelSessionPresence(guard, workspaceDirectory, id) {
+  if (!isLegacyChannelId(id)) return 'unverified';
+  const layout = id === 'primary' ? ['whatsapp-session'] : ['whatsapp-channels', id, 'session'];
+  let path = workspaceDirectory;
+  try {
+    for (const folder of layout) {
+      path = join(path, folder);
+      if (!guard.watch(path, { directory: true })) return 'missing';
+    }
+    const entry = guard.watch(join(path, 'creds.json'));
+    if (!entry) return 'missing';
+    return entry.nlink === 1n && entry.size > 0n ? 'present_unverified' : 'unverified';
+  } catch (error) {
+    if (error?.code === 'LEGACY_PATH_INVALID') return 'unverified';
+    throw error;
+  }
+}
+
+async function inspectAcceptedSources(directory, workspaceId, sources, inspect,
+  { installation = false, primary = operationsSource, inspectSessions = false } = {}) {
   if ((!installation && !isPostgresWorkspaceId(workspaceId)) || typeof inspect !== 'function') throw invalidPath();
   const root = canonicalRoot(directory);
   const guard = createCopyGuard();
@@ -229,17 +251,23 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect, 
     guard.watch(join(root, 'workspaces'), { directory: true });
     guard.watch(base, { directory: true });
   }
-  const files = sources.map(([name, accepted]) => {
+  const files = [];
+  for (const [name, accepted] of sources) {
     const path = join(base, name);
-    if (accepted?.status !== 'present' || relative(root, path).split(sep).join('/') !== accepted.file) throw invalidPath();
+    const missing = inspectSessions && accepted?.status === 'missing';
+    if ((!missing && accepted?.status !== 'present') || relative(root, path).split(sep).join('/') !== accepted.file) throw invalidPath();
     const entry = guard.watch(path);
     for (const suffix of journalSuffixes) {
       const journal = guard.watch(path + suffix);
       if (journal && (suffix === '-shm' || journal.size > 0n)) throw changed();
     }
+    if (missing) {
+      if (entry) throw changed();
+      continue;
+    }
     if (!entry || entry.size.toString() !== accepted.bytes) throw changed();
-    return { name, path, entry, sha256: accepted.sha256 };
-  });
+    files.push({ name, path, entry, sha256: accepted.sha256 });
+  }
 
   const scratch = await mkdtemp(join(tmpdir(), { [oauthSource]: 'follow-crm-oauth-read-', [emailSource]: 'follow-crm-email-read-' }[primary]
     ?? 'follow-crm-operation-read-'));
@@ -250,6 +278,7 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect, 
     guard.verify();
     const names = new Set(files.map(({ name }) => name));
     const database = names.has(primary) ? openImmutable(join(scratch, primary)) : new DatabaseSync(':memory:');
+    let active = true;
     try {
       database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
       for (const [name, schema] of attachedSources) {
@@ -257,8 +286,14 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect, 
           database.prepare(`ATTACH DATABASE ? AS ${schema}`).run(immutableUrl(join(scratch, name)));
         }
       }
-      return await inspect(database);
-    } finally { database.close(); }
+      const session = inspectSessions ? id => {
+        if (!active) throw invalidPath();
+        return channelSessionPresence(guard, base, id);
+      } : undefined;
+      const result = await inspect(database, session);
+      if (inspectSessions) guard.verify();
+      return result;
+    } finally { active = false; database.close(); }
   } finally {
     try {
       const results = await Promise.allSettled(files.map(({ name }) => unlink(join(scratch, name))));
@@ -299,4 +334,10 @@ export function inspectAcceptedLegacyInbox(directory, workspaceId, accepted, ins
 export function inspectAcceptedLegacyWorkflowSources(directory, workspaceId, { workflow, inbox, channels }, inspect) {
   const sources = [[workflowSource, workflow], [inboxSource, inbox], [channelSource, channels]].filter(([, source]) => source?.status === 'present');
   return inspectAcceptedSources(directory, workspaceId, sources, inspect, { primary: workflowSource });
+}
+
+/** Read the frozen channel and inbox databases and observe only metadata of session files. */
+export function inspectAcceptedLegacyChannelSources(directory, workspaceId, { channels, inbox }, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[channelSource, channels], [inboxSource, inbox]], inspect,
+    { primary: channelSource, inspectSessions: true });
 }

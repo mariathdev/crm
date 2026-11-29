@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { validateGraph, validateWorkflowTrigger } from '../workflow.js';
+import { isLegacyChannelId, isLegacyWhatsAppAccount, readLegacyChannelRows } from './legacy-channel-source.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
 import { inspectAcceptedLegacyWorkflowSources } from './legacy-inventory.js';
 import { legacyLeadCreationIssue } from './legacy-operations-source.js';
@@ -257,16 +258,14 @@ function contactLookup(database, available) {
 
 function channelLookup(database, available) {
   if (!available) return () => [];
-  table(database, 'channels', 'whatsapp_channels', ['id', 'account', 'archived', 'paused', 'created_at', 'updated_at']);
-  const rows = readBigInts(database.prepare(`SELECT ${bounded('id', 144)} AS id, ${bounded('account', 480)} AS account,
-    archived, paused, ${bounded('created_at', 160)} AS created_at, ${bounded('updated_at', 160)} AS updated_at
-    FROM channels.whatsapp_channels`));
+  const rows = readLegacyChannelRows(database, 'channels');
+  if (!rows) throw invalid();
   const index = new Map(), ids = new Set();
-  for (const row of rows.iterate()) {
-    const validId = row.id === 'primary' || uuid.test(row.id ?? '');
+  for (const row of rows) {
+    const validId = isLegacyChannelId(row.id);
     if (validId && ids.has(row.id)) throw invalid();
     if (validId) ids.add(row.id);
-    if (!whatsappAccount.test(row.account ?? '')) continue;
+    if (!isLegacyWhatsAppAccount(row.account)) continue;
     if (!index.has(row.account)) index.set(row.account, []);
     index.get(row.account).push({ ...row, validId });
   }

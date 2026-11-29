@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 85
-  completed_plans: 83
+  total_plans: 86
+  completed_plans: 84
   percent: 98
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-67 · inventário dos canais de WhatsApp para recuperação
+Plan: 04-68 · inventário de agentes e configuração de IA
 
-Status: A entrada de webhook preserva a reserva e a falha original e registra a incerteza do fluxo. A fila de migração avança para os vínculos de canal e para os agentes legados. O ensaio integrado de corte ainda depende dos domínios e da prova de escritor único.
+Status: O inventário por empresa confere a configuração e a origem do histórico dos canais de WhatsApp. A fila avança para agentes, provedores e ações de IA. A configuração cifrada de canais e o ensaio de escritor único continuam na fase de migração.
 
-Last activity: 2026-11-29 — MIG-64 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — MIG-65 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Registro da falha de webhook](phases/04-migracao/04-66-SUMMARY.md) · [Inventário dos canais](phases/04-migracao/04-67-PLAN.md) · [Inventário de agentes](phases/04-migracao/04-68-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Inventário dos canais](phases/04-migracao/04-67-SUMMARY.md) · [Inventário de agentes](phases/04-migracao/04-68-PLAN.md) · [Arquivo cifrado de canais](phases/04-migracao/04-69-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

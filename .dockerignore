@@ -96,6 +96,8 @@
 !storage/legacy-email-leads.js
 !storage/legacy-email-recovery.js
 !storage/legacy-workflows.js
+!storage/legacy-channel-source.js
+!storage/legacy-whatsapp.js
 !storage/workflow-definitions.js
 !storage/workflow-archive.js
 !storage/workflow-runs.js
