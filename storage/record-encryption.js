@@ -7,6 +7,11 @@ const nonceLength = 12;
 const tagLength = 16;
 const keyIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+/** Match the envelope fingerprint used by the offline archive audit. */
+export function archiveEnvelopeProof({ version, keyId, nonce, tag, ciphertext }) {
+  return [version, keyId, createHash('sha256').update(nonce).update(tag).update(ciphertext).digest('hex')];
+}
+
 function validKeyId(id) {
   return typeof id === 'string' && keyIdPattern.test(id);
 }

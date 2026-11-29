@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { verifyContactImportBatch } from './contact-messages.js';
 import { createEmailMessageRepository, emailMessageCheckpoint, emailMessagePosition } from './email-messages.js';
+import { corroborateEmailReplies } from './email-reply-evidence.js';
 import { checkpointProjection, withEmailImportAudit } from './import-audit.js';
 import { identityBatchId } from './import-memberships.js';
 import { legacyContactBatchMetadata } from './legacy-contact-import.js';
-import { prepareLegacyEmailImport, withPreparedLegacyEmail } from './legacy-email.js';
+import { prepareLegacyEmailImport, readPreparedEmailReplyCoordinates, withPreparedLegacyEmail } from './legacy-email.js';
 import { inspectLegacyInboxPlan, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
 import { inspectAcceptedLegacyInbox } from './legacy-inventory.js';
 import { hasOperationTable } from './legacy-operations-source.js';
@@ -48,7 +49,7 @@ function failure(code = 'EMAIL_LEAD_DESTINATION_MISMATCH') {
   return Object.assign(new Error('O vínculo entre o e-mail e o contato não pôde ser conciliado.'), { code });
 }
 
-function positions() {
+function positions(replies) {
   const sanitized = new WeakSet();
   return async (position, operation) => {
     try { return await operation(); }
@@ -59,7 +60,9 @@ function positions() {
         const code = error?.code;
         if (knownFailures.has(code)) reason = code;
       } catch { /* Dependency errors may contain customer data. */ }
-      const outcome = Object.freeze(Object.assign(failure('EMAIL_LEAD_RECONCILIATION_FAILED'), { position: Object.freeze(position), reason }));
+      const summary = replies ? Object.assign(new Error('A referência de resposta do e-mail não pôde ser conciliada.'),
+        { code: 'EMAIL_REPLY_RECONCILIATION_FAILED' }) : failure('EMAIL_LEAD_RECONCILIATION_FAILED');
+      const outcome = Object.freeze(Object.assign(summary, { position: Object.freeze(position), reason }));
       sanitized.add(outcome);
       throw outcome;
     }
@@ -216,7 +219,7 @@ async function verifyLink(selection, source, { archives, repository, contacts, p
     contactBatchNumber: lead.batch.checkpoint.batchNumber };
 }
 
-async function compareLinks(directory, scope, archives, dependencies, at) {
+async function compareLinks(directory, scope, archives, dependencies, at, replies) {
   const { selection, source, prepared, mail } = scope;
   const { workspaceId } = selection;
   if (!mail.totals.message) return [];
@@ -226,6 +229,7 @@ async function compareLinks(directory, scope, archives, dependencies, at) {
     const proveContact = contactProofs(database, scope, archives, dependencies);
     const verification = { archives, repository, contacts, proveContact };
     return prepared.authorize(null, open => open(workspaceId, async token => {
+      const coordinates = replies ? readPreparedEmailReplyCoordinates(token, selection) : null;
       const results = [];
       for (let ordinal = 1; ordinal <= mail.totals.message; ordinal += 1) {
         const chosen = { ...selection, ordinal };
@@ -235,14 +239,14 @@ async function compareLinks(directory, scope, archives, dependencies, at) {
           { includeMailboxAddress: true }));
         results.push(result);
       }
-      return results;
+      return replies ? corroborateEmailReplies(coordinates, results, archives.messages) : results;
     }));
   });
 }
 
 /** Reconcile the frozen lead references of a workspace's paused email archive. */
-export async function reconcileLegacyEmailLeads(ports, directory, inventory, options) {
-  const at = positions();
+async function reconcileEmailEvidence(ports, directory, inventory, options, replies) {
+  const at = positions(replies);
   const scope = await at({ stage: 'source' }, () => sourcePlans(directory, inventory, options));
   const { selection, inboxPlanSha256, batchSize } = scope;
   const { workspaceId, sourceManifestSha256, emailPlanSha256 } = selection;
@@ -255,11 +259,20 @@ export async function reconcileLegacyEmailLeads(ports, directory, inventory, opt
       const read = async () => (await audit(archiveProjection, params)).rows[0].workspaces;
       const initial = await read();
       const archived = scopedArchive(scope, initial);
-      const messages = await compareLinks(directory, scope, archived, { pool: runtime, keyProvider }, at);
+      const results = await compareLinks(directory, scope, archived, { pool: runtime, keyProvider }, at, replies);
       if (!isDeepStrictEqual(initial, await read())) throw failure();
       const totals = { source: scope.mail.totals.message, archived: archived.messages.size, corroborated: 0, pending: 0, unlinked: 0 };
-      for (const { status } of messages) totals[status] += 1;
-      return { ...selection, inboxPlanSha256, batchSize, totals, messages, deliveryPaused: true };
+      for (const { status } of results) totals[status] += 1;
+      return { ...selection, inboxPlanSha256, batchSize, totals, [replies ? 'replies' : 'messages']: results, deliveryPaused: true };
     });
   });
+}
+
+export function reconcileLegacyEmailLeads(ports, directory, inventory, options) {
+  return reconcileEmailEvidence(ports, directory, inventory, options, false);
+}
+
+/** Reconcile reply references under the same snapshot and private lead proofs. */
+export function reconcileLegacyEmailReplies(ports, directory, inventory, options) {
+  return reconcileEmailEvidence(ports, directory, inventory, options, true);
 }

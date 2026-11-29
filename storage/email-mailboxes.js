@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeEmail } from '../email-service.js';
-import { archiveEnvelopeProof, emailImportAuditError } from './import-audit.js';
+import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyEmailConfigurationMaxBytes, legacyEmailMailboxScope, withLegacyEmailMailbox, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption } from './record-encryption.js';
+import { archiveEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'caixas-email';
 const version = 1;

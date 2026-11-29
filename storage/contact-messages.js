@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { archiveEnvelopeProof } from './import-audit.js';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
-import { createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
+import { archiveEnvelopeProof, createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
 import { contactIdentifiers, createContactLookup, normalizeContactIdentifier } from './contact-identifiers.js';
 import { applyImportBatch } from './import-batches.js';
 

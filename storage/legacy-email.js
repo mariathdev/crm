@@ -882,6 +882,35 @@ const emailReaders = {
 };
 const preparedEmailVaults = new WeakMap();
 
+/** Read technical reply coordinates from the same frozen mailbox snapshot used for message proof. */
+export function readPreparedEmailReplyCoordinates(token, selection) {
+  const scope = legacyEmailScope({ ...selection, ordinal: 1 });
+  const vault = preparedEmailVaults.get(token);
+  if (!vault?.active() || vault.busy || vault.workspaceId !== scope.workspaceId
+    || vault.manifestSha256 !== scope.sourceManifestSha256) throw invalid();
+  const schema = vault.prepared.schemas.message;
+  if (!schema) return [];
+  const recorded = schema.columns.has('message_id') && schema.columns.has('in_reply_to');
+  const field = name => `CASE WHEN ${boundedText(`m.${name}`, 1000)} THEN m.${name} END`;
+  const query = vault.database.prepare(`WITH ${accountIndex}
+    SELECT a.ordinal AS box, CASE WHEN typeof(m.lead_id)='integer' AND m.lead_id>0 THEN m.lead_id END AS lead,
+      ${recorded ? `${field('message_id')} AS message_id, ${field('in_reply_to')} AS reply,
+        m.message_id IS NOT NULL AS has_message_id, m.in_reply_to IS NOT NULL AS has_reply`
+        : 'NULL AS message_id, NULL AS reply, 0 AS has_message_id, 0 AS has_reply'},
+      CASE WHEN ${boundedText('m.date', 40)} THEN m.date END AS sent_at,
+      CASE WHEN ${boundedText('m.created_at', 40)} THEN m.created_at END AS stored_at
+    FROM main.email_messages m LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=m.account_id ORDER BY m.id COLLATE BINARY`);
+  query.setReadBigInts(true);
+  const records = [];
+  for (const row of query.iterate()) {
+    records.push({ ordinal: records.length + 1, mailboxOrdinal: row.box === null ? null : Number(row.box), leadId: row.lead?.toString(),
+      messageId: row.message_id, reply: row.reply, hasMessageId: row.has_message_id === 1n, hasReply: row.has_reply === 1n,
+      recorded, sentAt: row.sent_at, storedAt: row.stored_at });
+  }
+  if (records.length !== vault.totals.message) throw invalid();
+  return records;
+}
+
 /** Read an accepted record under its live, workspace-scoped source lease. */
 export async function withPreparedLegacyEmail(token, kind, selection, use, { includeMailboxAddress = false } = {}) {
   const scope = legacyEmailScope(selection);

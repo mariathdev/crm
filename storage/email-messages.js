@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
 import { normalizeEmail } from '../email-service.js';
-import { archiveEnvelopeProof, emailImportAuditError } from './import-audit.js';
+import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyEmailMessageMaxBytes, legacyEmailScope, withLegacyEmailMessage, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption } from './record-encryption.js';
+import { archiveEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'mensagens-email';
 const version = 1;

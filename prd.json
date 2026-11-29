@@ -1066,8 +1066,21 @@
         "Ensaiar recuperação após restauro e chaves históricas com entrega pausada."
       ],
       "priority": 82,
+      "passes": true,
+      "notes": "Plano 04-57 aprovado em revisão independente. Reproduziu referências de resposta em duas empresas após restaurar 22 mensagens e três contatos. Corrigiu a dependência do verificador OpenBao."
+    },
+    {
+      "id": "MIG-56",
+      "title": "Conferir as coordenadas remotas de mensagens e cursores",
+      "description": "Conciliar pasta, UID e geração IMAP ou referência nativa de mensagens e cursores no arquivo autenticado da mesma empresa, caixa e manifesto.",
+      "acceptanceCriteria": [
+        "Autenticar mensagens, cursores e caixas e conferir as coordenadas conservadas na origem.",
+        "Registrar duplicidade, UIDVALIDITY divergente, cursores ausentes e referências incompatíveis por ordinal.",
+        "Ensaiar isolamento com posições locais repetidas e reproduzir a prova após restauro com efeitos pausados."
+      ],
+      "priority": 83,
       "passes": false,
-      "notes": "Plano 04-57. Depende da carga de e-mail e da conciliação dos vínculos de lead."
+      "notes": "Plano 04-58. Depende dos arquivos de e-mail e da conciliação das concessões nativas."
     }
   ]
 }

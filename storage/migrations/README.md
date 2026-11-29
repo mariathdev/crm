@@ -237,6 +237,14 @@ O estado `corroborated` exige mensagem igual à cópia aceita, endereço autenti
 
 O relatório traz ordinais e códigos técnicos. Para reproduzi-lo, restaure os arquivos de e-mail e da caixa de entrada, seus checkpoints e os vínculos de identidade, depois repita a leitura com as chaves históricas da empresa. A entrega permanece pausada. [Conciliação](../legacy-email-leads.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-leads.test.js)
 
+## Conciliação das respostas no histórico de e-mail
+
+Execute `reconcileLegacyEmailReplies({ pool, auditPool, keyProvider }, directory, manifest, { workspaceId, batchSize })` do módulo `storage/legacy-email-leads.js`. Use a mesma cópia congelada e o tamanho de lote da carga de contatos. A conciliação usa a auditoria das mensagens, caixas e contatos e as mesmas provas de lead na empresa solicitada.
+
+O estado `corroborated` identifica uma referência individual exata na mesma caixa e um vínculo de lead sustentado nas duas mensagens. A data da mensagem referenciada deve preceder a data da resposta, e a ordem de registro deve ser compatível. A comparação preserva o fuso explícito e até nove casas fracionárias. A busca de colisões inclui o histórico de origem que ficou pendente no arquivo. O relatório informa o ordinal da mensagem de referência quando a evidência é corroborada.
+
+Ausência de cabeçalho histórico, formato fora do conjunto reconhecido, colisão, autoassociação, referência em outra caixa, lead distinto ou arquivo incompleto recebem códigos técnicos. A entrega permanece pausada. Reproduza a evidência após restaurar e-mail, caixa de entrada, checkpoints e identidade com as chaves históricas. [Evidência de resposta](../email-reply-evidence.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-replies.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

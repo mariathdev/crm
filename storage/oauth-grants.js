@@ -1,12 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeEmail } from '../email-service.js';
 import { grantedServices } from '../integration-oauth-providers.js';
-import { archiveEnvelopeProof } from './import-audit.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyOAuthGrantMaxBytes, legacyOAuthPlanSha256, withLegacyOAuthGrant, withPreparedOAuthGrant } from './legacy-integration-oauth.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption } from './record-encryption.js';
+import { archiveEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'concessoes-oauth';
 const version = 1;
