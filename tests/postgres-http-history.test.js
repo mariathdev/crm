@@ -18,6 +18,8 @@ import { createAuth } from '../auth.js';
 import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
+import { createInboxContactDisplay } from '../storage/inbox-contact-display.js';
 import { createDurableManualSend } from '../storage/durable-manual-send.js';
 import { createManualSendAuthorization } from '../storage/manual-send-worker.js';
 import { createSendIntentRepository } from '../storage/send-intents.js';
@@ -317,9 +319,15 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
             externalId: 'entrada-whatsapp-arquivada', createdAt: timestamp, suppressAutomation: true });
           assert.equal(archivedWhatsApp.id, 4);
           crm.assignLead(archivedWhatsApp.id, { id: 'owner', name: 'Dono sintético' });
+          for (let message = 1; message <= 82; message += 1) {
+            crm.recordOutbound(archivedWhatsApp.id, 'historico-whatsapp-' + message, 'Mensagem arquivada ' + message, false,
+              null, 'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 1000 * message).toISOString(),
+                userId: 'owner', userName: 'Dono sintético', senderKind: 'human' });
+          }
           crm.recordOutbound(archivedWhatsApp.id, 'documento-whatsapp', 'Documento WhatsApp arquivado', false,
             { kind: 'document', name: 'WhatsApp.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-whatsapp-' + label) },
-            'numero-arquivado', { channelId: 'numero-arquivado', createdAt: timestamp, userId: 'owner', senderKind: 'human' });
+            'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 90000).toISOString(),
+              userId: 'owner', senderKind: 'human' });
         } finally { crm.close(); }
         const source = { filename, workspaceId: workspace.id, contactId };
         const manifest = await withLegacyHistorySnapshot(source, snapshot => snapshot.listMessages().messages
@@ -1618,8 +1626,18 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     rmSync(defaultInbox, { force: true });
     renameSync(defaultInbox + '.hold', defaultInbox);
   }
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    await assert.rejects(repository.readContactInTransaction(tx, 'default', 4, { maximumBytes: 1 }), { status: 422 });
+    await assert.rejects(repository.boundedHistoryPageInTransaction(tx, 'default', 4, undefined, 1), { status: 422 });
+  });
+  await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+    const login = email => api('/api/auth/login', { email, password });
+    const [owner, reader, leadsOnly] = await Promise.all([ownerEmail, readerEmail, leadsOnlyEmail].map(login));
+    await exercisePostgresContactExport(api, { owner, reader, leadsOnly, password });
+  }, { demoWriter: true }));
   const inboundProof = await withoutLegacyAuth(() => exerciseNativeDemoInbox({ dataDirectory, pool, password, peer: provisioned.id }));
   const captureProof = await withoutLegacyAuth(() => exercisePostgresContactCapture({ dataDirectory, pool, password, peer: provisioned.id }));
+  await withoutLegacyAuth(() => exerciseLargeContactExport({ dataDirectory, pool, password, repository, keyProvider, workspaceId: provisioned.id }));
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -2080,7 +2098,10 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   assert.equal(conversation.status, 200, conversation.body);
   const whatsApp = JSON.parse(conversation.body);
   assert.equal(whatsApp.lead.channel, 'whatsapp');
-  assert.ok(whatsApp.messages.some(message => message.body === 'Entrada WhatsApp arquivada Empresa 1'));
+  assert.equal(whatsApp.hasMore, true);
+  const older = await api('/api/leads/4?before=' + whatsApp.messages[0].id, undefined, owner.cookie);
+  assert.equal(older.status, 200, older.body);
+  assert.ok(JSON.parse(older.body).messages.some(message => message.body === 'Entrada WhatsApp arquivada Empresa 1'));
   const reference = whatsApp.messages.find(message => message.attachment?.kind === 'document');
   assert.ok(reference);
   const bytes = await api('/api/media/' + reference.audio_id, undefined, owner.cookie);
@@ -2095,6 +2116,71 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   const channelStatus = await api('/api/channel', undefined, owner.cookie);
   assert.deepEqual(JSON.parse(channelStatus.body), { state: 'offline', channelId: null, onlineCount: 0, totalChannels: 0 });
   assert.equal((await api('/api/channel?channelId=numero-arquivado&pairing=1', undefined, owner.cookie)).status, 404);
+}
+
+async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, password }) {
+  const endpoint = '/api/contact-tools';
+  const exported = await api(endpoint, undefined, owner.cookie);
+  assert.equal(exported.status, 200, exported.body);
+  const { rows, includesHistory } = JSON.parse(exported.body);
+  assert.equal(includesHistory, true);
+  assert.deepEqual(rows.map(row => row.lead_id).sort(), [1, 4]);
+  const whatsapp = rows.find(row => row.lead_id === 4);
+  const email = rows.find(row => row.lead_id === 1);
+  assert.deepEqual(email.historico, []);
+  assert.equal(whatsapp.telefone, '551155550200');
+  assert.equal(whatsapp.historico.length, 84);
+  assert.equal(whatsapp.historico[0].texto, 'Entrada WhatsApp arquivada Empresa 1');
+  assert.equal(whatsapp.historico[1].autor, 'Dono sintético');
+  assert.equal(whatsapp.historico.at(-1).texto, 'Documento WhatsApp arquivado');
+  assert.deepEqual(whatsapp.historico.at(-1).anexos, [{ nome: 'WhatsApp.pdf', tipo: 'document', mime: 'application/pdf' }]);
+  assert.equal((await api(endpoint, undefined, leadsOnly.cookie)).status, 403);
+  const exportRights = ['dashboard.view', 'dashboard.export'];
+  async function exportWith(original, address, permissions, expected) {
+    const { user } = JSON.parse((await api('/api/auth/me', undefined, original.cookie)).body);
+    const change = values => api('/api/team/' + user.id, { permissions: values }, owner.cookie, {}, 'PATCH');
+    assert.equal((await change([...permissions, ...exportRights])).status, 200);
+    try {
+      const session = await api('/api/auth/login', { email: address, password });
+      const reply = await api(endpoint, undefined, session.cookie);
+      assert.equal(reply.status, 200, reply.body);
+      expected(JSON.parse(reply.body));
+    } finally {
+      assert.equal((await change(permissions)).status, 200);
+    }
+  }
+  await exportWith(leadsOnly, leadsOnlyEmail, ['leads.view', 'leads.view_all'], result => {
+    assert.equal(result.includesHistory, false);
+    assert.deepEqual(result.rows.map(row => row.lead_id).sort(), [1, 4]);
+    assert.ok(result.rows.every(row => !Object.hasOwn(row, 'historico')));
+  });
+  await exportWith(reader, readerEmail, ['inbox.view', 'leads.view'], result => assert.deepEqual(result.rows, []));
+}
+
+async function exerciseLargeContactExport({ dataDirectory, pool, password, repository, keyProvider, workspaceId }) {
+  const id = '9007199254741001';
+  const messageId = '9007199254741002';
+  const authority = createInboxContactAuthority({ pool, keyProvider });
+  const display = createInboxContactDisplay({ pool, keyProvider });
+  await withWorkspaceTransaction(pool, workspaceId, async tx => {
+    await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0))");
+    await repository.createContactInTransaction(tx, workspaceId, { id, channel: 'whatsapp',
+      address: '551155550300@s.whatsapp.net', name: 'Contato arquivado com ID de 64 bits' });
+    await authority.registerInTransaction(tx, workspaceId, id, { assignedUserId: 'owner', assignedUserName: 'Proprietário', suppressed: false });
+    await display.importInTransaction(tx, workspaceId, id, { handoff: false, draft: null, created_at: timestamp,
+      created_source: 'import', labels: [] });
+    await repository.addMessageInTransaction(tx, workspaceId, id, { id: messageId, body: 'Histórico com ID de 64 bits',
+      createdAt: timestamp, direction: 'in', externalId: 'entrada-64-bits' });
+  });
+  await withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const peer = await api('/api/accounts/switch', { workspaceId }, owner.cookie);
+    const exported = await api('/api/contact-tools', undefined, peer.cookie);
+    assert.equal(exported.status, 200, exported.body);
+    const row = JSON.parse(exported.body).rows.find(contact => contact.lead_id === id);
+    assert.ok(row);
+    assert.equal(row.historico[0].id, messageId);
+  }, { demoWriter: true });
 }
 
 function cookieHeader(values) {

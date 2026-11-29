@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — validou a leitura autorizada dos contatos arquivados no PostgreSQL.
+Last activity: 2026-11-29 — validou a exportação paginada de contatos e conversas de WhatsApp no PostgreSQL.
 
 ## Próxima sessão
 
-O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. O quadro abre a ficha arquivada de e-mail e o histórico de WhatsApp conforme a carteira. A próxima sessão valida a exportação de contatos e do histórico de WhatsApp. Os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. A exportação respeita a carteira e o limite de tamanho. A próxima sessão abre o cadastro de caixas de e-mail com dados cifrados separados da custódia de senhas e tokens. Os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

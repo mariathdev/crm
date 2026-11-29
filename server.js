@@ -28,6 +28,7 @@ import { enforceRoutePermissions } from './route-permissions.js';
 import { requireLeadAccess, visibleLead, scopedAnalytics, canReadAttachment } from './access-scope.js';
 import { convertVoiceNote } from './audio.js';
 import { RequestError,json,readJson,requiredText,uploadedAttachment,attachmentMessageBody,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit,writeAuthorizedInboxEvent } from './server-utils.js';
+import { exportInboxContacts } from './storage/inbox-contact-export.js';
 
 const directory=resolve(process.env.DATA_DIR||'data');
 const port=Number(process.env.PORT??3000);if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT inválida');
@@ -398,6 +399,21 @@ const server=createServer(async(request,response)=>{
     publishUpdate();return json(response,200,{results});
   }
   if(path==='/api/contact-tools'&&method==='GET'){
+    if (runtime.readContactHistoryPage) {
+      const member = await currentMember();
+      const leadAccessVersion = runtime.leadAccessVersion();
+      const checkAccess = async tx => {
+        const viewer = await currentMember(request, tx);
+        runtime.assertLeadAccessVersion(leadAccessVersion);
+        return viewer;
+      };
+      const exported = await exportInboxContacts({
+        readLeads: remainingBytes => runtime.exportableContacts({ checkAccess, remainingBytes }),
+        includeWhatsAppHistory: hasPermission(member, 'inbox.view'),
+        readPage: (id, before, maximumBytes) => runtime.readContactHistoryPage(id, before, maximumBytes, checkAccess), checkAccess
+      });
+      return json(response, 200, exported, contactExportResponseLimit);
+    }
     const chat=hasPermission(user,'inbox.view'),mail=hasPermission(user,'email.view');
     const leads=crm.leads().filter(lead=>canAccessLead(user,lead)&&['whatsapp','email'].includes(lead.channel));
     const histories=new Map();

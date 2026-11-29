@@ -34,7 +34,7 @@ import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnP
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions',
-  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel']);
+  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
@@ -317,16 +317,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
       }
-      async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true } = {}) {
+      async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
+        forExport = false, maximumBytes } = {}) {
         const numericId = Number(id);
-        if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
+        if (numericId < 1 || (!Number.isSafeInteger(numericId) && !forExport)) return null;
+        const publicId = Number.isSafeInteger(numericId) ? numericId : String(id);
         const access = await authority.getInTransaction(tx, workspaceId, id);
         if (!access) return null;
-        const authorityScope = { id: numericId, assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
+        const authorityScope = { id: publicId, assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
         if (canRead && !await canRead(authorityScope)) return null;
-        const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
+        const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock, maximumBytes });
         if (!['demo', 'email', 'whatsapp'].includes(contact?.channel)) return null;
         const scoped = { ...authorityScope, channel: contact.channel };
+        if (forExport) return { id: publicId, channel: contact.channel, name: contact.name, address: contact.address, email: contact.email };
         if (!commercial) return scoped;
         const catalog = currentCatalog();
         const link = await stageMoves.read(tx, workspaceId, await initialLink(tx, id, catalog), catalog);
@@ -487,6 +490,35 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        readContactHistoryPage(id, before, maximumBytes, checkAccess) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await checkAccess(tx);
+            const lead = await loadLeadInTransaction(tx, id, { forExport: true, canRead: value => canAccessLead(member, value), maximumBytes });
+            if (lead?.channel !== 'whatsapp' || !hasPermission(member, 'inbox.view')) {
+              throw new RequestError(404, 'Contato indisponível para este acesso.');
+            }
+            return repository.boundedHistoryPageInTransaction(tx, workspaceId, id, before, maximumBytes);
+          });
+        },
+        async *exportableContacts({ checkAccess, remainingBytes }) {
+          let after = '0';
+          for (;;) {
+            const ids = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+              await checkAccess(tx);
+              return authority.listIdsInTransaction(tx, workspaceId, after);
+            });
+            if (!ids.length) break;
+            for (const id of ids) {
+              const lead = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+                const member = await checkAccess(tx);
+                return loadLeadInTransaction(tx, id, { forExport: true, maximumBytes: remainingBytes(),
+                  canRead: value => canAccessLead(member, value) });
+              });
+              if (lead && ['email', 'whatsapp'].includes(lead.channel)) yield lead;
+            }
+            after = ids.at(-1);
+          }
+        },
         readLeadAuthority(id, tx) {
           return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });
         },

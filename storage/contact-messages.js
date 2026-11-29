@@ -34,8 +34,9 @@ function openContact(encryption, workspaceId, contactId, row) {
   return encryption.open({ workspaceId, purpose: 'contact', recordId: contactId }, envelopeFrom(row, 'contact'));
 }
 
-const liveProfileColumns = `profile.revision AS profile_revision, profile.envelope_version AS profile_version,
-  profile.key_id AS profile_key_id, profile.nonce AS profile_nonce, profile.tag AS profile_tag, profile.ciphertext AS profile_ciphertext`;
+const liveProfileColumns = (ciphertext = 'profile.ciphertext') => `profile.revision AS profile_revision,
+  profile.envelope_version AS profile_version, profile.key_id AS profile_key_id, profile.nonce AS profile_nonce,
+  profile.tag AS profile_tag, ${ciphertext} AS profile_ciphertext`;
 const liveProfileJoin = `LEFT JOIN LATERAL (
   SELECT revision,envelope_version,key_id,nonce,tag,ciphertext FROM crm.inbox_contact_profile_history
     WHERE workspace_id=c.workspace_id AND contact_id=c.id ORDER BY revision DESC LIMIT 1
@@ -251,20 +252,38 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     });
   }
 
-  async function contactRow(tx, workspaceId, id, lock) {
+  async function contactRow(tx, workspaceId, id, lock, maximumBytes) {
+    const bounded = maximumBytes !== undefined;
+    const bytes = '(pg_catalog.octet_length(c.ciphertext)::bigint + COALESCE(pg_catalog.octet_length(profile.ciphertext), 0))';
+    const payload = column => bounded ? `CASE WHEN ${bytes}<=$3 THEN ${column} END` : column;
+    const parameters = bounded ? [workspaceId, id, maximumBytes] : [workspaceId, id];
     const { rows: [row] } = await tx.query(`SELECT c.envelope_version AS contact_version, c.key_id AS contact_key_id,
-        c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns}
+        c.nonce AS contact_nonce, c.tag AS contact_tag, ${payload('c.ciphertext')} AS contact_ciphertext,
+        ${liveProfileColumns(payload('profile.ciphertext'))}${bounded ? `, ${bytes} AS bytes` : ''}
       FROM crm.contacts c ${liveProfileJoin} WHERE c.workspace_id=$1 AND c.id=$2
-      ${lock ? 'FOR SHARE OF c' : ''}`, [workspaceId, id]);
+      ${lock ? 'FOR SHARE OF c' : ''}`, parameters);
+    if (row && bounded && Number(row.bytes) > maximumBytes) {
+      throw Object.assign(new Error('Os contatos excedem o limite de tamanho desta operação.'), { status: 422 });
+    }
     return row;
   }
 
-  async function readContactInTransaction(tx, workspaceId, id, { lock = false } = {}) {
+  async function readContactInTransaction(tx, workspaceId, id, { lock = false, maximumBytes } = {}) {
     const contactId = postgresRecordId(id);
-    const row = await contactRow(tx, workspaceId, contactId, lock);
+    const row = await contactRow(tx, workspaceId, contactId, lock, maximumBytes);
     if (!row) return null;
     const { name, channel, address, email } = await openLiveContact(encryption, workspaceId, contactId, row);
     return { id: contactId, name, channel, address, email };
+  }
+
+  async function openHistoryPage(workspaceId, contactId, rows) {
+    return withBatchRecordEncryption(keyProvider, async pageEncryption => {
+      const messages = [];
+      for (const row of rows.slice(0, historyPageSize).reverse()) {
+        messages.push(await openMessage(pageEncryption, workspaceId, contactId, row.id, row));
+      }
+      return { messages, hasMore: rows.length > historyPageSize };
+    });
   }
 
   async function insertPreparedContact(tx, workspaceId, { contactId, contactData }) {
@@ -394,7 +413,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
            ORDER BY lookup.contact_id LIMIT ${contactLookupPageSize + 1}
         )
         SELECT c.id, c.envelope_version AS contact_version, c.key_id AS contact_key_id,
-               c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns}
+               c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns()}
           FROM candidates JOIN crm.contacts c ON c.workspace_id = $1 AND c.id = candidates.contact_id ${liveProfileJoin}
          ORDER BY c.id
       `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]));
@@ -543,13 +562,32 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT ${historyPageSize + 1}
       `, parameters));
-      return withBatchRecordEncryption(keyProvider, async pageEncryption => {
-        const messages = [];
-        for (const row of rows.slice(0, historyPageSize).reverse()) {
-          messages.push(await openMessage(pageEncryption, workspaceId, normalizedContactId, row.id, row));
-        }
-        return { messages, hasMore: rows.length > historyPageSize };
-      });
+      return openHistoryPage(workspaceId, normalizedContactId, rows);
+    },
+    async boundedHistoryPageInTransaction(tx, workspaceId, id, before, maximumBytes) {
+      const contactId = postgresRecordId(id);
+      const older = before !== undefined;
+      const { rows } = await tx.query(`WITH recent AS MATERIALIZED (
+        SELECT message.id,message.created_at,pg_catalog.octet_length(message.ciphertext) AS size,
+          row_number() OVER (ORDER BY message.created_at DESC,message.id DESC) AS position
+        FROM crm.messages message
+        ${older ? `JOIN crm.messages anchor ON anchor.workspace_id=message.workspace_id
+          AND anchor.contact_id=message.contact_id AND anchor.id=$4 AND (message.created_at,message.id)<(anchor.created_at,anchor.id)` : ''}
+        WHERE message.workspace_id=$1 AND message.contact_id=$2
+        ORDER BY message.created_at DESC,message.id DESC LIMIT ${historyPageSize + 1}
+      ), checked AS (
+        SELECT *, sum(size) FILTER (WHERE position<=${historyPageSize}) OVER () AS bytes FROM recent
+      )
+      SELECT message.id,message.created_at,message.direction,checked.bytes,
+        message.envelope_version AS message_version,message.key_id AS message_key_id,message.nonce AS message_nonce,
+        message.tag AS message_tag,
+        CASE WHEN checked.bytes<=$3 AND checked.position<=${historyPageSize} THEN message.ciphertext END AS message_ciphertext
+      FROM checked JOIN crm.messages message ON message.workspace_id=$1 AND message.id=checked.id
+      ORDER BY checked.position`, older ? [workspaceId, contactId, maximumBytes, postgresRecordId(before)] : [workspaceId, contactId, maximumBytes]);
+      if (rows[0] && Number(rows[0].bytes) > maximumBytes) {
+        throw Object.assign(new Error('O histórico excede o limite de tamanho desta operação.'), { status: 422 });
+      }
+      return openHistoryPage(workspaceId, contactId, rows);
     },
 
     async getContactWithMessage(workspaceId, ids) {
@@ -560,7 +598,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
                c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext,
                m.envelope_version AS message_version, m.key_id AS message_key_id,
                m.nonce AS message_nonce, m.tag AS message_tag, m.ciphertext AS message_ciphertext,
-               m.direction, m.created_at, ${liveProfileColumns}
+               m.direction, m.created_at, ${liveProfileColumns()}
           FROM crm.contacts c
           JOIN crm.messages m ON m.workspace_id = c.workspace_id AND m.contact_id = c.id
           ${liveProfileJoin}
