@@ -139,7 +139,6 @@ function classify(scope, kind, record, note) {
     if (parent.messageId !== record.messageId || parent.attachmentCount !== record.expectedCount
       || record.partNumber < 1 || record.partNumber > record.expectedCount) throw failure();
     if (parent.attachmentState === 'requires_review') note('attachment_message_count_requires_review');
-    parent.archived += 1;
     return {};
   }
   const mailbox = scope.mailboxes.get(record.mailboxOrdinal);
@@ -176,7 +175,8 @@ function planRecord(scope, config, selection, { status, ordinal, diagnostics, ..
   const values = fields.map(field => pauses[field] ?? raw[field]);
   const scopePosition = position(selection);
   const row = [domain, selection.sourceManifestSha256, selection.emailPlanSha256, scope.identity.identityBatchId, ordinal, ...values];
-  const planned = { selection, config, row, checkpoint: checkpointProjection(checkpoint(scopePosition)) };
+  const planned = { selection, config, row, messageOrdinal: raw.messageOrdinal,
+    checkpoint: checkpointProjection(checkpoint(scopePosition)) };
   scope.expected.set(scopePosition.batchId, planned);
   scope.totals[kind] += 1;
   return planned;
@@ -191,19 +191,47 @@ async function archiveRecord(repositories, token, record, existingOnly) {
   return result.checkpoint.replayed;
 }
 
-async function preflightVault(scope, previous, token, repositories, at) {
+async function preflightVault(scope, previous, token, repositories, at, verifyOnly = false) {
   for (const config of domains) {
     const { kind } = config;
     for (let ordinal = 1; ordinal <= scope.sourceTotals[kind]; ordinal += 1) {
       const selection = { ...scope.selection, ordinal };
       await at({ workspaceId: scope.workspaceId, stage: kind, ordinal }, async () => {
         const record = await withPreparedLegacyEmail(token, kind, selection, result => planRecord(scope, config, selection, result));
-        if (record && previous.checkpoints.has(record.checkpoint[0])) {
+        if (!record) {
+          if (verifyOnly && previous.checkpoints.has(config.position(selection).batchId)) {
+            throw failure('EMAIL_RECOVERY_ARCHIVE_SOURCE_UNVERIFIED');
+          }
+          return;
+        }
+        const exists = previous.checkpoints.has(record.checkpoint[0]);
+        if (kind === 'attachment' && (!verifyOnly || exists)) scope.messages.get(record.messageOrdinal).archived += 1;
+        if (exists) {
           await archiveRecord(repositories, token, record, true);
+        } else if (verifyOnly) {
+          scope.pending.push({ kind, ordinal, status: 'archive_missing' });
         }
       });
     }
   }
+}
+
+/** Authenticate existing batches against the source without acquiring a key for new writes. */
+export async function verifyLegacyEmailArchiveSnapshot(prepared, selection, token, dependencies, audit, at) {
+  const { workspaceId, sourceManifestSha256, emailPlanSha256 } = selection;
+  const mail = prepared.plan.workspaces.find(workspace => workspace.workspaceId === workspaceId);
+  if (!mail || prepared.plan.manifestSha256 !== sourceManifestSha256 || prepared.plan.emailPlanSha256 !== emailPlanSha256) throw failure();
+  const scope = planScope(mail, sourceManifestSha256, emailPlanSha256);
+  const repositories = Object.fromEntries(domains.map(({ kind, repository }) => [kind, repository(dependencies)]));
+  const previous = await auditWorkspace(audit, workspaceId);
+  const archived = Object.fromEntries(domains.map(({ kind }) => [kind, []]));
+  if (mail.status === 'ready') await preflightVault(scope, previous, token, repositories, at, true);
+  verifyAudit(previous, scope.expected, false);
+  for (const [batchId, record] of scope.expected) {
+    if (previous.checkpoints.has(batchId)) archived[record.config.kind].push(record.selection.ordinal);
+  }
+  const { diagnostics, pending, attachmentGaps, sourceTotals, status } = reportScope(scope);
+  return { status, sourceTotals, archived, diagnostics, pending, attachmentGaps };
 }
 
 async function preflightDestination(scope, previous, dependencies, at) {

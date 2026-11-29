@@ -575,7 +575,7 @@ def verify():
         run(*psql, "-d", "crm_email_reply_restore_fixture", "-c", "NOTIFY crm_test_email_reply_restore_complete")
 
     def restore_email_remote():
-        tables = ("import_batches", "imported_memberships", "oauth_installation_registrations", "oauth_workspace_registrations",
+        tables = ("import_batches", "imported_memberships", "contacts", "contact_identifiers", "oauth_installation_registrations", "oauth_workspace_registrations",
                   "oauth_grants", "email_mailboxes", "email_cursors", "email_messages", "email_attachments")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -584,13 +584,13 @@ def verify():
         ).stdout
         markers = (b"MIG56_POSICAO_PRIVADA", b"MIG47_PRIVADO", b"3471703518", b"520321", b"nextCursor", b"MIG43_PRIVADO")
         lower_dump = dump.lower()
-        counts = (("email_messages", 19), ("email_cursors", 11), ("email_mailboxes", 5), ("oauth_grants", 1))
+        counts = (("email_messages", 19), ("email_cursors", 11), ("email_mailboxes", 5), ("oauth_grants", 1), ("contacts", 2))
         if (any(dump.count(f"INSERT INTO crm.{table} ".encode()) != count for table, count in counts)
                 or dump.count(b"'mensagens-email'") != 19 or dump.count(b"'cursores-email'") != 11 or dump.count(b"'concessoes-oauth'") != 1
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
             raise RuntimeError("A cópia das coordenadas remotas diverge dos arquivos ou contém dados privados legíveis.")
         run(*psql, "-d", "crm_email_remote_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
-        print("PostgreSQL: cópia cifrada preservou 19 mensagens de e-mail, 11 cursores, cinco caixas e uma concessão.")
+        print("PostgreSQL: cópia cifrada preservou 19 mensagens de e-mail, 11 cursores, cinco caixas, dois contatos e uma concessão.")
         run(*psql, "-d", "crm_email_remote_restore_fixture", "-c", "NOTIFY crm_test_email_remote_restore_complete")
 
     def restore_email_delivery():

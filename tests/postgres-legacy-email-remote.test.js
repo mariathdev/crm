@@ -8,15 +8,20 @@ import pg from 'pg';
 import { openEmailConfiguration, sealEmailConfiguration } from '../email-vault.js';
 import { createIntegrationOAuth } from '../integration-oauth.js';
 import { createPlatformOAuthApps } from '../platform-oauth-apps.js';
+import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { emailCursorCheckpoint, emailCursorPosition } from '../storage/email-cursors.js';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
 import { createEmailMessageRepository } from '../storage/email-messages.js';
+import { withEmailRecoveryAudit } from '../storage/import-audit.js';
 import { applyImportBatch } from '../storage/import-batches.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
+import { importLegacyContactBatch } from '../storage/legacy-contact-import.js';
 import { legacyEmailPlanSha256 } from '../storage/legacy-email.js';
 import { importLegacyEmail } from '../storage/legacy-email-import.js';
+import { verifyLegacyEmailRecovery } from '../storage/legacy-email-recovery.js';
 import { reconcileLegacyEmailRemoteCoordinates } from '../storage/legacy-email-remote.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
+import { inspectLegacyInboxPlan } from '../storage/legacy-inbox-batches.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { importLegacyOAuth } from '../storage/legacy-oauth-import.js';
 import { at, edit } from './legacy-calendar-fixture.js';
@@ -41,6 +46,22 @@ test('sanitizes invalid selection before consulting database and key ports', asy
     assert.ok(!error.message.includes(marker));
     return true;
   });
+});
+
+test('sanitizes recovery failures without rereading an opaque error code', async () => {
+  let reads = 0;
+  const options = { get workspaceId() {
+    throw { get code() { return ++reads === 1 ? 'LEGACY_EMAIL_INVALID' : marker; } };
+  } };
+  await assert.rejects(verifyLegacyEmailRecovery(null, null, null, options), error => {
+    assert.equal(error.code, 'EMAIL_RECOVERY_VERIFICATION_FAILED');
+    assert.equal(error.reason, 'LEGACY_EMAIL_INVALID');
+    assert.deepEqual(error.position, { stage: 'source' });
+    assert.equal(error.cause, undefined);
+    assert.ok(!JSON.stringify(error).includes(marker));
+    return true;
+  });
+  assert.equal(reads, 1);
 });
 
 function insert(db, table, row) {
@@ -116,6 +137,7 @@ async function fixture(t) {
   const sourceFolders = Object.fromEntries(['Duplicate', 'Unknown', 'Stale', 'Generation', 'Missing', 'Case']
     .map(label => [label, `${marker}-${label}`]));
   const cases = edit(directory, filename, db => {
+    db.prepare("UPDATE email_messages SET status='uncertain',sent_copy_status=NULL WHERE id=?").run(defaultMail.pending.id);
     const second = copyImap(db, account, mailKeys.get('default'), 'default', config);
     const setCursor = (folder, validity, lastUid = 100) => db.prepare('INSERT INTO email_cursors VALUES(?,?,?,?,?)')
       .run(defaultMail.imap.id, folder, validity, lastUid, 0);
@@ -173,11 +195,11 @@ function intercept(pool, query) {
 test('reconciles IMAP and native coordinates against a single paused archive snapshot', {
   skip: !(runtimePassword && backupPassword && archivePassword) && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 120_000
 }, async t => {
+  const connect = (database, user, password) => new pg.Pool({ host: 'postgres-fixture', database, user, password, max: 1,
+    connectionTimeoutMillis: 5000, statement_timeout: 15000 });
   const ports = database => {
-    const connect = (user, password) => new pg.Pool({ host: 'postgres-fixture', database, user, password, max: 1,
-      connectionTimeoutMillis: 5000, statement_timeout: 15000 });
-    return { pool: connect('crm_runtime', runtimePassword), auditPool: connect('crm_backup', backupPassword),
-      platformPool: connect('crm_oauth_archive', archivePassword) };
+    return { pool: connect(database, 'crm_runtime', runtimePassword), auditPool: connect(database, 'crm_backup', backupPassword),
+      platformPool: connect(database, 'crm_oauth_archive', archivePassword) };
   };
   const main = ports('crm_email_remote_fixture');
   const restored = ports('crm_email_remote_restore_fixture');
@@ -197,6 +219,8 @@ test('reconciles IMAP and native coordinates against a single paused archive sna
   const callCounts = [defaultMail.providerCalls.length, peerMail.providerCalls.length];
   const load = (workspaceId, target = main) =>
     reconcileLegacyEmailRemoteCoordinates({ ...target, ...keys }, directory, manifest, { workspaceId, asOf });
+  const recover = (workspaceId, target = main) =>
+    verifyLegacyEmailRecovery({ ...keys, legacyCustody, ...target }, directory, manifest, { workspaceId, asOf });
   const order = id => messageOrdinal(directory, id);
   const result = (report, id, path = directory) => report.messages.find(row => row.ordinal === messageOrdinal(path, id));
   const rejected = (reason, stage) => error => {
@@ -207,7 +231,16 @@ test('reconciles IMAP and native coordinates against a single paused archive sna
     assert.ok(!JSON.stringify(error).includes(marker));
     return true;
   };
-  let reports;
+  const recoveryRejected = (reason, stage, ordinal) => error => {
+    assert.equal(error.code, 'EMAIL_RECOVERY_VERIFICATION_FAILED');
+    assert.equal(error.reason, reason);
+    assert.equal(error.position.stage, stage);
+    if (ordinal) assert.equal(error.position.ordinal, ordinal);
+    assert.equal(error.cause, undefined);
+    assert.ok(!JSON.stringify(error).includes(marker));
+    return true;
+  };
+  let reports, recoveryReports;
 
   await t.test('attests both database roles and leaves evidence pending until the cursor and grant are archived', async () => {
     for (const different of [{ auditPool: restored.auditPool }, { platformPool: restored.platformPool }]) {
@@ -222,8 +255,17 @@ test('reconciles IMAP and native coordinates against a single paused archive sna
       { ...base, ordinal: order(defaultMail.imapReceived.id) });
     const incomplete = await load('default', { ...main, platformPool: undefined });
     assert.equal(result(incomplete, defaultMail.imapReceived.id).code, 'remote_cursor_archive_missing');
+    const partial = await recover('default');
+    assert.deepEqual(partial.archive.archived.message, [order(defaultMail.imapReceived.id)]);
+    assert.deepEqual(partial.archive.archived.attachment, []);
+    assert.ok(partial.findings.some(row => row.kind === 'attachment' && row.code === 'archive_missing'));
+    assert.ok(partial.findings.some(row => row.kind === 'message' && row.ordinal === order(defaultMail.imapReceived.id)
+      && row.code === 'attachment_count_requires_review'));
+    assert.equal(partial.status, 'requires_review');
     await importLegacyEmail({ ...main, keyProvider, legacyCustody }, directory, manifest);
     assert.equal(result(await load(peer), peerMail.nativeReceived.id, peerDirectory).code, 'native_grant_unverified');
+    const missingGrant = await recover(peer);
+    assert.ok(missingGrant.findings.some(row => row.stage === 'grant' && row.code === 'grant_archive_incomplete'));
     await importLegacyOAuth({ ...main, ...providers, legacyCustody }, directory, manifest);
   });
 
@@ -275,6 +317,124 @@ test('reconciles IMAP and native coordinates against a single paused archive sna
     assert.equal(reads, 2);
   });
 
+  await t.test('holds archive, lead, reply, position and delivery evidence in one read-only recovery snapshot', async () => {
+    for (const different of [{ pool: restored.pool }, { auditPool: restored.auditPool }, { platformPool: restored.platformPool }]) {
+      await assert.rejects(recover('default', { ...main, ...different }), recoveryRejected('EMAIL_IMPORT_AUDIT_DESTINATION_MISMATCH', 'destination'));
+    }
+    const inbox = await inspectLegacyInboxPlan(directory, manifest, 100);
+    const writePool = connect('crm_email_remote_fixture', 'crm_runtime', runtimePassword);
+    t.after(() => writePool.end());
+    const contactRepository = createContactMessageRepository({ pool: writePool, keyProvider, readLookupKeyIds: () => ['first'] });
+    const loadContact = workspaceId => importLegacyContactBatch(contactRepository, directory, manifest,
+      { workspaceId, planSha256: inbox.planSha256, batchNumber: 1, batchSize: 100 });
+    let snapshots = 0;
+    const pinned = new Set();
+    const pool = intercept(main.pool, async (client, sql, args) => {
+      const result = await client.query(sql, args);
+      if (typeof sql === 'string' && sql.startsWith('SET TRANSACTION SNAPSHOT ')) {
+        pinned.add(sql);
+        assert.equal((await client.query('SHOW transaction_read_only')).rows[0].transaction_read_only, 'on');
+        if (++snapshots === 1) await loadContact('default');
+      }
+      return result;
+    });
+    const frozen = await recover('default', { ...main, pool });
+    const inbound = order(defaultMail.imapReceived.id), outgoing = order(defaultMail.outgoing.id), uncertain = order(defaultMail.pending.id);
+    assert.equal(pinned.size, 1);
+    assert.ok(snapshots > 1);
+    assert.equal(frozen.evidence.messages.lead.find(row => row.ordinal === inbound).code, 'contact_archive_missing');
+    await loadContact(peer);
+    recoveryReports = await Promise.all(['default', peer, unprovisioned].map(workspaceId => recover(workspaceId)));
+    const [root, other, empty] = recoveryReports;
+    assert.ok(root.archive.archived.attachment.length > 0);
+    assert.ok(root.archive.archived.message.includes(inbound));
+    assert.equal(root.evidence.messages.lead.find(row => row.ordinal === inbound).status, 'corroborated');
+    assert.equal(root.evidence.messages.reply.find(row => row.ordinal === outgoing).targetOrdinal, inbound);
+    assert.equal(root.evidence.messages.remote.find(row => row.ordinal === inbound).status, 'corroborated');
+    assert.equal(root.evidence.messages.delivery.find(row => row.ordinal === uncertain).delivery, 'uncertain');
+    assert.ok(root.findings.some(row => row.stage === 'delivery' && row.ordinal === uncertain));
+    const nativeOrdinal = mailboxOrdinal(peerDirectory, peerMail.native.id);
+    assert.equal(other.evidence.nativeMailboxes.find(row => row.ordinal === nativeOrdinal).status, 'available');
+    assert.equal(empty.status, 'not_applicable');
+    assert.deepEqual(empty.findings, []);
+    for (const proof of recoveryReports) {
+      assert.ok(proof.sendPaused && proof.deliveryPaused && proof.publicationPaused && proof.nativeActivationPaused
+        && proof.synchronizationPaused && proof.renewalPaused && proof.resourcesPaused);
+    }
+    for (const value of [marker, mailMarker, generation, remoteId, '520321', defaultMail.imap.id, 'keyId', 'SET TRANSACTION SNAPSHOT']) {
+      assert.ok(!JSON.stringify(recoveryReports).includes(value));
+    }
+
+    let writeError;
+    const writeAttempt = intercept(main.pool, async (client, sql, args) => {
+      const value = await client.query(sql, args);
+      if (typeof sql === 'string' && sql.startsWith('SET TRANSACTION SNAPSHOT ')) {
+        try { await client.query('INSERT INTO crm.import_batches (workspace_id) SELECT workspace_id FROM crm.import_batches WHERE false'); }
+        catch (error) { writeError = error.code; throw error; }
+      }
+      return value;
+    });
+    await assert.rejects(recover('default', { ...main, pool: writeAttempt }), recoveryRejected('IMPORT_EMAIL_MAILBOX_ARCHIVE_FAILED', 'mailbox'));
+    assert.equal(writeError, '25006');
+    const misplaced = intercept(main.pool, async (client, sql, args) => {
+      const value = await client.query(sql, args);
+      if ((typeof sql === 'string' ? sql : sql.text).includes('FROM crm.email_attachments a') && value.rows[0]?.tag) {
+        value.rows[0].tag[0] ^= 1;
+      }
+      return value;
+    });
+    await assert.rejects(recover('default', { ...main, pool: misplaced }), recoveryRejected('RECORD_ENVELOPE_INVALID', 'attachment'));
+  });
+
+  await t.test('rejects commands outside a pinned read and discards a connection returned with an open transaction', async () => {
+    const incompatibleAudit = intercept(main.auditPool, (client, sql, args) =>
+      client.query(sql === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' ? 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' : sql, args));
+    await assert.rejects(withEmailRecoveryAudit({ ...main, auditPool: incompatibleAudit }, () => assert.fail()),
+      { code: 'EMAIL_IMPORT_AUDIT_READ_ONLY_REQUIRED' });
+    let committing, finishCommit;
+    const commitStarted = new Promise(resolve => { committing = resolve; });
+    const commitAllowed = new Promise(resolve => { finishCommit = resolve; });
+    const pool = intercept(main.pool, async (client, sql, args) => {
+      if (sql === 'COMMIT') {
+        committing();
+        await commitAllowed;
+      }
+      return client.query(sql, args);
+    });
+    const readOnly = { code: 'EMAIL_IMPORT_AUDIT_READ_ONLY_REQUIRED' };
+    let expired, backend;
+    await withEmailRecoveryAudit({ ...main, pool }, async ({ pool }) => {
+      const client = await pool.connect();
+      try {
+        await assert.rejects(client.query('SELECT 1'), readOnly);
+        await assert.rejects(client.query('BEGIN READ WRITE'), readOnly);
+        await client.query('BEGIN');
+        await assert.rejects(client.query('SET TRANSACTION READ WRITE'), readOnly);
+        await assert.rejects(client.query('SELECT 1; COMMIT'), { code: '42601' });
+        await client.query('ROLLBACK');
+        await client.query('BEGIN');
+        const commit = client.query('COMMIT');
+        try {
+          await commitStarted;
+          await assert.rejects(client.query('SELECT 1'), readOnly);
+        } finally {
+          finishCommit();
+          await commit;
+        }
+        await assert.rejects(client.query('SELECT 1'), readOnly);
+        await client.query('BEGIN');
+        backend = (await client.query('SELECT pg_catalog.pg_backend_pid() AS backend')).rows[0].backend;
+      } finally { client.release(); }
+      expired = await pool.connect();
+      await expired.query('BEGIN');
+      assert.notEqual((await expired.query('SELECT pg_catalog.pg_backend_pid() AS backend')).rows[0].backend, backend);
+    });
+    try {
+      await assert.rejects(expired.query('SELECT 1'), { code: 'EMAIL_IMPORT_AUDIT_SESSION_LOST' });
+      await expired.query('ROLLBACK');
+    } finally { expired.release(); }
+  });
+
   await t.test('restores message, cursor and native proofs with historical keys', async () => {
     assert.ok(reports);
     const listener = await restored.pool.connect();
@@ -285,9 +445,11 @@ test('reconciles IMAP and native coordinates against a single paused archive sna
       await ready;
     } finally { listener.release(); }
     for (const report of reports) assert.deepEqual(await load(report.workspaceId, restored), report);
+    for (const report of recoveryReports) assert.deepEqual(await recover(report.workspaceId, restored), report);
     const extra = emailCursorCheckpoint(emailCursorPosition({ ...reports[0], ordinal: 999 }));
     await applyImportBatch(restored.pool, 'default', extra, () => 1);
     await assert.rejects(load('default', restored), rejected('EMAIL_REMOTE_ARCHIVE_MISMATCH', 'destination'));
+    await assert.rejects(recover('default', restored), recoveryRejected('EMAIL_IMPORT_DESTINATION_MISMATCH', 'archive'));
     assert.equal(noActive.mock.callCount(), 0);
     assert.equal(network.mock.callCount(), 0);
     assert.deepEqual([defaultMail.providerCalls.length, peerMail.providerCalls.length], callCounts);

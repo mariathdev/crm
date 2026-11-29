@@ -60,7 +60,7 @@ function positions(delivery) {
   };
 }
 
-async function prepareSource(directory, inventory, options) {
+export async function prepareLegacyEmailRemoteScope(directory, inventory, options) {
   const manifest = structuredClone(inventory);
   const native = await prepareNativeMailboxGrantScope(directory, manifest, options);
   const { selection: { workspaceId, sourceManifestSha256, emailPlanSha256 } } = native;
@@ -139,31 +139,50 @@ async function verifyArchives(selection, token, archives, dependencies, at, veri
   }
 }
 
-async function examineSource({ selection, prepared, mail }, archives, dependencies, at, mailboxes, grants, delivery) {
-  if (mail.status !== 'ready') return [];
-  return prepared.authorize(null, open => open(selection.workspaceId, async token => {
-    const coordinates = readPreparedEmailRemoteCoordinates(token, selection, { includeDelivery: delivery });
+async function examineSource({ selection, prepared, mail }, archives, dependencies, at, mailboxes, grants, delivery, token) {
+  if (mail.status !== 'ready') return { remote: [], deliveries: [] };
+  const examine = async sourceToken => {
+    const coordinates = readPreparedEmailRemoteCoordinates(sourceToken, selection, { includeDelivery: delivery });
     const proofs = new Map();
-    await verifyArchives(selection, token, archives, dependencies, at, delivery
+    await verifyArchives(selection, sourceToken, archives, dependencies, at, delivery
       ? (ordinal, message) => proofs.set(ordinal, emailDeliveryProof(message, mailboxes.get(message.mailboxOrdinal))) : undefined);
     const remote = corroborateEmailRemoteCoordinates(coordinates, archives, mailboxes, grants);
-    return delivery ? corroborateEmailDelivery(coordinates.messages, remote, proofs) : remote;
-  }));
+    return { remote, deliveries: delivery ? corroborateEmailDelivery(coordinates.messages, remote, proofs) : [] };
+  };
+  return token ? examine(token) : prepared.authorize(null, open => open(selection.workspaceId, examine));
 }
 
-function report(scope, messages, archives, delivery) {
-  const totals = { source: messages.length, archived: archives.messages.size, cursors: scope.mail.totals.cursor,
-    cursorsArchived: archives.cursors.size, corroborated: 0, pending: 0, not_applicable: 0 };
+function report(scope, messages, archived, delivery) {
+  const totals = { source: messages.length, archived: archived.message, cursors: scope.mail.totals.cursor,
+    cursorsArchived: archived.cursor, corroborated: 0, pending: 0, not_applicable: 0 };
   if (delivery) totals.recorded = 0;
   for (const { status } of messages) totals[status] += 1;
   return { ...scope.selection, asOf: scope.native.asOf, totals, messages, synchronizationPaused: true,
     sendPaused: true, nativeActivationPaused: true, ...(delivery ? { publicationPaused: true } : {}) };
 }
 
+/** Reuse remote and delivery evidence in an existing attested archive snapshot. */
+export async function verifyLegacyEmailRemoteSnapshot(scope, dependencies, audit, at, { delivery, token, recovery = false }) {
+  const { workspaceId, sourceManifestSha256, emailPlanSha256, oauthPlanSha256 } = scope.selection;
+  const params = [workspaceId, ...[sourceManifestSha256, emailPlanSha256, oauthPlanSha256].map(sha => Buffer.from(sha, 'hex')),
+    identityBatchId(workspaceId, sourceManifestSha256)];
+  const read = async () => (await audit(projection, params)).rows[0].workspaces;
+  const initial = await read();
+  const archives = archiveScope(scope, initial);
+  const mailboxes = await verifyMailboxes(dependencies, scope.selection, archives, at, delivery);
+  const needsGrants = recovery || initial.nativeMailboxes.some(ordinal => mailboxes.get(ordinal)?.lifecycle === 'active');
+  const binding = needsGrants ? await verifyNativeMailboxGrantSnapshot(scope.native, initial.bindings, dependencies, at) : null;
+  const grants = new Map(binding?.mailboxes.map(row => [row.ordinal, row]));
+  const evidence = await at({ workspaceId, stage: 'source' }, () =>
+    examineSource(scope, archives, dependencies, at, mailboxes, grants, delivery, token));
+  if (!recovery && !isDeepStrictEqual(initial, await read())) throw failure();
+  return { ...evidence, archived: { message: archives.messages.size, cursor: archives.cursors.size }, native: binding };
+}
+
 async function reconcile(ports, directory, inventory, options, delivery) {
   const at = positions(delivery);
-  const scope = await at({ stage: 'source' }, () => prepareSource(directory, inventory, options));
-  const { workspaceId, sourceManifestSha256, emailPlanSha256, oauthPlanSha256 } = scope.selection;
+  const scope = await at({ stage: 'source' }, () => prepareLegacyEmailRemoteScope(directory, inventory, options));
+  const { workspaceId } = scope.selection;
   return at({ workspaceId, stage: 'destination' }, () => {
     const { pool, auditPool, keyProvider, platformPool, platformKeyProvider } = ports ?? {};
     const databases = [pool, auditPool, ...(platformPool ? [platformPool] : [])];
@@ -171,18 +190,8 @@ async function reconcile(ports, directory, inventory, options, delivery) {
       || (platformPool && (!platformKeyProvider || platformKeyProvider === keyProvider))) throw failure('EMAIL_REMOTE_PORTS_REQUIRED');
     return withEmailImportAudit({ pool, auditPool, platformPool }, async ({ pool: runtime, platformPool: central, audit }) => {
       const dependencies = { pool: runtime, keyProvider, platformPool: central, platformKeyProvider };
-      const params = [workspaceId, ...[sourceManifestSha256, emailPlanSha256, oauthPlanSha256].map(sha => Buffer.from(sha, 'hex')),
-        identityBatchId(workspaceId, sourceManifestSha256)];
-      const read = async () => (await audit(projection, params)).rows[0].workspaces;
-      const initial = await read();
-      const archives = archiveScope(scope, initial);
-      const mailboxes = await verifyMailboxes(dependencies, scope.selection, archives, at, delivery);
-      const needsGrants = initial.nativeMailboxes.some(ordinal => mailboxes.get(ordinal)?.lifecycle === 'active');
-      const binding = needsGrants ? await verifyNativeMailboxGrantSnapshot(scope.native, initial.bindings, dependencies, at) : null;
-      const grants = new Map(binding?.mailboxes.map(row => [row.ordinal, row]));
-      const messages = await at({ workspaceId, stage: 'source' }, () => examineSource(scope, archives, dependencies, at, mailboxes, grants, delivery));
-      if (!isDeepStrictEqual(initial, await read())) throw failure();
-      return report(scope, messages, archives, delivery);
+      const { remote, deliveries, archived } = await verifyLegacyEmailRemoteSnapshot(scope, dependencies, audit, at, { delivery });
+      return report(scope, delivery ? deliveries : remote, archived, delivery);
     });
   });
 }

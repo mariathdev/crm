@@ -1105,8 +1105,21 @@
         "Reproduzir a decisão em duas empresas após restauro com chaves históricas e confirmar a ausência de escritas e chamadas externas."
       ],
       "priority": 85,
+      "passes": true,
+      "notes": "Plano 04-60 aprovado em revisão independente. As provas compartilham transações PostgreSQL somente leitura. O ensaio recompôs o relatório de recuperação de duas empresas com chaves históricas."
+    },
+    {
+      "id": "MIG-59",
+      "title": "Inventariar execuções legadas de automação para a recuperação",
+      "description": "Conferir as referências de fluxo, contato, canal e ponto de espera da automação na cópia congelada antes de montar lotes de restauro.",
+      "acceptanceCriteria": [
+        "Distinguir execuções encerradas, espera com ponto de retomada comprovável e resultados com efeito incerto.",
+        "Registrar referências ausentes ou históricas inconclusivas por ordinal sem expor conteúdo privado.",
+        "Ensaiar duas empresas, troca do arquivo e ausência de gravação ou efeitos externos."
+      ],
+      "priority": 86,
       "passes": false,
-      "notes": "Plano 04-60. Depende dos arquivos de e-mail e das provas de concessão, lead, resposta, posição remota e envio."
+      "notes": "Plano 04-61. Depende do inventário legado, dos vínculos de identidade e das regras de reconciliação de efeitos da fila."
     }
   ]
 }

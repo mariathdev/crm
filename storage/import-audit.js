@@ -26,7 +26,8 @@ const holdWriterGate = 'SELECT pg_catalog.pg_advisory_xact_lock($1::integer, $2:
 const emailWriterFailures = new Map([
   ['EMAIL_IMPORT_WRITER_REQUIRED', 'A carga de e-mail exige o papel crm_runtime.'],
   ['EMAIL_IMPORT_AUDIT_DESTINATION_MISMATCH', 'A escrita de e-mail deve usar a base auditada.'],
-  ['EMAIL_IMPORT_AUDIT_SESSION_LOST', 'A sessão de auditoria da carga de e-mail foi perdida.']
+  ['EMAIL_IMPORT_AUDIT_SESSION_LOST', 'A sessão de auditoria da carga de e-mail foi perdida.'],
+  ['EMAIL_IMPORT_AUDIT_READ_ONLY_REQUIRED', 'A recuperação exige uma transação auditada somente leitura.']
 ]);
 
 export function emailImportAuditError(code) {
@@ -34,7 +35,56 @@ export function emailImportAuditError(code) {
   return message ? Object.assign(new Error(message), { code }) : null;
 }
 
-function bindWriter(pool, role, lock, active, writerGate, auditFailure) {
+const readOnlySnapshot = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
+const backupRole = `EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = current_user
+  AND rolname = 'crm_backup' AND rolbypassrls AND NOT rolsuper)`;
+
+function bindSnapshotTransaction(client, attest, snapshot, active, auditFailure) {
+  let state = 'idle';
+  async function transition(next, final, operation) {
+    state = next;
+    try {
+      const result = await operation();
+      if (state === next) state = final;
+      return result;
+    } catch (error) {
+      if (state === next) state = 'rollback_required';
+      throw error;
+    }
+  }
+  return {
+    release(discard) {
+      const incomplete = state !== 'idle';
+      state = 'released';
+      client.release(discard || incomplete);
+    },
+    async query(sql, values) {
+      if (sql === 'ROLLBACK' && (state === 'active' || state === 'rollback_required')) {
+        return transition('ending', 'idle', () => client.query('ROLLBACK'));
+      }
+      if (!active()) throw auditFailure('AUDIT_SESSION_LOST');
+      if (sql === 'BEGIN' && state === 'idle') {
+        return transition('starting', 'active', async () => {
+          const result = await client.query(readOnlySnapshot);
+          await client.query(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
+          await attest();
+          return result;
+        });
+      }
+      if (state !== 'active') throw auditFailure('AUDIT_READ_ONLY_REQUIRED');
+      if (sql === 'COMMIT') {
+        return transition('ending', 'idle', async () => {
+          await attest();
+          return client.query('COMMIT');
+        });
+      }
+      if (typeof sql !== 'string' || !/^\s*(?:SELECT|WITH)\b/i.test(sql)) throw auditFailure('AUDIT_READ_ONLY_REQUIRED');
+      return client.query({ text: sql, values, queryMode: 'extended' });
+    }
+  };
+}
+
+function bindWriter(pool, role, lock, active, writerGate, auditFailure, snapshot) {
   async function attest(client) {
     if (!active()) throw auditFailure('AUDIT_SESSION_LOST');
     const { rows: [proof] } = await client.query(`
@@ -50,6 +100,7 @@ function bindWriter(pool, role, lock, active, writerGate, auditFailure) {
       const client = await pool.connect();
       try {
         await attest(client);
+        if (snapshot) return bindSnapshotTransaction(client, () => attest(client), snapshot, active, auditFailure);
         return {
           release: discard => client.release(discard),
           async query(sql, values) {
@@ -80,27 +131,33 @@ export async function withOAuthImportAudit({ pool, auditPool, platformPool }, ru
 }
 
 export async function withEmailImportAudit({ pool, auditPool, platformPool }, run) {
-  const writers = [['pool', pool, 'crm_runtime']];
-  if (platformPool) writers.push(['platformPool', platformPool, 'crm_oauth_archive']);
-  return withSerializedAudit(auditPool, writers, 52, 'EMAIL', run);
+  return withEmailAudit({ pool, auditPool, platformPool }, run, false);
 }
 
-async function withSerializedAudit(auditPool, writers, coordinate, domain, run) {
+/** All repository connections see the auditor's read-only PostgreSQL snapshot. */
+export async function withEmailRecoveryAudit({ pool, auditPool, platformPool }, run) {
+  return withEmailAudit({ pool, auditPool, platformPool }, run, true);
+}
+
+function withEmailAudit({ pool, auditPool, platformPool }, run, pinSnapshot) {
+  const writers = [['pool', pool, 'crm_runtime']];
+  if (platformPool) writers.push(['platformPool', platformPool, 'crm_oauth_archive']);
+  return withSerializedAudit(auditPool, writers, 52, 'EMAIL', run, pinSnapshot);
+}
+
+async function withSerializedAudit(auditPool, writers, coordinate, domain, run, pinSnapshot = false) {
   const auditFailure = suffix => Object.assign(new Error('As conexões da carga devem compartilhar a base auditada.'),
     { code: `${domain}_IMPORT_${suffix}` });
   const auditor = await auditPool.connect();
   const lock = randomBytes(8).readBigInt64BE().toString();
   const coordinator = [0x464c4352, coordinate];
   const writerGate = [0x464c4352, coordinate + 1];
-  let serialized = false, locked = false, discard;
+  let serialized = false, locked = false, transactionStarted = false, discard;
   const connectionLost = () => { discard = true; };
   const active = () => locked && !discard;
   auditor.on?.('error', connectionLost);
   try {
-    const { rows: [proof] } = await auditor.query(`
-      SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = current_user
-        AND rolname = 'crm_backup' AND rolbypassrls AND NOT rolsuper) AS backup
-    `);
+    const { rows: [proof] } = await auditor.query(`SELECT ${backupRole} AS backup`);
     if (!proof?.backup) throw auditFailure('AUDIT_REQUIRED');
     await auditor.query('SELECT pg_catalog.pg_advisory_lock($1::integer, $2::integer)', coordinator);
     serialized = true;
@@ -109,18 +166,42 @@ async function withSerializedAudit(auditPool, writers, coordinate, domain, run) 
     const { rows: [reservation] } = await auditor.query('SELECT pg_catalog.pg_try_advisory_lock($1::bigint) AS locked', [lock]);
     if (reservation?.locked !== true) throw auditFailure('AUDIT_DESTINATION_MISMATCH');
     locked = true;
-    const bound = Object.fromEntries(writers.map(([name, pool, role]) => [name, bindWriter(pool, role, lock, active, writerGate, auditFailure)]));
+    let snapshot;
+    if (pinSnapshot) {
+      transactionStarted = true;
+      await auditor.query(readOnlySnapshot);
+      const { rows: [pinned] } = await auditor.query(`SELECT ${backupRole} AS backup,
+        pg_catalog.current_setting('transaction_read_only')='on' AND
+          pg_catalog.current_setting('transaction_isolation')='repeatable read' AS read_only_snapshot,
+        pg_catalog.pg_export_snapshot() AS snapshot`);
+      if (!pinned?.backup) throw auditFailure('AUDIT_REQUIRED');
+      if (!pinned.read_only_snapshot) throw auditFailure('AUDIT_READ_ONLY_REQUIRED');
+      snapshot = pinned.snapshot;
+      if (typeof snapshot !== 'string' || !/^[0-9A-F]{8}-[0-9A-F]{8}-[0-9]{1,10}$/.test(snapshot)) {
+        throw auditFailure('AUDIT_SESSION_LOST');
+      }
+    }
+    const bound = Object.fromEntries(writers.map(([name, pool, role]) =>
+      [name, bindWriter(pool, role, lock, active, writerGate, auditFailure, snapshot)]));
     for (const writer of Object.values(bound)) {
       const client = await writer.connect();
       client.release();
     }
-    return await run({ ...bound, audit(projection, values) {
+    const result = await run({ ...bound, audit(projection, values) {
       if (!active()) throw auditFailure('AUDIT_SESSION_LOST');
-      return auditor.query(`SELECT (${projection}) AS workspaces`, values);
+      const text = `SELECT (${projection}) AS workspaces`;
+      return pinSnapshot ? auditor.query({ text, values, queryMode: 'extended' }) : auditor.query(text, values);
     } });
+    if (pinSnapshot) {
+      if (!active()) throw auditFailure('AUDIT_SESSION_LOST');
+      await auditor.query('ROLLBACK');
+      transactionStarted = false;
+    }
+    return result;
   } finally {
     if (!discard && (locked || serialized)) {
       try {
+        if (transactionStarted) await auditor.query('ROLLBACK');
         const { rows: [result] } = await auditor.query(`
           SELECT (NOT $1::boolean OR pg_catalog.pg_advisory_unlock($2::bigint)) AND
             pg_catalog.pg_advisory_unlock($3::integer, $4::integer) AS released

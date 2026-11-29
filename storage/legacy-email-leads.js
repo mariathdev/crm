@@ -69,14 +69,14 @@ function positions(replies) {
   };
 }
 
-async function sourcePlans(directory, inventory, options) {
+export async function prepareLegacyEmailLeadScope(directory, inventory, options, preparedEmail) {
   const { workspaceId, batchSize = 100 } = options ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) {
     throw failure('EMAIL_LEAD_SCOPE_INVALID');
   }
   const manifest = structuredClone(inventory);
   const inbox = await inspectLegacyInboxPlan(directory, manifest, batchSize);
-  const prepared = await prepareLegacyEmailImport(directory, manifest);
+  const prepared = preparedEmail ?? await prepareLegacyEmailImport(directory, manifest);
   const { manifestSha256: sourceManifestSha256, emailPlanSha256 } = prepared.plan;
   const mail = prepared.plan.workspaces.find(workspace => workspace.workspaceId === workspaceId);
   const company = inbox.workspaces.find(workspace => workspace.workspaceId === workspaceId);
@@ -219,49 +219,59 @@ async function verifyLink(selection, source, { archives, repository, contacts, p
     contactBatchNumber: lead.batch.checkpoint.batchNumber };
 }
 
-async function compareLinks(directory, scope, archives, dependencies, at, replies) {
+async function compareLinks(directory, scope, archives, dependencies, at, includeReplies, token) {
   const { selection, source, prepared, mail } = scope;
   const { workspaceId } = selection;
-  if (!mail.totals.message) return [];
+  if (!mail.totals.message) return { messages: [], replies: [] };
   const repository = createEmailMessageRepository(dependencies);
   return inspectAcceptedLegacyInbox(directory, workspaceId, source, async database => {
     const contacts = contactEvidence(database, scope);
     const proveContact = contactProofs(database, scope, archives, dependencies);
     const verification = { archives, repository, contacts, proveContact };
-    return prepared.authorize(null, open => open(workspaceId, async token => {
-      const coordinates = replies ? readPreparedEmailReplyCoordinates(token, selection) : null;
-      const results = [];
+    const examine = async sourceToken => {
+      const coordinates = includeReplies ? readPreparedEmailReplyCoordinates(sourceToken, selection) : null;
+      const messages = [];
       for (let ordinal = 1; ordinal <= mail.totals.message; ordinal += 1) {
         const chosen = { ...selection, ordinal };
         const result = await at({ workspaceId, stage: 'message', ordinal }, () =>
-          withPreparedLegacyEmail(token, 'message', chosen, sourceMessage =>
+          withPreparedLegacyEmail(sourceToken, 'message', chosen, sourceMessage =>
             verifyLink(chosen, sourceMessage, verification),
           { includeMailboxAddress: true }));
-        results.push(result);
+        messages.push(result);
       }
-      return replies ? corroborateEmailReplies(coordinates, results, archives.messages) : results;
-    }));
+      return { messages, replies: coordinates ? corroborateEmailReplies(coordinates, messages, archives.messages) : [] };
+    };
+    return token ? examine(token) : prepared.authorize(null, open => open(workspaceId, examine));
   });
+}
+
+/** Reuse the lead and reply proofs in an existing attested destination snapshot. */
+export async function verifyLegacyEmailLeadSnapshot(directory, scope, dependencies, audit, at, includeReplies, token) {
+  const { selection, inboxPlanSha256 } = scope;
+  const { workspaceId, sourceManifestSha256, emailPlanSha256 } = selection;
+  const params = [workspaceId, ...[sourceManifestSha256, emailPlanSha256, inboxPlanSha256].map(sha => Buffer.from(sha, 'hex')),
+    identityBatchId(workspaceId, sourceManifestSha256)];
+  const read = async () => (await audit(archiveProjection, params)).rows[0].workspaces;
+  const initial = await read();
+  const archived = scopedArchive(scope, initial);
+  const evidence = await compareLinks(directory, scope, archived, dependencies, at, includeReplies, token);
+  if (!token && !isDeepStrictEqual(initial, await read())) throw failure();
+  return { ...evidence, archived: archived.messages.size };
 }
 
 /** Reconcile the frozen lead references of a workspace's paused email archive. */
 async function reconcileEmailEvidence(ports, directory, inventory, options, replies) {
   const at = positions(replies);
-  const scope = await at({ stage: 'source' }, () => sourcePlans(directory, inventory, options));
+  const scope = await at({ stage: 'source' }, () => prepareLegacyEmailLeadScope(directory, inventory, options));
   const { selection, inboxPlanSha256, batchSize } = scope;
-  const { workspaceId, sourceManifestSha256, emailPlanSha256 } = selection;
+  const { workspaceId } = selection;
   return at({ workspaceId, stage: 'destination' }, () => {
     const { pool, auditPool, keyProvider } = ports ?? {};
     if (!pool || !auditPool || pool === auditPool || !keyProvider) throw failure('EMAIL_LEAD_PORTS_REQUIRED');
     return withEmailImportAudit({ pool, auditPool }, async ({ pool: runtime, audit }) => {
-      const params = [workspaceId, ...[sourceManifestSha256, emailPlanSha256, inboxPlanSha256].map(sha => Buffer.from(sha, 'hex')),
-        identityBatchId(workspaceId, sourceManifestSha256)];
-      const read = async () => (await audit(archiveProjection, params)).rows[0].workspaces;
-      const initial = await read();
-      const archived = scopedArchive(scope, initial);
-      const results = await compareLinks(directory, scope, archived, { pool: runtime, keyProvider }, at, replies);
-      if (!isDeepStrictEqual(initial, await read())) throw failure();
-      const totals = { source: scope.mail.totals.message, archived: archived.messages.size, corroborated: 0, pending: 0, unlinked: 0 };
+      const evidence = await verifyLegacyEmailLeadSnapshot(directory, scope, { pool: runtime, keyProvider }, audit, at, replies);
+      const results = replies ? evidence.replies : evidence.messages;
+      const totals = { source: scope.mail.totals.message, archived: evidence.archived, corroborated: 0, pending: 0, unlinked: 0 };
       for (const { status } of results) totals[status] += 1;
       return { ...selection, inboxPlanSha256, batchSize, totals, [replies ? 'replies' : 'messages']: results, deliveryPaused: true };
     });

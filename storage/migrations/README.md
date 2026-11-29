@@ -263,6 +263,14 @@ Uma cópia distinta precisa de coordenadas corroboradas, saída pelo endereço d
 
 O estado `sent_observed` descreve um registro histórico de saída com posição remota corroborada. O campo `historicalSentFolder: 'unrecorded'` indica que o papel histórico da pasta continua desconhecido. A parte de recuperação deve tratar o resultado como evidência de arquivo, com entrega ao destinatário ainda sem prova. O relatório usa ordinais e códigos técnicos. Restaure os mesmos arquivos e use as chaves históricas e o mesmo `asOf`. Envio, publicação, sincronização e ativação nativa permanecem pausados. [Conciliação](../legacy-email-remote.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-delivery.test.js)
 
+## Ensaio de recuperação do arquivo de e-mail
+
+Execute `verifyLegacyEmailRecovery({ pool, auditPool, keyProvider, legacyCustody, platformPool, platformKeyProvider }, directory, manifest, { workspaceId, asOf, batchSize })` na base isolada que recebeu o restauro. Preserve a cópia SQLite aceita e a custódia das caixas na origem. Use o mesmo plano de contato e tamanho de lote, com padrão de 100, e fixe `asOf` em milissegundos UTC nas duas execuções. Forneça as chaves históricas de e-mail, contatos e OAuth. As aplicações OAuth centrais exigem o pool e as chaves separadas da instalação.
+
+A auditoria no papel `crm_backup` exporta um snapshot PostgreSQL. As conexões dos repositórios provam que usam a mesma base e importam o mesmo snapshot em transações somente leitura. Cada leitura de origem usa o manifesto aceito. Uma gravação concorrente aparece na próxima verificação. Para comparar o resultado após o restauro, conserve os arquivos de e-mail e OAuth, os contatos e seus índices, os checkpoints e os vínculos de identidade. [Snapshots no PostgreSQL 18](https://www.postgresql.org/docs/18/sql-set-transaction.html)
+
+`archive.archived` indica os ordinais autenticados no ensaio. `findings` registra ausências, divergências e estados inconclusivos por tipo, etapa e ordinal. `verified_paused` indica que a verificação terminou sem pendências para a empresa selecionada. `requires_review` mantém as pendências visíveis junto com o arquivo autenticado. `not_applicable` cobre uma empresa sem o arquivo de e-mail na origem. Uma prova incompatível ou uma falha de custódia interrompe a decisão com erro técnico e sem conteúdo privado. A verificação mantém entrega, publicação, envio, sincronização, renovação e ativação pausados. [Verificador de recuperação](../legacy-email-recovery.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-remote.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
