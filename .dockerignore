@@ -83,6 +83,7 @@
 !storage/legacy-calendars.js
 !storage/legacy-meeting-transcripts.js
 !storage/meeting-transcripts.js
+!storage/meeting-transcript-receipts.js
 !storage/calendar-settings.js
 !storage/calendar-events.js
 !storage/operation-tasks.js

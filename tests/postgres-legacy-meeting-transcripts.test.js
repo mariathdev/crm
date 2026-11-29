@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,43 +16,13 @@ import { createMeetingTranscriptRepository } from '../storage/meeting-transcript
 import { createFilesystemAttachmentStore } from '../storage/message-attachments.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { at, edit, select } from './legacy-calendar-fixture.js';
-import { meetingFixture, privateMarker, sameEvent, sameSession, secretReceipt } from './legacy-meeting-fixture.js';
+import { createMeetingDestinationKeys as destinationKeys, interceptMeetingQueries as intercept, meetingFixture,
+  meetingKeyIds as keyIds, privateMarker, sameEvent, sameSession, secretReceipt } from './legacy-meeting-fixture.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
 const mismatch = { code: 'IMPORT_MEETING_TRANSCRIPTS_MISMATCH' };
-const keyIds = ['meeting-fixture-first', 'meeting-fixture-second'];
 const historicalAuthor = 'meeting-fixture-unreconciled-author';
-
-function destinationKeys() {
-  const keys = new Map();
-  const general = 'meeting-general-fixture';
-  function read({ workspaceId, purpose, keyId }) {
-    const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
-    if (!keys.has(coordinate)) keys.set(coordinate, randomBytes(32));
-    return keys.get(coordinate);
-  }
-  return {
-    active: 0,
-    swapIdentity: false,
-    getActiveKey(scope) {
-      const id = scope.purpose.startsWith('meeting-transcript-') ? keyIds[this.active] : general;
-      return { id, key: read({ ...scope, keyId: id }) };
-    },
-    getKey(scope) {
-      if (this.swapIdentity && scope.purpose === 'meeting-transcript-identity') return read({ ...scope, keyId: 'invalid-fixture-key' });
-      return read(scope);
-    },
-    readLookupKeyIds: () => [general]
-  };
-}
-
-function intercept(pool, query) {
-  return { async connect() {
-    const client = await pool.connect();
-    return { release: error => client.release(error), query: (sql, args) => query(client, sql, args) };
-  } };
-}
 
 test('carrega e restaura as sessões e os trechos cifrados por empresa e compromisso', {
   skip: !(password && backupPassword) && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 120_000

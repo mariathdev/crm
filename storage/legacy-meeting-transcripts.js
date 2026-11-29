@@ -10,6 +10,7 @@ export const legacyMeetingSessionStates = Object.freeze(['recording', 'complete'
 export const legacyMeetingTranscriptMaxBatch = 16;
 export const legacyMeetingChunkOrder = 'transcript_id COLLATE BINARY, sequence';
 const sessionOrder = 'created_at, id COLLATE BINARY';
+const receiptOrder = 'r.created_at, r.event_key COLLATE BINARY';
 const requestStates = ['processing', 'interrupted', 'complete', 'failed'];
 const audioProviders = ['openai', 'gemini'];
 const requestFile = file => file === 'meeting-transcriptions.sqlite' || file.endsWith('/meeting-transcriptions.sqlite');
@@ -179,13 +180,24 @@ function addGaps(sessions, diagnose) {
 function readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, diagnose) {
   if (hasReceipts) assertUnique(database, 'main.op_meeting_receipts', 'event_key COLLATE BINARY');
   const source = hasSessions ? 'LEFT JOIN main.op_transcripts t ON t.id COLLATE BINARY = r.transcript_id' : '';
+  const suffix = 'substr(r.event_key, length(t.event_id) + 2)';
+  // SQLite length counts code points. The legacy JavaScript limit counts UTF-16 units.
+  const keyFits = `CASE WHEN length(${suffix}) <= 150 THEN 1
+    WHEN length(${suffix}) > 300 THEN 0
+    ELSE (WITH RECURSIVE code_units(position, units) AS (
+      VALUES (1, 0)
+      UNION ALL
+      SELECT position + 1, units + 1 + (unicode(substr(${suffix}, position, 1)) > 65535)
+      FROM code_units WHERE position <= length(${suffix}) AND units <= 300
+    ) SELECT position > length(${suffix}) AND units <= 300 FROM code_units ORDER BY position DESC LIMIT 1) END`;
   const keyMatch = hasSessions ? `typeof(r.event_key) = 'text' AND instr(r.event_key, char(0)) = 0
+    AND length(${suffix}) > 0 AND ${suffix} COLLATE BINARY = trim(${suffix}, ${legacyTrimCharactersSql}) AND ${keyFits}
     AND ('callback:' || r.event_key) COLLATE BINARY = t.session_key` : '0';
   const providerMatch = hasSessions && hasChunks ? `EXISTS (SELECT 1 FROM main.op_transcript_chunks c
     WHERE c.transcript_id COLLATE BINARY = t.id AND c.sequence = 0 AND c.provider COLLATE BINARY = t.provider)` : '0';
   const receipts = hasReceipts ? Array.from(rows(database, `SELECT r.transcript_id, r.created_at, ${keyMatch} AS key_matches,
       ${providerMatch} AS provider_matches
-    FROM main.op_meeting_receipts r ${source} ORDER BY r.created_at, r.event_key COLLATE BINARY`), (row, index) => {
+    FROM main.op_meeting_receipts r ${source} ORDER BY ${receiptOrder}`), (row, index) => {
     const ordinal = index + 1;
     const note = code => diagnose(code, 'receipts', ordinal);
     const session = sessions.get(row.transcript_id);
@@ -203,9 +215,17 @@ function readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, d
     }
     return { ordinal, sessionOrdinal: session?.record.ordinal ?? null, createdAt, state: matched ? 'matched' : 'requires_reconciliation' };
   }) : [];
+  const conflictingSessions = new Set();
   for (const session of sessions.values()) {
     if (session.record.origin === 'callback' && (session.matchedReceipts !== 1 || session.receiptCount !== 1)) {
+      conflictingSessions.add(session.record.ordinal);
       diagnose('callback_receipt_unverified', 'sessions', session.record.ordinal);
+    }
+  }
+  for (const receipt of receipts) {
+    if (receipt.state === 'matched' && conflictingSessions.has(receipt.sessionOrdinal)) {
+      receipt.state = 'requires_reconciliation';
+      diagnose('receipt_session_conflict', 'receipts', receipt.ordinal);
     }
   }
   return receipts;
@@ -330,6 +350,12 @@ export function legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPl
   ])).digest('hex');
 }
 
+export function legacyMeetingReceiptPlanSha256(transcriptPlanSha256) {
+  return createHash('sha256').update(JSON.stringify([
+    'follow-leadz.crm.meeting-transcript-receipts', 1, transcriptPlanSha256
+  ])).digest('hex');
+}
+
 function privateText(value, maximum, optional = false) {
   if (value === null && optional) return value;
   if (typeof value !== 'string' || !value.isWellFormed() || value.length > maximum) throw invalid();
@@ -357,29 +383,51 @@ function chunkPayload(row, record) {
     sourceStartedAt: privateText(row.started_at, 1024, true), sourceEndedAt: privateText(row.ended_at, 1024, true) };
 }
 
+function receiptPayload(row, record, archive) {
+  const session = archive.sessions.get(row.transcript_id);
+  const matched = record.state === 'matched';
+  return { ...record, eventKey: privateText(row.event_key, 1024, true),
+    transcriptId: privateText(row.transcript_id, 1024, true), sourceCreatedAt: privateText(row.created_at, 1024),
+    linkedSessionOrdinal: matched ? session.record.ordinal : null,
+    linkedEventOrdinal: matched ? session.record.eventOrdinal : null,
+    linkedChunkOrdinal: matched ? session.chunks.get(0).ordinal : null };
+}
+
+const archivePages = {
+  session: {
+    domain: 'sessions', records: archive => Array.from(archive.sessions.values(), ({ record }) => record),
+    sql: `SELECT id,event_id,lead_id,title,created_by,session_key,status,provider,created_at,completed_at
+      FROM main.op_transcripts ORDER BY ${sessionOrder} LIMIT ? OFFSET ?`,
+    project: sessionPayload
+  },
+  chunk: {
+    domain: 'chunks', records: archive => archive.chunks,
+    sql: `SELECT transcript_id,sequence,text,provider,started_at,ended_at
+      FROM main.op_transcript_chunks ORDER BY ${legacyMeetingChunkOrder} LIMIT ? OFFSET ?`,
+    project: chunkPayload
+  },
+  receipt: {
+    domain: 'receipts', records: archive => archive.receipts,
+    sql: `SELECT event_key,transcript_id,created_at FROM main.op_meeting_receipts r ORDER BY ${receiptOrder} LIMIT ? OFFSET ?`,
+    project: receiptPayload
+  }
+};
+
 function privatePage(database, archive, diagnostics, { type, batchSize, batchNumber }) {
   const offset = (batchNumber - 1) * batchSize;
-  const sessions = type === 'session';
-  const domain = sessions ? 'sessions' : 'chunks';
-  const records = sessions ? Array.from(archive.sessions.values(), ({ record }) => record) : archive.chunks;
-  const page = records.slice(offset, offset + batchSize);
+  const { domain, records, sql, project } = archivePages[type];
+  const page = records(archive).slice(offset, offset + batchSize);
   if (!page.length) throw invalid();
-  const sql = sessions
-    ? `SELECT id,event_id,lead_id,title,created_by,session_key,status,provider,created_at,completed_at
-       FROM main.op_transcripts ORDER BY ${sessionOrder} LIMIT ? OFFSET ?`
-    : `SELECT transcript_id,sequence,text,provider,started_at,ended_at
-       FROM main.op_transcript_chunks ORDER BY ${legacyMeetingChunkOrder} LIMIT ? OFFSET ?`;
   const statement = database.prepare(sql);
   statement.setReadBigInts(true);
   const lookup = new Map(page.map(({ ordinal }) => [ordinal, []]));
   for (const { code, domain: scope, ordinal } of diagnostics) {
     if (scope === domain && lookup.has(ordinal)) lookup.get(ordinal).push(code);
   }
-  const project = sessions ? sessionPayload : chunkPayload;
   const selected = Array.from(statement.iterate(batchSize, offset), (row, index) => {
     const record = page[index];
     if (!record) throw invalid();
-    return { ...project(row, record), issues: lookup.get(record.ordinal) };
+    return { ...project(row, record, archive), issues: lookup.get(record.ordinal) };
   });
   if (selected.length !== page.length) throw invalid();
   return selected;
@@ -389,7 +437,7 @@ function privatePage(database, archive, diagnostics, { type, batchSize, batchNum
 export async function readLegacyPrivateMeetingTranscriptBatch(directory, inventory, selection, { getLegacyKey } = {}) {
   const chosen = { ...selection };
   const { workspaceId, type, batchSize = 16, batchNumber, transcriptPlanSha256, calendarBatchSize = 100 } = chosen;
-  if (!isPostgresWorkspaceId(workspaceId) || !['session', 'chunk'].includes(type)
+  if (!isPostgresWorkspaceId(workspaceId) || typeof type !== 'string' || !Object.hasOwn(archivePages, type)
     || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > legacyMeetingTranscriptMaxBatch
     || !Number.isInteger(calendarBatchSize) || calendarBatchSize < 1 || calendarBatchSize > 100
     || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647) {
@@ -401,6 +449,7 @@ export async function readLegacyPrivateMeetingTranscriptBatch(directory, invento
   const eventsPlanSha256 = legacyCalendarEventsPlanSha256(calendarPlanSha256);
   const operations = manifest.workspaces.find(item => item.id === workspaceId)?.databases.find(({ file }) => isOperationsFile(file));
   if (operations?.status !== 'present' || transcriptPlanSha256 !== legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize)
+    || (type === 'receipt' && chosen.receiptPlanSha256 !== legacyMeetingReceiptPlanSha256(transcriptPlanSha256))
     || (chosen.sourceManifestSha256 !== undefined && chosen.sourceManifestSha256 !== sourceManifestSha256)) throw invalid();
   const scope = { workspaceId, sourceManifestSha256 };
   const records = await inspectAcceptedLegacyOperations(directory, workspaceId, operations, async database => {
@@ -410,8 +459,10 @@ export async function readLegacyPrivateMeetingTranscriptBatch(directory, invento
     let archive, marker;
     try {
       archive = projectArchive(database, tables, members.get(workspaceId), leads.get(workspaceId), diagnose);
+      if (type === 'receipt') archive.receipts = readReceipts(database, hasOperationTable(database, tables, 'op_meeting_receipts', invalid),
+        archive.hasSessions, archive.hasChunks, archive.sessions, diagnose);
       marker = operationsVaultMarker(database, tables, invalid, { includeValue: true });
-      const count = type === 'session' ? archive.sessions.size : archive.chunks.length;
+      const count = type === 'session' ? archive.sessions.size : archivePages[type].records(archive).length;
       if ((batchNumber - 1) * batchSize >= count) throw invalid();
     } catch { throw invalid(); }
     return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, () => {

@@ -82,6 +82,12 @@ O repositório importa páginas de até 16 registros com tipos `session` e `chun
 
 A cópia lógica deve incluir a raiz, os checkpoints das sessões e dos trechos, os vínculos de identidade, as referências comerciais, as agendas e os compromissos. Restaure no mesmo ponto de recuperação em uma transação e adie a verificação da FK `crm.meeting_transcript_session_fk` até o commit. Antes de liberar acesso, confira contagens, chaves históricas e leia amostras das páginas sob custódia, incluindo trechos com lacunas e sessões pendentes. O ensaio `python -X utf8 tests/postgres-context-smoke.py` restaura as linhas em ordem inversa para verificar essa dependência. [Migração](022-import-meeting-transcripts.sql) · [Repositório](../meeting-transcripts.js)
 
+## Carga e restauro dos recibos de callback
+
+Use a mesma raiz e o tamanho de página do plano de sessões e trechos. A carga de um recibo confirmado exige o trecho zero do callback e a sessão concluída do mesmo compromisso. A leitura autenticada confere a origem, a chave do evento e a existência de um único trecho. O índice da chave composta pelo evento e pelo identificador do callback usa a chave fixada para a raiz, inclusive depois da rotação da cifra.
+
+O envelope conserva a chave, o horário e a referência histórica. Recibos órfãos ou divergentes ficam pendentes e com efeitos pausados. Ao exportar, inclua `crm.meeting_transcript_receipts` e seus checkpoints junto às tabelas do arquivo de reuniões. Confira a leitura de amostras confirmadas e pendentes sob custódia após restaurar o mesmo ponto de recuperação. [Migração](023-meeting-transcript-receipts.sql) · [Repositório](../meeting-transcript-receipts.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

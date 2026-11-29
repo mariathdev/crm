@@ -4,13 +4,76 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256, planLegacyCalendars } from './storage/legacy-calendars.js';
 import { inspectAcceptedLegacyMeetingSources, inventoryLegacyCopy } from './storage/legacy-inventory.js';
-import { legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts, readLegacyPrivateMeetingTranscriptBatch } from './storage/legacy-meeting-transcripts.js';
+import { legacyMeetingReceiptPlanSha256, legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts,
+  readLegacyPrivateMeetingTranscriptBatch } from './storage/legacy-meeting-transcripts.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
 import { meetingFixture as fixture, privateMarker, requestsFile, sameEvent, sameSession, secretReceipt } from './tests/legacy-meeting-fixture.js';
 
 const invalid = { code: 'LEGACY_MEETING_TRANSCRIPTS_INVALID' };
 
 const byWorkspace = report => new Map(report.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+
+test('abre a página de recibos somente sob custódia e mantém os vínculos pendentes fora do destino', async t => {
+  const { directory, manifest, peer, absent, main, other, keys, custody } = await fixture(t, { callbackCases: true });
+  const projection = await planLegacyMeetingTranscripts(directory, manifest);
+  const { manifestSha256 } = projection;
+  const eventsPlan = legacyCalendarEventsPlanSha256(legacyCalendarPlanSha256(manifestSha256, 2));
+  const transcriptPlanSha256 = legacyMeetingTranscriptPlanSha256(manifestSha256, eventsPlan, 1);
+  const receiptPlanSha256 = legacyMeetingReceiptPlanSha256(transcriptPlanSha256);
+  const selection = { workspaceId: 'default', type: 'receipt', batchSize: 1, calendarBatchSize: 2, batchNumber: 1, transcriptPlanSha256, receiptPlanSha256 };
+  const page = (overrides = {}, access = custody) => readLegacyPrivateMeetingTranscriptBatch(directory, manifest, { ...selection, ...overrides }, access);
+  const scope = byWorkspace(projection);
+  const root = scope.get('default');
+  assert.deepEqual(root.receipts.map(item => item.state), ['matched', 'matched', 'requires_reconciliation', 'requires_reconciliation']);
+  assert.deepEqual(scope.get(absent).totals, { sessions: 0, chunks: 0, receipts: 1, requests: 0 });
+  const { records: [confirmed] } = await page();
+  const chunk = root.chunks.find(item => item.sessionOrdinal === confirmed.sessionOrdinal);
+  assert.deepEqual([confirmed.eventKey, confirmed.transcriptId, confirmed.linkedSessionOrdinal, confirmed.linkedEventOrdinal, confirmed.linkedChunkOrdinal],
+    [sameEvent + ':' + secretReceipt, main.callback.id, 2, 2, chunk.ordinal]);
+  const { records: [ambiguous] } = await page({ batchNumber: 3 });
+  assert.equal(ambiguous.eventKey, main.earlier.id + ':' + secretReceipt + '-invalid');
+  assert.deepEqual([ambiguous.sessionOrdinal, ambiguous.linkedSessionOrdinal, ambiguous.linkedChunkOrdinal, ambiguous.linkedEventOrdinal], [4, null, null, null]);
+  const { records: [orphan] } = await page({ batchNumber: 4 });
+  assert.deepEqual([orphan.eventKey, orphan.transcriptId, orphan.sessionOrdinal, orphan.state],
+    [null, other.callback.id, null, 'requires_reconciliation']);
+  await assert.rejects(() => page({}, { getLegacyKey: () => keys.get(peer) }), invalid);
+  const deniedCustody = t.mock.fn();
+  await assert.rejects(() => page({ receiptPlanSha256: '0'.repeat(64) }, { getLegacyKey: deniedCustody }), invalid);
+  assert.equal(deniedCustody.mock.callCount(), 0);
+  const serialized = JSON.stringify(projection);
+  for (const privateValue of [secretReceipt, main.callback.id, other.callback.id, privateMarker, sameEvent]) {
+    assert.equal(serialized.includes(privateValue), false);
+  }
+
+  edit(directory, 'operations.sqlite', db => db.prepare('INSERT INTO op_meeting_receipts VALUES (?,?,?)')
+    .run(privateMarker + '-duplicate-claim', main.callback.id, at(4)));
+  const refreshed = byWorkspace(await planLegacyMeetingTranscripts(directory, await inventoryLegacyCopy(directory))).get('default');
+  assert.equal(refreshed.receipts[0].state, 'requires_reconciliation');
+  assert.ok(refreshed.diagnostics.some(item => item.code === 'receipt_session_conflict' && item.ordinal === 1));
+});
+
+test('valida o limite original da chave de callback em unidades UTF-16', async t => {
+  const { directory, main, custody } = await fixture(t);
+  for (const [key, expected] of [['x'.repeat(300), 'matched'], ['x'.repeat(301), 'requires_reconciliation'],
+    ['😀'.repeat(150), 'matched'], ['😀'.repeat(151), 'requires_reconciliation']]) {
+    const eventKey = sameEvent + ':' + key;
+    edit(directory, 'operations.sqlite', db => {
+      db.prepare('UPDATE op_transcripts SET session_key=? WHERE id=?').run('callback:' + eventKey, main.callback.id);
+      db.prepare('UPDATE op_meeting_receipts SET event_key=?').run(eventKey);
+    });
+    const manifest = await inventoryLegacyCopy(directory);
+    const report = await planLegacyMeetingTranscripts(directory, manifest);
+    const root = byWorkspace(report).get('default');
+    assert.equal(root.receipts[0].state, expected);
+    const eventsPlan = legacyCalendarEventsPlanSha256(legacyCalendarPlanSha256(report.manifestSha256, 2));
+    const transcriptPlanSha256 = legacyMeetingTranscriptPlanSha256(report.manifestSha256, eventsPlan, 1);
+    const receiptPlanSha256 = legacyMeetingReceiptPlanSha256(transcriptPlanSha256);
+    const { records: [receipt] } = await readLegacyPrivateMeetingTranscriptBatch(directory, manifest, {
+      workspaceId: 'default', type: 'receipt', batchSize: 1, calendarBatchSize: 2, batchNumber: 1, transcriptPlanSha256, receiptPlanSha256
+    }, custody);
+    assert.deepEqual([receipt.eventKey, receipt.state], [eventKey, expected]);
+  }
+});
 
 test('abre só a página privada autorizada e mantém a cópia verificada durante a custódia', async t => {
   const { directory, manifest, peer, keys, custody } = await fixture(t);

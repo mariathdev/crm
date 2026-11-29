@@ -85,7 +85,7 @@ function chunkFields(data, parents) {
   const { sessionOrdinal, transcriptId, sourceSequence } = data;
   const sequence = /^(?:0|[1-9][0-9]{0,3})$/.test(sourceSequence) && Number(sourceSequence) <= 5000 ? Number(sourceSequence) : null;
   if (typeof transcriptId !== 'string' || typeof sourceSequence !== 'string' || !optionalOrdinal(sessionOrdinal)
-    || (sessionOrdinal !== null && parents.get(sessionOrdinal) !== transcriptId) || sequence !== data.sequence
+    || (sessionOrdinal !== null && parents.get(sessionOrdinal)?.id !== transcriptId) || sequence !== data.sequence
     || canonicalTime(data.sourceStartedAt) !== data.startedAt || canonicalTime(data.sourceEndedAt) !== data.endedAt) throw mismatch();
   return { idDigest: null, sessionKeyDigest: null, eventOrdinal: null, authorId: null, linkedLeadId: null, status: null,
     sessionOrdinal: sessionOrdinal === null ? null : String(sessionOrdinal), sequence };
@@ -122,6 +122,27 @@ async function readPin(tx, scope) {
     pg_catalog.encode(calendar_plan_sha256,'hex') AS "calendarPlanSha256", identity_batch_id::text AS "identityBatchId"
     FROM crm.meeting_transcript_import_sources WHERE workspace_id=$1 AND source_manifest_sha256=$2`, sourceParameters(scope).slice(0, 2));
   return pin ?? null;
+}
+
+export async function withMeetingTranscriptImportIdentity(pool, keyProvider, scope, allowNew, operation) {
+  const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+  if (stored ? !isDeepStrictEqual(stored, scopedPin({ id: stored.id, verificationTag: stored.verificationTag }, scope)) : !allowNew) throw mismatch();
+  const { workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId } = scope;
+  return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
+    ['follow-leadz.crm.meeting-transcript-key-pin', version, workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId],
+    operation);
+}
+
+export async function assertMeetingTranscriptImportSource(tx, scope, pin) {
+  if (!isDeepStrictEqual(await readPin(tx, scope), scopedPin(pin, scope))) throw mismatch();
+}
+
+export async function ensureMeetingTranscriptImportSource(tx, scope, pin) {
+  await tx.query(`INSERT INTO crm.meeting_transcript_import_sources (workspace_id, source_manifest_sha256, events_plan_sha256,
+    transcript_plan_sha256, batch_size, identity_batch_id, identity_key_id, verification_tag, calendar_batch_size, calendar_plan_sha256)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,pg_catalog.decode($8,'hex'),$9,$10) ON CONFLICT (workspace_id,source_manifest_sha256) DO NOTHING`,
+  [...sourceParameters(scope), pin.id, pin.verificationTag, scope.calendarBatchSize, Buffer.from(scope.calendarSelection.calendarPlanSha256, 'hex')]);
+  await assertMeetingTranscriptImportSource(tx, scope, pin);
 }
 
 const pageFilter = `FROM crm.meeting_transcript_records WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND events_plan_sha256=$3
@@ -167,11 +188,7 @@ async function checkParents(tx, scope, parents, entries) {
 
 async function writeRows(tx, scope, pin, parents, entries, sealed) {
   await checkParents(tx, scope, parents, entries);
-  await tx.query(`INSERT INTO crm.meeting_transcript_import_sources (workspace_id, source_manifest_sha256, events_plan_sha256,
-    transcript_plan_sha256, batch_size, identity_batch_id, identity_key_id, verification_tag, calendar_batch_size, calendar_plan_sha256)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,pg_catalog.decode($8,'hex'),$9,$10) ON CONFLICT (workspace_id,source_manifest_sha256) DO NOTHING`,
-  [...sourceParameters(scope), pin.id, pin.verificationTag, scope.calendarBatchSize, Buffer.from(scope.calendarSelection.calendarPlanSha256, 'hex')]);
-  if (!isDeepStrictEqual(await readPin(tx, scope), scopedPin(pin, scope))) throw mismatch();
+  await ensureMeetingTranscriptImportSource(tx, scope, pin);
   const { rowCount } = await tx.query(`INSERT INTO crm.meeting_transcript_records (workspace_id, source_manifest_sha256,
     events_plan_sha256, transcript_plan_sha256, batch_size, identity_batch_id, identity_key_id, record_type, batch_id, batch_number,
     record_ordinal, batch_position, session_id_digest, session_key_digest, event_ordinal, author_user_id, contact_id, original_status,
@@ -189,31 +206,18 @@ async function writeRows(tx, scope, pin, parents, entries, sealed) {
 /** Offline storage for paused and authenticated meeting archives. */
 export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   const calendar = createCalendarEventRepository({ pool, keyProvider });
+  const withIdentity = (scope, allowNew, operation) => withMeetingTranscriptImportIdentity(pool, keyProvider, scope, allowNew, operation);
 
-  async function withIdentity(scope, allowNew, operation) {
-    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
-    if (stored ? !isDeepStrictEqual(stored, scopedPin({ id: stored.id, verificationTag: stored.verificationTag }, scope)) : !allowNew) throw mismatch();
-    const { workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId } = scope;
-    return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
-      ['follow-leadz.crm.meeting-transcript-key-pin', version, workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId],
-      operation);
-  }
-
-  async function sessionReferences(scope, identity, ordinals) {
+  async function referencedPages(scope, identity, ordinals, type) {
     const grouped = new Map();
     for (const ordinal of ordinals) {
       const batchNumber = Math.ceil(ordinal / scope.batchSize);
       if (!grouped.has(batchNumber)) grouped.set(batchNumber, []);
       grouped.get(batchNumber).push(ordinal);
     }
-    const items = new Map();
     const pages = [];
-    for (const [batchNumber, ids] of grouped) {
-      const page = await authenticatePage(meetingTranscriptPosition({ ...scope, type: 'session', batchNumber }), identity, ids);
-      for (const { ordinal, id } of page.records) items.set(ordinal, id);
-      pages.push(page);
-    }
-    return { items, async assertUnchanged(tx) {
+    for (const [batchNumber, ids] of grouped) pages.push(await authenticatePage(meetingTranscriptPosition({ ...scope, type, batchNumber }), identity, ids));
+    return { pages, async assertUnchanged(tx) {
       for (const page of pages) await assertPageUnchanged(tx, page, identity.pin);
     } };
   }
@@ -223,7 +227,11 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
     const ordinals = [...new Set(records.map(data => data[field]).filter(value => value !== null))].sort((first, second) => first - second);
     if (ordinals.some(ordinal => !optionalOrdinal(ordinal))) throw mismatch();
     if (!ordinals.length) return emptyReferences;
-    if (scope.type === 'chunk') return sessionReferences(scope, identity, ordinals);
+    if (scope.type === 'chunk') {
+      const { pages, assertUnchanged } = await referencedPages(scope, identity, ordinals, 'session');
+      const items = new Map(pages.flatMap(({ records: parents }) => parents.map(parent => [parent.ordinal, parent])));
+      return { items, assertUnchanged };
+    }
     const { events: items, assertUnchanged } = await calendar.verifyCalendarEventReferences(scope.calendarSelection, ordinals);
     return { items, assertUnchanged };
   }
@@ -244,8 +252,8 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
 
   async function assertPageUnchanged(tx, { scope, rows, ordinals, parents, entries }, pin) {
     await checkParents(tx, scope, parents, entries);
-    if (!isDeepStrictEqual(await readPin(tx, scope), scopedPin(pin, scope))
-      || !isDeepStrictEqual(await readSnapshot(tx, scope, pin, ordinals), rows)) throw mismatch();
+    await assertMeetingTranscriptImportSource(tx, scope, pin);
+    if (!isDeepStrictEqual(await readSnapshot(tx, scope, pin, ordinals), rows)) throw mismatch();
   }
 
   async function readVerified(scope, identity) {
@@ -255,6 +263,38 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   }
 
   return {
+    /** Provide minimal callback proof from the selected chunks and their authenticated parents. */
+    async verifyCallbackArchives(selection, ordinals) {
+      const scope = meetingTranscriptPosition({ ...selection, type: 'chunk' });
+      const requested = [...new Set(ordinals)].sort((first, second) => first - second);
+      if (!requested.length || requested.length > scope.batchSize || requested.some(ordinal => !optionalOrdinal(ordinal) || ordinal === null)) {
+        throw mismatch();
+      }
+      return withIdentity(scope, false, async identity => {
+        const { pages, assertUnchanged } = await referencedPages(scope, identity, requested, 'chunk');
+        const items = new Map();
+        const sessions = new Set();
+        for (const page of pages) {
+          for (const chunk of page.records) {
+            const session = page.parents.items.get(chunk.sessionOrdinal);
+            if (!session || session.origin !== 'callback' || session.status !== 'complete' || session.author !== 'absent'
+              || session.eventOrdinal === null || chunk.sequence !== 0 || chunk.sourceStartedAt !== null || chunk.sourceEndedAt !== null
+              || chunk.sourceProvider !== session.sourceProvider || typeof chunk.text !== 'string' || !chunk.text.trim()
+              || /[\x00\x08\x0b\x0c\x0e-\x1f\x7f]/.test(chunk.text)) throw mismatch();
+            const { ordinal: sessionOrdinal, id: transcriptId, eventId, eventOrdinal, sessionKey, createdAt, completedAt } = session;
+            items.set(chunk.ordinal, { sessionOrdinal, transcriptId, eventId, eventOrdinal, sessionKey, createdAt, completedAt });
+            sessions.add(String(sessionOrdinal));
+          }
+        }
+        return { items, async assertUnchanged(tx) {
+          await assertUnchanged(tx);
+          const { rows } = await tx.query(`SELECT count(*)::int AS count FROM crm.meeting_transcript_records
+            WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND record_type='chunk' AND session_ordinal=ANY($3::bigint[])
+            GROUP BY session_ordinal`, [scope.workspaceId, Buffer.from(scope.sourceManifestSha256, 'hex'), [...sessions]]);
+          if (rows.length !== sessions.size || rows.some(row => row.count !== 1)) throw mismatch();
+        } };
+      });
+    },
     async readBatch(selection) {
       const scope = meetingTranscriptPosition(selection);
       const records = await withIdentity(scope, false, identity => readVerified(scope, identity));

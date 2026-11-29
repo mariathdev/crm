@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAuth } from '../auth.js';
@@ -22,7 +23,7 @@ function audio() {
   return bytes.toString('base64');
 }
 
-async function seed(directory, workspaceId, { full = false, callbackText = privateMarker } = {}) {
+async function seed(directory, workspaceId, { full = false, callbackText = privateMarker, callbackCases = false } = {}) {
   const crm = openCrm(join(directory, 'inbox.sqlite'));
   let nextMinute = 0;
   let calls = 0;
@@ -34,7 +35,7 @@ async function seed(directory, workspaceId, { full = false, callbackText = priva
     calls += 1;
     return result === null ? { ok: false, status: 429 } : { ok: true, json: async () => ({ text: result }) };
   } });
-  let event, earlier, recording, callback;
+  let event, earlier, recording, callback, earlierCallback, invalidCallback;
   try {
     const lead = crm.captureLead({ channel: 'email', name: privateMarker, address: 'audio@example.test', createdAt: at(0) });
     const cal = op.createCalendar({ name: privateMarker }, owner);
@@ -53,11 +54,17 @@ async function seed(directory, workspaceId, { full = false, callbackText = priva
       await assert.rejects(() => upload(4), { status: 429 });
       result = privateMarker;
       await assert.rejects(() => upload(5001), { status: 400 });
-      op.finishTranscriptSession(recording.id, { status: 'failed' });
+      op.finishTranscriptSession(recording.id, { status: callbackCases ? 'complete' : 'failed' });
+    }
+    if (full || callbackCases) {
       const payload = { eventId: event.id, idempotencyKey: secretReceipt, title: privateMarker, text: callbackText,
         provider: privateMarker + '-callback-provider' };
       callback = op.receiveMeetingEvent(payload).transcript;
       assert.equal(op.receiveMeetingEvent(payload).replayed, true);
+      if (full && callbackCases) {
+        earlierCallback = op.receiveMeetingEvent({ ...payload, eventId: earlier.id }).transcript;
+        invalidCallback = op.receiveMeetingEvent({ ...payload, eventId: earlier.id, idempotencyKey: secretReceipt + '-invalid' }).transcript;
+      }
     }
   } finally {
     transcriber.close();
@@ -73,8 +80,10 @@ async function seed(directory, workspaceId, { full = false, callbackText = priva
     database.prepare('UPDATE op_transcript_chunks SET transcript_id=? WHERE transcript_id=?').run(sameSession, recording.id);
     if (callback) {
       database.prepare('UPDATE op_transcripts SET session_key=? WHERE id=?').run('callback:' + sameEvent + ':' + secretReceipt, callback.id);
-      database.prepare('UPDATE op_meeting_receipts SET event_key=?').run(sameEvent + ':' + secretReceipt);
+      database.prepare('UPDATE op_meeting_receipts SET event_key=? WHERE transcript_id=?').run(sameEvent + ':' + secretReceipt, callback.id);
     }
+    if (invalidCallback) database.prepare('UPDATE op_transcript_chunks SET provider=? WHERE transcript_id=?')
+      .run(privateMarker + '-other-provider', invalidCallback.id);
   });
   const hash = edit(directory, requestsFile, database => {
     database.prepare('UPDATE transcript_requests SET session_id=?').run(sameSession);
@@ -85,14 +94,14 @@ async function seed(directory, workspaceId, { full = false, callbackText = priva
     }
     return database.prepare('SELECT audio_hash FROM transcript_requests WHERE sequence=2').get().audio_hash;
   });
-  return { event, earlier, recording, callback, hash, get calls() { return calls; } };
+  return { event, earlier, recording, callback, earlierCallback, invalidCallback, hash, get calls() { return calls; } };
 }
 
-async function fixture(t, { callbackText } = {}) {
+async function fixture(t, { callbackText, callbackCases = false } = {}) {
   const { directory } = temporaryDirectory(t, 'follow-crm-mig33-');
   const email = 'owner@example.test';
   const auth = createAuth({ directory, ownerEmail: email });
-  let peer, peerDirectory, absent, missing;
+  let peer, peerDirectory, absent, absentDirectory, missing;
   try {
     const client = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
     const token = new URLSearchParams(new URL(auth.bootstrapUrl).hash.slice(1)).get('setup');
@@ -103,19 +112,59 @@ async function fixture(t, { callbackText } = {}) {
     absent = workspace('Empresa sem transcrições');
     missing = workspace('Empresa sem cópia');
     peerDirectory = auth.workspaceDirectory(peer);
-    const absentDirectory = auth.workspaceDirectory(absent);
+    absentDirectory = auth.workspaceDirectory(absent);
     for (const path of [peerDirectory, absentDirectory]) mkdirSync(path, { recursive: true });
     openCrm(join(absentDirectory, 'inbox.sqlite')).close();
   } finally { auth.close(); }
 
-  const main = await seed(directory, 'default', { full: true, callbackText });
-  const other = await seed(peerDirectory, peer);
+  const main = await seed(directory, 'default', { full: true, callbackText, callbackCases });
+  const other = await seed(peerDirectory, peer, { callbackCases });
+  const sources = [['default', directory], [peer, peerDirectory]];
+  if (callbackCases) {
+    createOperations({ directory: absentDirectory, workspaceId: absent, team: [owner] }).close();
+    edit(absentDirectory, 'operations.sqlite', db => db.prepare('INSERT INTO op_meeting_receipts VALUES (?,NULL,?)')
+      .run(privateMarker + '-unlinked-archive', at(3)));
+    edit(directory, 'operations.sqlite', db => db.prepare('INSERT INTO op_meeting_receipts VALUES (NULL,?,?)')
+      .run(other.callback.id, at(2)));
+    sources.push([absent, absentDirectory]);
+  }
   // Keep raw key material unavailable to the planner.
-  for (const path of [directory, peerDirectory]) renameSync(join(path, 'operations-vault.key'), join(path, 'fixture-key'));
-  const keys = new Map([['default', directory], [peer, peerDirectory]]
-    .map(([workspaceId, path]) => [workspaceId, readFileSync(join(path, 'fixture-key'))]));
+  for (const [, path] of sources) renameSync(join(path, 'operations-vault.key'), join(path, 'fixture-key'));
+  const keys = new Map(sources.map(([workspaceId, path]) => [workspaceId, readFileSync(join(path, 'fixture-key'))]));
   const custody = { getLegacyKey: ({ workspaceId }) => keys.get(workspaceId) };
-  return { directory, peerDirectory, peer, absent, missing, main, other, keys, custody, manifest: await inventoryLegacyCopy(directory) };
+  return { directory, peerDirectory, peer, absent, absentDirectory, missing, main, other, keys, custody, manifest: await inventoryLegacyCopy(directory) };
+}
+
+export const meetingKeyIds = ['meeting-fixture-first', 'meeting-fixture-second'];
+
+export function createMeetingDestinationKeys() {
+  const keys = new Map();
+  const general = 'meeting-general-fixture';
+  function read({ workspaceId, purpose, keyId }) {
+    const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
+    if (!keys.has(coordinate)) keys.set(coordinate, randomBytes(32));
+    return keys.get(coordinate);
+  }
+  return {
+    active: 0,
+    swapIdentity: false,
+    getActiveKey(scope) {
+      const id = scope.purpose.startsWith('meeting-transcript-') ? meetingKeyIds[this.active] : general;
+      return { id, key: read({ ...scope, keyId: id }) };
+    },
+    getKey(scope) {
+      if (this.swapIdentity && scope.purpose === 'meeting-transcript-identity') return read({ ...scope, keyId: 'invalid-fixture-key' });
+      return read(scope);
+    },
+    readLookupKeyIds: () => [general]
+  };
+}
+
+export function interceptMeetingQueries(pool, query) {
+  return { async connect() {
+    const client = await pool.connect();
+    return { release: error => client.release(error), query: (sql, args) => query(client, sql, args) };
+  } };
 }
 
 export { fixture as meetingFixture, privateMarker, requestsFile, sameEvent, sameSession, secretReceipt };

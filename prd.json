@@ -806,8 +806,21 @@
         "Ensaiar repetição concorrente, deduplicação entre páginas, rotação e restauro sob chaves históricas."
       ],
       "priority": 62,
+      "passes": true,
+      "notes": "Plano 04-37 aprovado em revisão independente. Restaurou seis recibos e seis checkpoints de três empresas, com confirmação sob custódia e pendências pausadas."
+    },
+    {
+      "id": "MIG-36",
+      "title": "Importar cache cifrado de solicitações de transcrição",
+      "description": "Preservar estados, texto, hashes de áudio e erros do cache legado em PostgreSQL, com efeitos pausados e referências validadas por empresa.",
+      "acceptanceCriteria": [
+        "Autenticar as cópias da empresa e abrir apenas a página privada de solicitações sob custódia.",
+        "Preservar estado, sequência, resultado, erro e hash cifrados e conferir os vínculos recuperáveis.",
+        "Ensaiar cache órfão, lacunas, resposta vazia, rollback, reexecução concorrente, rotação e restauro sem chamadas externas."
+      ],
+      "priority": 63,
       "passes": false,
-      "notes": "Plano 04-37. A carga de recibos antecede a carga do cache de solicitações."
+      "notes": "Plano 04-38. A coleta por empresa e o manifesto aceito estabelecem a origem do cache legado."
     }
   ]
 }
