@@ -22,7 +22,7 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — iniciou o ensaio integrado de restauro de duas empresas e verificou marca e funis em navegador.
+Last activity: 2026-11-29 — verificou confirmação atômica de envio e histórico no PostgreSQL após falha local, com prova de chamada única.
 
 ## Próxima sessão
 

@@ -359,6 +359,12 @@ Inclua `crm.ai_provider_configurations`, `crm.import_batches` e `crm.imported_me
 
 O aceite do corte também exige testar a transferência de escrita no runtime, a recuperação de efeitos incertos e a reversão após gravações no destino. Os domínios ainda fora da amostra usam as evidências dos ensaios por domínio até entrarem na mesma execução. [Plano do marco](../../.planning/phases/04-migracao/04-75-PLAN.md)
 
+### Confirmação do envio manual
+
+O produtor e o executor do caminho PostgreSQL usam `createSendIntentRepository` com o mesmo gravador transacional `recordConfirmation`. A intenção cifrada fixa a obrigação de registrar o histórico. O gravador recebe a transação e os dados autenticados da mensagem e devolve `{ contactId, messageId }` da gravação. O histórico e o recibo são confirmados juntos. Uma tentativa iniciada que perde a confirmação fica em conciliação. Reapresentar o recibo da mesma tentativa permite fechar o histórico uma vez, após verificar empresa, canal, conta e lead.
+
+O teste usa o repositório de mensagens do PostgreSQL e um recibo sintético controlado. A ativação da rota depende da autorização atual pelo destino, do controle sobre a mudança de escritor e de um caminho autorizado para recuperar evidência de entrega. A reversão deve preservar mensagens já confirmadas no PostgreSQL. [Ensaio](../../tests/postgres-send-reconciliation.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

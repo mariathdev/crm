@@ -44,13 +44,12 @@ export function createManualSendWorker({ repository, authorize, send }) {
       return state ? { jobId, attemptId, state } : null;
     };
 
-    let receipt;
     try {
-      receipt = await send({ ...job, workspaceId, attemptId });
+      const receipt = await send({ ...job, workspaceId, attemptId });
+      if (await repository.confirmReceipt(workspaceId, identity, receipt)) return { jobId, attemptId, state: 'confirmed' };
     } catch {
       return recordUncertain();
     }
-    if (await repository.confirmReceipt(workspaceId, identity, receipt)) return { jobId, attemptId, state: 'confirmed' };
     return recordUncertain();
   };
 }

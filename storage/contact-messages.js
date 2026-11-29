@@ -190,6 +190,12 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     return lookup;
   }
 
+  async function sealedMessage(workspaceId, contactId, message) {
+    if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe um identificador de empresa válido para a transação.');
+    const { context, content } = prepareMessage(workspaceId, postgresRecordId(contactId), message);
+    return { context, envelope: await encryption.seal(context, content) };
+  }
+
   async function verifyImportedContacts(workspaceId, contacts, ids) {
     const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
       SELECT c.id::text AS contact_id, c.envelope_version AS contact_version, c.key_id AS contact_key_id,
@@ -335,10 +341,14 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     },
 
     async addMessage(workspaceId, contactId, message) {
-      if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe um identificador de empresa válido para a transação.');
-      const { context, content } = prepareMessage(workspaceId, postgresRecordId(contactId), message);
-      const envelope = await encryption.seal(context, content);
+      const { context, envelope } = await sealedMessage(workspaceId, contactId, message);
       return withWorkspaceTransaction(pool, workspaceId, tx => insertMessage(tx, context, envelope));
+    },
+
+    /** Persist a related message on the transaction that records the confirmed business effect. */
+    async addMessageInTransaction(tx, workspaceId, contactId, message) {
+      const { context, envelope } = await sealedMessage(workspaceId, contactId, message);
+      return insertMessage(tx, context, envelope);
     },
 
     async applyMessageImportBatch(workspaceId, { batch, contactSource, contact, messages }) {

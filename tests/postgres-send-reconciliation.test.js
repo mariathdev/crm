@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
+import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createManualSendAuthorization, createManualSendWorker } from '../storage/manual-send-worker.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createSendIntentRepository } from '../storage/send-intents.js';
@@ -40,7 +41,7 @@ test('autoriza o efeito e reconcilia a mesma tentativa com PostgreSQL', {
   const keys = new Map();
   const keyProvider = {
     getActiveKey({ workspaceId, purpose }) {
-      assert.ok(['send-intent', 'send-receipt'].includes(purpose));
+      assert.ok(['send-intent', 'send-receipt', 'contact', 'message'].includes(purpose));
       const slot = `${workspaceId}:${purpose}`;
       if (!keys.has(slot)) keys.set(slot, randomBytes(32));
       return { id: 'fixture-local', key: keys.get(slot) };
@@ -223,6 +224,57 @@ test('autoriza o efeito e reconcilia a mesma tentativa com PostgreSQL', {
     const completed = await run(workspace);
     assert.equal(completed.state, 'confirmed');
     assert.equal((await storedIntent(jobId)).state, 'confirmed');
+  });
+
+  await t.test('reconcilia recibo e histórico em um commit, mesmo após perda da gravação local', async () => {
+    const history = createContactMessageRepository({ pool, keyProvider });
+    const createdAt = commandData.availableAt;
+    const contactId = commandData.leadId;
+    const messageId = '2030';
+    const ids = { contactId, messageId };
+    await history.createContactWithMessage(workspace, {
+      contact: { id: contactId, channel: 'whatsapp', address: '5511980000027@s.whatsapp.net', name: 'Contato sintético' },
+      message: { id: '2029', direction: 'in', createdAt, body: 'Contato iniciado', externalId: 'incoming-fixture' }
+    });
+    let failHistory = true, writes = 0, calls = 0;
+    const recordConfirmation = async ({ tx, workspaceId, message }) => {
+      writes += 1;
+      const saved = await history.addMessageInTransaction(tx, workspaceId, message.leadId, {
+        id: messageId, direction: 'out', createdAt, body: message.body, externalId: message.providerReference,
+        metadata: { channelId: message.channelId, account: message.accountId, senderUserId: message.actorId, senderKind: 'human' }
+      });
+      if (!failHistory) return saved;
+    };
+    const send = async () => { calls += 1; return receipt(); };
+    const first = createSendIntentRepository({ pool, keyProvider, recordConfirmation });
+    const second = createSendIntentRepository({ pool, keyProvider, recordConfirmation });
+    const run = repository => createManualSendWorker({ repository, authorize: policy, send });
+    const { jobId } = await first.enqueue(workspace, { ...commandData, commandId: randomUUID() }, async () => {});
+    assert.equal(await run(other)(workspace, { leaseMs: 80 }), null);
+    assert.equal(calls, 0);
+    await waitExpiry(jobId);
+    assert.equal((await run(first)(workspace)).state, 'uncertain');
+    const uncertain = await storedIntent(jobId);
+    assert.equal(uncertain.confirmed_at, null);
+    assert.equal(await history.getContactWithMessage(workspace, ids), null);
+    assert.equal(await run(second)(workspace), null);
+    const identity = { jobId, attemptId: uncertain.attempt_id, leaseId: uncertain.lease_id };
+    assert.equal(await other.confirmReceipt(workspace, identity, receipt()), false);
+    assert.equal(await second.confirmReceipt(workspace, identity, receipt({ channelId: 'canal-incorreto' })), false);
+    assert.equal(writes, 1);
+
+    failHistory = false;
+    assert.deepEqual(await Promise.all([first, second].map(repository => repository.confirmReceipt(workspace, identity, receipt()))),
+      [true, true]);
+    const result = await history.getContactWithMessage(workspace, ids);
+    assert.equal(result.message.body, commandData.body);
+    assert.equal(result.message.externalId, providerReference);
+    assert.equal(result.message.metadata.senderUserId, commandData.actorId);
+    assert.equal(result.message.metadata.channelId, commandData.channelId);
+    assert.equal(await history.getContactWithMessage(otherWorkspace, ids), null);
+    assert.equal((await storedIntent(jobId)).state, 'confirmed');
+    assert.equal(writes, 2);
+    assert.equal(calls, 1);
   });
 
   await t.test('interrupção após persistir a tentativa não libera outra chamada ao transporte', async () => {

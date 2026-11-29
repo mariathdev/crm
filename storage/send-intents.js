@@ -75,7 +75,10 @@ function parseReceipt(receipt) {
 }
 
 /** Callers obtain the workspace and author from authenticated context and authorize the resource before enqueueing. */
-export function createSendIntentRepository({ pool, keyProvider }) {
+export function createSendIntentRepository({ pool, keyProvider, recordConfirmation }) {
+  if (recordConfirmation !== undefined && typeof recordConfirmation !== 'function') {
+    throw new TypeError('Informe o gravador transacional da confirmação.');
+  }
   const encryption = createRecordEncryption(keyProvider);
 
   return {
@@ -84,6 +87,7 @@ export function createSendIntentRepository({ pool, keyProvider }) {
       checkWorkspace(workspaceId);
       if (typeof applyBusinessChange !== 'function') throw new TypeError('Informe a alteração de negócio transacional.');
       const { kind, commandId, availableAt, payload } = parseCommand(command);
+      if (recordConfirmation) payload.historyRequired = true;
       const intent = { id: randomUUID(), kind, commandId, availableAt };
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(encryptionContext(workspaceId, intent), payload);
 
@@ -161,6 +165,7 @@ export function createSendIntentRepository({ pool, keyProvider }) {
 
         const intent = describeIntent(held);
         const payload = await encryption.open(encryptionContext(workspaceId, intent), envelopeFrom(held));
+        if (payload.historyRequired && !recordConfirmation) return null;
         const { actorId, leadId, channelId, accountId } = payload;
         const reason = await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId });
         if (reason !== null) {
@@ -186,7 +191,8 @@ export function createSendIntentRepository({ pool, keyProvider }) {
           RETURNING started_at
         `, [workspaceId, jobId, leaseId, attemptId]);
         if (!attempt) return null;
-        return { jobId, attemptId, startedAt: attempt.started_at.toISOString(), job: Object.freeze({ jobId, ...payload }) };
+        return { jobId, attemptId, startedAt: attempt.started_at.toISOString(),
+          job: Object.freeze({ jobId, actorId, leadId, channelId, accountId, body: payload.body }) };
       });
     },
 
@@ -255,6 +261,17 @@ export function createSendIntentRepository({ pool, keyProvider }) {
         const payload = await encryption.open(encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
         if (payload.leadId !== evidence.leadId || payload.channelId !== evidence.channelId
             || payload.accountId !== evidence.accountId) return false;
+        if (payload.historyRequired) {
+          if (!recordConfirmation) return false;
+          const { actorId, leadId, channelId, accountId, body } = payload;
+          const saved = await recordConfirmation({
+            tx, workspaceId, jobId, attemptId,
+            message: Object.freeze({ actorId, leadId, channelId, accountId, body, providerReference: evidence.providerReference })
+          });
+          if (saved?.contactId !== leadId || typeof saved.messageId !== 'string' || BigInt(postgresRecordId(saved.messageId)) < 1n) {
+            throw Object.assign(new Error('O histórico da confirmação não foi registrado.'), { code: 'SEND_HISTORY_UNCONFIRMED' });
+          }
+        }
 
         const envelope = await encryption.seal(context, evidence);
         await tx.query(`
