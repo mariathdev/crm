@@ -145,10 +145,16 @@ export async function proveEmailMailbox(pool, keyProvider, selection) {
     const fields = [row.visibility, row.lifecycle, row.verification, row.ownerState, row.nativeGrant].join('|') + '|';
     const archiveSha256 = createHash('sha256').update(fields).update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex');
     const { ownerId } = mailbox;
-    return { mailboxId: mailbox.id, connectionKind, lifecycle, ownerState, provider, archiveSha256,
+    return { mailboxId: mailbox.id, connectionKind, lifecycle, ownerState, provider, archiveSha256, identityBatchId: scope.identityBatchId,
       ordinal: scope.ordinal, batchId: scope.batchId, keyId: row.keyId, envelopeVersion: row.version,
       assertUnchanged: tx => assertUnchanged(tx, ownerId) };
   });
+}
+
+export function emailMailboxArchiveBinding(proof) {
+  return { identityBatchId: proof.identityBatchId, mailboxOrdinal: proof.ordinal, mailboxBatchId: proof.batchId,
+    mailboxConnectionKind: proof.connectionKind, mailboxKeyId: proof.keyId, mailboxEnvelopeVersion: proof.envelopeVersion,
+    mailboxArchiveSha256: proof.archiveSha256 };
 }
 
 async function verifyMailboxSnapshot(tx, scope, row, ownerId) {

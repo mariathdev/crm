@@ -1001,8 +1001,21 @@
         "Ensaiar isolamento, vínculos ambíguos, interrupção, concorrência e restauro de mensagens e checkpoints."
       ],
       "priority": 77,
+      "passes": true,
+      "notes": "Plano 04-52 aprovado em revisão independente. Restaurou sete mensagens, três caixas e seus checkpoints de duas empresas, com entrega pausada e pendências explícitas de vínculo e anexos."
+    },
+    {
+      "id": "MIG-51",
+      "title": "Arquivar anexos de e-mail com a prova da mensagem",
+      "description": "Preservar anexos íntegros da cópia congelada, cifrados e vinculados à mensagem autenticada da mesma empresa.",
+      "acceptanceCriteria": [
+        "Verificar a mensagem, o ordinal, o tamanho e o conteúdo antes de confirmar o envelope do anexo.",
+        "Registrar vínculos e contagens divergentes por ordinal, mantendo nomes e bytes privados sob custódia.",
+        "Ensaiar rollback, isolamento, concorrência, rotação e restauro com os efeitos pausados."
+      ],
+      "priority": 78,
       "passes": false,
-      "notes": "Plano 04-52. A carga de anexos seguirá a prova da mensagem e seu ordinal."
+      "notes": "Plano 04-53. A carga usa a mensagem cifrada como prova do vínculo e preserva as pendências para conciliação."
     }
   ]
 }

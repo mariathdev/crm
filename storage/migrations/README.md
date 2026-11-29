@@ -193,6 +193,14 @@ Pasta, UIDVALIDITY, posição IMAP e valor de paginação nativa ficam no envelo
 
 Inclua `crm.email_cursors`, `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` na cópia lógica. Use `withCursor(selection, callback)` para autenticar a caixa e os valores do cursor no escopo autorizado. A leitura e o replay do arquivo existentes usam as chaves históricas. [Migração](031-email-cursors.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-cursors.test.js)
 
+## Carga e restauro das mensagens de e-mail
+
+Execute `createEmailMessageRepository({ pool, keyProvider }).importMessage(directory, manifest, selection)` depois de arquivar a caixa. Use o ordinal das mensagens no inventário, o `workspaceId`, o `sourceManifestSha256` e o `emailPlanSha256`. A carga confere titular, origem, provedor e autoria no escopo aceito. A transação reconfirma o arquivo e a identidade da caixa antes de confirmar a mensagem e o checkpoint. A chave estrangeira protege o vínculo à prova exata da caixa.
+
+Endereços, nomes, assunto, texto, horários, coordenadas remotas e referências ficam cifrados sob a finalidade `email-message`. A carga conserva a distinção entre recebimento, envio observado, aceite e resultado incerto. Vínculos de lead e resposta classificados como candidatos ainda exigem conciliação. Coordenadas duplicadas, cópias de Enviados pendentes e referências de lead inconclusivas permanecem registradas. A mensagem conserva a contagem de anexos observada e a divergência da contagem declarada. A entrega fica pausada.
+
+Inclua `crm.email_messages`, `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` no backup. Use `withMessage(selection, callback)` com as chaves históricas e o escopo da caixa para verificar os bytes preservados. Anexos têm carga e restauro próprios. [Migração](032-email-messages.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-messages.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

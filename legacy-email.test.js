@@ -4,11 +4,11 @@ import { copyFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { sealEmailConfiguration } from './email-vault.js';
-import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailCursor, withLegacyEmailMailbox } from './storage/legacy-email.js';
+import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailCursor, withLegacyEmailMailbox, withLegacyEmailMessage } from './storage/legacy-email.js';
 import { inspectAcceptedLegacyEmail, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
 
-import { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture as fixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
+import { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture as fixture, mailbox, mailboxOrdinal, marker, messageOrdinal, remoteId, rfcId,
   sharedAddress } from './tests/legacy-email-fixture.js';
 
 const view = (plan, workspaceId = 'default') => plan.workspaces.find(item => item.workspaceId === workspaceId);
@@ -357,4 +357,64 @@ test('reads private cursor values from the accepted mailbox and leaves orphaned 
   assert.deepEqual([foreign.status, foreign.cursor, foreign.diagnostics[0].code],
     ['requires_review', null, 'cursor_mailbox_owner_outside_scope']);
   assertPrivate(foreign, source);
+});
+
+test('borrows the exact private message while preserving reply, attachment and lead evidence by ordinal', async t => {
+  const source = await fixture(t, { reuseLeadId: true });
+  const { directory, peerDirectory, defaultMail, peerMail, peer, member } = source;
+  edit(directory, filename, db => {
+    db.prepare("UPDATE email_messages SET status='uncertain', sent_copy_status=NULL WHERE id=?").run(defaultMail.pending.id);
+    db.prepare('UPDATE email_messages SET attachment_count=3 WHERE id=?').run(defaultMail.imapReceived.id);
+  });
+  const manifest = await inventoryLegacyCopy(directory);
+  const plan = await planLegacyEmail(directory, manifest);
+  const choose = (workspaceId, path, id) => ({ workspaceId, ordinal: messageOrdinal(path, id),
+    sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 });
+  const overview = [];
+  for (const [id, path, value] of [['default', directory, defaultMail.imapReceived], ['default', directory, defaultMail.outgoing],
+    ['default', directory, defaultMail.pending], ['default', directory, defaultMail.reusedLink], [peer, peerDirectory, peerMail.nativeReceived]]) {
+    const pick = choose(id, path, value.id);
+    const borrowed = await withLegacyEmailMessage(directory, manifest, pick, ({ message, diagnostics }) => {
+      const { bytes, ...metadata } = message;
+      const row = JSON.parse(bytes.toString());
+      assert.equal(row.id, value.id);
+      assert.equal(row.accountId, value.accountId);
+      assert.equal(row.subject, value.subject);
+      assert.deepEqual(JSON.parse(row.fromJson), value.from);
+      if (value.id === defaultMail.pending.id) assert.equal(row.authorId, member.id);
+      overview.push({ ...metadata, diagnostics });
+      message.bytes = Buffer.alloc(0);
+      return bytes;
+    });
+    assert.ok(borrowed.every(byte => byte === 0));
+  }
+  assert.deepEqual(overview.map(item => [item.origin, item.direction, item.delivery, item.authorState, item.leadState, item.replyState,
+    item.attachmentCount, item.attachmentState]), [
+    ['imap', 'in', 'received', 'none', 'candidate', 'none', 1, 'requires_review'],
+    ['local', 'out', 'accepted', 'active', 'candidate', 'candidate', 0, 'matched'],
+    ['local', 'out', 'uncertain', 'inactive', 'candidate', 'none', 0, 'matched'],
+    ['local', 'out', 'accepted', 'active', 'requires_review', 'none', 0, 'matched'],
+    ['native', 'in', 'received', 'none', 'candidate', 'none', 1, 'matched']
+  ]);
+  assertPrivate(overview, source);
+});
+
+test('withholds the private message when a mailbox owner or author is outside its workspace', async t => {
+  const source = await fixture(t);
+  const { directory, peerDirectory, peer, peerMail, member } = source;
+  let updateOwner = false;
+  for (const issue of ['message_author_outside_scope', 'message_mailbox_owner_outside_scope']) {
+    edit(peerDirectory, filename, db => {
+      if (updateOwner) db.prepare('UPDATE email_accounts SET owner_user_id=?').run(member.id);
+      else db.prepare('UPDATE email_messages SET actor_user_id=?').run(member.id);
+    });
+    const manifest = await inventoryLegacyCopy(directory);
+    const plan = await planLegacyEmail(directory, manifest);
+    const outcome = await withLegacyEmailMessage(directory, manifest, { workspaceId: peer, ordinal: messageOrdinal(peerDirectory, peerMail.nativeReceived.id),
+      sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 }, result => result);
+    assert.equal(outcome.message, null);
+    assert.ok(outcome.diagnostics.some(item => item.code === issue));
+    assertPrivate(outcome, source);
+    updateOwner = true;
+  }
 });

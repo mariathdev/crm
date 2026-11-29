@@ -57,7 +57,7 @@ async function workspaceMail(directory, workspaceId, nativeOwner,
     assert.equal((await service.syncAccount(native.id)).imported, 1);
     if (finishBackfill) assert.equal((await service.syncAccount(native.id)).remainingBackfill, 0);
     const nativeReceived = service.listMessages({ accountId: native.id }).messages[0];
-    let imap, imapReceived, outgoing, pending, archived;
+    let imap, imapReceived, outgoing, pending, archived, reusedLink;
     if (custom) {
       imap = await service.createAccount(settings, owner);
       assert.equal((await service.syncAccount(imap.id)).imported, 1);
@@ -82,9 +82,10 @@ async function workspaceMail(directory, workspaceId, nativeOwner,
         const reused = crm.captureLead({ channel: 'email', address: 'mig47-other-lead@example.test', createdAt: at(5) });
         assert.equal(reused.id, mergedAway.id);
         assert.equal(service.getMessage(sent.id).leadId, reused.id);
+        reusedLink = sent;
       }
     }
-    return { lead, native, nativeReceived, imap, imapReceived, outgoing, pending, archived, providerCalls };
+    return { lead, native, nativeReceived, imap, imapReceived, outgoing, pending, archived, reusedLink, providerCalls };
   } finally {
     service.close();
     crm.close();
@@ -127,5 +128,10 @@ function cursorOrdinal(directory, mailboxId, selectedFolder) {
     .all().findIndex(row => row.account_id === mailboxId && row.folder === selectedFolder) + 1);
 }
 
+function messageOrdinal(directory, id) {
+  return edit(directory, filename, db => db.prepare('SELECT id FROM email_messages ORDER BY id COLLATE BINARY')
+    .all().findIndex(row => row.id === id) + 1);
+}
+
 export { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
-  settings, sharedAddress };
+  settings, sharedAddress, messageOrdinal };

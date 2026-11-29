@@ -1,0 +1,223 @@
+import { isDeepStrictEqual } from 'node:util';
+import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
+import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
+import { hasImportedActors, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
+import { legacyEmailMessageMaxBytes, legacyEmailScope, withLegacyEmailMessage } from './legacy-email.js';
+import { withWorkspaceTransaction } from './postgres.js';
+import { withBatchRecordEncryption } from './record-encryption.js';
+
+const domain = 'mensagens-email';
+const version = 1;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const failureMessages = new Map([
+  ['RECORD_KEY_UNAVAILABLE', 'A chave do arquivo de mensagens de e-mail está indisponível.'],
+  ['RECORD_ENVELOPE_INVALID', 'O envelope do histórico de e-mail falhou na autenticação.'],
+  ['IMPORT_BATCH_CONFLICT', 'O checkpoint diverge da mensagem de e-mail aceita.'],
+  ['IMPORT_BATCH_COUNT', 'A quantidade gravada diverge do checkpoint da mensagem de e-mail.'],
+  ['42501', 'O papel PostgreSQL informado não tem acesso ao histórico de e-mail.']
+]);
+
+function mismatch() {
+  return Object.assign(new Error('A mensagem de e-mail diverge do manifesto, da caixa, da autoria ou do checkpoint.'),
+    { code: 'IMPORT_EMAIL_MESSAGE_MISMATCH' });
+}
+
+async function archiveOperation(operation) {
+  try { return await operation(); }
+  catch (error) {
+    let code;
+    try { code = error?.code; }
+    catch { /* Dependency failures can contain private data. */ }
+    if (['IMPORT_EMAIL_MESSAGE_MISMATCH', 'IMPORT_EMAIL_MAILBOX_MISMATCH', '23503', '23505', '23514'].includes(code)) throw mismatch();
+    const message = failureMessages.get(code);
+    if (message) throw Object.assign(new Error(message), { code });
+    throw Object.assign(new Error('Não foi possível acessar o histórico cifrado de e-mail.'), {
+      code: 'IMPORT_EMAIL_MESSAGE_ARCHIVE_FAILED'
+    });
+  }
+}
+
+export function emailMessagePosition(selection) {
+  const scope = legacyEmailScope(selection);
+  const { workspaceId, emailPlanSha256, ordinal } = scope;
+  return { ...scope, batchId: deterministicImportBatchId(['follow-leadz.crm.email-message-batch', version, workspaceId, emailPlanSha256, ordinal]) };
+}
+
+export function emailMessageCheckpoint(scope) {
+  return { batchId: scope.batchId, domain, batchNumber: scope.ordinal, transformVersion: version,
+    manifestSha256: scope.emailPlanSha256, expectedCount: 1 };
+}
+
+function state({ direction, delivery, content, sentCopy, origin, authorState, leadState, replyState, remoteState, attachmentCount,
+  attachmentState, deliveryPaused }) {
+  return { direction, delivery, content, sentCopy, origin, authorState, leadState, replyState, remoteState, attachmentCount,
+    attachmentState, deliveryPaused };
+}
+
+function coordinates(message, proof) {
+  return { ...emailMailboxArchiveBinding(proof), ...state({ ...message, deliveryPaused: true }) };
+}
+
+function metadata({ identityBatchId, mailboxOrdinal, mailboxBatchId, mailboxConnectionKind, mailboxKeyId, mailboxEnvelopeVersion,
+  mailboxArchiveSha256, ...message }) {
+  return { identityBatchId, mailboxOrdinal, mailboxBatchId, mailboxConnectionKind, mailboxKeyId, mailboxEnvelopeVersion,
+    mailboxArchiveSha256, ...state(message) };
+}
+
+function context(scope, row) {
+  return { workspaceId: scope.workspaceId, purpose: 'email-message',
+    recordId: JSON.stringify([version, scope.sourceManifestSha256, scope.emailPlanSha256, scope.ordinal,
+      scope.batchId, ...Object.values(metadata(row))]) };
+}
+
+function privateCoordinates(bytes, row) {
+  let source;
+  try {
+    if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > legacyEmailMessageMaxBytes) throw mismatch();
+    source = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch { throw mismatch(); }
+  const { id, accountId, authorId, leadId, uidValidity, reportedAttachmentCount } = source ?? {};
+  if (typeof id !== 'string' || !uuid.test(id) || typeof accountId !== 'string' || !uuid.test(accountId)
+    || (row.authorState === 'none' ? authorId !== null : !authorId || !isLegacyActorId(authorId))
+    || (row.leadState === 'none' ? leadId !== null : typeof leadId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(leadId))
+    || (row.attachmentState === 'matched' && reportedAttachmentCount !== row.attachmentCount)
+    || (row.attachmentState === 'unrecorded' && reportedAttachmentCount !== null)) throw mismatch();
+  const provider = row.origin === 'native' && typeof uidValidity === 'string' ? /^(google|microsoft):.+/s.exec(uidValidity)?.[1] : null;
+  if (row.origin === 'native' && !provider) throw mismatch();
+  return { accountId, authorId, provider };
+}
+
+function compatibleMailbox(message, { connectionKind, provider }) {
+  if (message.origin === 'local' || message.origin === 'unrecorded') return true;
+  return message.origin === 'imap' ? connectionKind === 'imap_smtp' : connectionKind === 'native' && provider === message.provider;
+}
+
+async function verifyAuthor(tx, scope, identityBatchId, authorState, authorId) {
+  if (authorState === 'none') return;
+  const identity = { ...scope, identityBatchId };
+  if (!await hasImportedActors(tx, identity, [authorId])
+    || !await matchesImportedActivity(tx, identity, [[authorId, authorState === 'active']])) throw mismatch();
+}
+
+const scopeFields = ({ workspaceId, sourceManifestSha256, emailPlanSha256, ordinal, batchId }) =>
+  [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(emailPlanSha256, 'hex'), ordinal, batchId];
+
+async function snapshot(tx, scope) {
+  const { rows: [row] } = await tx.query(`SELECT m.identity_batch_id AS "identityBatchId", m.mailbox_ordinal AS "mailboxOrdinal",
+    m.mailbox_batch_id AS "mailboxBatchId", m.mailbox_connection_kind AS "mailboxConnectionKind", m.mailbox_key_id AS "mailboxKeyId",
+    m.mailbox_envelope_version AS "mailboxEnvelopeVersion", pg_catalog.encode(m.mailbox_archive_sha256,'hex') AS "mailboxArchiveSha256",
+    m.direction, m.delivery, m.content, m.sent_copy AS "sentCopy", m.origin, m.author_state AS "authorState", m.lead_state AS "leadState",
+    m.reply_state AS "replyState", m.remote_state AS "remoteState", m.attachment_count AS "attachmentCount",
+    m.attachment_state AS "attachmentState", m.delivery_paused AS "deliveryPaused", m.envelope_version AS version,
+    m.key_id AS "keyId", m.nonce, m.tag, m.ciphertext, b.recorded_at AS "recordedAt"
+    FROM crm.email_messages m JOIN crm.import_batches b ON b.workspace_id=m.workspace_id AND b.batch_id=m.batch_id
+      AND b.domain=m.domain AND b.manifest_sha256=m.email_plan_sha256 AND b.batch_number=m.ordinal AND b.transform_version=m.transform_version
+    WHERE m.workspace_id=$1 AND m.source_manifest_sha256=$2 AND m.email_plan_sha256=$3 AND m.ordinal=$4
+      AND m.batch_id=$5 AND b.record_count=1`, scopeFields(scope));
+  return row ?? null;
+}
+
+async function writeMessage(tx, scope, sealed) {
+  const { version: envelopeVersion, keyId, nonce, tag, ciphertext } = sealed;
+  const { rowCount } = await tx.query(`INSERT INTO crm.email_messages (workspace_id, source_manifest_sha256, email_plan_sha256, ordinal,
+    batch_id, identity_batch_id, mailbox_ordinal, mailbox_batch_id, mailbox_connection_kind, mailbox_key_id, mailbox_envelope_version,
+    mailbox_archive_sha256, direction, delivery, content, sent_copy, origin, author_state, lead_state, reply_state, remote_state,
+    attachment_count, attachment_state, delivery_paused, envelope_version, key_id, nonce, tag, ciphertext)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,pg_catalog.decode($12,'hex'),$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
+    $25,$26,$27,$28,$29)`, [...scopeFields(scope), ...Object.values(metadata(sealed)), envelopeVersion, keyId, nonce, tag, ciphertext]);
+  const { recordedAt: _recordedAt, ...stored } = await snapshot(tx, scope) ?? {};
+  if (!isDeepStrictEqual(stored, sealed)) throw mismatch();
+  return rowCount;
+}
+
+async function useAuthenticatedMessage(scope, row, keyProvider, use) {
+  if (!row) throw mismatch();
+  const bytes = await withBatchRecordEncryption(keyProvider, encryption => encryption.openBytes(context(scope, row), row));
+  try {
+    if (row.deliveryPaused !== true) throw mismatch();
+    return await use(bytes, privateCoordinates(bytes, row));
+  } finally { bytes.fill(0); }
+}
+
+/** Offline history scoped to a verified mailbox. No message delivery is scheduled by this repository. */
+export function createEmailMessageRepository({ pool, keyProvider } = {}) {
+  const proofFor = (scope, mailboxOrdinal) => proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: mailboxOrdinal });
+  const transact = (scope, operation) => withWorkspaceTransaction(pool, scope.workspaceId, operation);
+  const read = scope => transact(scope, tx => snapshot(tx, scope));
+
+  async function verify(tx, scope, proof, row, authorId) {
+    await proof.assertUnchanged(tx);
+    await verifyAuthor(tx, scope, row.identityBatchId, row.authorState, authorId);
+  }
+
+  function assertIntact(scope, stored, proof, authorId) {
+    return transact(scope, async tx => {
+      await verify(tx, scope, proof, stored, authorId);
+      if (!isDeepStrictEqual(await snapshot(tx, scope), stored)) throw mismatch();
+    });
+  }
+
+  async function replay(scope, stored, row, message, proof) {
+    return useAuthenticatedMessage(scope, stored, keyProvider, async (bytes, { authorId }) => {
+      if (!isDeepStrictEqual(metadata(stored), metadata(row)) || !bytes.equals(message.bytes)) throw mismatch();
+      await assertIntact(scope, stored, proof, authorId);
+      return { ...emailMessageCheckpoint(scope), recordedAt: stored.recordedAt.toISOString(), replayed: true };
+    });
+  }
+
+  async function save(scope, message, proof, authorId) {
+    const row = coordinates(message, proof);
+    const existing = await read(scope);
+    if (existing) return replay(scope, existing, row, message, proof);
+    const aad = context(scope, row);
+    const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
+      const sealed = await encryption.sealBytes(aad, message.bytes);
+      const opened = await encryption.openBytes(aad, sealed);
+      try { if (!opened.equals(message.bytes)) throw mismatch(); }
+      finally { opened.fill(0); }
+      return sealed;
+    });
+    const { checkpoint, stored } = await transact(scope, async tx => {
+      await verify(tx, scope, proof, row, authorId);
+      const checkpoint = await applyImportBatchInTransaction(tx, scope.workspaceId, emailMessageCheckpoint(scope),
+        tx => writeMessage(tx, scope, { ...row, ...envelope }));
+      return { checkpoint, stored: checkpoint.replayed ? await snapshot(tx, scope) : null };
+    });
+    if (checkpoint.replayed) return replay(scope, stored, row, message, proof);
+    return checkpoint;
+  }
+
+  return {
+    async importMessage(directory, inventory, selection) {
+      const scope = emailMessagePosition(selection);
+      return withLegacyEmailMessage(directory, inventory, scope, ({ status, ordinal, diagnostics, message }) => {
+        const report = { status, ordinal, diagnostics, checkpoint: null, deliveryPaused: true };
+        if (!message) return report;
+        return archiveOperation(async () => {
+          const pending = (status, code) => ({ ...report, status, diagnostics: [...diagnostics, { code, domain: 'messages', ordinal }] });
+          const proof = await proofFor(scope, message.mailboxOrdinal);
+          if (!proof) return pending('awaiting_mailbox_archive', 'message_mailbox_archive_missing');
+          const { accountId, authorId, provider } = privateCoordinates(message.bytes, message);
+          if (accountId !== proof.mailboxId) throw mismatch();
+          if (!compatibleMailbox({ ...message, provider }, proof)) return pending('requires_review', 'message_mailbox_origin_mismatch');
+          const checkpoint = await save(scope, message, proof, authorId);
+          return { ...report, ...state({ ...message, deliveryPaused: true }), checkpoint, mailboxOrdinal: proof.ordinal };
+        });
+      });
+    },
+    async withMessage(selection, use) {
+      const scope = emailMessagePosition(selection);
+      if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da mensagem de e-mail.');
+      return archiveOperation(async () => {
+        const row = await read(scope);
+        return useAuthenticatedMessage(scope, row, keyProvider, async (bytes, { accountId, authorId, provider }) => {
+          const proof = await proofFor(scope, row.mailboxOrdinal);
+          if (!proof || proof.mailboxId !== accountId || !compatibleMailbox({ ...row, provider }, proof)
+            || !isDeepStrictEqual(metadata(row), coordinates(row, proof))) throw mismatch();
+          await assertIntact(scope, row, proof, authorId);
+          return use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal, mailboxOrdinal: row.mailboxOrdinal, ...state(row), bytes });
+        });
+      });
+    }
+  };
+}

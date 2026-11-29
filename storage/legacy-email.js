@@ -20,6 +20,7 @@ const attachmentMaxBytes = 10 * 1024 * 1024;
 const envelopeMaxChars = 256 * 1024;
 export const legacyEmailConfigurationMaxBytes = 192 * 1024;
 export const legacyEmailCursorMaxBytes = 2 * 1024 * 1024;
+export const legacyEmailMessageMaxBytes = 8 * 1024 * 1024;
 const digest = /^[0-9a-f]{64}$/;
 const mailboxId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sourceFailures = new Set([
@@ -251,12 +252,12 @@ function messageLead(row, leads) {
   return ['present'];
 }
 
-function readMessages(database, schema, attachmentTable, accounts, members, leads, diagnose) {
-  const totals = { total: 0, directions: countsOf(directions), delivery: countsOf(deliveryStates), content: countsOf(importStates),
-    sentCopies: countsOf(sentCopyStates), leadLinks: countsOf(leadStates), authors: countsOf(actorStates),
-    origins: countsOf(messageOrigins), replies: countsOf(replyStates), orphanedAccounts: 0, invalidContent: 0,
-    remoteCoordinateConflicts: 0, attachmentCountMismatches: 0, sendsToReconcile: 0, sentCopiesToReconcile: 0 };
-  if (!schema) return totals;
+const messageTable = (database, counts) => table(database, counts, 'email_messages', 'id COLLATE BINARY',
+  ['id', 'account_id', 'lead_id', 'direction', 'status', 'from_json', 'to_json', 'cc_json', 'subject', 'text', 'date', 'created_at']);
+const attachmentTable = (database, counts) => table(database, counts, 'email_attachments', 'id COLLATE BINARY',
+  ['id', 'message_id', 'name', 'mime', 'size', 'bytes']);
+
+function messageQuery(schema, attachments) {
   const { columns } = schema;
   const content = columns.has('import_status') ? named('m.import_status', ['ready', 'oversized']) : "'unrecorded'";
   const sentCopy = columns.has('sent_copy_status')
@@ -271,78 +272,83 @@ function readMessages(database, schema, attachmentTable, accounts, members, lead
   const origin = messageOrigin(columns);
   const coordinateConflict = columns.has('uid') ? `m.uid IS NOT NULL AND count(*) OVER (
     PARTITION BY m.account_id COLLATE BINARY, m.folder COLLATE BINARY, m.uidvalidity COLLATE BINARY, m.uid)>1` : '0';
-  const attachmentCount = attachmentTable ? 'COALESCE(f.total, 0)' : '0';
+  const attachmentCount = attachments ? 'COALESCE(f.total, 0)' : '0';
   const sameAttachments = columns.has('attachment_count')
     ? `typeof(m.attachment_count)='integer' AND m.attachment_count=${attachmentCount}` : '1';
-  const groupedAttachments = attachmentTable
+  const groupedAttachments = attachments
     ? `LEFT JOIN (SELECT message_id COLLATE BINARY AS message_id, count(*) AS total FROM main.email_attachments GROUP BY 1) f
       ON f.message_id COLLATE BINARY=m.id` : '';
-  scan(database, schema, `WITH ${accountIndex}${replyRecorded ? `, ${replyIndex}` : ''}
-    SELECT ${uuid('m.id')} AS valid_id, a.ordinal AS account_ordinal,
+  return `WITH ${accountIndex}${replyRecorded ? `, ${replyIndex}` : ''}
+    SELECT ${uuid('m.id')} AS valid_id, a.ordinal AS account_ordinal, a.owner AS mailbox_owner,
       ${named('m.direction', ['in', 'out'])} AS direction,
       ${named('m.status', deliveryStates.slice(0, -1))} AS delivery, ${content} AS content, ${sentCopy} AS sent_copy,
       ${origin} AS origin, ${replyRecorded ? selectReply : "'unrecorded'"} AS reply, (${coordinateConflict}) AS coordinate_conflict,
       CASE WHEN typeof(m.lead_id)='integer' AND m.lead_id>0 THEN m.lead_id END AS lead, (m.lead_id IS NULL) AS no_lead,
-      ${author} AS author, (${noAuthor}) AS no_author, (${sameAttachments}) AS attachments_match,
+      ${author} AS author, (${noAuthor}) AS no_author, (${sameAttachments}) AS attachments_match, ${attachmentCount} AS attachment_count,
       (typeof(m.subject)='text' AND length(CAST(m.subject AS BLOB))<=4000 AND
         typeof(m.text)='text' AND length(CAST(m.text AS BLOB))<=800000 AND
         ${['m.from_json', 'm.to_json', 'm.cc_json'].map(recipientsShaped).join(' AND ')}) AS content_shaped,
       CASE WHEN ${boundedText('m.date', 40)} THEN m.date END AS received_at,
       CASE WHEN ${boundedText('m.created_at', 40)} THEN m.created_at END AS recorded_at
     FROM main.email_messages m LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=m.account_id
-    ${groupedAttachments} ${joinedReplies} ORDER BY m.id COLLATE BINARY`, (row, ordinal) => {
-    const { direction, delivery, content: state, sent_copy: copy, origin } = row;
+    ${groupedAttachments} ${joinedReplies} ORDER BY m.id COLLATE BINARY`;
+}
+
+function messageEvidence(row, members, leads, note) {
+  const { direction, delivery, content, sent_copy: sentCopy, origin } = row;
+  const [lead, leadIssue] = messageLead(row, leads);
+  const author = row.no_author === 1n ? 'none' : classifyActor(row.author, members);
+  const reply = ['candidate', 'ambiguous'].includes(row.reply) && (row.account_ordinal === null || (lead !== 'none' && lead !== 'present'))
+    ? 'unresolved' : row.reply;
+  const validDelivery = delivery !== 'unknown' && !(direction === 'in' && delivery !== 'received')
+    && !(direction === 'out' && delivery === 'received');
+  const validContent = row.content_shaped === 1n && datesShaped(row.received_at, row.recorded_at);
+  const sendUncertain = delivery === 'sending' || delivery === 'uncertain';
+  const sentCopyPending = ['pending', 'failed', 'unavailable'].includes(sentCopy);
+  if (row.valid_id !== 1n) note('message_reference_invalid');
+  if (row.account_ordinal === null) note('message_account_unresolved');
+  if (leadIssue) note(leadIssue);
+  if (author !== 'active' && author !== 'none') note(`message_author_${author}`);
+  if (direction === 'unknown') note('message_direction_invalid');
+  if (!validDelivery) note('message_delivery_invalid');
+  if (content === 'unknown') note('message_import_state_invalid');
+  if (sentCopy === 'unknown') note('message_sent_copy_state_invalid');
+  if (origin === 'unknown') note('message_origin_invalid');
+  if (row.coordinate_conflict === 1n) note('message_remote_coordinate_duplicate');
+  if (reply === 'ambiguous' || reply === 'unresolved' || reply === 'unknown') note(`message_reply_${reply}`);
+  if (!validContent) note('message_content_invalid');
+  if (row.attachments_match !== 1n) note('message_attachment_count_mismatch');
+  if (sendUncertain) note('message_send_requires_reconciliation');
+  if (sentCopyPending) note('message_sent_copy_requires_reconciliation');
+  return { direction, delivery, content, sentCopy, origin, lead, author, reply, validContent, validDelivery, sendUncertain, sentCopyPending };
+}
+
+function readMessages(database, schema, attachments, accounts, members, leads, diagnose) {
+  const totals = { total: 0, directions: countsOf(directions), delivery: countsOf(deliveryStates), content: countsOf(importStates),
+    sentCopies: countsOf(sentCopyStates), leadLinks: countsOf(leadStates), authors: countsOf(actorStates),
+    origins: countsOf(messageOrigins), replies: countsOf(replyStates), orphanedAccounts: 0, invalidContent: 0,
+    remoteCoordinateConflicts: 0, attachmentCountMismatches: 0, sendsToReconcile: 0, sentCopiesToReconcile: 0 };
+  if (!schema) return totals;
+  scan(database, schema, messageQuery(schema, attachments), (row, ordinal) => {
+    const { direction, delivery, content, sentCopy, origin, lead, author, reply, validContent, sendUncertain, sentCopyPending } =
+      messageEvidence(row, members, leads, code => diagnose(code, 'messages', ordinal));
     const account = ordinalAccount(row, accounts);
-    const [lead, leadIssue] = messageLead(row, leads);
-    const author = row.no_author === 1n ? 'none' : classifyActor(row.author, members);
-    const reply = ['candidate', 'ambiguous'].includes(row.reply) && (!account || (lead !== 'none' && lead !== 'present'))
-      ? 'unresolved' : row.reply;
-    const note = code => diagnose(code, 'messages', ordinal);
     totals.total += 1;
     totals.directions[direction] += 1;
     totals.delivery[delivery] += 1;
-    totals.content[state] += 1;
-    totals.sentCopies[copy] += 1;
+    totals.content[content] += 1;
+    totals.sentCopies[sentCopy] += 1;
     totals.leadLinks[lead] += 1;
     totals.authors[author] += 1;
     totals.origins[origin] += 1;
     totals.replies[reply] += 1;
-    if (row.valid_id !== 1n) note('message_reference_invalid');
     if (account) account.messages += 1;
-    else {
-      totals.orphanedAccounts += 1;
-      note('message_account_unresolved');
-    }
-    if (leadIssue) note(leadIssue);
-    if (author !== 'active' && author !== 'none') note(`message_author_${author}`);
-    if (direction === 'unknown') note('message_direction_invalid');
-    if (delivery === 'unknown' || (direction === 'in' && delivery !== 'received') || (direction === 'out' && delivery === 'received')) {
-      note('message_delivery_invalid');
-    }
-    if (state === 'unknown') note('message_import_state_invalid');
-    if (copy === 'unknown') note('message_sent_copy_state_invalid');
-    if (origin === 'unknown') note('message_origin_invalid');
-    if (row.coordinate_conflict === 1n) {
-      totals.remoteCoordinateConflicts += 1;
-      note('message_remote_coordinate_duplicate');
-    }
-    if (reply === 'ambiguous' || reply === 'unresolved' || reply === 'unknown') note(`message_reply_${reply}`);
-    if (row.content_shaped !== 1n || !datesShaped(row.received_at, row.recorded_at)) {
-      totals.invalidContent += 1;
-      note('message_content_invalid');
-    }
-    if (row.attachments_match !== 1n) {
-      totals.attachmentCountMismatches += 1;
-      note('message_attachment_count_mismatch');
-    }
-    if (delivery === 'sending' || delivery === 'uncertain') {
-      totals.sendsToReconcile += 1;
-      note('message_send_requires_reconciliation');
-    }
-    if (copy === 'pending' || copy === 'failed' || copy === 'unavailable') {
-      totals.sentCopiesToReconcile += 1;
-      note('message_sent_copy_requires_reconciliation');
-    }
+    else totals.orphanedAccounts += 1;
+    if (row.coordinate_conflict === 1n) totals.remoteCoordinateConflicts += 1;
+    if (!validContent) totals.invalidContent += 1;
+    if (row.attachments_match !== 1n) totals.attachmentCountMismatches += 1;
+    if (sendUncertain) totals.sendsToReconcile += 1;
+    if (sentCopyPending) totals.sentCopiesToReconcile += 1;
   });
   return totals;
 }
@@ -381,9 +387,8 @@ function project(database, accepted, members, leads) {
   const accountsTable = mailboxTable(database, counts);
   if (!accountsTable) throw invalid();
   const cursorsTable = cursorTable(database, counts);
-  const messagesTable = table(database, counts, 'email_messages', 'id COLLATE BINARY',
-    ['id', 'account_id', 'lead_id', 'direction', 'status', 'from_json', 'to_json', 'cc_json', 'subject', 'text', 'date', 'created_at']);
-  const attachmentsTable = table(database, counts, 'email_attachments', 'id COLLATE BINARY', ['id', 'message_id', 'name', 'mime', 'size', 'bytes']);
+  const messagesTable = messageTable(database, counts);
+  const attachmentsTable = attachmentTable(database, counts);
   const diagnostics = [];
   const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
   const accounts = readAccounts(database, accountsTable, members, diagnose);
@@ -494,16 +499,16 @@ function selectedMailbox(database, accepted, members, ordinal) {
     source: { createdAt, updatedAt, verifiedAt, lastSyncAt, lastError } };
 }
 
-async function readEmailSelection(directory, manifest, scope, select) {
+async function readEmailSelection(directory, manifest, scope, select, { includeLeads = false } = {}) {
   const { workspaceId, sourceManifestSha256, ordinal } = scope;
   try {
-    const { manifestSha256, members } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads: false });
+    const { manifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads });
     const workspace = manifest.workspaces.find(({ id }) => id === workspaceId);
     if (manifestSha256 !== sourceManifestSha256 || !workspace) throw invalid();
     const accepted = acceptedVault(workspace);
     if (accepted?.status !== 'present') return { status: 'absent', diagnostics: [] };
     return await inspectAcceptedLegacyEmail(directory, workspaceId, accepted, database => {
-      try { return select(database, accepted, members.get(workspaceId), ordinal); }
+      try { return select(database, accepted, members.get(workspaceId), ordinal, leads.get(workspaceId)); }
       catch { throw invalid(); }
     });
   } catch (error) { throw readFailure(error); }
@@ -645,5 +650,99 @@ export async function withLegacyEmailCursor(directory, inventory, selection, use
   const { status, diagnostics, cursor } = await readEmailSelection(directory, copyManifest(inventory), scope, selectedCursor);
   const bytes = cursor?.bytes;
   try { return await use({ status, ordinal, diagnostics, cursor: cursor ?? null }); }
+  finally { bytes?.fill(0); }
+}
+
+const privateMessageFields = [
+  ['id', 'id', 144], ['account_id', 'accountId', 144], ['from_json', 'fromJson', 1024 * 1024],
+  ['to_json', 'toJson', 1024 * 1024], ['cc_json', 'ccJson', 1024 * 1024],
+  ['subject', 'subject', 4000], ['text', 'text', 800000], ['date', 'date', 160], ['created_at', 'createdAt', 160],
+  ['message_id', 'messageId', 4000], ['in_reply_to', 'inReplyTo', 4000], ['folder', 'folder', 65536],
+  ['uidvalidity', 'uidValidity', 8040], ['actor_user_id', 'authorId', 144], ['actor_user_name', 'authorName', 4096]
+];
+
+function messagePayload(database, { columns }, order, lead) {
+  const strings = privateMessageFields.filter(([column]) => columns.has(column));
+  const acceptable = ([column, , limit]) =>
+    `(${column} IS NULL OR (typeof(${column})='text' AND length(CAST(${column} AS BLOB))<=${limit}))`;
+  const valuesSql = strings.map(field => `CASE WHEN ${acceptable(field)} THEN CAST(${field[0]} AS BLOB) END AS "${field[1]}"`);
+  const declared = columns.has('attachment_count') ? 'attachment_count' : 'NULL';
+  const uid = columns.has('uid') ? 'uid' : 'NULL';
+  const statement = database.prepare(`SELECT ${valuesSql.join(',')}, (${strings.map(acceptable).join(' AND ')}) AS text_shaped,
+    ${uid} AS uid, ${declared} AS declared FROM main.email_messages ORDER BY id COLLATE BINARY LIMIT 1 OFFSET ?`);
+  statement.setReadBigInts(true);
+  const { text_shaped: textShaped, uid: remoteUid, declared: declaredCount, ...buffers } = statement.get(order);
+  try {
+    if (textShaped !== 1n || (declaredCount !== null && (typeof declaredCount !== 'bigint' || declaredCount < 0n || declaredCount > 2147483647n))) {
+      throw invalid();
+    }
+    const { encoding } = database.prepare('PRAGMA main.encoding').get();
+    const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
+    const decoded = Object.fromEntries(privateMessageFields.map(([, key]) => [key, buffers[key] ? decoder.decode(buffers[key]) : null]));
+    if (!mailboxId.test(decoded.id) || !mailboxId.test(decoded.accountId) || !datesShaped(decoded.date, decoded.createdAt)
+      || (decoded.authorId !== null && (!decoded.authorId || !isLegacyActorId(decoded.authorId)))) throw invalid();
+    return { ...decoded, leadId: lead === null ? null : lead.toString(),
+      uid: remoteUid === null ? null : Number(remoteUid), reportedAttachmentCount: declaredCount === null ? null : Number(declaredCount) };
+  } finally {
+    for (const value of Object.values(buffers)) value?.fill(0);
+  }
+}
+
+function selectedMessage(database, accepted, members, ordinal, leads) {
+  const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
+  if (!mailboxTable(database, counts)) throw invalid();
+  const schema = messageTable(database, counts);
+  if (!schema || schema.count === '0') return { status: 'absent', diagnostics: [] };
+  const select = database.prepare(messageQuery(schema, attachmentTable(database, counts)) + ' LIMIT 1 OFFSET ?');
+  select.setReadBigInts(true);
+  const row = select.get(ordinal - 1);
+  if (!row) throw invalid();
+  const diagnostics = [];
+  const note = code => diagnostics.push({ code, domain: 'messages', ordinal });
+  const evidence = messageEvidence(row, members, leads, note);
+  const pending = { status: 'requires_review', diagnostics };
+  if (row.account_ordinal === null || row.valid_id !== 1n) return pending;
+  const mailboxOwner = classifyActor(row.mailbox_owner, members);
+  if (!['active', 'inactive'].includes(mailboxOwner)) {
+    note(`message_mailbox_owner_${mailboxOwner}`);
+    return pending;
+  }
+  const { direction, delivery, content, sentCopy, origin, author, lead, reply, validDelivery, validContent } = evidence;
+  if (!validDelivery || !validContent || [direction, content, sentCopy, origin, reply].includes('unknown')
+    || ['invalid', 'outside_scope'].includes(author) || lead === 'invalid') return pending;
+  try {
+    if (row.attachment_count > 2147483647n) throw invalid();
+    const payload = messagePayload(database, schema, ordinal - 1, row.lead);
+    // Keep historical coordinates for reconciliation without claiming unique provider identity.
+    let remoteState = 'not_applicable';
+    if (origin === 'imap' || origin === 'native') {
+      remoteState = row.coordinate_conflict === 1n ? 'ambiguous' : payload.uidValidity === 'unknown' ? 'unverified' : 'candidate';
+      if (remoteState === 'unverified') note('message_remote_uidvalidity_unknown');
+    }
+    const bytes = Buffer.from(JSON.stringify(payload));
+    if (bytes.length > legacyEmailMessageMaxBytes) {
+      bytes.fill(0);
+      throw invalid();
+    }
+    return { status: diagnostics.length ? 'requires_review' : 'ready', diagnostics, message: {
+      mailboxOrdinal: Number(row.account_ordinal), direction, delivery, content, sentCopy, origin, authorState: author,
+      leadState: lead === 'present' ? 'candidate' : lead, replyState: reply, remoteState, attachmentCount: Number(row.attachment_count),
+      attachmentState: row.attachments_match !== 1n ? 'requires_review' : payload.reportedAttachmentCount === null ? 'unrecorded' : 'matched',
+      bytes
+    } };
+  } catch {
+    note('message_payload_invalid');
+    return pending;
+  }
+}
+
+/** Borrow the private source message of an authorized mailbox in the frozen workspace. */
+export async function withLegacyEmailMessage(directory, inventory, selection, use) {
+  const scope = legacyEmailScope(selection);
+  if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da mensagem legada.');
+  const { ordinal } = scope;
+  const { status, diagnostics, message } = await readEmailSelection(directory, copyManifest(inventory), scope, selectedMessage, { includeLeads: true });
+  const bytes = message?.bytes;
+  try { return await use({ status, ordinal, diagnostics, message: message ?? null }); }
   finally { bytes?.fill(0); }
 }

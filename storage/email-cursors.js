@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { emailMailboxPosition, proveEmailMailbox } from './email-mailboxes.js';
+import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { legacyEmailCursorMaxBytes, legacyEmailScope, withLegacyEmailCursor } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
@@ -102,13 +102,11 @@ function validProviderCursor(provider, value) {
   } catch { return false; }
 }
 
-function coordinates(scope, cursor, proof) {
-  const { identityBatchId } = emailMailboxPosition({ ...scope, ordinal: cursor.mailboxOrdinal });
-  return { identityBatchId, ...metadata({
-    mailboxOrdinal: proof.ordinal, mailboxBatchId: proof.batchId, mailboxConnectionKind: proof.connectionKind,
-    mailboxKeyId: proof.keyId, mailboxEnvelopeVersion: proof.envelopeVersion, mailboxArchiveSha256: proof.archiveSha256,
+function coordinates(cursor, proof) {
+  return {
+    ...emailMailboxArchiveBinding(proof),
     kind: cursor.kind, backfill: cursor.backfill, synchronizationPaused: true
-  }) };
+  };
 }
 
 const scopeFields = ({ workspaceId, sourceManifestSha256, emailPlanSha256, ordinal, batchId }) =>
@@ -171,7 +169,7 @@ export function createEmailCursorRepository({ pool, keyProvider } = {}) {
   }
 
   async function save(scope, cursor, proof) {
-    const row = coordinates(scope, cursor, proof);
+    const row = coordinates(cursor, proof);
     const existing = await read(scope);
     if (existing) return replay(scope, existing, row, cursor, proof);
     const aad = context(scope, row);
@@ -223,7 +221,7 @@ export function createEmailCursorRepository({ pool, keyProvider } = {}) {
         return useAuthenticatedCursor(scope, row, keyProvider, async (bytes, { accountId, nextCursor }) => {
           const proof = await proofFor(scope, row.mailboxOrdinal);
           if (!proof || proof.mailboxId !== accountId || !validProviderCursor(proof.provider, nextCursor)) throw mismatch();
-          const expected = coordinates(scope, row, proof);
+          const expected = coordinates(row, proof);
           if (row.identityBatchId !== expected.identityBatchId || !isDeepStrictEqual(metadata(row), metadata(expected))) throw mismatch();
           await assertIntact(scope, row, proof);
           return use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal, mailboxOrdinal: row.mailboxOrdinal, kind: row.kind,
