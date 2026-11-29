@@ -926,7 +926,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False):
                            "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-cutover-rehearsal.test.js"],
                           "PostgreSQL: cópia conjunta do ensaio pronta para exportação.", restore_cutover,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture",
+            "-c", "CREATE DATABASE crm_webauthn_import_fixture TEMPLATE crm_fixture")
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-http-history.test.js", env=environment)
         if cutover_only:

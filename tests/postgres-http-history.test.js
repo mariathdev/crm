@@ -44,10 +44,10 @@ const schedulerEmail = 'agenda-dat10@example.test';
 const disabledMemberEmail = 'desativado-dat10@example.test';
 const timestamp = '2026-11-28T15:30:09.001Z';
 
-function fixturePool(port = 5432) {
+function fixturePool(port = 5432, database = 'crm_http_fixture') {
   assert.match(pgPassword, /^[0-9a-f]{64}$/);
   return new pg.Pool({
-    host: 'postgres-fixture', port, database: 'crm_http_fixture', user: 'crm_runtime', password: pgPassword,
+    host: 'postgres-fixture', port, database, user: 'crm_runtime', password: pgPassword,
     max: 2, connectionTimeoutMillis: 5000, statement_timeout: 5000
   });
 }
@@ -359,6 +359,152 @@ if (childFixture) {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  test('importa uma chave WebAuthn cadastrada no SQLite e autentica com ela no PostgreSQL', {
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 30000
+  }, exerciseImportedWebAuthn);
+}
+
+async function exerciseImportedWebAuthn() {
+  const directory = mkdtempSync(join(tmpdir(), 'crm-pg-webauthn-import-'));
+  const database = 'crm_webauthn_import_fixture';
+  const pool = fixturePool(5432, database);
+  const dataDirectory = join(directory, 'data');
+  const source = join(dataDirectory, 'auth.sqlite');
+  const origin = 'https://crm.example.test';
+  const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
+  const password = randomBytes(24).toString('base64url');
+  const unenrolledEmail = 'sem-chave@example.test';
+  const secret = randomBytes(32).toString('base64url');
+  const device = syntheticWebAuthnDevice(origin, { rsa: true });
+  const login = api => api('/api/auth/login', { email: ownerEmail, password }, undefined, headers);
+  const finish = (api, challenge, cookie, counter) => api('/api/auth/mfa/finish',
+    { id: challenge.id, credential: device(challenge, { counter }) }, cookie, headers);
+  const digest = () => createHash('sha256').update(readFileSync(source)).digest('hex');
+  const inspect = operation => {
+    const sqlite = new DatabaseSync(source);
+    try { return operation(sqlite); }
+    finally { sqlite.close(); }
+  };
+  const importKeys = (requestedOrigin = origin) => runConfiguredRollback(dataDirectory, '--import-demo-auth-identity', requestedOrigin);
+
+  try {
+    const auth = createAuth({ directory: dataDirectory, ownerEmail });
+    try {
+      const token = new URL(auth.bootstrapUrl).hash.slice('#setup='.length);
+      const request = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
+      const owner = await auth.setup({ email: ownerEmail, password, token }, request);
+      auth.createTeamMember({ email: unenrolledEmail, name: 'Gestor sem chave', password, jobRole: 'gerente',
+        permissions: ['team.manage'] }, { ...request, headers: { cookie: cookieHeader(owner.cookies) } });
+    } finally { auth.close(); }
+
+    let previousCookie;
+    await withServer(dataDirectory, null, async api => {
+      const pending = await login(api);
+      assert.equal(pending.status, 202, pending.body);
+      const enrollment = JSON.parse(pending.body).mfa;
+      assert.equal(enrollment.type, 'register');
+      const registered = await finish(api, enrollment, pending.cookie, 0);
+      assert.equal(registered.status, 200, registered.body);
+      const next = await login(api);
+      const signedIn = await finish(api, JSON.parse(next.body).mfa, next.cookie, 7);
+      assert.equal(signedIn.status, 200, signedIn.body);
+      previousCookie = signedIn.cookie;
+    }, { mfaOrigin: origin });
+
+    const original = inspect(sqlite => sqlite.prepare('SELECT * FROM auth_mfa_credentials').get());
+    assert.equal(original.counter, 7);
+    const frozen = digest();
+    writeFileSync(join(dataDirectory, 'postgres-demo-writer.json'), JSON.stringify({
+      host: 'postgres-fixture', port: 5432, database, password: pgPassword, secret, keyId: 'http-fixture-v1'
+    }), { mode: 0o600, flag: 'wx' });
+    await assert.rejects(withServer(dataDirectory, null, () => assert.fail('A carga de chaves é obrigatória.'), {
+      demoWriter: true, mfaOrigin: origin
+    }), /CRM encerrou durante a inicialização/);
+    for (const invalid of ['', 'https://different.example.test']) {
+      const rejected = await importKeys(invalid);
+      assert.equal(rejected.code, 1);
+      assert.ok(rejected.stderr.includes('DEMO_IDENTITY_SOURCE_INVALID'));
+      assert.equal((await pool.query('SELECT 1 FROM crm.auth_workspace_catalog')).rowCount, 0);
+      assert.equal((await pool.query('SELECT 1 FROM crm.auth_webauthn_policy')).rowCount, 0);
+      assert.equal(digest(), frozen);
+    }
+    const unusableKey = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1]]));
+    const setPublicKey = bytes => inspect(sqlite => sqlite.prepare('UPDATE auth_mfa_credentials SET public_key=? WHERE id=?').run(bytes, original.id));
+    try {
+      const unusableRsa = isoCBOR.encode(new Map([[1, 3], [3, -257], [-1, Buffer.from([1])], [-2, Buffer.from([1])]]));
+      for (const bytes of [unusableKey, unusableRsa, Buffer.concat([original.public_key, Buffer.from([0x00])])]) {
+        setPublicKey(bytes);
+        const rejected = await importKeys();
+        assert.equal(rejected.code, 1);
+        assert.ok(rejected.stderr.includes('DEMO_IDENTITY_SOURCE_INVALID'));
+        assert.equal((await pool.query('SELECT 1 FROM crm.auth_webauthn_policy')).rowCount, 0);
+      }
+    } finally { setPublicKey(original.public_key); }
+    const acceptedSource = digest();
+    for (const replayed of [false, true]) {
+      const result = await importKeys();
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), { users: 2, workspaces: 1, memberships: 2, webAuthnCredentials: 1,
+        webAuthnReplayed: replayed, replayed });
+      assert.equal(digest(), acceptedSource);
+    }
+    renameSync(source, source + '.hold');
+    try {
+      let switchedCookie;
+      await withServer(dataDirectory, null, async api => {
+        assert.equal((await api('/api/auth/me', undefined, previousCookie, headers)).status, 401);
+        const missing = await api('/api/auth/login', { email: unenrolledEmail, password }, undefined, headers);
+        assert.equal(missing.status, 409, missing.body);
+        assert.equal(JSON.parse(missing.body).code, 'mfa_credentials_unavailable');
+        const pending = await login(api);
+        assert.equal(pending.status, 202, pending.body);
+        const assertion = JSON.parse(pending.body).mfa;
+        assert.equal(assertion.type, 'authenticate');
+        assert.deepEqual(assertion.publicKey.allowCredentials.map(credential => credential.id), [original.id]);
+        assert.equal((await finish(api, assertion, pending.cookie, 7)).status, 400);
+        const next = await login(api);
+        const accepted = await finish(api, JSON.parse(next.body).mfa, next.cookie, 8);
+        assert.equal(accepted.status, 200, accepted.body);
+        switchedCookie = accepted.cookie;
+      }, { demoWriter: true, mfaOrigin: origin });
+      await withServer(dataDirectory, null, async api => {
+        assert.equal((await api('/api/auth/me', undefined, switchedCookie, headers)).status, 200);
+        assert.equal(existsSync(source), false);
+      }, { demoWriter: true, mfaOrigin: origin });
+    } finally { renameSync(source + '.hold', source); }
+
+    const replay = await importKeys();
+    assert.equal(replay.code, 0, replay.stderr);
+    assert.equal(JSON.parse(replay.stdout).webAuthnReplayed, true);
+    assert.equal(digest(), acceptedSource);
+    const hash = hashAuthToken(original.id);
+    const encryption = createRecordEncryption(fixtureKeys(secret, directory));
+    const actual = await withPostgresTransaction(pool, async tx => {
+      await tx.query("SELECT pg_catalog.set_config('crm.auth_actor', 'owner', true)");
+      const { rows: [row] } = await tx.query(`SELECT sign_count,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+        FROM crm.auth_webauthn_credentials WHERE credential_hash=$1`, [hash]);
+      assert.equal(row.sign_count, '8');
+      return encryption.open({ workspaceId: 'default', purpose: 'auth-webauthn-credential',
+        recordId: JSON.stringify(['owner', hash]) }, row);
+    });
+    assert.equal(actual.reference, original.reference);
+    assert.equal(actual.origin, origin);
+    assert.deepEqual(Buffer.from(actual.public_key, 'base64url'), Buffer.from(original.public_key));
+    assert.equal(actual.createdAt, original.created_at);
+    assert.ok(actual.lastUsedAt >= original.last_used_at);
+
+    inspect(sqlite => sqlite.prepare('UPDATE auth_mfa_credentials SET counter=9 WHERE id=?').run(original.id));
+    const changed = await importKeys();
+    assert.equal(changed.code, 1);
+    assert.ok(changed.stderr.includes('IMPORT_BATCH_CONFLICT'));
+    inspect(sqlite => sqlite.exec('DELETE FROM auth_mfa_credentials; DELETE FROM auth_mfa_policy;'));
+    const stripped = await importKeys();
+    assert.equal(stripped.code, 1);
+    assert.ok(stripped.stderr.includes('DEMO_WEBAUTHN_IMPORT_MISMATCH'));
+  } finally {
+    await pool.end();
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces }) {
@@ -405,7 +551,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
     writeFileSync(marker, JSON.stringify({ host: 'postgres-fixture', port: 5432, database: 'crm_http_fixture', password: pgPassword,
-      secret: configuration.secret, keyId: 'http-fixture-v1', objectDirectory: join(configuration.directory, 'objects') }), { mode: 0o600, flag: 'wx' });
+      secret: configuration.secret, keyId: 'http-fixture-v1', objectDirectory: join(configuration.directory, 'objects'),
+      webAuthnEnrollment: 'synthetic' }), { mode: 0o600, flag: 'wx' });
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     assert.equal((await api('/api/auth/status')).status, 200);
   });
@@ -1005,12 +1152,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
 }
 
-function syntheticWebAuthnDevice(origin) {
-  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+function syntheticWebAuthnDevice(origin, { rsa = false } = {}) {
+  const { publicKey, privateKey } = rsa ? generateKeyPairSync('rsa', { modulusLength: 2048 })
+    : generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const jwk = publicKey.export({ format: 'jwk' });
   const id = randomBytes(32);
-  const cose = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1],
-    [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]));
+  const cose = isoCBOR.encode(new Map(rsa
+    ? [[1, 3], [3, -257], [-1, Buffer.from(jwk.n, 'base64url')], [-2, Buffer.from(jwk.e, 'base64url')]]
+    : [[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]));
   return (challenge, { counter = 0, verified = true } = {}) => {
     const registering = challenge.type === 'register';
     const clientData = Buffer.from(JSON.stringify({ type: registering ? 'webauthn.create' : 'webauthn.get',

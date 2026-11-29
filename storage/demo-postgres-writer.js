@@ -22,7 +22,7 @@ import { createAuthSessionRepository } from './auth-sessions.js';
 import { createDemoPostgresAuth } from './demo-postgres-auth.js';
 import { createDemoAuthIdentity } from './demo-auth-identity.js';
 import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-legacy-identity.js';
-import { createDemoWebAuthn, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
+import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/permissions', '/api/team']);
@@ -55,10 +55,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     } finally { await handle.close(); }
   }
   catch { throw new Error('Configuração inválida do escritor de demonstração.'); }
-  const { host, port, database, password, secret, keyId, objectDirectory } = configuration ?? {};
+  const { host, port, database, password, secret, keyId, objectDirectory, webAuthnEnrollment } = configuration ?? {};
   if (![host, database, keyId].every(value => typeof value === 'string' && idPattern.test(value))
     || !Number.isInteger(port) || port < 1 || port > 65535 || typeof password !== 'string' || !password
-    || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)) {
+    || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)
+    || (webAuthnEnrollment !== undefined && webAuthnEnrollment !== 'synthetic')) {
     throw new Error('Configuração inválida do escritor de demonstração.');
   }
   let store, stagingStore;
@@ -133,12 +134,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async openAuth() {
       const identity = await authIdentity.openRuntime();
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
-      const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool, identity, sessions });
+      const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
+        identity, sessions, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
       return createDemoPostgresAuth({ identity, sessions, mfa });
     },
-    activateWebAuthn: () => mfaOrigin
-      ? withPostgresTransaction(writerPool, tx => prepareDemoWebAuthnPolicy(tx, mfaOrigin.origin, { activate: true })) : undefined,
-    importAuthIdentity: () => authIdentity.importSnapshot(readDemoLegacyIdentity(directory, ownerEmail)),
+    activateWebAuthn: () => withPostgresTransaction(writerPool, tx => prepareDemoWebAuthnPolicy(tx, mfaOrigin?.origin,
+      { activate: true, syntheticEnrollment: webAuthnEnrollment === 'synthetic' })),
+    importAuthIdentity: () => authIdentity.importSnapshot(readDemoLegacyIdentity(directory, ownerEmail, mfaOrigin?.origin),
+      (tx, snapshot) => importDemoWebAuthnCredentials(tx, snapshot, keyProvider)),
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);

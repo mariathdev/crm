@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { AuthError } from '../auth.js';
 import { createWebAuthnCeremony, requiresMfaProof } from '../auth-mfa.js';
 import { formatAuthCookie, hashAuthToken, readAuthCookie } from '../auth-session.js';
+import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { withPostgresTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
@@ -13,19 +15,110 @@ const values = record => [record.version, record.keyId, record.nonce, record.tag
 const scope = (tx, key, value) => tx.query('SELECT pg_catalog.set_config($1,$2,true)', [key, value]);
 const credentialContext = (userId, hash) => ({ workspaceId: 'default', purpose: 'auth-webauthn-credential', recordId: JSON.stringify([userId, hash]) });
 const challengeContext = (hash, id) => ({ workspaceId: 'default', purpose: 'auth-webauthn-challenge', recordId: JSON.stringify([hash, id]) });
+const importDomain = 'webauthn-credenciais';
+const importBatchId = deterministicImportBatchId([importDomain, 1]);
 
-export async function prepareDemoWebAuthnPolicy(connection, origin, { activate = false } = {}) {
+async function hasCredentialImport(tx) {
+  await scope(tx, 'crm.workspace_id', 'default');
+  const result = await tx.query('SELECT 1 FROM crm.import_batches WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3',
+    ['default', importBatchId, importDomain]);
+  return result.rowCount === 1;
+}
+
+export async function prepareDemoWebAuthnPolicy(connection, origin, { activate = false, syntheticEnrollment = false, initializingImport = false } = {}) {
   const { rows: [stored] } = await connection.query('SELECT origin FROM crm.auth_webauthn_policy WHERE singleton');
   if (stored && stored.origin !== origin) throw new Error('Restaure a origem HTTPS exigida pelo WebAuthn do ensaio.');
+  if (activate) {
+    const imported = await hasCredentialImport(connection);
+    if ((!stored && imported && !initializingImport) || (origin && !syntheticEnrollment && !imported)) {
+      throw new Error('Conclua a importação de credenciais WebAuthn antes de abrir o escritor.');
+    }
+  }
   if (!stored && origin && activate) {
     await connection.query('INSERT INTO crm.auth_webauthn_policy (origin) VALUES ($1)', [origin]);
     await connection.query('SELECT crm.reset_auth_sessions()');
   }
 }
 
-export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, identity, sessions, clock = Date.now }) {
+function createCredentialStore(keyProvider, origin) {
+  const encryption = createRecordEncryption(keyProvider);
+  async function read(tx, userId) {
+    await scope(tx, 'crm.auth_actor', userId);
+    const { rows } = await tx.query(`SELECT credential_hash,sign_count,${fields} FROM crm.auth_webauthn_credentials
+      WHERE user_id = $1 ORDER BY credential_hash`, [userId]);
+    const result = [];
+    for (const row of rows) {
+      const record = await encryption.open(credentialContext(userId, row.credential_hash), row);
+      if (record.origin !== origin || hashAuthToken(record.id) !== row.credential_hash
+        || String(record.counter) !== row.sign_count) throw new Error('Credencial WebAuthn inválida.');
+      result.push(record);
+    }
+    return result;
+  }
+
+  async function write(tx, userId, credential, { insert }) {
+    const hash = hashAuthToken(credential.id);
+    const record = await encryption.seal(credentialContext(userId, hash), credential);
+    await scope(tx, 'crm.auth_actor', userId);
+    const result = await tx.query(insert
+      ? `INSERT INTO crm.auth_webauthn_credentials (user_id,credential_hash,envelope_version,key_id,nonce,tag,ciphertext,sign_count)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (credential_hash) DO NOTHING`
+      : `UPDATE crm.auth_webauthn_credentials SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7,sign_count=$8
+        WHERE user_id=$1 AND credential_hash=$2`, [userId, hash, ...values(record), credential.counter]);
+    return result.rowCount === 1 ? hash : null;
+  }
+  return { read, write };
+}
+
+function immutableCredential({ counter, lastUsedAt, backedUp, ...identity }) {
+  return identity;
+}
+
+export async function importDemoWebAuthnCredentials(tx, snapshot, keyProvider) {
+  const mismatch = () => Object.assign(new Error('As credenciais WebAuthn divergem da cópia aceita.'),
+    { code: 'DEMO_WEBAUTHN_IMPORT_MISMATCH' });
+  const { webAuthn } = snapshot;
+  if (!webAuthn) {
+    if (await hasCredentialImport(tx)) throw mismatch();
+    return undefined;
+  }
+  const { origin, credentials } = webAuthn;
+  const store = createCredentialStore(keyProvider, origin);
+  const manifestSha256 = hashAuthToken(JSON.stringify(webAuthn));
+  const batch = { batchId: importBatchId, domain: importDomain, batchNumber: 1,
+    transformVersion: 1, manifestSha256, expectedCount: credentials.length };
+
+  await scope(tx, 'crm.workspace_id', 'default');
+  const checkpoint = await applyImportBatchInTransaction(tx, 'default', batch, async () => {
+    for (const { id } of snapshot.users) {
+      if ((await store.read(tx, id)).length) throw mismatch();
+    }
+    for (const { userId, record } of credentials) {
+      if (!await store.write(tx, userId, record, { insert: true })) throw mismatch();
+    }
+    await prepareDemoWebAuthnPolicy(tx, origin, { activate: true, initializingImport: true });
+    return credentials.length;
+  });
+
+  await prepareDemoWebAuthnPolicy(tx, origin, { activate: true });
+  const expected = new Map(credentials.map(entry => [entry.record.id, entry]));
+  for (const { id } of snapshot.users) {
+    for (const current of await store.read(tx, id)) {
+      const source = expected.get(current.id);
+      if (source?.userId !== id || !isDeepStrictEqual(immutableCredential(current), immutableCredential(source.record))
+        || current.counter < source.record.counter || (current.lastUsedAt ?? 0) < (source.record.lastUsedAt ?? 0)) throw mismatch();
+      expected.delete(current.id);
+    }
+  }
+  if (expected.size) throw mismatch();
+  return { webAuthnCredentials: credentials.length, webAuthnReplayed: checkpoint.replayed };
+}
+
+export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, identity, sessions, syntheticEnrollment = false, clock = Date.now }) {
   const ceremony = createWebAuthnCeremony(originUrl, challengeLifetime);
   const encryption = createRecordEncryption(keyProvider);
+  const store = createCredentialStore(keyProvider, originUrl.origin);
+  const canEnroll = async tx => syntheticEnrollment && !await hasCredentialImport(tx);
 
   function requireHttps(request, finish = false) {
     if (!request.crmTrustedHttps || (finish && request.headers.origin !== originUrl.origin)) {
@@ -34,17 +127,7 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
   }
 
   async function credentials(tx, userId) {
-    await scope(tx, 'crm.auth_actor', userId);
-    const { rows } = await tx.query(`SELECT credential_hash,sign_count,${fields} FROM crm.auth_webauthn_credentials
-      WHERE user_id = $1 ORDER BY credential_hash`, [userId]);
-    const result = [];
-    for (const row of rows) {
-      const record = await encryption.open(credentialContext(userId, row.credential_hash), row);
-      if (record.origin !== originUrl.origin || hashAuthToken(record.id) !== row.credential_hash
-        || String(record.counter) !== row.sign_count) throw new Error('Credencial WebAuthn inválida.');
-      result.push({ ...record, public_key: Buffer.from(record.public_key, 'base64url') });
-    }
-    return result;
+    return (await store.read(tx, userId)).map(record => ({ ...record, public_key: Buffer.from(record.public_key, 'base64url') }));
   }
 
   async function audit(tx, { userId, workspaceId, challengeId, mode }, event, { completed = false, allowExisting = false } = {}) {
@@ -83,15 +166,10 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
     const credential = registered ? { origin: originUrl.origin, id: proof.credential.id,
       public_key: Buffer.from(proof.credential.publicKey).toString('base64url'), counter: proof.credential.counter,
       device_type: proof.credentialDeviceType, backedUp: proof.credentialBackedUp, createdAt: clock(), lastUsedAt: null }
-      : { ...prior, public_key: prior.public_key.toString('base64url'), counter: proof.newCounter, backedUp: proof.credentialBackedUp, lastUsedAt: clock() };
-    const hash = hashAuthToken(credential.id);
-    const record = await encryption.seal(credentialContext(userId, hash), credential);
-    const result = await tx.query(registered
-      ? `INSERT INTO crm.auth_webauthn_credentials (user_id,credential_hash,envelope_version,key_id,nonce,tag,ciphertext,sign_count)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (credential_hash) DO NOTHING`
-      : `UPDATE crm.auth_webauthn_credentials SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7,sign_count=$8
-        WHERE user_id=$1 AND credential_hash=$2`, [userId, hash, ...values(record), credential.counter]);
-    return result.rowCount === 1 ? { credentialHash: hash, verifiedAt: clock() } : null;
+      : { ...prior, public_key: prior.public_key.toString('base64url'), counter: proof.newCounter, backedUp: proof.credentialBackedUp,
+        lastUsedAt: Math.max(clock(), prior.lastUsedAt ?? prior.createdAt) };
+    const credentialHash = await store.write(tx, userId, credential, { insert: registered });
+    return credentialHash ? { credentialHash, verifiedAt: clock() } : null;
   }
 
   return {
@@ -112,6 +190,9 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         if (fresh?.accessVersion !== accessVersion) throw new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
         const attempt = await identity.guardAttempts(tx, request, 'mfa-start', user.id);
         const stored = await credentials(tx, user.id);
+        if (!stored.length && !await canEnroll(tx)) {
+          throw new AuthError(409, 'A chave WebAuthn precisa estar cadastrada antes do acesso.', 'mfa_credentials_unavailable');
+        }
         const mode = stored.length ? 'authenticate' : 'register';
         const bytes = randomBytes(32);
         const publicKey = await ceremony.options({ mode, bytes, user, credentials: stored });
@@ -166,6 +247,7 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
           || (binding.sourceActive && !await sessions.read(previousHash, tx))) return reject();
         const member = await identity.browserIdentity(workspaceId, userId, tx);
         if (!member || member.accessVersion !== binding.accessVersion || !requiresMfaProof(member.user)) return reject();
+        if (mode === 'register' && !await canEnroll(tx)) return reject();
         const stored = await credentials(tx, userId);
         const proof = await ceremony.verify({ ...binding, user_id: userId }, data.credential, stored.find(record => record.id === data.credential?.id));
         if (expiresAt <= clock()) return reject();
