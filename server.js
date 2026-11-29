@@ -1043,6 +1043,7 @@ server.listen(port,bindAddress,()=>{
  if(demoWriter) {
    for (const { id } of auth.allWorkspaces()) getRuntime(id);
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
+   setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickTaskAlerts().catch(()=>console.error('Falha ao conciliar alertas de tarefas.'));},1500).unref();
    setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];

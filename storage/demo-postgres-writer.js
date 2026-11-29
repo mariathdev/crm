@@ -18,6 +18,7 @@ import { createArchivedEmailAttachments } from './email-attachments.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
 import { createOperationTaskRecords } from './operation-task-records.js';
+import { createOperationTaskNotifications } from './operation-task-notifications.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -105,6 +106,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_task_notification_reads LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -155,6 +158,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
   const archivedAlerts = createOperationAlertRepository({ pool: writerPool, keyProvider });
   const taskRecords = createOperationTaskRecords(keyProvider);
+  const taskNotifications = createOperationTaskNotifications(keyProvider, taskRecords);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -327,6 +331,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
+      if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
@@ -507,6 +512,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
       });
       const subscribers = new Set();
+      let tickingTaskAlerts = false, taskAlertCursor = null, taskAlertFailureReportedAt = 0;
       function canReadArchivedLead(tx, member) {
         return async id => {
           const access = await authority.getInTransaction(tx, workspaceId, id);
@@ -561,12 +567,37 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return taskRecords.mutateInTransaction(tx, workspaceId, member, command, taskRights(tx, member));
           });
         },
-        readArchivedTaskAlerts(requireViewer) {
+        readTaskAlerts(requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
-            return archivedAlerts.readArchivedInTransaction(tx, workspaceId, member, references =>
+            const current = await taskNotifications.listInTransaction(tx, workspaceId, member, canReadArchivedLead(tx, member));
+            const historical = await archivedAlerts.readArchivedInTransaction(tx, workspaceId, member, references =>
               archivedTasks.readArchivedInTransaction(tx, workspaceId, member, { mine: '1' }, canReadArchivedLead(tx, member), { references }));
+            return current.concat(historical).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 100);
           });
+        },
+        acknowledgeTaskAlert(id, requireActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireActor(tx);
+            return taskNotifications.acknowledgeInTransaction(tx, workspaceId, member, id, canReadArchivedLead(tx, member));
+          });
+        },
+        async tickTaskAlerts() {
+          if (tickingTaskAlerts) return;
+          tickingTaskAlerts = true;
+          try {
+            const result = await withWorkspaceTransaction(writerPool, workspaceId, tx =>
+              taskNotifications.generateInTransaction(tx, workspaceId, Date.now(), taskAlertCursor, {
+                resolveRecipient: id => auth.workspaceUser(workspaceId, id, tx),
+                canReadLead: (member, id) => canReadArchivedLead(tx, member)(id)
+              }));
+            taskAlertCursor = result.after;
+            if (result.unreadable && Date.now() - taskAlertFailureReportedAt >= 60000) {
+              taskAlertFailureReportedAt = Date.now();
+              console.error('Há revisões de tarefas cuja leitura exige verificação para gerar alertas.');
+            }
+            if (result.created) publishUpdate();
+          } finally { tickingTaskAlerts = false; }
         },
         readArchivedEmail(query, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => readEmailArchive(tx, await requireViewer(tx), query));

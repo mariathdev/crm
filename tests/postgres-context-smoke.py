@@ -136,27 +136,30 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses",
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
-                    "operation_task_records", "operation_task_revisions")
+                    "operation_task_records", "operation_task_revisions", "operation_task_notifications",
+                    "operation_task_notification_reads")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
                             "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
                             "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.",
                             "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.",
-                            "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.")
+                            "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
             raise RuntimeError("A cópia do escritor contém dados legíveis ou diverge do inventário de restauração.")
         restore = (*psql, "-d", "crm_http_recovered_fixture", "--single-transaction", "-f", "-")
-        for required, constraints in (
-            (b"pipeline_stage_history", (b"inbox_stage_move_catalog_fk", b"inbox_demo_contact_catalog_fk")),
-            (b"inbox_postgres_inbound", (b"inbox_native_message_inbound_fk",)),
-            (b"operation_task_revisions", (b"operation_task_current_revision_fk", b"operation_task_revision_chain",
-                                            "O histórico inicial da tarefa deve conter todas as revisões".encode())),
+        for omitted, constraints in (
+            ((b"pipeline_stage_history",), (b"inbox_stage_move_catalog_fk", b"inbox_demo_contact_catalog_fk")),
+            ((b"inbox_postgres_inbound",), (b"inbox_native_message_inbound_fk",)),
+            ((b"operation_task_revisions", b"operation_task_notifications", b"operation_task_notification_reads"),
+             (b"operation_task_current_revision_fk", b"operation_task_revision_chain",
+              "O histórico inicial da tarefa deve conter todas as revisões".encode())),
+            ((b"operation_task_notifications",), (b"operation_task_notification_read_fk",)),
         ):
-            row_prefix = b"INSERT INTO crm." + required + b" "
-            incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(row_prefix))
+            prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
+            incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))
             try:
                 run(*restore, input=incomplete, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except subprocess.CalledProcessError as failure:

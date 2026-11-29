@@ -1777,9 +1777,8 @@ async function verifyHttpTaskArchive(api, cookie, expected) {
   const alerts = await api('/api/task-alerts', undefined, cookie);
   assert.equal(alerts.status, 200, alerts.body);
   const result = JSON.parse(alerts.body);
-  assert.equal(result.archiveOnly, true);
-  assert.equal(result.unreadCount, 1);
-  assert.deepEqual(result.alerts.map(({ id, taskId, message }) => [id, taskId, message]),
+  assert.equal(result.archiveOnly, false);
+  assert.deepEqual(result.alerts.filter(value => value.archived).map(({ id, taskId, message }) => [id, taskId, message]),
     [[expected.archiveAlert.id, expected.id, expected.archiveAlert.message]]);
 }
 
@@ -1824,21 +1823,64 @@ async function exerciseNativeTaskWrites(api, pool, password, seed) {
   assert.equal(list.status, 200, list.body);
   assert.deepEqual(JSON.parse(list.body).tasks.map(({ id, status }) => [id, status]), [[original.id, 'open']]);
 
+  const listAlerts = async (cookie = owner.cookie) => {
+    const response = await api('/api/task-alerts', undefined, cookie);
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body).alerts;
+  };
+  const deadline = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const overdue = await create({ ...draft, dueAt: deadline, leadId: null, title: 'Alerta cifrado de prazo nativo' });
+  assert.equal(overdue.status, 201, overdue.body);
+  const alertTask = JSON.parse(overdue.body).task;
+  let notification;
+  await until(async () => {
+    notification = (await listAlerts()).find(alert => alert.taskId === alertTask.id);
+    return Boolean(notification);
+  }, 12000);
+  assert.equal(notification.type, 'overdue');
+  assert.equal(notification.readAt, null);
+  const acknowledge = (cookie = owner.cookie) => api('/api/task-alerts/' + notification.id, { read: true }, cookie, {}, 'PATCH');
+  for (const result of await Promise.all([acknowledge(), acknowledge()])) {
+    assert.equal(result.status, 200, result.body);
+    assert.deepEqual(JSON.parse(result.body), { acknowledged: true });
+  }
+  const savedNotification = (await listAlerts()).find(alert => alert.id === notification.id);
+  assert.ok(savedNotification.readAt);
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    const count = await tx.query('SELECT count(*)::int AS total FROM crm.operation_task_notifications WHERE task_id=$1', [alertTask.id]);
+    assert.equal(count.rows[0].total, 1);
+  });
+
   const team = (JSON.parse((await api('/api/team', undefined, owner.cookie)).body)).members;
   const reader = team.find(member => member.email === readerEmail);
   assert.ok(reader?.id);
   const patchReader = permissions => api('/api/team/' + reader.id, { permissions }, owner.cookie, {}, 'PATCH');
-  assert.equal((await patchReader([...new Set([...reader.permissions, 'tasks.view', 'tasks.create'])])).status, 200);
+  const scopedReader = [...new Set([...reader.permissions, 'tasks.view', 'tasks.create'])];
+  assert.equal((await patchReader([...new Set([...scopedReader, 'leads.view_all'])])).status, 200);
   try {
     const session = await login(readerEmail);
+    assert.equal((await acknowledge(session.cookie)).status, 404);
+    assert.ok(!(await listAlerts(session.cookie)).some(alert => alert.id === notification.id));
     const delegated = await create({ ...draft, leadId: null, assigneeId: reader.id, title: 'Tarefa delegada no PostgreSQL' });
     assert.equal(delegated.status, 201, delegated.body);
     const assigned = JSON.parse(delegated.body).task;
     assert.equal((await patch(assigned, { title: 'Título fora da responsabilidade' }, session.cookie)).status, 403);
     assert.equal((await patch(assigned, { status: 'done' }, session.cookie)).status, 200);
     assert.equal((await create({ ...draft, leadId: null, assigneeId: 'owner' }, randomUUID(), session.cookie)).status, 403);
+    const linked = await create({ ...draft, dueAt: deadline, assigneeId: reader.id, title: 'Alerta da carteira em validação' });
+    assert.equal(linked.status, 201, linked.body);
+    const linkedTask = JSON.parse(linked.body).task;
+    let linkedNotice;
+    await until(async () => {
+      linkedNotice = (await listAlerts(session.cookie)).find(alert => alert.taskId === linkedTask.id);
+      return Boolean(linkedNotice);
+    }, 12000);
+    assert.equal((await patchReader(scopedReader.filter(permission => permission !== 'leads.view_all'))).status, 200);
+    const restricted = await login(readerEmail);
+    assert.ok(!(await listAlerts(restricted.cookie)).some(alert => alert.id === linkedNotice.id));
+    assert.equal((await api('/api/task-alerts/' + linkedNotice.id, { read: true }, restricted.cookie, {}, 'PATCH')).status, 404);
   } finally { assert.equal((await patchReader(reader.permissions)).status, 200); }
-  return { task: JSON.parse(completed.body).task, promoted: changed };
+  return { tasks: [JSON.parse(completed.body).task, changed], notification: savedNotification };
 }
 
 async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText }) {
@@ -1904,11 +1946,15 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
-      for (const expected of Object.values(taskWrites)) {
+      for (const expected of taskWrites.tasks) {
         const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
         assert.equal(opened.status, 200, opened.body);
         assert.deepEqual(JSON.parse(opened.body).task, expected);
       }
+      const alerts = await api('/api/task-alerts', undefined, signed.cookie, headers);
+      assert.equal(alerts.status, 200, alerts.body);
+      const restoredAlerts = JSON.parse(alerts.body).alerts.filter(alert => alert.taskId === taskWrites.notification.taskId);
+      assert.deepEqual(restoredAlerts, [taskWrites.notification]);
       const accounts = JSON.parse((await api('/api/accounts', undefined, signed.cookie, headers)).body).workspaces;
       assert.ok(accounts.some(workspace => workspace.id === provisioned.id && workspace.name === provisioned.name));
       const lead = await api('/api/leads/2', undefined, signed.cookie, headers);
