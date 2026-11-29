@@ -4,6 +4,7 @@ import { existsSync,mkdirSync,readFileSync,writeFileSync,chmodSync } from 'node:
 import { join } from 'node:path';
 import { RequestError } from './server-utils.js';
 import { normalizeAdRuleConditions } from './ads-rule-conditions.js';
+import { adsTargetKey as targetKey } from './ads-target.js';
 import { openLegacyAdRecord } from './ads-vault.js';
 import { normalizeAdsConnection,safeAdsConnection,buildAdsPayload,deliverAdsConversion,testAdsConnection } from './ads-providers.js';
 
@@ -11,7 +12,6 @@ const own=(v,k)=>Object.hasOwn(v,k),plain=v=>v&&typeof v==='object'&&!Array.isAr
 const hash=value=>createHash('sha256').update(String(value)).digest('hex');
 const fail=(status,message,code='ads_error')=>{const e=new RequestError(status,message);e.code=code;throw e;};
 const statuses=new Set(['pending','sending','sent','blocked','failed','uncertain','cancelled']);
-function targetKey(config){if(config.provider==='meta')return'meta:'+config.datasetId;if(config.provider==='google')return'google:'+config.customerId+':'+config.conversionActionId;return'webhook:'+hash(config.webhookUrl);}
 function cleanName(value){if(typeof value!=='string'||!value.trim()||value.trim().length>100)fail(400,'Informe um nome de até 100 caracteres para a conexão.');return value.trim();}
 function currency(value){if(typeof value!=='string'||!/^[A-Z]{3}$/.test(value))fail(400,'Informe a moeda com três letras, como BRL.');return value;}
 function redactedPreview(value,key=''){if(value===null||value===undefined)return value;if(typeof value==='string'&&/^[0-9a-f]{64}$/i.test(value))return '[SHA-256 protegido]';if(['emailAddress','phoneNumber','em','ph','hashedEmail','hashedPhoneNumber','email_sha256','phone_sha256'].includes(key))return Array.isArray(value)?value.map(()=> '[SHA-256 protegido]'):'[SHA-256 protegido]';if(['gclid','gbraid','wbraid','fbclid','fbc','fbp','ttclid'].includes(key))return value?'[identificador capturado]':value;if(['landing_url','event_source_url'].includes(key)&&typeof value==='string'){try{return new URL(value).origin+'/[página de origem]';}catch{return '[página de origem]';}}if(Array.isArray(value))return value.map(v=>redactedPreview(v));if(plain(value))return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,redactedPreview(v,k)]));return value;}

@@ -143,34 +143,72 @@ export function createAdConversionSalesRepository({ pool, keyProvider }) {
   const verifyEvents = (scope, entries) => verifyCommercialEventReferences({ pool, keyProvider }, scope,
     [...new Set(entries.map(({ data }) => data.sourceEventId))]);
 
-  async function readVerified(scope, config) {
+  async function readSnapshot(tx, scope) {
     const { workspaceId, batchId, batchNumber, salesPlanSha256 } = scope;
-    const rows = await withWorkspaceTransaction(pool, workspaceId, async tx => {
-      const { rows: found } = await readRows(tx, scope);
-      const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
-        WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4 AND transform_version = $5 AND batch_number = $6`,
-      [workspaceId, batchId, domain, Buffer.from(salesPlanSha256, 'hex'), transformVersion, batchNumber]);
-      if (!found.length || checkpoint?.record_count !== found.length) throw mismatch();
-      return found;
-    });
+    const { rows } = await readRows(tx, scope);
+    const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
+      WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4 AND transform_version = $5 AND batch_number = $6`,
+    [workspaceId, batchId, domain, Buffer.from(salesPlanSha256, 'hex'), transformVersion, batchNumber]);
+    if (!rows.length || checkpoint?.record_count !== rows.length) throw mismatch();
+    return rows;
+  }
+
+  async function readVerified(scope, config) {
+    const { workspaceId } = scope;
+    const rows = await withWorkspaceTransaction(pool, workspaceId, tx => readSnapshot(tx, scope));
     const decoded = await withBatchRecordEncryption(keyProvider, encryption => openSales(encryption, scope, rows));
     const entries = readSaleInput(decoded, scope);
     const references = await verifyEvents(scope, entries);
     const prepared = bindSales(entries, config, references.events);
     if (!isDeepStrictEqual(rows.map(coordinates), prepared.map(({ row }) => row))) throw mismatch();
-    await withWorkspaceTransaction(pool, workspaceId, async tx => {
-      await config.assertUnchanged(tx);
+    return { prepared, async assertUnchanged(tx) {
+      if (!isDeepStrictEqual(await readSnapshot(tx, scope), rows)) throw mismatch();
       await references.assertUnchanged(tx);
+    } };
+  }
+
+  async function checkedPage(scope, config) {
+    const snapshot = await readVerified(scope, config);
+    await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
+      await config.assertUnchanged(tx);
+      await snapshot.assertUnchanged(tx);
     });
-    return prepared;
+    return snapshot.prepared;
   }
 
   return {
     async readBatch(workspaceId, selection) {
       const scope = position(workspaceId, selection);
       const config = await configs.verifyPausedConfig(workspaceId, scope);
-      const sales = await readVerified(scope, config);
+      const sales = await checkedPage(scope, config);
       return sales.map(({ data, row }) => ({ ...data, requiresReview: row.requiresReview }));
+    },
+    async verifySaleReferences(workspaceId, selection, ordinals) {
+      const reference = { ...selection, batchSize: selection.salesBatchSize ?? 100 };
+      const config = await configs.verifyPausedConfig(workspaceId, reference);
+      const byPage = new Map();
+      for (const ordinal of new Set(ordinals)) {
+        if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > maxInt) throw mismatch();
+        const batchNumber = Math.ceil(ordinal / reference.batchSize);
+        const ids = byPage.get(batchNumber) ?? new Set();
+        ids.add(ordinal);
+        byPage.set(batchNumber, ids);
+      }
+      const snapshots = [];
+      const sales = new Map();
+      for (const [batchNumber, ids] of byPage) {
+        const snapshot = await readVerified(position(workspaceId, { ...reference, batchNumber }), config);
+        snapshots.push(snapshot);
+        for (const { data, row } of snapshot.prepared) {
+          if (ids.has(data.ordinal)) sales.set(data.ordinal, { id: data.id, eventKey: data.snapshot.eventId,
+            requiresReview: row.requiresReview, currentLeadMatches: data.currentLeadMatches });
+        }
+      }
+      if (sales.size !== new Set(ordinals).size) throw mismatch();
+      return { config, sales, async assertUnchanged(tx) {
+        await config.assertUnchanged(tx);
+        for (const snapshot of snapshots) await snapshot.assertUnchanged(tx);
+      } };
     },
     async applySaleImport(workspaceId, selection, sales) {
       const scope = position(workspaceId, selection);
@@ -183,7 +221,7 @@ export function createAdConversionSalesRepository({ pool, keyProvider }) {
       const checkpoint = await applyImportBatch(pool, workspaceId,
         { batchId, batchNumber, domain, transformVersion, manifestSha256, expectedCount: sealed.length },
         tx => writeSales(tx, scope, config, references, sealed));
-      if (checkpoint.replayed && !isDeepStrictEqual(await readVerified(scope, config), prepared)) throw mismatch();
+      if (checkpoint.replayed && !isDeepStrictEqual(await checkedPage(scope, config), prepared)) throw mismatch();
       return checkpoint;
     }
   };

@@ -141,3 +141,11 @@ SELECT NOT EXISTS (
   \ir 016-ad-conversion-sales.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (16, 'ad-conversion-sales');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 17
+) AS apply_017 \gset
+\if :apply_017
+  \ir 017-ad-conversion-deliveries.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (17, 'ad-conversion-deliveries');
+\endif

@@ -18,6 +18,11 @@ const dispatchByStatus = Object.freeze({
 });
 const digestPattern = /^[0-9a-f]{64}$/;
 
+export function legacyAdDeliveryState(status) {
+  if (!Object.hasOwn(dispatchByStatus, status)) throw invalidConversions('Uma entrega legada tem um estado inválido.');
+  return { resumeStatus: status === 'sending' ? 'uncertain' : status, dispatch: dispatchByStatus[status] };
+}
+
 function invalidConversions(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_AD_CONVERSIONS_INVALID' });
 }
@@ -28,6 +33,10 @@ export function legacyAdConversionPlanSha256(commercialPlanSha256) {
 
 export function legacyAdSalesPlanSha256(adPlanSha256, batchSize) {
   return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.ad-sales', formatVersion, adPlanSha256, batchSize])).digest('hex');
+}
+
+export function legacyAdDeliveryPlanSha256(salesPlanSha256, batchSize) {
+  return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.ad-deliveries', formatVersion, salesPlanSha256, batchSize])).digest('hex');
 }
 
 function integerRows(database, sql) {
@@ -157,7 +166,7 @@ function readDeliveries(database, sales, connections, meta, note) {
     const ordinal = ordinalFor(ids, row.id);
     if (referencedSales.has(row.sale_id)) throw invalidConversions('Uma venda tem mais de uma entrega de conversão.');
     referencedSales.add(row.sale_id);
-    if (!Object.hasOwn(dispatchByStatus, row.status)) throw invalidConversions('Uma entrega legada tem um estado inválido.');
+    const state = legacyAdDeliveryState(row.status);
     const attempts = counter(row.attempts);
     const saleOrdinal = sales.ids.get(row.sale_id) ?? null;
     const connectionOrdinal = connections.ids.get(row.connection_id) ?? null;
@@ -174,7 +183,7 @@ function readDeliveries(database, sales, connections, meta, note) {
     if (incompleteAttempts) {
       note('delivery_attempt_history_incomplete', 'deliveries', ordinal);
     }
-    let dispatch = dispatchByStatus[row.status];
+    let { dispatch } = state;
     if (row.status === 'pending') {
       const sale = saleOrdinal === null ? null : sales.records[saleOrdinal - 1];
       const connection = connectionOrdinal === null ? null : connections.records[connectionOrdinal - 1];
@@ -182,7 +191,7 @@ function readDeliveries(database, sales, connections, meta, note) {
         && meta.cursor !== null && BigInt(sale.sourceEventId) <= BigInt(meta.cursor);
       if (!consistent || !connection?.enabled || connection.archived || meta.enabled !== true) dispatch = 'requires_operator';
     }
-    return { ordinal, saleOrdinal, connectionOrdinal, status: row.status, resumeStatus: row.status === 'sending' ? 'uncertain' : row.status,
+    return { ordinal, saleOrdinal, connectionOrdinal, status: row.status, resumeStatus: state.resumeStatus,
       attempts, nextAttemptAt, lastAttemptAt, dispatch };
   });
   for (const [id, ordinal] of sales.ids) {
@@ -377,4 +386,45 @@ export async function readLegacyAdSaleBatch(directory, expectedInventory, select
     return { ...row, snapshot };
   }));
   return { sourceManifestSha256, sales };
+}
+
+function selectedDeliveries(database, workspace, offset, limit) {
+  const expected = workspace.deliveries.slice(offset, offset + limit);
+  const statement = database.prepare(`SELECT id, sale_id, connection_id, target_key, event_key, status, attempts, error_code, message,
+    provider_id, created_at, updated_at, next_attempt_at, last_attempt_at
+    FROM main.ads_deliveries ORDER BY id COLLATE BINARY LIMIT ? OFFSET ?`);
+  statement.setReadBigInts(true);
+  const rows = statement.all(limit, offset);
+  if (!expected.length || rows.length !== expected.length) throw invalidConversions('A página de entregas não consta no plano aceito.');
+  return rows.map((row, index) => {
+    const planned = expected[index];
+    utc(row.created_at);
+    utc(row.updated_at);
+    const { status, attempts, next_attempt_at: sourceNextAttemptAt, last_attempt_at: sourceLastAttemptAt } = row;
+    if (status !== planned.status || counter(attempts) !== planned.attempts
+      || (sourceNextAttemptAt === null ? null : utc(sourceNextAttemptAt)) !== planned.nextAttemptAt
+      || (sourceLastAttemptAt === null ? null : utc(sourceLastAttemptAt)) !== planned.lastAttemptAt) {
+      throw invalidConversions('A entrega diverge da página aceita.');
+    }
+    return { ...planned, id: row.id, saleId: row.sale_id, connectionId: row.connection_id, targetKey: row.target_key,
+      eventKey: row.event_key, errorCode: row.error_code, message: row.message, providerId: row.provider_id,
+      createdAt: row.created_at, updatedAt: row.updated_at, sourceNextAttemptAt, sourceLastAttemptAt };
+  });
+}
+
+/** Read one confirmed page, without opening the service or consulting the legacy vault. */
+export async function readLegacyAdDeliveryBatch(directory, expectedInventory, selection) {
+  const chosen = { ...selection };
+  const { adPlanSha256, salesPlanSha256, salesBatchSize = 100, deliveriesPlanSha256, batchSize = 100, batchNumber } = chosen;
+  if (![salesBatchSize, batchSize].every(value => Number.isInteger(value) && value >= 1 && value <= 100)
+    || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
+    || [salesPlanSha256, deliveriesPlanSha256].some(value => typeof value !== 'string' || !digestPattern.test(value))) {
+    throw new TypeError('Informe a página e os planos de vendas e entregas.');
+  }
+  if (legacyAdSalesPlanSha256(adPlanSha256, salesBatchSize) !== salesPlanSha256
+    || legacyAdDeliveryPlanSha256(salesPlanSha256, batchSize) !== deliveriesPlanSha256) throw invalidConversions('O plano de entregas está divergente.');
+  const { sourceManifestSha256, selected } = await selectAdWorkspace(directory, expectedInventory, chosen,
+    (database, projection) => selectedDeliveries(database, projection, (batchNumber - 1) * batchSize, batchSize));
+  if (!selected) throw invalidConversions('A empresa não tem página de entregas no plano aceito.');
+  return { sourceManifestSha256, deliveries: selected };
 }

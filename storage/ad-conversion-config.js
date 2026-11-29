@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isStoredAdRuleConditions } from '../ads-rule-conditions.js';
+import { adsTargetKey } from '../ads-target.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { legacyAdConversionPlanSha256, readLegacyAdConversionConfig } from './legacy-ad-conversions.js';
 import { legacyCommercialPlanSha256 } from './legacy-commercial-events.js';
@@ -212,6 +213,8 @@ export function createAdConversionConfigRepository({ pool, keyProvider }) {
       const { decoded, rows } = await readVerified(scope, catalog);
       if (!decoded.present || decoded.dispatchPaused !== true) throw mismatch();
       return { batchId: scope.batchId, cursor: decoded.cursor, catalogBatchId: catalog.batchId,
+        enabled: decoded.enabled, connections: new Map(decoded.connections.map(({ ordinal, id, enabled, archived, configuration }) =>
+          [ordinal, { id, enabled, archived, targetKey: archived ? null : adsTargetKey(configuration) }])),
         async assertUnchanged(tx) {
           if (!isDeepStrictEqual(await readSnapshot(tx, scope, catalog), rows)) throw mismatch();
         }

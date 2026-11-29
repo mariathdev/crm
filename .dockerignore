@@ -6,6 +6,7 @@
 !ads-conversions.js
 !ads-providers.js
 !ads-rule-conditions.js
+!ads-target.js
 !ads-vault.js
 !agent-action-access.js
 !ai-actions.js
@@ -74,6 +75,7 @@
 !storage/legacy-ad-conversions.js
 !storage/ad-conversion-config.js
 !storage/ad-conversion-sales.js
+!storage/ad-conversion-deliveries.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js

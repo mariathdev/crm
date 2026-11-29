@@ -18,6 +18,7 @@ COMMERCIAL_EVENTS_RESTORE_READY = "PostgreSQL: eventos comerciais prontos para e
 HANDLING_SESSIONS_RESTORE_READY = "PostgreSQL: sessões de atendimento prontas para exportação."
 AD_CONFIGS_RESTORE_READY = "PostgreSQL: configurações de conversões prontas para exportação."
 AD_SALES_RESTORE_READY = "PostgreSQL: vendas de conversões prontas para exportação."
+AD_DELIVERIES_RESTORE_READY = "PostgreSQL: entregas de conversões prontas para exportação."
 
 
 def verify():
@@ -47,9 +48,9 @@ def verify():
         print("PostgreSQL: cópia lógica pelo papel de backup incluiu cinco pares e quatro referências sem expor conteúdo.")
         run(*psql, "-d", "crm_restore_fixture", "-c", "NOTIFY crm_test_restore_complete")
 
-    def run_restore_check(arguments, ready, restore):
+    def run_restore_check(arguments, ready, restore, *, env=None):
         command = [*compose, *arguments]
-        with subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE,
+        with subprocess.Popen(command, cwd=ROOT, env=environment if env is None else env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as check:
             restored = False
             try:
@@ -226,6 +227,26 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou quatro vendas e quatro checkpoints de venda.")
         run(*psql, "-d", "crm_ad_sales_restore_fixture", "-c", "NOTIFY crm_test_ad_sales_restore_complete")
 
+    def restore_ad_deliveries():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_ad_deliveries_fixture",
+            "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.pipeline_catalog", "--table=crm.pipeline_catalog_stages",
+            "--table=crm.lead_pipeline_links", "--table=crm.commercial_events", "--table=crm.ad_conversion_configs",
+            "--table=crm.ad_conversion_connections", "--table=crm.ad_conversion_rules", "--table=crm.ad_conversion_sales",
+            "--table=crm.ad_delivery_import_keys", "--table=crm.ad_conversion_deliveries", "--table=crm.imported_memberships",
+            "--table=crm.import_batches", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG23_PRIVADO", b"flcrm_", b"mig23-venda-0@example.test", b"meta:777333111", b"2026-11-28T16:25:00-03:00")
+        if (dump.count(b"INSERT INTO crm.ad_conversion_deliveries ") != 6
+                or dump.count(b"INSERT INTO crm.ad_delivery_import_keys ") != 2
+                or dump.count(b"'entregas-conversoes'") != 6
+                or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia das entregas diverge dos lotes ou contém conteúdo legível.")
+        run(*psql, "-d", "crm_ad_deliveries_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou seis entregas, dois vínculos de chave e seis checkpoints de entrega.")
+        run(*psql, "-d", "crm_ad_deliveries_restore_fixture", "-c", "NOTIFY crm_test_ad_deliveries_restore_complete")
+
     try:
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
         psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
@@ -253,6 +274,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_configs_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_sales_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_sales_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_deliveries_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_deliveries_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -279,6 +302,9 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_ad_configs_fixture, crm_ad_configs_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_ad_sales_fixture, crm_ad_sales_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_ad_sales_fixture, crm_ad_sales_restore_fixture TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_ad_deliveries_fixture, crm_ad_deliveries_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_ad_deliveries_fixture, crm_ad_deliveries_restore_fixture TO crm_runtime",
+            "-c", "GRANT CONNECT ON DATABASE crm_ad_deliveries_fixture TO crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -399,6 +425,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-ad-conversion-sales.test.js"],
                           AD_SALES_RESTORE_READY, restore_ad_sales)
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-ad-conversion-deliveries.test.js"],
+                          AD_DELIVERIES_RESTORE_READY, restore_ad_deliveries,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 

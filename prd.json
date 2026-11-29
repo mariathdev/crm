@@ -650,8 +650,21 @@
         "Confirmar vínculos, rejeição de alterações, rollback, replay e restauro sem chamadas externas."
       ],
       "priority": 50,
+      "passes": true,
+      "notes": "Plano 04-25 aprovado no PostgreSQL descartável e em revisão independente. Restaurou seis entregas de duas empresas com identidade, recibos, estados e pausa preservados."
+    },
+    {
+      "id": "MIG-24",
+      "title": "Coordenar e reconciliar a carga de conversões",
+      "description": "Auditar a instalação, retomar configurações, vendas e entregas com execução pausada e produzir relatório sanitizado por empresa.",
+      "acceptanceCriteria": [
+        "Conferir manifesto, pré-requisitos comerciais e auditor independente na mesma base antes da carga.",
+        "Retomar após interrupção e rotação de chave com checkpoints, identidades e pausa preservados.",
+        "Rejeitar dados excedentes e apresentar contagens por estado sem dados de clientes ou provedores."
+      ],
+      "priority": 51,
       "passes": false,
-      "notes": "Plano 04-25. Depende da configuração pausada, do inventário de estados e da carga de vendas cifradas."
+      "notes": "Plano 04-26. Depende da carga comercial e das três cargas de conversão."
     }
   ]
 }
