@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { inspectLegacyInboxBatch, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
-import { readSelectedLegacyAttachment, readSelectedLegacyMessages } from './legacy-history.js';
+import { readSelectedLegacyAttachment, readSelectedLegacyMessages, targetAttachmentId } from './legacy-history.js';
 
 const maximumPageSize = 80;
 const formatVersion = 1;
@@ -18,7 +18,7 @@ function utcMillis(value) {
   }
 }
 
-function readMessagePages(database, batch, pageSize) {
+function readMessagePages(database, batch, pageSize, recordAttachment) {
   const byContact = new Map(batch.leadIds.map(contactId => [contactId, {
     contactId, messages: 0n, attachments: 0n, pages: [], previous: undefined
   }]));
@@ -56,6 +56,7 @@ function readMessagePages(database, batch, pageSize) {
       page.attachmentCount += 1;
       contact.attachments += 1n;
       attachments += 1n;
+      recordAttachment?.(contact.contactId, page.pageNumber, legacyId(row.id), legacyId(row.audio_id));
     }
   }
 
@@ -67,6 +68,22 @@ function readMessagePages(database, batch, pageSize) {
     attachmentCount: contact.attachments.toString(), pages: contact.pages
   }));
   return { messageCount: messages.toString(), attachmentCount: attachments.toString(), contacts };
+}
+
+/** Projeta as referências necessárias à conciliação sem ler o corpo nem os bytes da mídia. */
+export function projectLegacyMessageBatches(database, workspaceId, batches, planSha256, pageSize) {
+  return batches.map(batch => {
+    const scope = messagePlanScope({ workspaceId, batchNumber: batch.batchNumber, planSha256 }, pageSize);
+    const byPage = new Map();
+    const { contacts } = readMessagePages(database, batch, pageSize, (contactId, pageNumber, messageId, audioId) => {
+      const key = `${contactId}:${pageNumber}`;
+      const references = byPage.get(key) ?? [];
+      references.push({ id: targetAttachmentId(workspaceId, messageId, audioId), messageId });
+      byPage.set(key, references);
+    });
+    return { scope, contacts: contacts.map(({ contactId, pages }) => ({ contactId,
+      pages: pages.map(page => ({ ...page, attachments: byPage.get(`${contactId}:${page.pageNumber}`) ?? [] })) })) };
+  });
 }
 
 function messagePlanScope(selection, pageSize) {

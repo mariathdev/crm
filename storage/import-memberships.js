@@ -9,6 +9,11 @@ export function identityBatchId(workspaceId, manifestSha256) {
   return deterministicImportBatchId(['follow-leadz.crm.import-memberships', 1, workspaceId, manifestSha256]);
 }
 
+export function identityBatchMetadata(workspaceId, manifestSha256, expectedCount) {
+  return { batchId: identityBatchId(workspaceId, manifestSha256), domain: 'identidade',
+    batchNumber: 1, transformVersion: 1, manifestSha256, expectedCount };
+}
+
 export function isLegacyActorId(value) {
   return value === null || value === '' || (typeof value === 'string' && actorPattern.test(value));
 }
@@ -51,10 +56,7 @@ function selectWorkspaceMemberships(snapshot, workspaceId) {
 export async function importLegacyMemberships(pool, snapshot, workspaceId) {
   const expected = selectWorkspaceMemberships(snapshot, workspaceId);
   const { manifestSha256 } = snapshot;
-  const batch = {
-    batchId: identityBatchId(workspaceId, manifestSha256), domain: 'identidade',
-    batchNumber: 1, transformVersion: 1, manifestSha256, expectedCount: expected.length
-  };
+  const batch = identityBatchMetadata(workspaceId, manifestSha256, expected.length);
   const keys = [workspaceId, batch.batchId];
   async function compareRows(tx) {
     const { rows } = await tx.query(`

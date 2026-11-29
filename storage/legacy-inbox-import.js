@@ -1,14 +1,14 @@
-import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createContactMessageRepository } from './contact-messages.js';
+import { checkpointProjection, readImportAudit } from './import-audit.js';
 import { createMessageAttachmentRepository } from './message-attachments.js';
-import { importLegacyMemberships } from './import-memberships.js';
-import { importLegacyAttachment } from './legacy-attachment-import.js';
-import { importLegacyContactBatch } from './legacy-contact-import.js';
+import { identityBatchId, identityBatchMetadata, importLegacyMemberships } from './import-memberships.js';
+import { attachmentCheckpoint, importLegacyAttachment } from './legacy-attachment-import.js';
+import { importLegacyContactBatch, legacyContactBatchMetadata } from './legacy-contact-import.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
-import { planLegacyInboxBatches } from './legacy-inbox-batches.js';
-import { planLegacyMessageBatches } from './legacy-message-batches.js';
-import { importLegacyMessagePageWithReferences } from './legacy-message-import.js';
+import { inspectLegacyInboxPlan, legacyInboxPlanSha256, planLegacyInboxBatches } from './legacy-inbox-batches.js';
+import { planLegacyMessageBatches, projectLegacyMessageBatches } from './legacy-message-batches.js';
+import { importLegacyMessagePageWithReferences, legacyMessagePageCheckpoint } from './legacy-message-import.js';
 import { withWorkspaceTransaction } from './postgres.js';
 
 const importReasons = new Set([
@@ -41,15 +41,11 @@ function reconciliationMismatch() {
 const byNumericId = (a, b) => BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
 const byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
-function checkpointProjection(checkpoint) {
-  const { batchId, domain, batchNumber, transformVersion, manifestSha256, expectedCount } = checkpoint;
-  return [batchId, domain, batchNumber, transformVersion, manifestSha256, expectedCount];
-}
-
 async function reconcileWorkspace(pool, workspaceId, expected) {
   // Uma instrução dá a todas as contagens a mesma visão MVCC da empresa.
   const { rows: [actual] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
-    SELECT ARRAY(SELECT user_id FROM crm.imported_memberships WHERE workspace_id = $1 ORDER BY user_id COLLATE "C") AS memberships,
+    SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(user_id, batch_id::text) ORDER BY user_id COLLATE "C", batch_id)
+      FROM crm.imported_memberships WHERE workspace_id = $1), '[]'::jsonb) AS memberships,
       ARRAY(SELECT c.id::text FROM crm.contacts c WHERE c.workspace_id = $1 ORDER BY c.id) AS contacts,
       COALESCE((SELECT jsonb_agg(jsonb_build_array(contact_id::text, id::text) ORDER BY id)
         FROM crm.messages WHERE workspace_id = $1), '[]'::jsonb) AS messages,
@@ -66,32 +62,71 @@ async function reconcileWorkspace(pool, workspaceId, expected) {
   return Object.fromEntries(Object.entries(expected).map(([domain, records]) => [domain, records.length]));
 }
 
+function membershipReferences(identity, workspaceId) {
+  const batchId = identityBatchId(workspaceId, identity.manifestSha256);
+  return identity.memberships.filter(member => member.workspaceId === workspaceId).map(member => member.userId)
+    .sort(byText).map(id => [id, batchId]);
+}
+
 async function auditWorkspaces(pool, auditPool, workspaceIds, complete) {
-  if (auditPool === pool || typeof auditPool?.query !== 'function') {
-    throw Object.assign(new Error('A conciliação requer uma conexão independente de backup.'), { code: 'LEGACY_INBOX_AUDIT_REQUIRED' });
-  }
-  const lock = randomBytes(8).readBigInt64BE().toString();
-  const { rows: [audit] } = await withWorkspaceTransaction(pool, workspaceIds[0], async tx => {
-    // Só a mesma base consegue observar a reserva aleatória desta transação.
-    await tx.query('SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)', [lock]);
-    return auditPool.query(`
-      SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = current_user
-        AND rolname = 'crm_backup' AND rolbypassrls AND NOT rolsuper) AS backup,
-        NOT pg_catalog.pg_try_advisory_xact_lock($1::bigint) AS same_database,
-        ARRAY(SELECT workspace_id FROM (
-          SELECT workspace_id FROM crm.imported_memberships UNION SELECT workspace_id FROM crm.contacts
-          UNION SELECT workspace_id FROM crm.messages UNION SELECT workspace_id FROM crm.message_attachments
-          UNION SELECT workspace_id FROM crm.import_batches WHERE domain = ANY($2::text[])
-        ) AS workspaces ORDER BY workspace_id COLLATE "C") AS workspace_ids
-    `, [lock, inboxDomains]);
-  });
-  if (!audit.backup) throw Object.assign(new Error('A auditoria requer o papel de backup.'), { code: 'LEGACY_INBOX_AUDIT_REQUIRED' });
+  const audit = await readImportAudit(pool, auditPool, workspaceIds[0], `ARRAY(SELECT workspace_id FROM (
+    SELECT workspace_id FROM crm.imported_memberships UNION SELECT workspace_id FROM crm.contacts
+    UNION SELECT workspace_id FROM crm.messages UNION SELECT workspace_id FROM crm.message_attachments
+    UNION SELECT workspace_id FROM crm.import_batches WHERE domain = ANY($2::text[])
+  ) AS workspaces ORDER BY workspace_id COLLATE "C")`, [inboxDomains]);
+  if (!audit?.backup) throw Object.assign(new Error('A auditoria requer o papel de backup.'), { code: 'LEGACY_INBOX_AUDIT_REQUIRED' });
   if (!audit.same_database) {
     throw Object.assign(new Error('A auditoria e a carga não apontam para a mesma base.'), { code: 'LEGACY_INBOX_AUDIT_DESTINATION_MISMATCH' });
   }
   const allowed = new Set(workspaceIds);
-  if (audit.workspace_ids.some(id => !allowed.has(id)) || (complete && audit.workspace_ids.length !== allowed.size)) {
+  if (audit.workspaces.some(id => !allowed.has(id)) || (complete && audit.workspaces.length !== allowed.size)) {
     throw reconciliationMismatch();
+  }
+}
+
+/** Conciliação de metadados da caixa antes da carga de domínios que dependem dela. */
+export async function planLegacyInboxPrerequisites(directory, manifest, { batchSize, pageSize }) {
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 80) throw new TypeError('Informe um tamanho de página entre 1 e 80.');
+  const identity = await reconcileLegacyIdentity(directory, manifest);
+  const planSha256 = legacyInboxPlanSha256(identity.manifestSha256, batchSize);
+  const byWorkspace = new Map();
+  const plan = await inspectLegacyInboxPlan(directory, manifest, batchSize, (database, workspaceId, batches) => {
+    byWorkspace.set(workspaceId, projectLegacyMessageBatches(database, workspaceId, batches, planSha256, pageSize));
+  });
+  if (plan.planSha256 !== planSha256) throw reconciliationMismatch();
+
+  const expected = new Map();
+  for (const { workspaceId, batches } of plan.workspaces) {
+    const memberships = membershipReferences(identity, workspaceId);
+    const contacts = batches.flatMap(({ leadIds }) => leadIds);
+    const messages = [];
+    const attachments = [];
+    const checkpoints = [checkpointProjection(identityBatchMetadata(workspaceId, plan.manifestSha256, memberships.length))];
+    for (const { batchNumber, leadIds } of batches) {
+      checkpoints.push(checkpointProjection(legacyContactBatchMetadata(workspaceId, planSha256, batchNumber, leadIds.length)));
+    }
+    for (const { scope, contacts: history } of byWorkspace.get(workspaceId) ?? []) {
+      for (const { contactId, pages } of history) {
+        for (const { pageNumber, messageIds, attachments: references } of pages) {
+          const page = legacyMessagePageCheckpoint(scope, contactId, pageNumber, messageIds.length);
+          checkpoints.push(checkpointProjection(page));
+          for (const id of messageIds) messages.push([contactId, id]);
+          for (const reference of references) {
+            attachments.push([reference.id, reference.messageId]);
+            checkpoints.push(checkpointProjection(attachmentCheckpoint(page, reference)));
+          }
+        }
+      }
+    }
+    expected.set(workspaceId, { memberships, contacts, messages, attachments, checkpoints });
+  }
+  return { plan, expected };
+}
+
+export async function verifyLegacyInboxPrerequisites(pool, auditPool, { plan, expected }) {
+  await auditWorkspaces(pool, auditPool, plan.workspaces.map(({ workspaceId }) => workspaceId), true);
+  for (const [workspaceId, rows] of expected) {
+    await atPosition({ workspaceId, stage: 'inbox' }, () => reconcileWorkspace(pool, workspaceId, rows));
   }
 }
 
@@ -118,8 +153,7 @@ export async function importLegacyInbox({ pool, auditPool, keyProvider, readLook
   const report = [];
   for (const workspace of plan.workspaces) {
     const { workspaceId, status, batches } = workspace;
-    const memberships = identity.memberships.filter(member => member.workspaceId === workspaceId)
-      .map(member => member.userId).sort(byText);
+    const memberships = membershipReferences(identity, workspaceId);
     const expected = { memberships, contacts: [], messages: [], attachments: [], checkpoints: [] };
     let replayed = 0;
     function confirm(checkpoint) {

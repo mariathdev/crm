@@ -15,6 +15,10 @@ function catalogBatchId(workspaceId, planSha256) {
   return deterministicImportBatchId(['follow-leadz.crm.pipeline-catalog', transformVersion, workspaceId, planSha256]);
 }
 
+export function pipelineCatalogCheckpoint(workspaceId, planSha256, expectedCount) {
+  return { batchId: catalogBatchId(workspaceId, planSha256), domain, batchNumber: 1, transformVersion, manifestSha256: planSha256, expectedCount };
+}
+
 function checkedBatchId(workspaceId, planSha256) {
   if (!isPostgresWorkspaceId(workspaceId) || typeof planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planSha256)) {
     throw new TypeError('Informe a empresa e o plano aceito do catálogo de funis.');
@@ -198,9 +202,7 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
       const batchId = checkedBatchId(workspaceId, planSha256);
       const prepared = prepareCatalog(catalog, batchId);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCatalog(encryption, workspaceId, prepared));
-      const batch = {
-        batchId, domain, batchNumber: 1, transformVersion, manifestSha256: planSha256, expectedCount: prepared.length
-      };
+      const batch = pipelineCatalogCheckpoint(workspaceId, planSha256, prepared.length);
       const checkpoint = await applyImportBatch(pool, workspaceId, batch, tx => writeCatalog(tx, workspaceId, batchId, sealed));
       if (checkpoint.replayed) {
         const persisted = prepareCatalog(await readCatalog(workspaceId, batchId, prepared), batchId);

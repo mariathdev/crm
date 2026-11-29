@@ -208,6 +208,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_commercial_events_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_handling_sessions_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_handling_sessions_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_commercial_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_commercial_dirty_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -228,6 +230,8 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_commercial_events_fixture, crm_commercial_events_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_handling_sessions_fixture, crm_handling_sessions_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_handling_sessions_fixture, crm_handling_sessions_restore_fixture TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_commercial_import_fixture, crm_commercial_dirty_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_commercial_import_fixture, crm_commercial_dirty_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -340,6 +344,8 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-handling-sessions.test.js"],
                           HANDLING_SESSIONS_RESTORE_READY, restore_handling_sessions)
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-legacy-commercial-import.test.js", env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 

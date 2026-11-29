@@ -54,7 +54,7 @@ function readInboxBatches(database, batchSize) {
   return { leadCount: totalLeads.toString(), messageCount: totalMessages.toString(), batches };
 }
 
-async function inspectLegacyInboxPlan(directory, expectedInventory, batchSize, inspectWorkspace) {
+export async function inspectLegacyInboxPlan(directory, expectedInventory, batchSize, inspectWorkspace) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > maximumBatchSize) {
     throw new TypeError('Informe um tamanho de lote entre 1 e 100.');
   }

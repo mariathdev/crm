@@ -27,9 +27,14 @@ function position(workspaceId, selection) {
   }
   if (legacyPipelinePlanSha256(sourceManifestSha256) !== catalogPlanSha256
     || legacyCommercialPlanSha256(catalogPlanSha256, batchSize) !== commercialPlanSha256) throw mismatch();
-  const batchId = deterministicImportBatchId(['follow-leadz.crm.event-batch', transformVersion, workspaceId, commercialPlanSha256, batchNumber]);
+  const { batchId } = commercialEventCheckpoint(workspaceId, commercialPlanSha256, batchNumber);
   return { workspaceId, sourceManifestSha256, catalogPlanSha256, commercialPlanSha256, batchSize, batchNumber, batchId,
     identityBatchId: identityBatchId(workspaceId, sourceManifestSha256) };
+}
+
+export function commercialEventCheckpoint(workspaceId, manifestSha256, batchNumber, expectedCount) {
+  const batchId = deterministicImportBatchId(['follow-leadz.crm.event-batch', transformVersion, workspaceId, manifestSha256, batchNumber]);
+  return { batchId, batchNumber, manifestSha256, domain, transformVersion, expectedCount };
 }
 
 function positionFields({ id, leadId, atMs, batchId, identityBatchId, catalogBatchId, sourceManifestSha256, catalogPlanSha256,
@@ -199,9 +204,9 @@ export function createCommercialEventRepository({ pool, keyProvider }) {
       const prepared = prepareEvents(source, scope, catalog);
       const touches = await verifyTouches(scope, prepared);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealEvents(encryption, workspaceId, prepared));
-      const { batchId, batchNumber, commercialPlanSha256: manifestSha256 } = scope;
+      const { batchNumber, commercialPlanSha256: manifestSha256 } = scope;
       const checkpoint = await applyImportBatch(pool, workspaceId,
-        { batchId, batchNumber, manifestSha256, domain, transformVersion, expectedCount: sealed.length },
+        commercialEventCheckpoint(workspaceId, manifestSha256, batchNumber, sealed.length),
         tx => writeEvents(tx, scope, catalog, touches, prepared, sealed));
       if (checkpoint.replayed && !isDeepStrictEqual(await readVerified(scope, catalog), prepared)) throw mismatch();
       return checkpoint;

@@ -20,6 +20,10 @@ function checkedBatchId(workspaceId, planSha256) {
   return deterministicImportBatchId(['follow-leadz.crm.pipeline-rules', transformVersion, workspaceId, planSha256]);
 }
 
+export function pipelineRulesCheckpoint(workspaceId, planSha256, expectedCount) {
+  return { batchId: checkedBatchId(workspaceId, planSha256), domain, batchNumber: 1, transformVersion, manifestSha256: planSha256, expectedCount };
+}
+
 function prepareRules(rules, { catalog, batchId: catalogBatchId }, batchId, planSha256) {
   const pipelines = new Map(catalog.pipelines.map(({ id, active }, index) => [id, { id, active, ordinal: index + 1, stages: [] }]));
   const stageIds = new Map();
@@ -139,7 +143,7 @@ export function createPipelineRulesRepository({ pool, keyProvider }) {
       const catalog = await catalogs.verifyCatalog(workspaceId, planSha256, sourceCatalog);
       const prepared = prepareRules(rules, catalog, batchId, planSha256);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealRules(encryption, workspaceId, prepared));
-      const batch = { batchId, domain, batchNumber: 1, transformVersion, manifestSha256: planSha256, expectedCount: sealed.length };
+      const batch = pipelineRulesCheckpoint(workspaceId, planSha256, sealed.length);
       const checkpoint = await applyImportBatch(pool, workspaceId, batch,
         tx => writeRules(tx, workspaceId, batchId, catalog, planSha256, sealed));
       if (checkpoint.replayed) {

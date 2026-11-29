@@ -25,9 +25,14 @@ function position(workspaceId, selection) {
   }
   if (legacyPipelinePlanSha256(sourceManifestSha256) !== catalogPlanSha256
     || legacyCommercialPlanSha256(catalogPlanSha256, batchSize) !== commercialPlanSha256) throw mismatch();
-  const batchId = deterministicImportBatchId(['follow-leadz.crm.handling-session-batch', transformVersion, workspaceId, commercialPlanSha256, batchNumber]);
+  const { batchId } = handlingSessionCheckpoint(workspaceId, commercialPlanSha256, batchNumber);
   return { workspaceId, sourceManifestSha256, catalogPlanSha256, commercialPlanSha256, batchSize, batchNumber, batchId,
     identityBatchId: identityBatchId(workspaceId, sourceManifestSha256) };
+}
+
+export function handlingSessionCheckpoint(workspaceId, manifestSha256, batchNumber, expectedCount) {
+  const batchId = deterministicImportBatchId(['follow-leadz.crm.handling-session-batch', transformVersion, workspaceId, manifestSha256, batchNumber]);
+  return { batchId, batchNumber, manifestSha256, domain, transformVersion, expectedCount };
 }
 
 function positionFields({ id, leadId, startedMs, endedMs, pipelineOrdinal, batchId, catalogBatchId, identityBatchId,
@@ -156,9 +161,9 @@ export function createHandlingSessionRepository({ pool, keyProvider }) {
       const catalog = await catalogs.verifyCatalog(workspaceId, scope.catalogPlanSha256);
       const prepared = prepareSessions(source, scope, catalog);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealSessions(encryption, workspaceId, prepared));
-      const { batchId, batchNumber, commercialPlanSha256: manifestSha256 } = scope;
+      const { batchNumber, commercialPlanSha256: manifestSha256 } = scope;
       const checkpoint = await applyImportBatch(pool, workspaceId,
-        { batchId, batchNumber, manifestSha256, domain, transformVersion, expectedCount: sealed.length },
+        handlingSessionCheckpoint(workspaceId, manifestSha256, batchNumber, sealed.length),
         tx => writeSessions(tx, scope, catalog, prepared, sealed));
       if (checkpoint.replayed && !isDeepStrictEqual(await readVerified(scope, catalog), prepared)) throw mismatch();
       return checkpoint;

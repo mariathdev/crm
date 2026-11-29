@@ -35,6 +35,14 @@ function position(workspaceId, selection) {
   return { workspaceId, inboxPlanSha256: planSha256, catalogPlanSha256, sourceManifestSha256, batchSize, batchNumber, manifestSha256, batchId };
 }
 
+export function leadPipelineCheckpoint(workspaceId, selection, expectedCount) {
+  return checkpointAt(position(workspaceId, selection), expectedCount);
+}
+
+function checkpointAt({ batchId, manifestSha256, batchNumber }, expectedCount) {
+  return { batchId, manifestSha256, batchNumber, domain, transformVersion, expectedCount };
+}
+
 function prepareLinks(links, scope, catalog, contactBatchId) {
   if (!Array.isArray(links) || !links.length || links.length > 100) throw linksMismatch();
   const pipelines = new Map(catalog.catalog.pipelines.map((pipeline, index) => [pipeline.id, { ...pipeline, ordinal: index + 1 }]));
@@ -180,9 +188,7 @@ export function createLeadPipelineLinkRepository({ pool, keyProvider }) {
       const ids = prepared.map(record => record.row.leadId);
       const contacts = await verifyContacts(scope, ids, expectedContacts);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealLinks(encryption, workspaceId, prepared));
-      const { batchId, manifestSha256, batchNumber } = scope;
-      const checkpoint = await applyImportBatch(pool, workspaceId,
-        { batchId, manifestSha256, batchNumber, domain, transformVersion, expectedCount: sealed.length },
+      const checkpoint = await applyImportBatch(pool, workspaceId, checkpointAt(scope, sealed.length),
         tx => writeLinks(tx, scope, contactBatchId, catalog, contacts, sealed));
       if (checkpoint.replayed) {
         const persisted = await readVerified(scope, ids, catalog, contactBatchId, contacts);

@@ -23,8 +23,13 @@ function position(workspaceId, selection) {
   }
   if (legacyPipelinePlanSha256(sourceManifestSha256) !== catalogPlanSha256
     || legacyCommercialPlanSha256(catalogPlanSha256, batchSize) !== commercialPlanSha256) throw touchesMismatch();
-  const batchId = deterministicImportBatchId(['follow-leadz.crm.touch-batch', transformVersion, workspaceId, commercialPlanSha256, batchNumber]);
+  const { batchId } = commercialTouchCheckpoint(workspaceId, commercialPlanSha256, batchNumber);
   return { workspaceId, sourceManifestSha256, catalogPlanSha256, commercialPlanSha256, batchSize, batchNumber, batchId };
+}
+
+export function commercialTouchCheckpoint(workspaceId, manifestSha256, batchNumber, expectedCount) {
+  const batchId = deterministicImportBatchId(['follow-leadz.crm.touch-batch', transformVersion, workspaceId, manifestSha256, batchNumber]);
+  return { batchId, batchNumber, manifestSha256, domain, transformVersion, expectedCount };
 }
 
 function prepareTouches(touches, scope) {
@@ -172,9 +177,9 @@ export function createCommercialTouchRepository({ pool, keyProvider }) {
       const scope = position(workspaceId, selection);
       const prepared = prepareTouches(structuredClone(touches), scope);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealTouches(encryption, workspaceId, prepared));
-      const { batchId, batchNumber, commercialPlanSha256: manifestSha256 } = scope;
+      const { batchNumber, commercialPlanSha256: manifestSha256 } = scope;
       const checkpoint = await applyImportBatch(pool, workspaceId,
-        { batchId, batchNumber, manifestSha256, domain, transformVersion, expectedCount: sealed.length }, tx => writeTouches(tx, scope, sealed));
+        commercialTouchCheckpoint(workspaceId, manifestSha256, batchNumber, sealed.length), tx => writeTouches(tx, scope, sealed));
       if (checkpoint.replayed && !isDeepStrictEqual(await readVerified(scope), prepared)) throw touchesMismatch();
       return checkpoint;
     }

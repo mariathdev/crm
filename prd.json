@@ -598,8 +598,21 @@
         "Conciliar registros, vínculos e checkpoints por empresa e detectar registros extras com relatório sanitizado."
       ],
       "priority": 46,
+      "passes": true,
+      "notes": "Plano 04-21 aprovado no PostgreSQL descartável e em revisão independente. Retomou quatro lotes e conciliou 16 checkpoints comerciais de duas empresas provisionadas e uma sem caixa."
+    },
+    {
+      "id": "MIG-20",
+      "title": "Reconciliar o legado de conversões de anúncios",
+      "description": "Vincular cursores, vendas, regras e entregas aos ganhos históricos e registrar o estado necessário para continuidade segura.",
+      "acceptanceCriteria": [
+        "Conferir os ganhos, vínculos e cursores originais em duas empresas com IDs coincidentes.",
+        "Distinguir entregas confirmadas, pendentes e incertas e preservar bases de ativação.",
+        "Registrar lacunas e contagens técnicas em projeção sem conteúdo privado ou chamadas externas."
+      ],
+      "priority": 47,
       "passes": false,
-      "notes": "Plano 04-21. Depende do ensaio da caixa e das cargas cifradas do domínio comercial."
+      "notes": "Plano 04-22. Depende do histórico comercial, do cursor original de conversão e da conciliação da carga comercial."
     }
   ]
 }

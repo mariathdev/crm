@@ -42,7 +42,7 @@ function bigintStatement(database, sql) {
   return statement;
 }
 
-function targetAttachmentId(workspaceId, messageId, legacyAttachmentId) {
+export function targetAttachmentId(workspaceId, messageId, legacyAttachmentId) {
   const context = JSON.stringify(['follow-leadz.crm.legacy-attachment', 1, workspaceId, messageId, legacyAttachmentId]);
   const uuid = createHash('sha256').update(context).digest().subarray(0, 16);
   uuid[6] = (uuid[6] & 0x0f) | 0x80;

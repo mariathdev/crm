@@ -3,7 +3,7 @@ import { prepareLegacyMessage } from './legacy-history-import.js';
 import { readLegacyMessageAttachment } from './legacy-message-batches.js';
 import { legacyMessagePageCheckpoint } from './legacy-message-import.js';
 
-function attachmentCheckpoint(page, attachment) {
+export function attachmentCheckpoint(page, attachment) {
   const manifestSha256 = createHash('sha256').update(JSON.stringify([
     'follow-leadz.crm.import-attachments', 1, page.batchId, attachment.messageId, attachment.id
   ])).digest('hex');
