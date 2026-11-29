@@ -81,7 +81,8 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    await checkAccess();
    return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true,
     taskAlertsArchived:Boolean(runtime.readTaskAlerts),taskWrite:Boolean(runtime.mutateTask),
-    calendarArchive:Boolean(runtime.readCalendarArchive),meetingArchive:Boolean(runtime.readMeetingArchive)});
+    calendarArchive:Boolean(runtime.readCalendarArchive),calendarWrite:Boolean(runtime.mutateCalendar),
+    meetingArchive:Boolean(runtime.readMeetingArchive)});
   }
   return respond({members:await members(),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(leadOption),pipelines:pipelines()});
  }
@@ -276,6 +277,32 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  if(found&&['PATCH','POST'].includes(method)){const value=ops.notifications(actor).find(row=>row.id===found[1]);if(!value)unavailable();task(value.taskId);return respond(ops.acknowledgeNotification(value.id,actor));}
 
+ const calendarCatalogRoute=match(path,'/api/calendars(?:/'+uuid+')?');
+ if(runtime.readCalendarCatalog&&calendarCatalogRoute){
+  const id=calendarCatalogRoute[1]??null;
+  const authorize=async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  };
+  if(method==='GET'){
+   const version=runtime.calendarAccessVersion();
+   const calendars=await runtime.readCalendarCatalog(id,authorize);
+   await currentMember();
+   runtime.assertCalendarAccessVersion(version);
+   if(!id)return respond({calendars,archiveOnly:false});
+   if(!calendars.length)unavailable();
+   return respond({calendar:calendars[0]});
+  }
+  const creating=!id&&method==='POST';
+  if(creating||id&&['PUT','PATCH','DELETE'].includes(method)){
+   const input=await read();
+   const calendar=await runtime.mutateCalendar({id,input,commandId:request.headers['idempotency-key'],archive:method==='DELETE'},authorize);
+   runtime.publishUpdate();
+   await currentMember();
+   return respond({calendar},creating?201:200);
+  }
+ }
  const calendarArchiveRoute=match(path,'/api/calendar-events(?:/([^/]{1,6144}))?');
  if(runtime.readCalendarArchive&&method==='GET'&&(path==='/api/calendars'||calendarArchiveRoute)){
   const version=runtime.leadAccessVersion();

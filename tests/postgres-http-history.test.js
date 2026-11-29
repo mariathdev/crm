@@ -1679,6 +1679,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
+  const calendarWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
+    exerciseNativeCalendarWrites(api, pool, password, emailArchive.calendar, provisioned.id), { demoWriter: true }));
+  const blockedCalendarReturn = await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedCalendarReturn.code, 1);
+  assert.match(blockedCalendarReturn.stderr, /DEMO_CALENDAR_RETURN_UNAVAILABLE/);
   const taskWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeTaskWrites(api, pool, password, emailArchive.task), { demoWriter: true }));
   const blockedTaskReturn = await runConfiguredRollback(dataDirectory);
@@ -1695,7 +1700,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites });
   }
 }
 
@@ -1799,8 +1804,9 @@ async function verifyHttpCalendarArchive(api, cookie, expected) {
   const directory = await api('/api/calendars', undefined, cookie);
   assert.equal(directory.status, 200, directory.body);
   const { archiveOnly, calendars } = JSON.parse(directory.body);
-  assert.equal(archiveOnly, true);
-  assert.deepEqual(calendars.map(calendar => [calendar.id, calendar.name, calendar.writable]), [[expected.id, expected.name, false]]);
+  assert.equal(archiveOnly, false);
+  assert.deepEqual(calendars.filter(calendar => calendar.archived).map(calendar => [calendar.id, calendar.name, calendar.writable]),
+    [[expected.id, expected.name, false]]);
   const query = new URLSearchParams({ calendarId: expected.id, from: expected.event.start, to: expected.event.end });
   const list = await api('/api/calendar-events?' + query, undefined, cookie);
   assert.equal(list.status, 200, list.body);
@@ -1828,6 +1834,67 @@ async function verifyHttpCalendarArchive(api, cookie, expected) {
   assert.equal(last.nextAfter,null);
   assert.deepEqual(last.chunks,expected.transcript.chunks.slice(128).map(chunk => ({ ...chunk })));
   assert.doesNotMatch(opened.body, /sessionKey|effectsPaused|receipt/);
+}
+
+async function exerciseNativeCalendarWrites(api, pool, password, archived, peerId) {
+  const login = email => api('/api/auth/login', { email, password });
+  const owner = await login(ownerEmail);
+  assert.equal(owner.status, 200, owner.body);
+  const base = { name: 'Agenda nativa cifrada do CRM', timezone: 'America/Sao_Paulo', color: '#228844', shared: true };
+  const command = randomUUID();
+  const send = (method, id, input, cookie = owner.cookie, key = randomUUID()) => api('/api/calendars' + (id ? '/' + id : ''),
+    input, cookie, { 'Idempotency-Key': key }, method);
+  const [left, right] = await Promise.all([send('POST', null, base, owner.cookie, command), send('POST', null, base, owner.cookie, command)]);
+  for (const result of [left,right]) assert.equal(result.status, 201, result.body);
+  const created = JSON.parse(left.body).calendar;
+  assert.deepEqual(JSON.parse(right.body).calendar, created);
+  assert.equal(created.version, 1);
+  assert.equal(created.syncEnabled, false);
+  assert.equal(created.writable, true);
+  assert.equal((await send('POST', null, { ...base, name: 'Outra agenda' }, owner.cookie, command)).status, 409);
+  assert.equal((await send('POST', null, { ...base, timezone: 'Fuso inválido' })).status, 400);
+  assert.equal((await send('POST', null, { ...base, provider: 'connector' })).status, 409);
+  assert.equal((await send('PATCH', archived.id, { version: 1, name: 'Arquivo alterado' })).status, 404);
+  assert.equal((await send('DELETE', randomUUID(), { version: 1 })).status, 404);
+  const peer = await api('/api/auth/login', { email: ownerEmail, password, workspaceId: peerId });
+  assert.equal(peer.status, 200, peer.body);
+  assert.equal((await api('/api/calendars/' + created.id, undefined, peer.cookie)).status, 404);
+  assert.equal((await send('PATCH', created.id, { version: 1, shared: false }, peer.cookie)).status, 404);
+
+  const team = JSON.parse((await api('/api/team', undefined, owner.cookie)).body).members;
+  const reader = team.find(member => member.email === readerEmail);
+  const permissions = [...new Set([...reader.permissions, 'calendar.view', 'calendar.manage'])];
+  const updateReader = value => api('/api/team/' + reader.id, { permissions: value }, owner.cookie, {}, 'PATCH');
+  assert.equal((await updateReader(permissions)).status, 200);
+  try {
+    const viewer = await login(readerEmail);
+    const seen = await api('/api/calendars/' + created.id, undefined, viewer.cookie);
+    assert.equal(seen.status, 200, seen.body);
+    assert.equal(JSON.parse(seen.body).calendar.writable, false);
+    assert.equal((await send('PATCH', created.id, { version: 1, name: 'Nome de visitante' }, viewer.cookie)).status, 404);
+    assert.equal((await send('POST', null, { ...base, ownerUserId: 'owner' }, viewer.cookie)).status, 403);
+    const revisions = await Promise.all([
+      send('PATCH', created.id, { version: 1, shared: false, color: '#993377' }),
+      send('PATCH', created.id, { version: 1, shared: false, timezone: 'America/New_York' })
+    ]);
+    assert.deepEqual(revisions.map(result => result.status).sort(), [200,409]);
+    const edited = JSON.parse(revisions.find(result => result.status===200).body).calendar;
+    assert.equal(edited.version, 2);
+    assert.equal((await api('/api/calendars/' + created.id, undefined, viewer.cookie)).status, 404);
+    const old = await send('POST', null, base, owner.cookie, command);
+    assert.deepEqual(JSON.parse(old.body).calendar, edited);
+    const ended = await send('DELETE', created.id, { version: 2 });
+    assert.equal(ended.status, 200, ended.body);
+    const inactive = JSON.parse(ended.body).calendar;
+    assert.equal(inactive.version, 3);
+    assert.equal(inactive.active, false);
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      assert.deepEqual((await tx.query(`SELECT revision::int,actor_user_id FROM crm.operation_calendar_revisions
+        WHERE calendar_id=$1 ORDER BY revision`, [created.id])).rows,
+      [1,2,3].map(revision => ({ revision, actor_user_id: 'owner' })));
+    });
+    return inactive;
+  } finally { assert.equal((await updateReader(reader.permissions)).status, 200); }
 }
 
 async function verifyHttpTaskArchive(api, cookie, expected) {
@@ -1982,7 +2049,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
-  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites }) {
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -2020,6 +2087,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
+      const calendar = await api('/api/calendars/' + calendarWrites.id, undefined, signed.cookie, headers);
+      assert.equal(calendar.status,200,calendar.body);
+      assert.deepEqual(JSON.parse(calendar.body).calendar,calendarWrites);
       for (const expected of taskWrites.tasks) {
         const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
         assert.equal(opened.status, 200, opened.body);

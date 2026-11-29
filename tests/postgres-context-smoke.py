@@ -139,7 +139,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
                     "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
-                    "meeting_transcript_import_sources", "meeting_transcript_records")
+                    "meeting_transcript_import_sources", "meeting_transcript_records",
+                    "operation_calendars", "operation_calendar_revisions")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -149,7 +150,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo",
                             "Agenda sintética restaurada pelo PostgreSQL", "Compromisso sintético restaurado pelo PostgreSQL",
                             "Conteúdo do compromisso sintético de migração.", "pessoa-agenda@example.test",
-                            "Transcrição sintética da agenda", "Trecho sintético da reunião restaurado no PostgreSQL.")
+                            "Transcrição sintética da agenda", "Trecho sintético da reunião restaurado no PostgreSQL.",
+                            "Agenda nativa cifrada do CRM")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -162,6 +164,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
              (b"operation_task_current_revision_fk", b"operation_task_revision_chain",
               "O histórico inicial da tarefa deve conter todas as revisões".encode())),
             ((b"operation_task_notifications",), (b"operation_task_notification_read_fk",)),
+            ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))
@@ -172,6 +175,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError("O restauro parcial falhou antes de validar a referência esperada.") from failure
             else:
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
+        first_calendar_revision = [line for line in dump.splitlines(keepends=True)
+                                   if line.startswith(b"INSERT INTO crm.operation_calendar_revisions ")
+                                   and line.split(b", ", 3)[2] == b"1"]
+        if len(first_calendar_revision) != 1:
+            raise RuntimeError("A cópia precisaria conter a primeira revisão da agenda sintética.")
+        try:
+            run(*restore, input=dump.replace(first_calendar_revision[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_calendar_previous_revision_fk" not in failure.stderr:
+                raise RuntimeError("O restauro parcial falhou antes de validar a cadeia de revisões da agenda.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou a cadeia de revisões de agenda sem a primeira revisão.")
         run(*restore, input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
 

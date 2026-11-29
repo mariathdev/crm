@@ -530,3 +530,9 @@ Para atualizar uma cópia com checkpoints de agendas anteriores à 069, repita `
 ### Consulta de transcrições importadas
 
 A migração 070 cria índices por compromisso, contato e checkpoint nas transcrições. A lista abre apenas o cadastro da sessão depois de autenticar o compromisso e a carteira. O detalhe abre trechos cifrados por sequência em páginas limitadas e informa lacunas de origem ou trechos sem posição. A interface mantém uma página de texto e revalida o acesso ao navegar. Sessões sem vínculo confirmado permanecem na custódia do arquivo. Recibos, chamadas de provedor e pedidos de áudio continuam preservados na carga offline com efeitos pausados. [Migração](070-meeting-transcript-archive-indexes.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Gravação de agendas locais
+
+A migração 071 grava o proprietário e o ponteiro vigente, com um envelope cifrado na finalidade `operation-calendar` por revisão. Cada edição exige a versão esperada e uma chave de idempotência. A chave da criação permite consultar o resultado vigente ao repetir a mesma solicitação autenticada. As revisões guardam a autoria e as restrições deferidas exigem os predecessores na restauração. O catálogo conserva a agenda inativada e separa a leitura de agendas compartilhadas da permissão de edição.
+
+Inclua `crm.operation_calendars` e `crm.operation_calendar_revisions` na mesma cópia lógica com as restrições ativas. O comando de reversão interrompe se encontrar agendas gravadas no destino que ainda exigem conciliação. As agendas importadas ficam disponíveis para consulta e as conexões externas seguem pausadas no ensaio. [Migração](071-operation-calendar-records.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

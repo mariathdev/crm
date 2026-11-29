@@ -21,6 +21,7 @@ import { createOperationTaskRecords } from './operation-task-records.js';
 import { createOperationTaskNotifications } from './operation-task-notifications.js';
 import { createCalendarEventRepository } from './calendar-events.js';
 import { createMeetingTranscriptRepository } from './meeting-transcripts.js';
+import { createOperationCalendarRecords } from './operation-calendar-records.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -163,6 +164,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const taskNotifications = createOperationTaskNotifications(keyProvider, taskRecords);
   const calendarArchive = createCalendarEventRepository({ pool: writerPool, keyProvider });
   const meetingArchive = createMeetingTranscriptRepository({ pool: writerPool, keyProvider });
+  const calendarRecords = createOperationCalendarRecords(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -195,6 +197,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           (await tx.query('SELECT 1 FROM crm.operation_task_records WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasTasks) throw Object.assign(new Error('As tarefas gravadas no PostgreSQL exigem conciliação antes de retornar.'),
           { code: 'DEMO_TASK_RETURN_UNAVAILABLE' });
+        const hasCalendars = await withWorkspaceTransaction(writerPool, id, async tx =>
+          (await tx.query('SELECT 1 FROM crm.operation_calendars WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
+        if (hasCalendars) throw Object.assign(new Error('As agendas criadas no PostgreSQL exigem conciliação antes de retornar.'),
+          { code: 'DEMO_CALENDAR_RETURN_UNAVAILABLE' });
         const changedContacts = await withWorkspaceTransaction(writerPool, id, async tx => {
           if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)) return true;
           let after = '0';
@@ -335,7 +341,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
-      if (method === 'GET' && (path === '/api/calendars' || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
+      if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36})?$/.test(path) || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
+      if (method === 'POST' && path === '/api/calendars') return;
+      if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendars\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
@@ -350,7 +358,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       throw unavailable();
     },
     attach({ workspaceId, auth }) {
-      let leadAccessVersion = 0;
+      let leadAccessVersion = 0, calendarAccessVersion = 0;
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
@@ -560,6 +568,34 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return query ? calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member))
               : calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
           });
+        },
+        readCalendarCatalog(id, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            if (id) {
+              const record = await calendarRecords.readInTransaction(tx, workspaceId, member, id);
+              if (record) return [record];
+            }
+            const historical = await calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
+            if (id) return historical.filter(calendar => calendar.id === id);
+            const writable = await calendarRecords.listInTransaction(tx, workspaceId, member);
+            const ids = new Set(historical.map(calendar => calendar.id));
+            if (writable.some(calendar => ids.has(calendar.id))) throw new RequestError(409, 'Os registros de agenda precisam ser conciliados.');
+            return writable.concat(historical).sort((a,b) => a.name.localeCompare(b.name,'pt-BR') || a.id.localeCompare(b.id));
+          });
+        },
+        mutateCalendar(command, requireActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireActor(tx);
+            const result = await calendarRecords.mutateInTransaction(tx, workspaceId, member, command,
+              id => auth.workspaceUser(workspaceId, id, tx));
+            calendarAccessVersion += 1;
+            return result;
+          });
+        },
+        calendarAccessVersion: () => calendarAccessVersion,
+        assertCalendarAccessVersion(version) {
+          if (version !== calendarAccessVersion) throw new RequestError(409, 'A visibilidade das agendas mudou. Atualize o painel.');
         },
         listEmailDirectory(accountId, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>

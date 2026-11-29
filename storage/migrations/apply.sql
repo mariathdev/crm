@@ -573,3 +573,11 @@ SELECT NOT EXISTS (
   \ir 070-meeting-transcript-archive-indexes.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (70, 'meeting-transcript-archive-indexes');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 71
+) AS apply_071 \gset
+\if :apply_071
+  \ir 071-operation-calendar-records.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (71, 'operation-calendar-records');
+\endif
