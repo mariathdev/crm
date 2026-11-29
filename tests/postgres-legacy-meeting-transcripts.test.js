@@ -15,7 +15,7 @@ import { legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts } from 
 import { createMeetingTranscriptRepository } from '../storage/meeting-transcripts.js';
 import { createFilesystemAttachmentStore } from '../storage/message-attachments.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
-import { at, edit, select } from './legacy-calendar-fixture.js';
+import { at, edit, owner, select } from './legacy-calendar-fixture.js';
 import { createMeetingDestinationKeys as destinationKeys, interceptMeetingQueries as intercept, meetingFixture,
   meetingKeyIds as keyIds, privateMarker, sameEvent, sameSession, secretReceipt } from './legacy-meeting-fixture.js';
 
@@ -217,6 +217,33 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
     expected = { sessions, chunks };
   });
 
+  async function verifyOnlineTranscripts(db) {
+    const readArchive = (workspaceId, input, allowed = true, viewer = owner) => withWorkspaceTransaction(db, workspaceId, tx =>
+      repo(db).readArchiveInTransaction(tx, workspaceId, viewer, input, async id => allowed && id === '1'));
+    assert.deepEqual(await readArchive('default', { id: sameSession }), []);
+    assert.deepEqual(await readArchive('default', { id: 'meeting-orphan-session' }), []);
+    const card = await readArchive(peer, { eventId: sameEvent });
+    assert.deepEqual(card.map(value => [value.id,value.leadId,value.text,value.archived]), [[sameSession,'1','',true]]);
+    const detail = (await readArchive(peer, { id: sameSession }))[0];
+    assert.equal(detail.eventId,sameEvent);
+    assert.ok(detail.text.includes(privateMarker));
+    assert.deepEqual(detail.chunks.map(value => value.sequence), expected.chunks
+      .filter(chunk => chunk.workspaceId === peer && chunk.transcriptId === sameSession).map(chunk => chunk.sequence).sort((a,b)=>a-b));
+    assert.doesNotMatch(JSON.stringify(detail), /sessionKey|sourceProvider|receipt|audioHash/);
+    const remaining = (await readArchive(peer, { id: sameSession, after: '0' }))[0];
+    assert.deepEqual(remaining.chunks, detail.chunks.filter(value => value.sequence > 0));
+    await assert.rejects(() => readArchive(peer, { id: sameSession, after: '5001' }), { status: 400 });
+    await assert.rejects(() => readArchive(peer, { eventId: sameEvent }, false), { status: 404 });
+    assert.deepEqual(await readArchive(peer, { id: sameSession }, false), []);
+    assert.deepEqual(await readArchive(peer, { id: sameSession }, true, { id: 'reader', permissions: ['calendar.view'] }), []);
+    return detail;
+  }
+
+  let online;
+  await t.test('exibe somente sessões autorizadas, carrega trechos por sequência e omite recibos privados', async () => {
+    online = await verifyOnlineTranscripts(pool);
+  });
+
   await t.test('restaura as páginas sob suas chaves históricas com todos os efeitos pausados', async () => {
     const receiver = await restored.connect();
     try {
@@ -227,5 +254,6 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
     } finally { receiver.release(); }
     assert.deepEqual(await read(sessionPositions, restored), expected.sessions);
     assert.deepEqual(await read(chunkPositions, restored), expected.chunks);
+    assert.deepEqual(await verifyOnlineTranscripts(restored), online);
   });
 });

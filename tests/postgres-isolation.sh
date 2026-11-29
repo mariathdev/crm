@@ -143,7 +143,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 69 ]]
+[[ ${#applied_versions[@]} == 70 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -213,8 +213,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[66]}" == 67\|operation-task-records\|* ]]
 [[ "${applied_versions[67]}" == 68\|operation-task-notifications\|* ]]
 [[ "${applied_versions[68]}" == 69\|calendar-directory\|* ]]
+[[ "${applied_versions[69]}" == 70\|meeting-transcript-archive-indexes\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 069 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 070 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql

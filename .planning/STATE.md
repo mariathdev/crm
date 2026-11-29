@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou as agendas e os compromissos importados pelo HTTP e no PostgreSQL restaurado.
+Last activity: 2026-11-29 — verificou a consulta paginada de transcrições pelo HTTP e no PostgreSQL restaurado.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. A migração 069 disponibiliza agendas e compromissos arquivados para consulta e mantém a autorização de equipe e carteira. A próxima ação é disponibilizar as transcrições arquivadas após validar o compromisso, a carteira e os checkpoints dos trechos. Escrita de agendas e compromissos, transportes de e-mail, demais provedores e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. As transcrições arquivadas abrem após validar o compromisso, a carteira e os checkpoints dos trechos. A próxima ação é criar e editar agendas locais com histórico cifrado e concorrência controlada. Escrita de compromissos, transportes de e-mail, demais provedores e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

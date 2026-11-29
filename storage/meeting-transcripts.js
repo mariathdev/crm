@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
+import { RequestError } from '../server-utils.js';
 import { calendarEventsPosition, createCalendarEventRepository } from './calendar-events.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256 } from './legacy-calendars.js';
 import { legacyMeetingSessionStates, legacyMeetingTranscriptMaxBatch, legacyMeetingTranscriptPlanSha256,
   readLegacyPrivateMeetingTranscriptBatch, readPreparedLegacyMeetingBatch } from './legacy-meeting-transcripts.js';
-import { legacyUtcMillis } from './legacy-snapshot.js';
+import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
 
@@ -13,6 +14,8 @@ const version = 1;
 const domains = new Map([['session', 'sessoes-transcricao'], ['chunk', 'trechos-transcricao']]);
 const identityPurpose = 'meeting-transcript-identity';
 const emptyReferences = { items: new Map(), async assertUnchanged() {} };
+const archiveBytes = 8 * 1024 * 1024;
+const chunkPageBytes = 3 * 1024 * 1024;
 
 function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de transcrições.'), { code: 'IMPORT_MEETING_TRANSCRIPTS_MISMATCH' });
@@ -91,12 +94,15 @@ function chunkFields(data, parents) {
     sessionOrdinal: sessionOrdinal === null ? null : String(sessionOrdinal), sequence };
 }
 
+function meetingDigest({ workspaceId, sourceManifestSha256 }, digest, kind, value) {
+  return digest(['follow-leadz.crm.meeting-transcript-identity', version, workspaceId, sourceManifestSha256, kind, value]);
+}
+
 function prepareRecords(records, scope, parents, digest, ordinals) {
   if (!Array.isArray(records) || !records.length || records.length > scope.batchSize) throw mismatch();
-  const { workspaceId, sourceManifestSha256, type, batchSize, batchNumber } = scope;
+  const { type, batchSize, batchNumber } = scope;
   const offset = (batchNumber - 1) * batchSize;
-  const identityDigest = (kind, value) => digest(['follow-leadz.crm.meeting-transcript-identity',
-    version, workspaceId, sourceManifestSha256, kind, value]);
+  const identityDigest = (kind, value) => meetingDigest(scope, digest, kind, value);
   return records.map((data, index) => {
     const ordinal = ordinals ? ordinals[index] : offset + index + 1;
     const batchPosition = ordinal - offset;
@@ -124,13 +130,17 @@ async function readPin(tx, scope) {
   return pin ?? null;
 }
 
-export async function withMeetingTranscriptImportIdentity(pool, keyProvider, scope, allowNew, operation) {
-  const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+function withStoredTranscriptIdentity(keyProvider, scope, stored, allowNew, operation) {
   if (stored ? !isDeepStrictEqual(stored, scopedPin({ id: stored.id, verificationTag: stored.verificationTag }, scope)) : !allowNew) throw mismatch();
   const { workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId } = scope;
   return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
     ['follow-leadz.crm.meeting-transcript-key-pin', version, workspaceId, sourceManifestSha256, transcriptPlanSha256, eventsPlanSha256, identityBatchId],
     operation);
+}
+
+export async function withMeetingTranscriptImportIdentity(pool, keyProvider, scope, allowNew, operation) {
+  const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+  return withStoredTranscriptIdentity(keyProvider, scope, stored, allowNew, operation);
 }
 
 export async function assertMeetingTranscriptImportSource(tx, scope, pin) {
@@ -201,6 +211,98 @@ async function writeRows(tx, scope, pin, parents, entries, sealed) {
       version smallint, "keyId" text, nonce text, tag text, ciphertext text)`, [...pageParameters(scope, pin), JSON.stringify(sealed)]);
   if (!isDeepStrictEqual(await readRows(tx, scope, pin), sealed)) throw mismatch();
   return rowCount;
+}
+
+function archiveFilters({ id = null, eventId = null, leadId = null, after = null }) {
+  const valid = value => typeof value === 'string' && value.length > 0 && value.length <= 1024
+    && value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
+  let lead = null;
+  if (leadId !== null) {
+    try { lead = legacyId(leadId); }
+    catch { throw new RequestError(400, 'Informe um lead válido.'); }
+  }
+  if ([id,eventId].some(value => value !== null && !valid(value))
+    || (after !== null && (!id || !/^(?:0|[1-9]\d{0,3})$/.test(after) || Number(after) > 5000))) {
+    throw new RequestError(400, 'Confira os filtros da transcrição.');
+  }
+  return { id, eventId, lead, after: after === null ? -1 : Number(after) };
+}
+
+function transcriptCard({ id, eventId, linkedLeadId, title, status, sourceProvider, createdBy, createdAt, completedAt }) {
+  return { id, eventId, leadId: linkedLeadId, title, status, provider: sourceProvider, createdBy, createdAt, completedAt, archived: true };
+}
+
+const archiveBudgetError = () => new RequestError(409, 'O histórico excede o limite da consulta. Use os filtros disponíveis.');
+
+async function archiveScope(tx, workspaceId) {
+  const { rows } = await tx.query(`SELECT pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256",
+    pg_catalog.encode(transcript_plan_sha256,'hex') AS "transcriptPlanSha256",batch_size AS "batchSize",
+    calendar_batch_size AS "calendarBatchSize"
+    FROM crm.meeting_transcript_import_sources WHERE workspace_id=$1 LIMIT 2`, [workspaceId]);
+  if (rows.length > 1) throw mismatch();
+  return rows.length ? meetingTranscriptPosition({ workspaceId, ...rows[0], type: 'session', batchNumber: 1 }) : null;
+}
+
+async function checkArchiveCounts(tx, scope) {
+  const { rows: [check] } = await tx.query(`SELECT EXISTS (
+    SELECT 1 FROM crm.import_batches b
+    LEFT JOIN crm.meeting_transcript_records r ON r.workspace_id=b.workspace_id AND r.batch_id=b.batch_id
+    WHERE b.workspace_id=$1 AND b.manifest_sha256=$2 AND b.domain=ANY($3::text[]) AND b.transform_version=1
+    GROUP BY b.batch_id,b.record_count HAVING count(r.record_ordinal)<>b.record_count
+  ) AS incomplete`, [scope.workspaceId, Buffer.from(scope.transcriptPlanSha256, 'hex'), [...domains.values()]]);
+  if (check.incomplete) throw mismatch();
+}
+
+async function readArchivePages(tx, scope, identity, rows, parents, keyProvider) {
+  const pages = new Map(), { pin, digest } = identity;
+  let bytes = 0;
+  for (const row of rows) {
+    bytes += row.bytes;
+    if (bytes > archiveBytes) throw archiveBudgetError();
+    if (!pages.has(row.batchNumber)) pages.set(row.batchNumber, []);
+    pages.get(row.batchNumber).push(Number(row.ordinal));
+  }
+  const result = [];
+  await withBatchRecordEncryption(keyProvider, async encryption => {
+    for (const [batchNumber, ids] of pages) {
+      const page = meetingTranscriptPosition({ ...scope, batchNumber });
+      const ordinals = ids.sort((first, second) => first - second);
+      const envelopes = await readSnapshot(tx, page, pin, ordinals);
+      const records = [];
+      for (const row of envelopes) records.push(await openImportRecord(encryption, context(page, pin, row), row));
+      const entries = prepareRecords(records, page, parents, digest, ordinals);
+      if (!isDeepStrictEqual(envelopes.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
+      await checkParents(tx, page, emptyReferences, entries);
+      result.push(...records);
+    }
+  });
+  return result;
+}
+
+async function archiveChunkPage(tx, scope, pin, ordinal, after) {
+  const { rows } = await tx.query(`SELECT record_ordinal::text AS ordinal,batch_number AS "batchNumber",
+    sequence,pg_catalog.octet_length(ciphertext) AS bytes
+    FROM crm.meeting_transcript_records WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND events_plan_sha256=$3
+      AND transcript_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7
+      AND record_type='chunk' AND session_ordinal=$8 AND sequence>$9 ORDER BY sequence LIMIT 129`,
+  [...sourceParameters(scope), pin.id, ordinal, after]);
+  const page = [];
+  let bytes = 0;
+  for (const row of rows) {
+    if (page.length === 128 || (page.length && bytes + row.bytes > chunkPageBytes)) break;
+    page.push(row);
+    bytes += row.bytes;
+  }
+  return { page, nextAfter: page.length < rows.length ? page.at(-1).sequence : null };
+}
+
+async function hasUnplacedChunks(tx, scope, pin, ordinal) {
+  const { rows: [result] } = await tx.query(`SELECT EXISTS (
+    SELECT 1 FROM crm.meeting_transcript_records WHERE workspace_id=$1 AND source_manifest_sha256=$2
+      AND events_plan_sha256=$3 AND transcript_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7
+      AND record_type='chunk' AND session_ordinal=$8 AND sequence IS NULL
+  ) AS unplaced`, [...sourceParameters(scope), pin.id, ordinal]);
+  return result.unplaced;
 }
 
 /** Offline storage for paused and authenticated meeting archives. */
@@ -285,7 +387,65 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   });
   }
 
+  async function readOnlineRecords(tx, scope, member, filters, canReadLead, identity) {
+    const { pin, digest } = identity;
+    let parents;
+    if (filters.eventId) {
+      parents = await calendar.readArchiveReferences(tx, scope.calendarSelection, member, { eventId: filters.eventId }, canReadLead);
+      if (!parents.size) throw new RequestError(404, 'Compromisso indisponível para este acesso.');
+    }
+    const idDigest = filters.id ? Buffer.from(meetingDigest(scope, digest, 'id', filters.id), 'hex') : null;
+    const { rows } = await tx.query(`SELECT record_ordinal::text AS ordinal,batch_number AS "batchNumber",
+      event_ordinal::text AS "eventOrdinal",contact_id::text AS "linkedLeadId",pg_catalog.octet_length(ciphertext) AS bytes
+      FROM crm.meeting_transcript_records WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND events_plan_sha256=$3
+        AND transcript_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7
+        AND record_type='session' AND event_ordinal IS NOT NULL
+        AND ($8::bytea IS NULL OR session_id_digest=$8)
+        AND ($9::bigint IS NULL OR contact_id=$9) AND ($10::bigint[] IS NULL OR event_ordinal=ANY($10::bigint[]))
+      ORDER BY record_ordinal LIMIT 801`, [...sourceParameters(scope), pin.id, idDigest, filters.lead, parents ? [...parents.keys()] : null]);
+    if (rows.length > 800) throw archiveBudgetError();
+    if (!rows.length) return [];
+    if (!parents) {
+      const ordinals = [...new Set(rows.map(row => Number(row.eventOrdinal)))];
+      parents = await calendar.readArchiveReferences(tx, scope.calendarSelection, member, { ordinals }, canReadLead);
+    }
+    const references = new Map([...parents].map(([ordinal, event]) => [ordinal, { id: event.id, linkedLeadId: event.leadId }]));
+    const authorized = rows.filter(row => {
+      const parent = references.get(Number(row.eventOrdinal));
+      return parent && (row.linkedLeadId === null || row.linkedLeadId === parent.linkedLeadId);
+    });
+    if (!authorized.length) return [];
+    await checkArchiveCounts(tx, scope);
+    const sessions = (await readArchivePages(tx, scope, identity, authorized, references, keyProvider))
+      .filter(data => data.author !== 'outside_scope' && ['verified','absent'].includes(data.lead));
+    if (!filters.id) return sessions.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.ordinal - a.ordinal)
+      .slice(0,200).map(data => ({ ...transcriptCard(data), text: '', truncated: true }));
+    if (!sessions.length) return [];
+    if (sessions.length !== 1 || sessions[0].id !== filters.id) throw mismatch();
+    const [session] = sessions;
+    const chunkScope = meetingTranscriptPosition({ ...scope, type: 'chunk' });
+    const { page, nextAfter } = await archiveChunkPage(tx, chunkScope, pin, session.ordinal, filters.after);
+    const decoded = await readArchivePages(tx, chunkScope, identity, page, new Map([[session.ordinal, session]]), keyProvider);
+    if (decoded.some(data => data.sequence === null || data.sequence <= filters.after)) throw mismatch();
+    const chunks = decoded.sort((a,b) => a.sequence - b.sequence)
+      .map(({ sequence, text, sourceProvider, startedAt, endedAt }) => ({ sequence, text, provider: sourceProvider, startedAt, endedAt }));
+    const text = chunks.map(chunk => chunk.text).join('\n\n');
+    const incomplete = Boolean(session.chunkGaps?.length) || await hasUnplacedChunks(tx, chunkScope, pin, session.ordinal);
+    const transcript = { ...transcriptCard(session), chunks, text, characters: text.length, nextAfter, incomplete };
+    if (Buffer.byteLength(JSON.stringify(transcript)) > 2 * archiveBytes) throw archiveBudgetError();
+    return [transcript];
+  }
+
   return {
+    async readArchiveInTransaction(tx, workspaceId, member, input, canReadLead) {
+      const filters = archiveFilters(input);
+      if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
+      const scope = await archiveScope(tx, workspaceId);
+      if (!scope) return [];
+      const stored = await readPin(tx, scope);
+      return withStoredTranscriptIdentity(keyProvider, scope, stored, false,
+        identity => readOnlineRecords(tx, scope, member, filters, canReadLead, identity));
+    },
     /** Check the archived or absent chunk and the exact capture session named by each request. */
     async verifyAudioRequestArchives(selection, links) {
       const scope = meetingTranscriptPosition({ ...selection, type: 'session' });

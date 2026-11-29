@@ -53,7 +53,8 @@ AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores d
 AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA prontas para exportação."
 
 
-def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False, calendar_archive_only=False):
+def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
+           calendar_archive_only=False, meeting_archive_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -137,7 +138,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
-                    "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events")
+                    "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
+                    "meeting_transcript_import_sources", "meeting_transcript_records")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -146,7 +148,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.",
                             "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo",
                             "Agenda sintética restaurada pelo PostgreSQL", "Compromisso sintético restaurado pelo PostgreSQL",
-                            "Conteúdo do compromisso sintético de migração.", "pessoa-agenda@example.test")
+                            "Conteúdo do compromisso sintético de migração.", "pessoa-agenda@example.test",
+                            "Transcrição sintética da agenda", "Trecho sintético da reunião restaurado no PostgreSQL.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -1027,6 +1030,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         print("PostgreSQL: cópia cifrada confirmou quatro sessões, cinco trechos, duas chaves de índice e nove checkpoints.")
         run(*psql, "-d", "crm_meeting_transcript_restore_fixture", "-c", "NOTIFY crm_test_meeting_transcript_restore_complete")
 
+    def run_meeting_archive(*, build=False):
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []),
+                           "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcripts.test.js"],
+                          MEETING_TRANSCRIPTS_RESTORE_READY, restore_meeting_transcripts,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+
     def restore_meeting_receipts():
         restore_meeting_archive("crm_meeting_receipt_fixture", "crm_meeting_receipt_restore_fixture", sessions=6, chunks=7, sources=3, receipts=6)
         print("PostgreSQL: cópia cifrada confirmou seis recibos e seis checkpoints de três empresas.")
@@ -1064,6 +1074,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                              "crm_calendar_events_restore_fixture", "crm_calendar_import_fixture", "crm_calendar_import_other_fixture"):
                 run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
             run_calendar_archive(build=True)
+            return
+        if meeting_archive_only:
+            for database in ("crm_meeting_transcript_fixture", "crm_meeting_transcript_restore_fixture"):
+                run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            run_meeting_archive(build=True)
             return
         if email_mailbox_only:
             prepare_email_mailbox_archive()
@@ -1450,10 +1465,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
             "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-calendar-import.test.js",
             env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcripts.test.js"],
-                          MEETING_TRANSCRIPTS_RESTORE_READY, restore_meeting_transcripts,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_meeting_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcript-receipts.test.js"],
                           MEETING_RECEIPTS_RESTORE_READY, restore_meeting_receipts,
@@ -1568,7 +1580,8 @@ if __name__ == "__main__":
                          help="executa o restauro de caixas, cadastro cifrado e histórico de e-mail")
     profile.add_argument("--task-archive-only", action="store_true", help="executa a carga e o restauro de tarefas e alertas arquivados")
     profile.add_argument("--calendar-archive-only", action="store_true", help="executa a carga e o restauro de agendas e compromissos")
+    profile.add_argument("--meeting-archive-only", action="store_true", help="executa a carga e o restauro de transcrições")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
-           calendar_archive_only=args.calendar_archive_only)
+           calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only)

@@ -44,12 +44,12 @@ async function loadContext(force=false){
  try{
    const raw=await api('/workspace-context');
    context={members:array(raw,'members'),leads:array(raw,'leads'),taskArchive:raw.taskArchive===true,
-    taskAlertsArchived:raw.taskAlertsArchived===true,taskWrite:raw.taskWrite===true,calendarArchive:raw.calendarArchive===true};
+    taskAlertsArchived:raw.taskAlertsArchived===true,taskWrite:raw.taskWrite===true,calendarArchive:raw.calendarArchive===true,meetingArchive:raw.meetingArchive===true};
    const alertButton=document.getElementById('ops-alert-button');
    if(alertButton)alertButton.hidden=context.taskArchive&&!context.taskAlertsArchived;
    contextAt=Date.now();
  }catch{context={members:me?[{id:me.id,name:me.name||me.email}]:[],leads:[],taskArchive:context.taskArchive,
-   taskAlertsArchived:context.taskAlertsArchived,taskWrite:context.taskWrite,calendarArchive:context.calendarArchive};}
+   taskAlertsArchived:context.taskAlertsArchived,taskWrite:context.taskWrite,calendarArchive:context.calendarArchive,meetingArchive:context.meetingArchive};}
  return context;
 }
 function info(node,text='',error=false){node.textContent=text;node.hidden=!text;node.dataset.error=String(error);}
@@ -290,12 +290,86 @@ async function eventDetails(event){
     }
   }
   const panel=modal(event.title,meetingDateTime(event.start,event.timezone)+' → '+meetingDateTime(event.end,event.timezone),'ops-meeting-dialog');const body=el('div',undefined,'ops-dialog-body'),meta=el('div',undefined,'ops-event-detail-meta');meta.append(badge(syncLabels[event.syncStatus]||'Agenda do CRM',event.syncStatus==='uncertain'?'amber':'blue'),el('span','Fuso do compromisso: '+(event.timezone||'Não informado')));body.append(meta);if(event.leadId)body.append(linkLead(event.leadId));if(event.description)body.append(el('p',event.description,'ops-event-description'));if(event.location)body.append(field('Local',el('span',event.location)));if(event.attendees?.length){const people=el('div',undefined,'ops-attendees');people.append(el('h3','Participantes'));for(const person of event.attendees)people.append(badge(person.name?person.name+' · '+person.email:person.email));body.append(people);}const controls=el('div',undefined,'ops-event-controls');if(safeMeetingUrl(event.meetingUrl)&&event.status!=='cancelled'){controls.append(action('Entrar na reunião','video',()=>joinMeeting(event),'ops-primary'));if(!event.archived&&can('meetings.transcribe'))controls.append(action('Entrar e transcrever','file',()=>captureMeeting(event),'ops-secondary'));}if(!event.archived&&canWriteCalendar()){controls.append(button('Editar encontro',()=>{panel.close();void eventEditor(event);},'ops-secondary'));if(event.status!=='cancelled')controls.append(button('Cancelar reunião',async()=>{if(!confirm('Cancelar este compromisso? A integração, quando configurada, também receberá o cancelamento.'))return;try{const value=unwrap(await api('/calendar-events/'+encodeURIComponent(event.id),'PATCH',{status:'cancelled'}),'event');panel.close();await loadCalendar(true);await refreshLeadActivities();if(value.syncStatus==='uncertain')notify('calendar','O cancelamento precisa ser conferido na agenda externa.',true);}catch(error){body.prepend(notice(error.message));}},'ops-danger'));}body.append(controls);if(can('tasks.create')){const future=Date.parse(event.start)>Date.now(),due=future?new Date(Math.max(Date.now()+15*60000,Date.parse(event.start)-30*60000)):new Date(Date.now()+86400000);const suggestion=el('div',undefined,'ops-meeting-task-suggestion');suggestion.append(glyph('sparkles'),el('div'));suggestion.lastChild.append(el('strong',future?'Prepare a próxima conversa.':'Dê continuidade ao que foi conversado.'),el('p',future?'Reserve uma tarefa para revisar a pauta e o contexto do lead.':'Crie um follow-up com as decisões e os próximos passos da reunião.'));suggestion.append(button('Criar tarefa',()=>taskEditor(undefined,{title:(future?'Preparar reunião: ':'Follow-up da reunião: ')+event.title,description:future?'Revisar a pauta e o contexto para a reunião de '+dateTime(event.start):'Registrar e acompanhar os próximos passos combinados no encontro.',leadId:event.leadId||null,dueAt:due.toISOString(),suggestionKey:'meeting:'+event.id+':'+(future?'prepare':'followup')}),'ops-secondary'));body.append(suggestion);}
-  if(event.archived){panel.append(body);panel.showModal();return;}
-  if(can('meetings.transcribe'))body.append(notice('Para capturar uma reunião pelo navegador, autorize o áudio da aba da chamada e o microfone. O CRM transcreve o áudio autorizado e salva o resultado neste encontro e no lead.','video'));const history=el('section',undefined,'ops-transcript-section');history.append(el('h3','Transcrições e histórico'));body.append(history);if(can('meetings.transcribe'))body.append(audioUpload(event,history));panel.append(body);const view={eventId:event.id,target:history};transcriptViews.add(view);panel.addEventListener('close',()=>transcriptViews.delete(view),{once:true});panel.showModal();await renderTranscripts(history,{eventId:event.id});}
+  if(event.archived&&!context.meetingArchive){panel.append(body);panel.showModal();return;}
+  if(!event.archived&&can('meetings.transcribe'))body.append(notice('Para capturar uma reunião pelo navegador, autorize o áudio da aba da chamada e o microfone. O CRM transcreve o áudio autorizado e salva o resultado neste encontro e no lead.','video'));const history=el('section',undefined,'ops-transcript-section');history.dataset.archivedMeeting=String(event.archived===true);history.append(el('h3','Transcrições e histórico'));body.append(history);if(!event.archived&&can('meetings.transcribe'))body.append(audioUpload(event,history));panel.append(body);const view={eventId:event.id,target:history};transcriptViews.add(view);panel.addEventListener('close',()=>transcriptViews.delete(view),{once:true});panel.showModal();await renderTranscripts(history,{eventId:event.id});}
 function joinMeeting(event){const url=safeMeetingUrl(event.meetingUrl);if(!url)return;window.open(url,'_blank','noopener,noreferrer');}
 async function captureMeeting(event){if(!can('meetings.transcribe'))return;try{if(window.startMeetingCapture)await window.startMeetingCapture({event});else if(window.crmJoinMeeting)await window.crmJoinMeeting(event,{transcribe:true});else throw new Error('O recurso de captura não está disponível neste navegador. Use o envio de áudio ou o conector da reunião.');}catch(error){const panel=modal('Não foi possível iniciar a transcrição','Você pode tentar novamente ou enviar o áudio da reunião.');panel.append(notice(error.message));panel.showModal();}}
 function audioUpload(event,history){const node=el('div',undefined,'ops-audio-upload'),file=input('file');file.accept='audio/*,video/webm';file.hidden=true;const status=el('p',undefined,'ops-feedback');status.hidden=true;const choose=action('Enviar áudio para transcrever','upload',()=>file.click(),'ops-secondary');file.onchange=async()=>{const selected=file.files[0];if(!selected)return;setBusy(choose,true);try{info(status,'Transcrevendo o áudio. Isso pode consumir créditos do provedor configurado.');await api('/meetings/'+encodeURIComponent(event.id)+'/transcribe','POST',{name:selected.name,mime:selected.type||'audio/webm',data:await fileData(selected),final:true});info(status,'Transcrição recebida e vinculada ao encontro.');await renderTranscripts(history,{eventId:event.id});await refreshLeadActivities();}catch(error){info(status,error.message,true);}finally{setBusy(choose,false);file.value='';}};node.append(choose,file,el('small','Áudio de até 8 MB. OpenAI ou Gemini precisa estar configurado para transcrever.'),status);return node;}
+const archiveAccessChanged=error=>[401,403,404,409].includes(error.status);
+async function loadArchivedTranscriptPage(details,row,cursors=[]){
+  if(!details.open||row.pageRequest)return;
+  const text=details.querySelector('.ops-transcript-text');
+  if(!text)return;
+  const request=new AbortController(),after=cursors.at(-1)??null;
+  row.pageRequest=request;
+  const epoch=calendarState.permissionEpoch;
+  const navigation=details.querySelector('.ops-transcript-pages');
+  for(const control of navigation?.children||[])control.disabled=true;
+  text.setAttribute('aria-busy','true');
+  try{
+    const query=after===null?'':'?after='+String(after);
+    const full=unwrap(await api('/transcripts/'+encodeURIComponent(row.id)+query,'GET',undefined,request.signal),'transcript');
+    if(request.signal.aborted||epoch!==calendarState.permissionEpoch||!details.isConnected||!details.open)return;
+    details.querySelector('.ops-transcript-page-error')?.remove();
+    text.textContent=full.text||'A transcrição arquivada não tem trechos disponíveis.';
+    details.querySelector('.ops-transcript-incomplete')?.remove();
+    if(full.incomplete)details.append(el('p','A origem contém trechos sem posição confirmada. O texto preservado pode ter lacunas.',
+      'ops-muted ops-transcript-incomplete'));
+    navigation?.remove();
+    const pages=el('div',undefined,'ops-transcript-pages');
+    if(cursors.length)pages.append(button('Trechos anteriores',()=>loadArchivedTranscriptPage(details,row,cursors.slice(0,-1)),
+      'ops-secondary'));
+    if(Number.isInteger(full.nextAfter)&&(after===null||full.nextAfter>after)){
+      pages.append(button('Próximos trechos',()=>loadArchivedTranscriptPage(details,row,[...cursors,full.nextAfter]),
+        'ops-secondary'));
+    }
+    if(pages.childElementCount)details.append(pages);
+  }catch(error){
+    if(!request.signal.aborted&&epoch===calendarState.permissionEpoch&&details.isConnected&&details.open){
+      details.querySelector('.ops-transcript-page-error')?.remove();
+      if(archiveAccessChanged(error)){
+        const dialog=details.closest('dialog');
+        if(dialog)dialog.close();
+        else{
+          navigation?.remove();
+          details.querySelector('.ops-transcript-incomplete')?.remove();
+          text.textContent=error.message;
+        }
+      }else if(after===null)text.textContent=error.message;
+      else details.append(el('p',error.message,'ops-error-copy ops-transcript-page-error'));
+    }
+  }finally{
+    if(row.pageRequest===request){
+      delete row.pageRequest;
+      for(const control of navigation?.children||[])control.disabled=false;
+      if(details.isConnected)text.removeAttribute('aria-busy');
+    }
+  }
+}
+function bindTranscriptDetails(details,row){
+  details.transcriptRow=row;
+  if(row.archived)details.dataset.archivedTranscript='true';
+  details.addEventListener('toggle',()=>{
+    if(!row.archived){void loadTranscriptText(details,row);return;}
+    const text=details.querySelector('.ops-transcript-text');
+    if(!details.open){
+      row.pageRequest?.abort();
+      delete row.pageRequest;
+      if(text){
+        text.textContent='Abra para consultar o texto.';
+        text.removeAttribute('aria-busy');
+      }
+      for(const node of details.querySelectorAll('.ops-transcript-pages,.ops-transcript-incomplete,.ops-transcript-page-error'))node.remove();
+      return;
+    }
+    for(const other of details.parentElement?.querySelectorAll('[data-archived-transcript][open]')||[]){
+      if(other!==details)other.open=false;
+    }
+    void loadArchivedTranscriptPage(details,row);
+  });
+}
 async function loadTranscriptText(details,row,force=false){
+  if(row.archived)return;
   if(!details.open||row.loading||(!force&&row.loaded&&!row.truncated)||(!force&&row.text&&!row.truncated))return;
   const text=details.querySelector('.ops-transcript-text');if(!text)return;row.loading=true;text.setAttribute('aria-busy','true');
   try{const full=unwrap(await api('/transcripts/'+encodeURIComponent(row.id)),'transcript');if(!details.isConnected)return;row.text=full.text||full.chunks?.map(chunk=>chunk.text).join('\n')||'';row.truncated=false;row.loaded=true;text.textContent=row.text||'Ainda não há texto recebido.';}
@@ -307,9 +381,20 @@ async function renderTranscripts(target,query,signal,force=false){
   const title=target.querySelector('h3'),revision=Number(target.dataset.request||0)+1;target.dataset.request=String(revision);
   if(!target.dataset.signature){target.replaceChildren();if(title)target.append(title);target.append(el('p','Consultando as transcrições…','ops-muted'));}
   try{const raw=await api('/transcripts?'+new URLSearchParams(query),'GET',undefined,signal);if(signal?.aborted||!target.isConnected||Number(target.dataset.request)!==revision)return;const rows=array(raw,'transcripts'),signature=JSON.stringify(rows);if(target.dataset.signature===signature){if(force)refreshExpandedTranscripts(target);return;}const expanded=new Set([...target.querySelectorAll('details[open][data-transcript-id]')].map(node=>node.dataset.transcriptId));target.dataset.signature=signature;target.replaceChildren();if(title)target.append(title);
-    if(!rows.length){target.append(el('p','Ainda não há uma transcrição vinculada. Ao receber áudio ou o retorno do conector, o histórico aparecerá aqui.','ops-muted'));return;}
-    for(const row of rows){const details=el('details',undefined,'ops-transcript-card');details.dataset.transcriptId=row.id;details.open=expanded.has(row.id);const summary=el('summary');summary.append(glyph('file'),el('strong',row.title||'Transcrição da reunião'),badge(row.status==='complete'?'Concluída':row.status==='recording'?'Em andamento':'Revisar',row.status==='complete'?'green':row.status==='failed'?'red':'blue'));details.append(summary,el('small',dateTime(row.completedAt||row.createdAt)+(row.provider?' · '+row.provider:''),'ops-transcript-meta'));const text=el('div',row.text||'A transcrição ainda está sendo processada.','ops-transcript-text');details.append(text);details.transcriptRow=row;details.addEventListener('toggle',()=>{void loadTranscriptText(details,row);});target.append(details);}
-  }catch(error){if(error.name!=='AbortError'&&target.isConnected&&Number(target.dataset.request)===revision){if(!target.dataset.signature){target.replaceChildren();if(title)target.append(title);}target.append(notice(error.message));}}
+    if(!rows.length){target.append(el('p',raw.archiveOnly?'Nenhuma transcrição arquivada vinculada.':'Ainda não há uma transcrição vinculada. Ao receber áudio ou o retorno do conector, o histórico aparecerá aqui.','ops-muted'));return;}
+    for(const row of rows){const details=el('details',undefined,'ops-transcript-card');details.dataset.transcriptId=row.id;details.open=expanded.has(row.id);const summary=el('summary');summary.append(glyph('file'),el('strong',row.title||'Transcrição da reunião'),badge(row.status==='complete'?'Concluída':row.status==='recording'?'Em andamento':'Revisar',row.status==='complete'?'green':row.status==='failed'?'red':'blue'));details.append(summary,el('small',dateTime(row.completedAt||row.createdAt)+(row.provider?' · '+row.provider:''),'ops-transcript-meta'));const text=el('div',row.text||(row.archived?'Abra para consultar o texto.':'A transcrição ainda está sendo processada.'),'ops-transcript-text');details.append(text);bindTranscriptDetails(details,row);target.append(details);}
+  }catch(error){
+    if(error.name==='AbortError'||!target.isConnected||Number(target.dataset.request)!==revision)return;
+    if(target.dataset.archivedMeeting==='true'&&archiveAccessChanged(error)){
+      target.closest('dialog')?.close();
+      return;
+    }
+    if(!target.dataset.signature){
+      target.replaceChildren();
+      if(title)target.append(title);
+    }
+    target.append(notice(error.message));
+  }
 }
 
 async function openArchivedCalendars(){
@@ -362,10 +447,10 @@ async function loadLeadActivities(lead,forceTranscripts=false){
   const same=openedLead?.id===lead.id,epoch=++leadEpoch;leadController?.abort();leadController=new AbortController();const signal=leadController.signal;let panel=document.getElementById('lead-operations-panel');if(!panel){panel=el('section',undefined,'ops-lead-activities');panel.id='lead-operations-panel';const history=document.getElementById('history');if(history)history.before(panel);else(document.getElementById('conversation')||document.body).append(panel);}if(!same)panel.replaceChildren();openedLead=lead;
   if(!can('tasks.view')&&!can('calendar.view')){panel.remove();return;}if(!panel.querySelector('.ops-lead-heading')){const heading=el('div',undefined,'ops-lead-heading');heading.append(glyph('calendar'),el('h3','Próximos passos e reuniões'));panel.append(heading);}let body=panel.querySelector('.ops-lead-activity-body');if(!body){body=el('div',undefined,'ops-lead-activity-body');panel.append(body);body.append(el('p','Consultando os próximos passos…','ops-muted'));}
   await loadContext();if(signal.aborted||epoch!==leadEpoch||!panel.isConnected)return;
-  const requests=[];if(can('tasks.view'))requests.push(['tasks',api('/tasks?leadId='+lead.id,'GET',undefined,signal)]);if(can('tasks.create')&&!context.taskArchive)requests.push(['suggestions',api('/tasks/suggestions?leadId='+lead.id,'GET',undefined,signal)]);if(can('calendar.view')){requests.push(['events',api('/calendar-events?leadId='+lead.id,'GET',undefined,signal)]);if(!context.calendarArchive)requests.push(['transcripts',api('/transcripts?leadId='+lead.id,'GET',undefined,signal)]);}const values=await Promise.allSettled(requests.map(([,request])=>request));if(signal.aborted||epoch!==leadEpoch||!panel.isConnected)return;const data={};let firstError;values.forEach((result,index)=>{if(result.status==='fulfilled'){const key=requests[index][0];data[key]=array(result.value,key);if(key==='tasks')data.tasksArchiveOnly=result.value.archiveOnly===true;}else if(result.reason.name!=='AbortError')firstError??=result.reason.message;});const signature=JSON.stringify([data,firstError]);if(same&&panel.dataset.signature===signature){if(forceTranscripts)refreshExpandedTranscripts(body);return;}const expanded=new Set([...body.querySelectorAll('details[open][data-transcript-id]')].map(node=>node.dataset.transcriptId));if(same&&body.contains(document.activeElement)&&document.activeElement.matches('input,textarea,select'))return;panel.dataset.signature=signature;body.replaceChildren();
+  const requests=[];if(can('tasks.view'))requests.push(['tasks',api('/tasks?leadId='+lead.id,'GET',undefined,signal)]);if(can('tasks.create')&&!context.taskArchive)requests.push(['suggestions',api('/tasks/suggestions?leadId='+lead.id,'GET',undefined,signal)]);if(can('calendar.view')){requests.push(['events',api('/calendar-events?leadId='+lead.id,'GET',undefined,signal)]);if(!context.calendarArchive||context.meetingArchive)requests.push(['transcripts',api('/transcripts?leadId='+lead.id,'GET',undefined,signal)]);}const values=await Promise.allSettled(requests.map(([,request])=>request));if(signal.aborted||epoch!==leadEpoch||!panel.isConnected)return;const data={};let firstError,accessChanged=false;values.forEach((result,index)=>{if(result.status==='fulfilled'){const key=requests[index][0];data[key]=array(result.value,key);if(key==='tasks')data.tasksArchiveOnly=result.value.archiveOnly===true;}else if(result.reason.name!=='AbortError'){firstError??=result.reason.message;accessChanged||=archiveAccessChanged(result.reason);}});const signature=JSON.stringify([data,firstError]);if(same&&panel.dataset.signature===signature){if(forceTranscripts)refreshExpandedTranscripts(body);return;}const expanded=new Set([...body.querySelectorAll('details[open][data-transcript-id]')].map(node=>node.dataset.transcriptId));if(same&&!accessChanged&&body.contains(document.activeElement)&&document.activeElement.matches('input,textarea,select'))return;panel.dataset.signature=signature;body.replaceChildren();
   if(can('tasks.view')){const tasks=el('div',undefined,'ops-lead-tasks');tasks.append(el('h4','Tarefas deste lead'));for(const task of(data.tasks||[]).filter(value=>value.status!=='cancelled').sort((a,b)=>Number(a.status==='done')-Number(b.status==='done')||(a.status==='done'?Date.parse(b.dueAt)-Date.parse(a.dueAt):Date.parse(a.dueAt)-Date.parse(b.dueAt))).slice(0,5)){const row=el('div',undefined,'ops-lead-task');const done=input('checkbox');done.checked=task.status==='done';done.disabled=!canEditTask(task);done.setAttribute('aria-label',(done.checked?'Reabrir':'Concluir')+' '+task.title);done.onchange=async()=>{try{await updateTaskStatus(task,done.checked?'done':'open');await refreshLeadActivities();}catch(error){done.checked=!done.checked;row.append(el('small',error.message,'ops-error-copy'));}};const copy=el('div');copy.append(button(task.title,()=>taskEditor(task),'ops-link'),el('small',dateTime(task.dueAt)+' · '+(task.assigneeName||memberName(task.assigneeId))));row.append(done,copy);tasks.append(row);}if(!(data.tasks||[]).length)tasks.append(el('p','Nenhuma tarefa vinculada.','ops-muted'));if(can('tasks.create')&&!data.tasksArchiveOnly)tasks.append(button('+ Criar tarefa',()=>taskEditor(undefined,{leadId:lead.id,title:'Acompanhar '+lead.name}),'ops-quiet'));body.append(tasks);}
   if((data.suggestions||[]).length){const list=el('div',undefined,'ops-lead-suggestions');list.append(el('h4','Sugestões para continuar'));for(const suggestion of data.suggestions.slice(0,3)){const card=el('article');card.append(glyph('sparkles'),el('div'));card.lastChild.append(el('strong',suggestion.title),el('p',suggestion.reason||suggestion.description||'Próximo passo sugerido pelo contexto do lead.'));card.append(button('Criar tarefa',()=>taskEditor(undefined,{...suggestion,leadId:lead.id,suggestionKey:suggestion.key}),'ops-secondary'));list.append(card);}body.append(list);}
-  if(can('calendar.view')){const events=el('div',undefined,'ops-lead-events');events.append(el('h4','Reuniões e compromissos'));for(const event of[...(data.events||[])].sort((a,b)=>{const futureA=a.status!=='cancelled'&&Date.parse(a.end)>=Date.now(),futureB=b.status!=='cancelled'&&Date.parse(b.end)>=Date.now();return Number(futureB)-Number(futureA)||(futureA?Date.parse(a.start)-Date.parse(b.start):Date.parse(b.start)-Date.parse(a.start));}).slice(0,4))events.append(eventMiniCard(event));if(!(data.events||[]).length)events.append(el('p','Nenhuma reunião vinculada.','ops-muted'));if(canWriteCalendar())events.append(button('+ Agendar reunião',()=>eventEditor(undefined,{leadId:lead.id,title:'Reunião com '+lead.name,attendees:lead.email?[{email:lead.email}]:[]}),'ops-quiet'));body.append(events);const transcripts=el('section',undefined,'ops-transcript-section');transcripts.append(el('h4','Transcrições no histórico'));for(const row of data.transcripts||[]){const details=el('details',undefined,'ops-transcript-card');details.dataset.transcriptId=row.id;details.open=expanded.has(row.id);const summary=el('summary');summary.append(glyph('file'),el('strong',row.title||'Transcrição da reunião'),badge(row.status==='complete'?'Concluída':row.status==='failed'?'Revisar':'Em andamento',row.status==='complete'?'green':row.status==='failed'?'red':'blue'));details.append(summary,el('small',dateTime(row.createdAt),'ops-transcript-meta'),el('div',row.text||'Abra para consultar o texto.','ops-transcript-text'));details.transcriptRow=row;details.ontoggle=()=>{void loadTranscriptText(details,row);};transcripts.append(details);}if((data.transcripts||[]).length)body.append(transcripts);}
+  if(can('calendar.view')){const events=el('div',undefined,'ops-lead-events');events.append(el('h4','Reuniões e compromissos'));for(const event of[...(data.events||[])].sort((a,b)=>{const futureA=a.status!=='cancelled'&&Date.parse(a.end)>=Date.now(),futureB=b.status!=='cancelled'&&Date.parse(b.end)>=Date.now();return Number(futureB)-Number(futureA)||(futureA?Date.parse(a.start)-Date.parse(b.start):Date.parse(b.start)-Date.parse(a.start));}).slice(0,4))events.append(eventMiniCard(event));if(!(data.events||[]).length)events.append(el('p','Nenhuma reunião vinculada.','ops-muted'));if(canWriteCalendar())events.append(button('+ Agendar reunião',()=>eventEditor(undefined,{leadId:lead.id,title:'Reunião com '+lead.name,attendees:lead.email?[{email:lead.email}]:[]}),'ops-quiet'));body.append(events);const transcripts=el('section',undefined,'ops-transcript-section');transcripts.append(el('h4','Transcrições no histórico'));for(const row of data.transcripts||[]){const details=el('details',undefined,'ops-transcript-card');details.dataset.transcriptId=row.id;details.open=expanded.has(row.id);const summary=el('summary');summary.append(glyph('file'),el('strong',row.title||'Transcrição da reunião'),badge(row.status==='complete'?'Concluída':row.status==='failed'?'Revisar':'Em andamento',row.status==='complete'?'green':row.status==='failed'?'red':'blue'));details.append(summary,el('small',dateTime(row.createdAt),'ops-transcript-meta'),el('div',row.text||'Abra para consultar o texto.','ops-transcript-text'));bindTranscriptDetails(details,row);transcripts.append(details);}if((data.transcripts||[]).length)body.append(transcripts);}
   if(firstError)body.append(notice(firstError));
 }
 document.addEventListener('crm:lead-open',event=>{const lead=event.detail?.lead;if(lead?.id)void session().then(()=>loadLeadActivities(lead)).catch(()=>{});});

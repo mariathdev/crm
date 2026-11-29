@@ -295,11 +295,11 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       eventsPlanSha256: legacyCalendarEventsPlanSha256(calendarPlanSha256) });
   }
 
-  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead) {
+  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead, requestedOrdinals = null) {
     const references = new Map([...directoryEntries].filter(([, calendar]) => !filters.calendarId || calendar.id === filters.calendarId));
-    if (!references.size) return [];
+    if (!references.size) return new Map();
     const stored = await readPin(tx, scope);
-    if (!stored) return [];
+    if (!stored) return new Map();
     return withStoredIdentity(scope, stored, false, async ({ pin, digest }) => {
       const idDigest = filters.id ? Buffer.from(calendarEventDigest(scope, digest, 'id', filters.id), 'hex') : null;
       const { rows } = await tx.query(`SELECT event_ordinal::text AS ordinal,batch_number AS "batchNumber",
@@ -310,8 +310,9 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
           AND ($9::bytea IS NULL OR event_id_digest=$9) AND ($10::bigint IS NULL OR contact_id=$10)
           AND ($11::bigint IS NULL OR end_at_ms>$11) AND ($12::bigint IS NULL OR start_at_ms<$12)
           AND ($13::text IS NULL OR original_status=$13)
+          AND ($14::bigint[] IS NULL OR event_ordinal=ANY($14::bigint[]))
         ORDER BY start_at_ms,event_ordinal LIMIT 2001`, [...rootParameters(scope), pin.id, [...references.keys()], idDigest,
-        filters.lead, filters.start, filters.end, filters.status]);
+        filters.lead, filters.start, filters.end, filters.status, requestedOrdinals]);
       if (rows.length > 2000) throw new RequestError(409, 'Reduza o período para consultar os compromissos arquivados.');
       const pages = new Map(), leadAccess = new Map(), result = new Map();
       let bytes = 0;
@@ -340,7 +341,8 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
           }
         }
       });
-      return rows.flatMap(({ ordinal }) => result.has(ordinal) ? [result.get(ordinal)] : []).slice(0, 1000);
+      return new Map(rows.filter(({ ordinal }) => result.has(ordinal)).slice(0,1000)
+        .map(({ ordinal }) => [Number(ordinal), result.get(ordinal)]));
     });
   }
 
@@ -354,7 +356,16 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
       const scope = await archivedScope(tx, workspaceId);
       if (!scope) return [];
-      return readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead);
+      const events = await readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead);
+      return [...events.values()];
+    },
+    async readArchiveReferences(tx, selection, member, { eventId = null, ordinals = null }, canReadLead) {
+      const scope = await archivedScope(tx, selection.workspaceId);
+      if (!scope || !isDeepStrictEqual(scope, calendarEventsPosition(selection))) return new Map();
+      if (!eventId && (!Array.isArray(ordinals) || !ordinals.length || ordinals.length > 800
+        || ordinals.some(value => !Number.isSafeInteger(value) || value < 1))) throw mismatch();
+      const filters = readFilters({ id: eventId });
+      return readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead, ordinals);
     },
     /** Authenticate just the appointments cited by the dependent batch. */
     async verifyCalendarEventReferences(selection, ordinals) {

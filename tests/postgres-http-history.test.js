@@ -23,6 +23,8 @@ import { createOperations } from '../operations.js';
 import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
 import { createCalendarEventRepository } from '../storage/calendar-events.js';
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
+import { createMeetingTranscriptRepository } from '../storage/meeting-transcripts.js';
+import { legacyMeetingTranscriptPlanSha256 } from '../storage/legacy-meeting-transcripts.js';
 import { createOperationTaskRepository } from '../storage/operation-tasks.js';
 import { createOperationAlertRepository } from '../storage/operation-alerts.js';
 import { legacyOperationAlertPlanSha256, planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
@@ -1729,6 +1731,13 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     calendar.event = await operations.createEvent({ calendarId: calendar.id, title: 'Compromisso sintético restaurado pelo PostgreSQL',
       start: '2027-02-02T16:00:00.000Z', end: '2027-02-02T17:00:00.000Z', attendees: ['pessoa-agenda@example.test'],
       description: 'Conteúdo do compromisso sintético de migração.' }, archiveOwner);
+    const transcript = operations.beginTranscriptSession(calendar.event.id, archiveOwner, {
+      title: 'Transcrição sintética da agenda', requestId: randomUUID(), provider: 'manual'
+    });
+    for (let sequence=0;sequence<129;sequence++) operations.addTranscriptChunk(transcript.id, {
+      sequence, text: 'Trecho sintético da reunião restaurado no PostgreSQL. ' + sequence, provider: 'manual'
+    });
+    calendar.transcript = operations.finishTranscriptSession(transcript.id);
     task = operations.createTask({ title: 'Retorno comercial arquivado', description: 'Tarefa sintética migrada com o e-mail.',
       dueAt: '2027-02-01T17:00:00.000Z' }, archiveOwner);
     task.archivedSecond = operations.createTask({ title: 'Tarefa arquivada para reabrir', status: 'cancelled', suggestionKey: 'arquivo:reabrir',
@@ -1768,9 +1777,20 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       calendarPlanSha256: calendarPlan.planSha256, batchNumber: 1 };
     assert.equal((await createCalendarSettingsRepository({ pool, keyProvider })
       .importBatch(sourceDirectory, manifest, calendarScope, taskKeys)).expectedCount, 1);
+    const eventsPlanSha256 = legacyCalendarEventsPlanSha256(calendarPlan.planSha256);
     assert.equal((await createCalendarEventRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, {
-      ...calendarScope, eventsPlanSha256: legacyCalendarEventsPlanSha256(calendarPlan.planSha256)
+      ...calendarScope, eventsPlanSha256
     }, taskKeys)).expectedCount, 1);
+    const transcriptPlanSha256 = legacyMeetingTranscriptPlanSha256(calendarPlan.manifestSha256, eventsPlanSha256, 16);
+    const transcripts = createMeetingTranscriptRepository({ pool, keyProvider });
+    assert.equal((await transcripts.importBatch(sourceDirectory, manifest, {
+      ...calendarScope, transcriptPlanSha256, type: 'session'
+    }, taskKeys)).expectedCount, 1);
+    for (let index=0;index<calendar.transcript.chunks.length;index+=16) {
+      assert.equal((await transcripts.importBatch(sourceDirectory, manifest, {
+        ...calendarScope, batchNumber: index/16+1, transcriptPlanSha256, type: 'chunk'
+      }, taskKeys)).expectedCount, Math.min(16,calendar.transcript.chunks.length-index));
+    }
   } finally { taskCustody.fill(0); }
   return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar };
 }
@@ -1790,6 +1810,24 @@ async function verifyHttpCalendarArchive(api, cookie, expected) {
   const detail = await api('/api/calendar-events/' + expected.event.id, undefined, cookie);
   assert.equal(detail.status, 200, detail.body);
   assert.deepEqual(JSON.parse(detail.body).event, payload.events[0]);
+  const transcripts = await api('/api/transcripts?' + new URLSearchParams({ eventId: expected.event.id }), undefined, cookie);
+  assert.equal(transcripts.status, 200, transcripts.body);
+  const summaries = JSON.parse(transcripts.body);
+  assert.equal(summaries.archiveOnly, true);
+  assert.deepEqual(summaries.transcripts.map(row => [row.id,row.title,row.text]), [[expected.transcript.id, expected.transcript.title, '']]);
+  const opened = await api('/api/transcripts/' + expected.transcript.id, undefined, cookie);
+  assert.equal(opened.status, 200, opened.body);
+  const full = JSON.parse(opened.body).transcript;
+  assert.equal(full.nextAfter,127);
+  assert.equal(full.incomplete,false);
+  assert.deepEqual(full.chunks.map(row => row.sequence), Array.from({length:128},(_,index)=>index));
+  assert.equal(full.text, expected.transcript.chunks.slice(0,128).map(chunk => chunk.text).join('\n\n'));
+  const next = await api('/api/transcripts/' + expected.transcript.id + '?after=' + full.nextAfter, undefined, cookie);
+  assert.equal(next.status,200,next.body);
+  const last = JSON.parse(next.body).transcript;
+  assert.equal(last.nextAfter,null);
+  assert.deepEqual(last.chunks,expected.transcript.chunks.slice(128).map(chunk => ({ ...chunk })));
+  assert.doesNotMatch(opened.body, /sessionKey|effectsPaused|receipt/);
 }
 
 async function verifyHttpTaskArchive(api, cookie, expected) {

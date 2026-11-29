@@ -80,7 +80,8 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    const team=await members();
    await checkAccess();
    return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true,
-    taskAlertsArchived:Boolean(runtime.readTaskAlerts),taskWrite:Boolean(runtime.mutateTask),calendarArchive:Boolean(runtime.readCalendarArchive)});
+    taskAlertsArchived:Boolean(runtime.readTaskAlerts),taskWrite:Boolean(runtime.mutateTask),
+    calendarArchive:Boolean(runtime.readCalendarArchive),meetingArchive:Boolean(runtime.readMeetingArchive)});
   }
   return respond({members:await members(),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(leadOption),pipelines:pipelines()});
  }
@@ -331,6 +332,25 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   }
   if(input.sessionId){const session=ops.transcriptSession(input.sessionId);if(session.eventId!==value.id||session.createdBy!==user.id&&!hasPermission(user,'calendar.view_team'))unavailable();}
   return respond(await runtime.transcriber.transcribe(value.id,input,actor,runtime.settings().transcriptionProvider||'auto'),201);
+ }
+ const meetingArchiveRoute=match(path,'/api/transcripts(?:/([^/]{1,12288}))?');
+ if(runtime.readMeetingArchive&&meetingArchiveRoute&&method==='GET'){
+  let id;
+  if(meetingArchiveRoute[1]){
+   try{id=decodeURIComponent(meetingArchiveRoute[1]);}catch{throw new RequestError(400,'Informe uma transcrição válida.');}
+  }
+  const version=runtime.leadAccessVersion();
+  const input=id?{id,after:query.after}:{eventId:query.eventId,leadId:query.leadId};
+  const transcripts=await runtime.readMeetingArchive(input,async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  runtime.assertLeadAccessVersion(version);
+  if(!id)return respond({transcripts,archiveOnly:true});
+  if(!transcripts.length)unavailable();
+  return respond({transcript:transcripts[0],archiveOnly:true});
  }
  if(path==='/api/transcripts'&&method==='GET'){if(query.leadId)lead(query.leadId);if(query.eventId)event(query.eventId);return respond({transcripts:ops.listTranscripts(query).filter(value=>{try{event(value.eventId);return linked(value);}catch{return false;}})});}
  found=match(path,'/api/transcripts/'+uuid+'(?:/(finish))?');
