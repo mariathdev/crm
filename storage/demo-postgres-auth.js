@@ -10,7 +10,7 @@ const tokenHashFor = request => {
 const sessionRequired = () => new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
-export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clock = Date.now }) {
+export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, seedWorkspace, publishWorkspace, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
@@ -109,6 +109,15 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
     return user;
   }
 
+  async function requireWorkspaceCreator(request, tx) {
+    const { user, proof } = await requireContext(request, tx);
+    assertWorkspaceIdentity(request, user);
+    if (mfa && !await mfa.hasProof(user.id, proof, tx)) {
+      throw new AuthError(409, 'Entre com senha e chave de acesso antes de criar uma conta de trabalho.', 'mfa_reauthentication_required');
+    }
+    return user;
+  }
+
   return {
     status: identity.status,
     prepareRecovery: mfa?.prepareRecovery,
@@ -131,10 +140,18 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
             accounts: [{ id: user.id, email: user.email, name: user.name, workspaceId: user.workspaceId,
               workspaceName: user.workspace.name, expiresAt, active: true }] });
         } else if (method === 'GET' && path === '/api/accounts') {
-          const user = await requireWorkspace(request);
+          const { user, proof } = await requireContext(request);
+          assertWorkspaceIdentity(request, user);
           const workspaces = await identity.listWorkspaces(user.id);
+          const canCreate = Boolean(seedWorkspace && (!mfa || await mfa.hasProof(user.id, proof)));
           const active = await requireWorkspace(request, user.workspaceId);
-          json(response, 200, { user: active, currentWorkspaceId: user.workspaceId, workspaces, canCreate: false });
+          if (active.id !== user.id) throw sessionRequired();
+          json(response, 200, { user: active, currentWorkspaceId: user.workspaceId, workspaces, canCreate });
+        } else if (method === 'POST' && path === '/api/accounts' && seedWorkspace) {
+          mfa?.requireHttps(request, true);
+          const data = await readJson(request, 8192);
+          const result = await identity.createWorkspace(data?.name, tx => requireWorkspaceCreator(request, tx), seedWorkspace, publishWorkspace);
+          json(response, 201, result);
         }
         else if (method === 'GET' && path === '/api/permissions') {
           await requireWorkspace(request);

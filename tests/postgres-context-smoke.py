@@ -131,7 +131,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False):
             "--data-only", "--inserts", "--schema=crm", *(f"--exclude-table=crm.{table}" for table in excluded),
             stdout=subprocess.PIPE,
         ).stdout
-        retained = ("auth_identity", "auth_webauthn_credentials", "inbox_schedule_history", "pipeline_stage_history",
+        retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
                     "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts", "send_attempts")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1")

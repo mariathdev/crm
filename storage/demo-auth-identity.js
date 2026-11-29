@@ -1,9 +1,9 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { AuthError, equalHex, normalizedEmail, passwordHash, updatedTeamMembership } from '../auth.js';
+import { AuthError, equalHex, nameFor, normalizedEmail, passwordHash, updatedTeamMembership } from '../auth.js';
 import { hashAuthToken } from '../auth-session.js';
-import { hasPermission } from '../permissions.js';
+import { allPermissions, hasPermission } from '../permissions.js';
 import { isLegacyActorId } from './import-memberships.js';
 import { isPostgresWorkspaceId, withPostgresTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
@@ -15,6 +15,7 @@ const envelopeFields = ({ version, keyId, nonce, tag, ciphertext }) => [version,
 const scope = (tx, setting, value) => tx.query('SELECT pg_catalog.set_config($1,$2,true)', [setting, value]);
 const identityContext = (id, lookup) => ({ workspaceId: defaultWorkspace, purpose: 'auth-identity', recordId: JSON.stringify([id, lookup]) });
 const workspaceContext = id => ({ workspaceId: id, purpose: 'auth-workspace', recordId: id });
+const creationContext = (id, founder) => ({ workspaceId: id, purpose: 'auth-workspace-creation', recordId: founder });
 const membershipContext = (workspaceId, userId) => ({ workspaceId, purpose: 'auth-membership', recordId: userId });
 const historyContext = (workspaceId, userId, revision) => ({
   workspaceId, purpose: 'auth-membership-history', recordId: JSON.stringify([userId, String(revision)])
@@ -31,7 +32,7 @@ function matchesSourceMembership(source, target) {
   return isDeepStrictEqual(fields, target);
 }
 
-export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory, ownerEmail, clock = Date.now }) {
+export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory, ownerEmail, assertWorkspaceSeed, clock = Date.now }) {
   const encryption = createRecordEncryption(keyProvider);
   const dummySalt = randomBytes(16).toString('hex');
   const dummyHash = randomBytes(64).toString('hex');
@@ -159,15 +160,41 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
     return byUser;
   }
 
+  async function verifyWorkspaceCreation(tx, workspace) {
+    if (!workspace.catalogBatchId || !workspace.catalogPlanSha256) throw mismatch();
+    await scope(tx, 'crm.workspace_id', workspace.id);
+    const { rows: [row] } = await tx.query(`SELECT founder_id,${envelopeColumns} FROM crm.auth_workspace_creations
+      WHERE workspace_id=$1`, [workspace.id]);
+    if (!row) throw mismatch();
+    const receipt = await encryption.open(creationContext(workspace.id, row.founder_id), row);
+    const [member] = await readMemberships(tx, { workspaceId: workspace.id, userId: row.founder_id });
+    if (receipt.founderId !== row.founder_id || !isDeepStrictEqual(receipt.workspace, workspace)
+      || !member?.protectedOwner || !member.active || member.createdAt !== workspace.createdAt) throw mismatch();
+    await assertWorkspaceSeed(tx, workspace);
+  }
+
   async function compareSnapshot(tx, snapshot, workspaces, { returnChanges = false } = {}) {
-    if (!isDeepStrictEqual(workspaces, snapshot.workspaces)) throw mismatch();
+    const expected = new Set(snapshot.workspaces.map(workspace => workspace.id));
+    const imported = [];
+    for (const workspace of workspaces) {
+      if (expected.has(workspace.id)) {
+        imported.push(workspace);
+        continue;
+      }
+      if (returnChanges) {
+        throw Object.assign(new Error('As empresas criadas no PostgreSQL exigem conciliação antes do retorno.'),
+          { code: 'DEMO_WORKSPACE_RETURN_UNAVAILABLE' });
+      }
+      await verifyWorkspaceCreation(tx, workspace);
+    }
+    if (!isDeepStrictEqual(imported, snapshot.workspaces)) throw mismatch();
     const { rows: [{ total }] } = await tx.query('SELECT crm.auth_identity_count() AS total');
     if (total !== String(snapshot.users.length)) throw mismatch();
     for (const user of snapshot.users) {
       if (!isDeepStrictEqual(await readUser(tx, user.id), user)) throw mismatch();
     }
     const changes = [];
-    for (const workspace of workspaces) {
+    for (const workspace of imported) {
       const memberships = await readMemberships(tx, { workspaceId: workspace.id });
       const source = snapshot.memberships.filter(member => member.workspaceId === workspace.id);
       if (memberships.length !== source.length) throw mismatch();
@@ -211,9 +238,18 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
       const [member] = await readMemberships(tx, { workspaceId: defaultWorkspace, userId: 'owner' });
       if (!owner?.active || owner.email !== ownerEmail || !owner.passwordHash || !member?.active || !member.protectedOwner
         || !catalog.some(row => row.id === defaultWorkspace)) throw mismatch();
+      for (const workspace of catalog) if (workspace.catalogBatchId) await verifyWorkspaceCreation(tx, workspace);
       return catalog.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     });
     const workspaceById = new Map(workspaces.map(row => [row.id, row]));
+
+    function workspaceList(rows, memberships) {
+      const active = new Map(memberships.filter(row => row.active).map(row => [row.workspaceId, row]));
+      return rows.filter(workspace => active.has(workspace.id)).map(workspace => {
+        const { role, jobRole, name } = active.get(workspace.id);
+        return { id: workspace.id, name: workspace.name, role, jobRole, memberName: name };
+      });
+    }
 
     async function readActor(tx, workspaceId, userId, lock = false) {
       const [member] = await readMemberships(tx, { workspaceId, userId, lock });
@@ -262,6 +298,33 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
 
     return {
       status: () => ({ initialized: true, setupRequired: false }),
+      async createWorkspace(name, requireActor, seedWorkspace, publishWorkspace) {
+        const checkedName = nameFor(name, 'Nome da conta');
+        if (!checkedName.isWellFormed()) throw new AuthError(400, 'Informe um nome de conta válido.');
+        const result = await withPostgresTransaction(writePool, async tx => {
+          const user = await requireActor(tx);
+          const memberships = await readMemberships(tx, { userId: user.id });
+          if (memberships.filter(member => member.active).length >= 100) throw new AuthError(400, 'Use até 100 contas de trabalho por usuário.');
+          const workspace = { id: randomUUID(), name: checkedName, createdAt: clock() };
+          await scope(tx, 'crm.workspace_id', workspace.id);
+          const catalog = await seedWorkspace(tx, workspace);
+          workspace.catalogBatchId = catalog.batchId;
+          workspace.catalogPlanSha256 = catalog.planSha256;
+          const membership = { workspaceId: workspace.id, userId: user.id, role: 'admin', name: user.name, active: true,
+            createdAt: workspace.createdAt, jobRole: 'administrador', permissions: [...allPermissions], protectedOwner: true, permissionRevision: 1 };
+          await putSnapshot(tx, { workspaces: [workspace], users: [], memberships: [membership] });
+          await scope(tx, 'crm.auth_actor', user.id);
+          const record = await encryption.seal(creationContext(workspace.id, user.id), { workspace, founderId: user.id });
+          await tx.query(`INSERT INTO crm.auth_workspace_creations (workspace_id,founder_id,envelope_version,key_id,nonce,tag,ciphertext)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)`, [workspace.id, user.id, ...envelopeFields(record)]);
+          return { workspace, user, catalog, accounts: workspaceList([...workspaces, workspace], [...memberships, membership]) };
+        });
+        const { workspace, user, catalog, accounts } = result;
+        workspaceById.set(workspace.id, workspace);
+        workspaces.push(workspace);
+        publishWorkspace(workspace.id, catalog);
+        return { workspace: { id: workspace.id, name: workspace.name, createdAt: workspace.createdAt }, workspaces: accounts, user };
+      },
       async recoverOwner(tx, { tokenHash, salt, verifier }) {
         const profile = await readUser(tx, 'owner');
         const loginDigest = await authIndex('auth-email-index', profile.email);
@@ -320,13 +383,7 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
         return { member: memberDto(after, profile) };
       }),
       verifyPasswordIdentity,
-      listWorkspaces: userId => withPostgresTransaction(pool, async tx => {
-        const memberships = new Map((await readMemberships(tx, { userId })).filter(row => row.active).map(row => [row.workspaceId, row]));
-        return workspaces.filter(workspace => memberships.has(workspace.id)).map(workspace => {
-          const { role, jobRole, name } = memberships.get(workspace.id);
-          return { id: workspace.id, name: workspace.name, role, jobRole, memberName: name };
-        });
-      }),
+      listWorkspaces: userId => withPostgresTransaction(pool, async tx => workspaceList(workspaces, await readMemberships(tx, { userId }))),
       guardAttempts
     };
   }

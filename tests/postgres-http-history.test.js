@@ -152,6 +152,32 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
       return result.url === display ? next(fixture, context) : result;
     } });
   }
+  if (process.env.CRM_TEST_WORKSPACE_SEED !== undefined) {
+    const catalog = new URL('../storage/pipeline-catalog.js', import.meta.url).href;
+    const original = JSON.stringify(catalog + '?original');
+    const source = `export * from ${original};
+      import { createPipelineCatalogRepository as base } from ${original};
+      export function createPipelineCatalogRepository(options) {
+        const repository = base(options);
+        return { ...repository,
+          async seedWorkspaceInTransaction(...args) {
+            const result = await repository.seedWorkspaceInTransaction(...args);
+            if (process.env.CRM_TEST_WORKSPACE_SEED === 'fail-write') throw new Error('Falha sintética durante o provisionamento.');
+            return result;
+          },
+          async assertWorkspaceSeedInTransaction(tx, workspace) {
+            const connection = process.env.CRM_TEST_WORKSPACE_SEED === 'missing-checkpoint'
+              ? { query: (sql, values) => sql.includes('FROM crm.import_batches') ? { rows: [] } : tx.query(sql, values) }
+              : tx;
+            return repository.assertWorkspaceSeedInTransaction(connection, workspace);
+          } };
+      }`;
+    const fixture = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+    registerHooks({ resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      return result.url === catalog ? next(fixture, context) : result;
+    } });
+  }
 } else if (childFixture) {
   const configuration = JSON.parse(childFixture);
   const online = fixturePool();
@@ -383,7 +409,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
     }
   });
   test('importa uma chave WebAuthn cadastrada no SQLite e autentica com ela no PostgreSQL', {
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 30000
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 45000
   }, exerciseImportedWebAuthn);
 }
 
@@ -397,6 +423,7 @@ async function exerciseImportedWebAuthn() {
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   const password = randomBytes(24).toString('base64url');
   const unenrolledEmail = 'sem-chave@example.test';
+  const viewerEmail = 'leitor-nova-empresa@example.test';
   const secret = randomBytes(32).toString('base64url');
   const device = syntheticWebAuthnDevice(origin, { rsa: true });
   const login = api => api('/api/auth/login', { email: ownerEmail, password }, undefined, headers);
@@ -418,6 +445,8 @@ async function exerciseImportedWebAuthn() {
       const owner = await auth.setup({ email: ownerEmail, password, token }, request);
       auth.createTeamMember({ email: unenrolledEmail, name: 'Gestor sem chave', password, jobRole: 'gerente',
         permissions: ['team.manage'] }, { ...request, headers: { cookie: cookieHeader(owner.cookies) } });
+      auth.createTeamMember({ email: viewerEmail, name: 'Leitor', password, jobRole: 'atendente',
+        permissions: ['leads.view'] }, { ...request, headers: { cookie: cookieHeader(owner.cookies) } });
     } finally { auth.close(); }
 
     let previousCookie;
@@ -467,11 +496,11 @@ async function exerciseImportedWebAuthn() {
     for (const replayed of [false, true]) {
       const result = await importKeys();
       assert.equal(result.code, 0, result.stderr);
-      assert.deepEqual(JSON.parse(result.stdout), { users: 2, workspaces: 1, memberships: 2, webAuthnCredentials: 1,
+      assert.deepEqual(JSON.parse(result.stdout), { users: 3, workspaces: 1, memberships: 3, webAuthnCredentials: 1,
         webAuthnReplayed: replayed, replayed });
       assert.equal(digest(), acceptedSource);
     }
-    let switchedCookie;
+    let switchedCookie, nativeWorkspace;
     renameSync(source, source + '.hold');
     try {
       await withServer(dataDirectory, null, async api => {
@@ -488,10 +517,41 @@ async function exerciseImportedWebAuthn() {
         const next = await login(api);
         const accepted = await finish(api, JSON.parse(next.body).mfa, next.cookie, 8);
         assert.equal(accepted.status, 200, accepted.body);
-        switchedCookie = accepted.cookie;
+        const viewer = await api('/api/auth/login', { email: viewerEmail, password }, undefined, headers);
+        assert.equal(viewer.status, 200, viewer.body);
+        const viewerAccounts = await api('/api/accounts', undefined, viewer.cookie, headers);
+        assert.equal(JSON.parse(viewerAccounts.body).canCreate, false);
+        assert.equal((await api('/api/accounts', { name: 'Conta do leitor' }, viewer.cookie, headers)).status, 409);
+        const workspaceName = 'Nova conta no PostgreSQL';
+        const created = await api('/api/accounts', { name: '  ' + workspaceName + '  ' }, accepted.cookie, headers);
+        assert.equal(created.status, 201, created.body);
+        nativeWorkspace = JSON.parse(created.body).workspace;
+        assert.equal(nativeWorkspace.name, workspaceName);
+        assert.equal(JSON.parse((await api('/api/auth/me', undefined, accepted.cookie, headers)).body).user.workspaceId, 'default');
+        assert.equal((await api('/api/accounts/switch', { workspaceId: nativeWorkspace.id }, viewer.cookie, headers)).status, 403);
+        const opened = await api('/api/accounts/switch', { workspaceId: nativeWorkspace.id }, accepted.cookie, headers);
+        assert.equal(opened.status, 200, opened.body);
+        const board = await api('/api/board', undefined, opened.cookie, headers);
+        assert.equal(board.status, 200, board.body);
+        assert.deepEqual(JSON.parse(board.body).stages.map(([id]) => id), ['novo', 'qualificacao', 'proposta', 'ganho']);
+        assert.deepEqual(JSON.parse(board.body).leads, []);
+        const team = JSON.parse((await api('/api/team', undefined, opened.cookie, headers)).body);
+        assert.deepEqual(team.members.map(row => [row.id, row.protectedOwner]), [['owner', true]]);
+        const originalWorkspace = await api('/api/accounts/switch', { workspaceId: 'default' }, opened.cookie, headers);
+        assert.equal(originalWorkspace.status, 200, originalWorkspace.body);
+        switchedCookie = originalWorkspace.cookie;
+        await withWorkspaceTransaction(pool, nativeWorkspace.id, async tx => {
+          const { rows: [row] } = await tx.query('SELECT ciphertext FROM crm.auth_workspace_creations');
+          assert.ok(row && !row.ciphertext.includes(workspaceName));
+        });
+        await withWorkspaceTransaction(pool, 'default', async tx => {
+          assert.equal((await tx.query('SELECT * FROM crm.auth_workspace_creations')).rowCount, 0);
+        });
       }, { demoWriter: true, mfaOrigin: origin });
       await withServer(dataDirectory, null, async api => {
         assert.equal((await api('/api/auth/me', undefined, switchedCookie, headers)).status, 200);
+        const accounts = await api('/api/accounts', undefined, switchedCookie, headers);
+        assert.ok(JSON.parse(accounts.body).workspaces.some(row => row.id === nativeWorkspace.id && row.name === nativeWorkspace.name));
         assert.equal(existsSync(source), false);
       }, { demoWriter: true, mfaOrigin: origin });
     } finally { renameSync(source + '.hold', source); }
@@ -519,7 +579,8 @@ async function exerciseImportedWebAuthn() {
     let managed;
     renameSync(source, source + '.hold');
     try {
-      managed = await exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie: switchedCookie });
+      managed = await exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device,
+        signedCookie: switchedCookie, workspaceId: nativeWorkspace.id });
     } finally { renameSync(source + '.hold', source); }
     assert.equal(digest(), acceptedSource);
     const modifiedDestination = await importKeys();
@@ -544,7 +605,7 @@ async function exerciseImportedWebAuthn() {
   }
 }
 
-async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie }) {
+async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie, workspaceId }) {
   const reserve = syntheticWebAuthnDevice(origin);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   const options = { demoWriter: true, mfaOrigin: origin };
@@ -565,8 +626,8 @@ async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, passwor
     assert.equal(sessionDirectory.mfaAvailable, true);
     const workspaces = await api('/api/accounts', undefined, signedCookie, headers);
     assert.equal(workspaces.status, 200, workspaces.body);
-    assert.deepEqual(JSON.parse(workspaces.body).workspaces.map(row => row.id), ['default']);
-    assert.equal(JSON.parse(workspaces.body).canCreate, false);
+    assert.deepEqual(JSON.parse(workspaces.body).workspaces.map(row => row.id), ['default', workspaceId]);
+    assert.equal(JSON.parse(workspaces.body).canCreate, true);
     const listed = await keys(api, signedCookie);
     assert.equal(listed.status, 200, listed.body);
     assert.deepEqual(JSON.parse(listed.body).credentials.map(key => key.id), [original.reference]);
@@ -1420,6 +1481,27 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     }
   });
   writeFileSync(marker, writerConfiguration, { mode: 0o600, flag: 'wx' });
+  await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    assert.equal(owner.status, 200, owner.body);
+    assert.equal((await api('/api/accounts', { name: 'Conta revertida por falha de catálogo' }, owner.cookie)).status, 500);
+    const accountList = await api('/api/accounts', undefined, owner.cookie);
+    assert.deepEqual(JSON.parse(accountList.body).workspaces.map(row => row.id), workspaces.map(row => row.id));
+    assert.equal((await pool.query('SELECT 1 FROM crm.auth_workspace_catalog')).rowCount, workspaces.length);
+  }, { demoWriter: true, workspaceSeedFixture: 'fail-write', showStartupError: true }));
+  let provisioned;
+  await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const created = await api('/api/accounts', { name: 'Empresa criada no escritor' }, owner.cookie);
+    assert.equal(created.status, 201, created.body);
+    provisioned = JSON.parse(created.body).workspace;
+  }, { demoWriter: true }));
+  await assert.rejects(withServer(dataDirectory, null, disabled, {
+    demoWriter: true, workspaceSeedFixture: 'missing-checkpoint'
+  }), bootFailure);
+  const blockedWorkspaceReturn = await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedWorkspaceReturn.code, 1);
+  assert.ok(blockedWorkspaceReturn.stderr.includes('DEMO_WORKSPACE_RETURN_UNAVAILABLE'));
   const sourceBeforeStageEdit = sourceDigests();
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
@@ -1528,13 +1610,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(blockedReturn.code, 1);
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
-    await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, ...activeFactor,
+    await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft });
   }
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
-  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft }) {
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -1563,6 +1645,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(mfa.type, 'authenticate');
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
+      const accounts = JSON.parse((await api('/api/accounts', undefined, signed.cookie, headers)).body).workspaces;
+      assert.ok(accounts.some(workspace => workspace.id === provisioned.id && workspace.name === provisioned.name));
       const lead = await api('/api/leads/2', undefined, signed.cookie, headers);
       assert.equal(lead.status, 200, lead.body);
       const { lead: contact, schedules, messages } = JSON.parse(lead.body);
@@ -1910,7 +1994,7 @@ function cookieHeader(values) {
 }
 
 async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin,
-  failDraftConfirmation = false, showStartupError = false } = {}) {
+  failDraftConfirmation = false, showStartupError = false, workspaceSeedFixture } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -1921,6 +2005,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
       ...(demoWriter && { ...demoEnvironment(), CRM_TEST_REJECT_SQLITE: '1' }),
       ...(failDraftConfirmation && { CRM_TEST_FAIL_DRAFT_CONFIRMATION: '1' }),
+      ...(workspaceSeedFixture && { CRM_TEST_WORKSPACE_SEED: workspaceSeedFixture }),
       ...mfaEnvironment(mfaOrigin),
       ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },

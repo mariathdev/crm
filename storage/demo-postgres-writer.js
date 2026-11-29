@@ -30,7 +30,7 @@ import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnP
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions', '/api/team']);
-const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts/switch']);
+const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail }) {
@@ -123,13 +123,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', master).update(`${workspaceId}/${purpose}`).digest();
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
-  const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail });
+  const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
+  const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail,
+    assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
-  const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
   const operationalCatalogs = new Map();
   const stageHistories = new Map();
@@ -143,7 +144,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
         identity, sessions, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
-      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool });
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool,
+        seedWorkspace: catalogs.seedWorkspaceInTransaction,
+        publishWorkspace(workspaceId, catalog) { operationalCatalogs.set(workspaceId, catalog); } });
     },
     activateWebAuthn: () => withPostgresTransaction(writerPool, tx => prepareDemoWebAuthnPolicy(tx, mfaOrigin?.origin,
       { activate: true, syntheticEnrollment: webAuthnEnrollment === 'synthetic' })),

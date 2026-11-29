@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '../server-utils.js';
-import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
+import { applyImportBatch, applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
+import { defaultPipelineStages, initialPipeline } from '../pipeline-routing.js';
 import { readLegacyPipelineCatalog } from './legacy-pipelines.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
@@ -210,6 +211,17 @@ async function openCatalog(encryption, workspaceId, rows) {
 
 /** O chamador já autorizou a empresa. O repositório é usado pelos ensaios offline de migração e restauro. */
 export function createPipelineCatalogRepository({ pool, keyProvider }) {
+  function workspaceSeed(createdAt) {
+    const timestamp = new Date(createdAt).toISOString();
+    const catalog = {
+      pipelines: [{ ...initialPipeline, createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: true, synthesized: false }],
+      stages: defaultPipelineStages.map(([id, name], position) => ({
+        id, pipelineId: initialPipeline.id, name, position, outcome: id === 'ganho' ? 'won' : null, synthesized: false
+      }))
+    };
+    return { catalog, planSha256: createHash('sha256').update(JSON.stringify(catalog)).digest('hex') };
+  }
+
   async function readStageHistory(tx, workspaceId, baseline) {
     if (!baseline) return null;
     const { rows } = await tx.query(`SELECT DISTINCT ON (pipeline_id) pipeline_id, revision, batch_id,
@@ -250,6 +262,23 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
   }
 
   return {
+    async seedWorkspaceInTransaction(tx, { id: workspaceId, createdAt }) {
+      const { catalog, planSha256 } = workspaceSeed(createdAt);
+      const batchId = checkedBatchId(workspaceId, planSha256);
+      const prepared = prepareCatalog(catalog, batchId);
+      const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCatalog(encryption, workspaceId, prepared));
+      const batch = pipelineCatalogCheckpoint(workspaceId, planSha256, prepared.length);
+      await applyImportBatchInTransaction(tx, workspaceId, batch, () => writeCatalog(tx, workspaceId, batchId, sealed));
+      return { batchId, planSha256, catalog };
+    },
+    async assertWorkspaceSeedInTransaction(tx, { id: workspaceId, catalogBatchId, catalogPlanSha256 }) {
+      const batchId = checkedBatchId(workspaceId, catalogPlanSha256);
+      if (catalogBatchId !== batchId) throw catalogMismatch();
+      const rows = await readCatalogSnapshot(tx, workspaceId, batchId, catalogPlanSha256);
+      const restored = await withBatchRecordEncryption(keyProvider, encryption => openCatalog(encryption, workspaceId, rows));
+      if (createHash('sha256').update(JSON.stringify(restored)).digest('hex') !== catalogPlanSha256
+        || !isDeepStrictEqual(rows.map(catalogCoordinates), prepareCatalog(restored, batchId).map(record => record.row))) throw catalogMismatch();
+    },
     readStageHistory(workspaceId, baseline) {
       return withWorkspaceTransaction(pool, workspaceId, tx => readStageHistory(tx, workspaceId, baseline));
     },

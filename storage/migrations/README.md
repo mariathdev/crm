@@ -488,3 +488,7 @@ psql -X --single-transaction --set=ON_ERROR_STOP=1 --file=storage/migrations/app
 O comando usa a conexão provisionada para migrações. O lock transacional serializa executores e o histórico confirma as versões aplicadas. Uma falha reverte o DDL e o histórico da mesma execução. A repetição preserva as versões já registradas. Aplique novas alterações em arquivos com números novos.
 
 Nesta etapa a reversão consiste em parar o projeto descartável. O banco em memória será recriado na próxima partida. Quando o PostgreSQL receber dados migrados, o corte exigirá um ponto de recuperação verificado e um plano que preserve escritas recebidas depois do corte.
+
+### Empresas criadas no destino
+
+A migra??o 059 cria a empresa, o v?nculo protegido do fundador e o cat?logo inicial no mesmo commit. A empresa nova mant?m uma refer?ncia cifrada ao lote e ao hash original do cat?logo. A verifica??o de partida autentica ambos junto ao v?nculo do fundador. O replay do lote antigo conserva suas contagens e verifica as empresas criadas depois do corte separadamente. O ensaio exige WebAuthn e origem autorizada para criar empresas quando MFA est? ativo. [Migra??o](059-auth-workspace-creations.sql) ? [Ensaio HTTP](../../tests/postgres-http-history.test.js)

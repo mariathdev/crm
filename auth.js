@@ -33,7 +33,7 @@ export function assertWorkspaceIdentity(request, user, expectedWorkspace) {
   const expected = expectedWorkspace ?? request?.headers?.['x-workspace-id'];
   if (expected !== undefined && expected !== user.workspaceId) fail(409, 'A conta de trabalho mudou. Atualize o painel antes de continuar.', 'workspace_changed');
 }
-const nameFor = (value, label = 'Nome', max = 80) => {
+export const nameFor = (value, label = 'Nome', max = 80) => {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail(400, `${label}: use de 1 a ${max} caracteres.`);
   return value.trim();
 };
