@@ -9,9 +9,12 @@ import { archiveEnvelopeProof, withBatchRecordEncryption } from './record-encryp
 const version = 1;
 const digest = /^[0-9a-f]{64}$/;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const workflowPlan = { key: 'workflowPlanSha256', column: 'workflow_plan_sha256', digest: legacyWorkflowDefinitionPlanSha256 };
+const archivePlan = archive => archive.plan ?? workflowPlan;
+const planDigest = (archive, scope) => scope[archivePlan(archive).key];
 const validReasons = new Set(['WORKFLOW_ARCHIVE_MISMATCH', 'WORKFLOW_IMPORT_PORTS_REQUIRED', 'WORKFLOW_IMPORT_IDENTITY_MISMATCH',
   'WORKFLOW_IMPORT_AUDIT_REQUIRED', 'WORKFLOW_IMPORT_WRITER_REQUIRED', 'WORKFLOW_IMPORT_AUDIT_DESTINATION_MISMATCH',
-  'WORKFLOW_IMPORT_AUDIT_SESSION_LOST', 'LEGACY_WORKFLOW_INVALID', 'LEGACY_INVENTORY_MISMATCH', 'LEGACY_PATH_INVALID',
+  'WORKFLOW_IMPORT_AUDIT_SESSION_LOST', 'LEGACY_WORKFLOW_INVALID', 'LEGACY_WHATSAPP_INVALID', 'LEGACY_INVENTORY_MISMATCH', 'LEGACY_PATH_INVALID',
   'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID', 'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING',
   'IMPORT_BATCH_CONFLICT', 'IMPORT_BATCH_COUNT', 'RECORD_KEY_UNAVAILABLE', 'RECORD_ENVELOPE_INVALID', '42501', '23503', '23505', '23514']);
 
@@ -19,7 +22,7 @@ export function workflowArchiveFailure(code = 'WORKFLOW_ARCHIVE_MISMATCH') {
   return Object.assign(new Error('O arquivo de automação diverge da origem aceita.'), { code });
 }
 
-function boundary() {
+function boundary(archive) {
   const reported = new WeakSet();
   return async (position, use) => {
     try { return await use(); }
@@ -30,37 +33,47 @@ function boundary() {
         const code = error?.code;
         if (validReasons.has(code)) reason = code;
       } catch { /* Port failures can contain private data. */ }
-      const safe = Object.freeze(Object.assign(workflowArchiveFailure('WORKFLOW_ARCHIVE_FAILED'), { position: Object.freeze(position), reason }));
+      const failure = archive.failure ?? (() => workflowArchiveFailure('WORKFLOW_ARCHIVE_FAILED'));
+      const safe = Object.freeze(Object.assign(failure(), { position: Object.freeze(position), reason }));
       reported.add(safe);
       throw safe;
     }
   };
 }
 
-export function workflowArchivePosition(purpose, { workspaceId, sourceManifestSha256, workflowPlanSha256, ordinal } = {}) {
+export function ordinalArchivePosition(archive, selection = {}) {
+  const { workspaceId, sourceManifestSha256 } = selection;
+  const ordinal = archive.fixedOrdinal ?? selection.ordinal;
+  const plan = archivePlan(archive);
+  const planSha256 = selection[plan.key];
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647
-    || ![sourceManifestSha256, workflowPlanSha256].every(value => typeof value === 'string' && value.length === 64 && digest.test(value))
-    || workflowPlanSha256 !== legacyWorkflowDefinitionPlanSha256(sourceManifestSha256)) throw workflowArchiveFailure();
-  return { workspaceId, sourceManifestSha256, workflowPlanSha256, ordinal,
+    || (archive.fixedOrdinal !== undefined && selection.ordinal !== undefined && selection.ordinal !== ordinal)
+    || ![sourceManifestSha256, planSha256].every(value => typeof value === 'string' && value.length === 64 && digest.test(value))
+    || planSha256 !== plan.digest(sourceManifestSha256)) throw workflowArchiveFailure();
+  return { workspaceId, sourceManifestSha256, [plan.key]: planSha256, ordinal,
     identityBatchId: identityBatchId(workspaceId, sourceManifestSha256),
-    batchId: deterministicImportBatchId([`follow-leadz.crm.${purpose}-batch`, version, workspaceId, workflowPlanSha256, ordinal]) };
+    batchId: deterministicImportBatchId([`follow-leadz.crm.${archive.purpose}-batch`, version, workspaceId, planSha256, ordinal]) };
+}
+
+export function workflowArchivePosition(purpose, selection) {
+  return ordinalArchivePosition({ purpose }, selection);
 }
 
 function checkpoint(archive, scope) {
-  return { batchId: scope.batchId, domain: archive.domain, manifestSha256: scope.workflowPlanSha256,
+  return { batchId: scope.batchId, domain: archive.domain, manifestSha256: planDigest(archive, scope),
     transformVersion: version, batchNumber: scope.ordinal, expectedCount: 1 };
 }
 
 const flagsFor = (archive, row) => Object.fromEntries(Object.keys(archive.columns).map(key => [key, row[key]]));
 
 function encryptionContext(archive, scope, row) {
-  const { workspaceId, sourceManifestSha256, workflowPlanSha256, identityBatchId, batchId, ordinal } = scope;
-  return { workspaceId, purpose: archive.purpose, recordId: JSON.stringify([version, sourceManifestSha256, workflowPlanSha256,
+  const { workspaceId, sourceManifestSha256, identityBatchId, batchId, ordinal } = scope;
+  return { workspaceId, purpose: archive.purpose, recordId: JSON.stringify([version, sourceManifestSha256, planDigest(archive, scope),
     identityBatchId, batchId, ordinal, ...Object.values(flagsFor(archive, row))]) };
 }
 
-function keys(scope) {
-  return [scope.workspaceId, Buffer.from(scope.sourceManifestSha256, 'hex'), Buffer.from(scope.workflowPlanSha256, 'hex'),
+function keys(archive, scope) {
+  return [scope.workspaceId, Buffer.from(scope.sourceManifestSha256, 'hex'), Buffer.from(planDigest(archive, scope), 'hex'),
     scope.ordinal, scope.identityBatchId, scope.batchId];
 }
 
@@ -69,14 +82,15 @@ async function verifyIdentity(tx, scope) {
 }
 
 // Archive descriptors are static module-owned configuration. Scope and record values use parameters.
-export async function readWorkflowEnvelope(tx, archive, scope, { optional = false } = {}) {
+export async function readOrdinalEnvelope(tx, archive, scope, { optional = false } = {}) {
   const flags = Object.entries(archive.columns).map(([key, column]) => `w.${column} AS "${key}"`).join(', ');
+  const { column } = archivePlan(archive);
   const { rows: [row] } = await tx.query(`SELECT ${flags}, w.envelope_version AS version, w.key_id AS "keyId", w.nonce, w.tag, w.ciphertext
     FROM crm.${archive.table} w JOIN crm.import_batches b ON b.workspace_id=w.workspace_id AND b.batch_id=w.batch_id
-      AND b.domain=w.domain AND b.manifest_sha256=w.workflow_plan_sha256 AND b.batch_number=w.ordinal
+      AND b.domain=w.domain AND b.manifest_sha256=w.${column} AND b.batch_number=w.ordinal
       AND b.transform_version=w.transform_version AND b.record_count=1
-    WHERE w.workspace_id=$1 AND w.source_manifest_sha256=$2 AND w.workflow_plan_sha256=$3 AND w.ordinal=$4
-      AND w.identity_batch_id=$5 AND w.batch_id=$6`, keys(scope));
+    WHERE w.workspace_id=$1 AND w.source_manifest_sha256=$2 AND w.${column}=$3 AND w.ordinal=$4
+      AND w.identity_batch_id=$5 AND w.batch_id=$6`, keys(archive, scope));
   if (!row && optional) return null;
   if (!row) throw workflowArchiveFailure();
   await verifyIdentity(tx, scope);
@@ -85,16 +99,16 @@ export async function readWorkflowEnvelope(tx, archive, scope, { optional = fals
 
 async function insertRecord(tx, archive, scope, flags, envelope) {
   const { version, keyId, nonce, tag, ciphertext } = envelope;
-  const values = [...keys(scope), ...Object.values(flagsFor(archive, flags)), version, keyId, nonce, tag, ciphertext];
+  const values = [...keys(archive, scope), ...Object.values(flagsFor(archive, flags)), version, keyId, nonce, tag, ciphertext];
   const { rowCount } = await tx.query(`INSERT INTO crm.${archive.table} (workspace_id, source_manifest_sha256,
-    workflow_plan_sha256, ordinal, identity_batch_id, batch_id, ${Object.values(archive.columns).join(', ')},
+    ${archivePlan(archive).column}, ordinal, identity_batch_id, batch_id, ${Object.values(archive.columns).join(', ')},
     envelope_version, key_id, nonce, tag, ciphertext)
     VALUES (${values.map((_, index) => '$' + (index + 1)).join(',')})`, values);
-  if (!isDeepStrictEqual(await readWorkflowEnvelope(tx, archive, scope), { ...flags, ...envelope })) throw workflowArchiveFailure();
+  if (!isDeepStrictEqual(await readOrdinalEnvelope(tx, archive, scope), { ...flags, ...envelope })) throw workflowArchiveFailure();
   return rowCount;
 }
 
-export async function openWorkflowEnvelope(encryption, archive, scope, row, use) {
+export async function openOrdinalEnvelope(encryption, archive, scope, row, use) {
   const bytes = await encryption.openBytes(encryptionContext(archive, scope, row), row);
   try {
     if (bytes.length > archive.maxBytes) throw workflowArchiveFailure();
@@ -107,12 +121,12 @@ export async function openWorkflowEnvelope(encryption, archive, scope, row, use)
 }
 
 const technicalRow = (archive, scope, flags, envelope) => [scope.ordinal, scope.batchId, scope.identityBatchId, scope.sourceManifestSha256,
-  scope.workflowPlanSha256, ...Object.values(flagsFor(archive, flags)), envelope];
+  planDigest(archive, scope), ...Object.values(flagsFor(archive, flags)), envelope];
 
 function projection(archive) {
   return `jsonb_build_object(
     'records', ARRAY(SELECT jsonb_build_array(ordinal, batch_id, identity_batch_id, pg_catalog.encode(source_manifest_sha256,'hex'),
-      pg_catalog.encode(workflow_plan_sha256,'hex'), ${Object.values(archive.columns).join(', ')},
+      pg_catalog.encode(${archivePlan(archive).column},'hex'), ${Object.values(archive.columns).join(', ')},
       jsonb_build_array(envelope_version, key_id, pg_catalog.encode(pg_catalog.sha256(nonce || tag || ciphertext),'hex')))
       FROM crm.${archive.table} WHERE workspace_id=$1 ORDER BY ordinal, batch_id),
     'checkpoints', ARRAY(SELECT jsonb_build_array(batch_id, domain, batch_number, transform_version,
@@ -138,10 +152,10 @@ async function useExisting(pool, encryption, archive, plan, source) {
   const { scope, parent, row: expected } = plan;
   const row = await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
     await parent?.assertUnchanged(tx);
-    return readWorkflowEnvelope(tx, archive, scope);
+    return readOrdinalEnvelope(tx, archive, scope);
   });
   if (!isDeepStrictEqual(technicalRow(archive, scope, row, archiveEnvelopeProof(row)), expected)) throw workflowArchiveFailure();
-  await openWorkflowEnvelope(encryption, archive, scope, row, (bytes, payload) => {
+  await openOrdinalEnvelope(encryption, archive, scope, row, (bytes, payload) => {
     parent?.verifyPayload(payload);
     if (!bytes.equals(source)) throw workflowArchiveFailure();
   });
@@ -150,7 +164,7 @@ async function useExisting(pool, encryption, archive, plan, source) {
 async function archiveNew(pool, encryption, archive, plan, bytes) {
   const { scope, flags, parent } = plan;
   const envelope = await encryption.sealBytes(encryptionContext(archive, scope, flags), bytes);
-  await openWorkflowEnvelope(encryption, archive, scope, { ...flags, ...envelope }, (opened, payload) => {
+  await openOrdinalEnvelope(encryption, archive, scope, { ...flags, ...envelope }, (opened, payload) => {
     parent?.verifyPayload(payload);
     if (!opened.equals(bytes)) throw workflowArchiveFailure();
   });
@@ -158,10 +172,10 @@ async function archiveNew(pool, encryption, archive, plan, bytes) {
     await parent?.assertUnchanged(tx);
     const saved = await applyImportBatchInTransaction(tx, scope.workspaceId, checkpoint(archive, scope),
       tx => insertRecord(tx, archive, scope, flags, envelope));
-    return { saved, existing: saved.replayed ? await readWorkflowEnvelope(tx, archive, scope) : null };
+    return { saved, existing: saved.replayed ? await readOrdinalEnvelope(tx, archive, scope) : null };
   });
   if (!existing) return { envelope: archiveEnvelopeProof(envelope), replayed: false };
-  await openWorkflowEnvelope(encryption, archive, scope, existing, (opened, payload) => {
+  await openOrdinalEnvelope(encryption, archive, scope, existing, (opened, payload) => {
     parent?.verifyPayload(payload);
     if (!isDeepStrictEqual(flagsFor(archive, existing), flags) || !opened.equals(bytes)) throw workflowArchiveFailure();
   });
@@ -179,7 +193,7 @@ async function reconcile(archive, source, scan, pool, audit, encryption, at) {
   let replayed = 0;
   await scan(item => at({ workspaceId, stage: archive.stage, ordinal: item.ordinal }, async () => {
     const { ordinal, metadata, bytes, code } = item;
-    const scope = workflowArchivePosition(archive.purpose, { ...selection, ordinal });
+    const scope = ordinalArchivePosition(archive, { ...selection, ordinal });
     const needsParent = resolveParent && (archive.parentRequired?.(item) ?? true);
     const parent = bytes && needsParent ? await resolveParent(scope, item) : null;
     if (!bytes || (needsParent && !parent)) {
@@ -216,41 +230,55 @@ async function reconcile(archive, source, scan, pool, audit, encryption, at) {
   return { ...selection, status, sourceCount, archived: [...planned.values()].map(plan => plan.report), pending, replayed, ...archive.paused };
 }
 
-export async function importWorkflowArchive(archive, ports, prepare) {
-  const at = boundary();
-  const source = await at({ stage: 'source' }, prepare);
-  const { workspaceId } = source.selection;
+export async function importOrdinalArchives(archives, ports, prepare) {
+  const at = boundary(archives[0]);
+  const sources = await at({ stage: 'source' }, prepare);
+  const { workspaceId } = sources[0].selection;
   return at({ workspaceId, stage: 'destination' }, () => {
     const { pool, auditPool, keyProvider } = ports ?? {};
     if (!pool || !auditPool || pool === auditPool || !keyProvider) throw workflowArchiveFailure('WORKFLOW_IMPORT_PORTS_REQUIRED');
     return withWorkflowImportAudit({ pool, auditPool }, ({ pool: bound, audit }) =>
-      withBatchRecordEncryption(keyProvider, encryption => {
-        const use = scan => reconcile(archive, source, scan, bound, audit, encryption, at);
-        return ['ready', 'unrecorded'].includes(source.status) ? source[archive.scan](use) : use(async () => {});
+      withBatchRecordEncryption(keyProvider, async encryption => {
+        const results = [];
+        for (const [index, archive] of archives.entries()) {
+          const source = sources[index];
+          if (source.selection.workspaceId !== workspaceId) throw workflowArchiveFailure();
+          const use = scan => reconcile(archive, source, scan, bound, audit, encryption, at);
+          results.push(await (['ready', 'unrecorded'].includes(source.status) ? source[archive.scan](use) : use(async () => {})));
+        }
+        return results;
       }));
   });
 }
 
-export async function withWorkflowArchive(archive, ports, selection, use) {
-  const at = boundary();
-  const scope = await at({ stage: 'selection' }, () => workflowArchivePosition(archive.purpose, selection));
+export async function importOrdinalArchive(archive, ports, prepare) {
+  const [result] = await importOrdinalArchives([archive], ports, async () => [await prepare()]);
+  return result;
+}
+
+export async function withOrdinalArchive(archive, ports, selection, use) {
+  const at = boundary(archive);
+  const scope = await at({ stage: 'selection' }, () => ordinalArchivePosition(archive, selection));
   const { workspaceId, ordinal } = scope;
   if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado do arquivo.');
   return at({ workspaceId, stage: archive.stage, ordinal }, () => {
     const { pool, keyProvider } = ports ?? {};
     if (!pool || !keyProvider) throw workflowArchiveFailure('WORKFLOW_IMPORT_PORTS_REQUIRED');
     return withBatchRecordEncryption(keyProvider, async encryption => {
-      const read = () => withWorkspaceTransaction(pool, workspaceId, tx => readWorkflowEnvelope(tx, archive, scope));
+      const read = () => withWorkspaceTransaction(pool, workspaceId, tx => readOrdinalEnvelope(tx, archive, scope));
       const row = await read();
       const parent = await archive.readParent?.(pool, encryption, scope, row);
-      return openWorkflowEnvelope(encryption, archive, scope, row, async (bytes, payload) => {
+      return openOrdinalEnvelope(encryption, archive, scope, row, async (bytes, payload) => {
         parent?.verifyPayload(payload);
         await withWorkspaceTransaction(pool, workspaceId, async tx => {
           await parent?.assertUnchanged(tx);
-          if (!isDeepStrictEqual(row, await readWorkflowEnvelope(tx, archive, scope))) throw workflowArchiveFailure();
+          if (!isDeepStrictEqual(row, await readOrdinalEnvelope(tx, archive, scope))) throw workflowArchiveFailure();
         });
         return use({ workspaceId, ...archive.report(ordinal, flagsFor(archive, row), payload), bytes });
       });
     });
   });
 }
+
+export { importOrdinalArchive as importWorkflowArchive, withOrdinalArchive as withWorkflowArchive,
+  readOrdinalEnvelope as readWorkflowEnvelope, openOrdinalEnvelope as openWorkflowEnvelope };

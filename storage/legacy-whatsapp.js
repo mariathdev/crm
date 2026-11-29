@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { boundedLegacyChannelText as bounded, isLegacyChannelId, isLegacyWhatsAppAccount,
   legacyChannelTable, readLegacyChannelRows } from './legacy-channel-source.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
@@ -15,6 +16,25 @@ const stateValue = value => value === 0n || value === 1n;
 const channelState = ({ archived, paused }) => !stateValue(archived) || !stateValue(paused) ? 'requires_review'
   : archived === 1n ? 'archived' : paused === 1n ? 'paused' : 'active';
 const countReport = (source = 'absent') => ({ source, corroborated: 0, requiresReview: 0, issues: {} });
+const channelLimit = 8192;
+const payloadFields = ['id', 'name', 'account', 'createdAt', 'updatedAt', 'historicalPaused', 'historicalArchived', 'ambiguousAccount'];
+export const maxWhatsAppChannelBytes = channelLimit;
+export const legacyWhatsAppPlanSha256 = manifestSha256 =>
+  createHash('sha256').update(JSON.stringify(['follow-leadz.crm.whatsapp-channels', 1, manifestSha256])).digest('hex');
+
+export function legacyWhatsAppConfigurationMetadata(payload) {
+  if (!payload || Object.keys(payload).length !== payloadFields.length || !payloadFields.every(key => Object.hasOwn(payload, key))) return null;
+  const { id, name, account, createdAt, updatedAt, historicalPaused, historicalArchived, ambiguousAccount } = payload;
+  if (!isLegacyChannelId(id) || typeof name !== 'string' || !name.isWellFormed() || !name || name !== name.trim() || name.length > 80
+    || (account !== null && account !== '' && !isLegacyWhatsAppAccount(account))
+    || ![historicalPaused, historicalArchived, ambiguousAccount].every(value => typeof value === 'boolean')
+    || (ambiguousAccount && (!account || historicalArchived))) return null;
+  const created = date(createdAt), updated = date(updatedAt);
+  if (created === null || updated === null || updated < created) return null;
+  return { kind: id === 'primary' ? 'primary' : 'secondary', state: historicalArchived ? 'archived' : historicalPaused ? 'paused' : 'active',
+    accountState: ambiguousAccount ? 'ambiguous' : account ? 'recorded' : 'unrecorded',
+    pairing: historicalArchived ? 'keep_archived' : 'pairing_required', ...paused };
+}
 
 function add(index, key, entry) {
   const entries = index.get(key) ?? [];
@@ -22,7 +42,7 @@ function add(index, key, entry) {
   entries.push(entry);
 }
 
-function readCatalog(database, session, source) {
+function readCatalog(database, session, source, configurations) {
   const rows = readLegacyChannelRows(database, 'main', { configuration: true });
   const byId = new Map(), byAccount = new Map(), channels = [];
   for (const row of rows ?? []) {
@@ -41,8 +61,9 @@ function readCatalog(database, session, source) {
     if (!validAccount && row.account_missing !== 1n && row.account !== '') codes.push('channel_account_invalid');
     const report = { ordinal: channels.length + 1, kind: validId ? row.id === 'primary' ? 'primary' : 'secondary' : 'unknown',
       state, account: validAccount ? 'recorded' : codes.includes('channel_account_invalid') ? 'unverified' : 'unrecorded',
-      session: validId ? session(row.id) : 'unverified', history: { messages: 0, scheduled: 0, recipientScopes: 0 }, codes };
+      ...(session && { session: validId ? session(row.id) : 'unverified' }), history: { messages: 0, scheduled: 0, recipientScopes: 0 }, codes };
     channels.push(report);
+    configurations?.push({ row, report });
     if (validId) add(byId, row.id, { report, created: timeVerified ? created : null, account: validAccount ? row.account : null });
     if (validAccount) add(byAccount, row.account, report);
   }
@@ -54,7 +75,7 @@ function readCatalog(database, session, source) {
     if (configured.length > 1) for (const report of configured) report.codes.push('channel_active_account_ambiguous');
   }
   const catalog = rows ? 'present' : source ? 'unrecorded' : 'absent';
-  return { catalog, byId, byAccount, channels, legacyPrimarySession: byId.has('primary') ? null : session('primary') };
+  return { catalog, byId, byAccount, channels, legacyPrimarySession: !session || byId.has('primary') ? null : session('primary') };
 }
 
 function readDefault(database, byId) {
@@ -157,6 +178,91 @@ function inspectWorkspace(database, session, channels) {
     } };
 }
 
+function privateChannel({ row, report }) {
+  if (report.codes.some(code => code !== 'channel_active_account_ambiguous')) return null;
+  const payload = { id: row.id, name: row.name, account: row.account, createdAt: row.created_at, updatedAt: row.updated_at,
+    historicalPaused: row.paused === 1n, historicalArchived: row.archived === 1n,
+    ambiguousAccount: report.codes.includes('channel_active_account_ambiguous') };
+  const metadata = legacyWhatsAppConfigurationMetadata(payload);
+  return metadata && { payload, metadata };
+}
+
+export const whatsappChannelFingerprint = (bytes, flags) => createHash('sha256').update(JSON.stringify([
+  flags.kind, flags.state, flags.accountState, flags.pairing, flags.connectionsPaused, flags.effectsPaused
+])).update(bytes).digest('hex');
+
+function prepareDefault(database, catalog, configurations, count) {
+  const observed = readDefault(database, catalog.byId);
+  const candidateOrdinal = observed.ordinal ?? null;
+  const target = candidateOrdinal && privateChannel(configurations[candidateOrdinal - 1]);
+  const selected = target && target.metadata.accountState !== 'ambiguous' ? target : null;
+  const state = selected ? 'recorded' : observed.status === 'recorded' ? 'requires_review' : observed.status;
+  const payload = { observedState: observed.status, candidateOrdinal, channelId: selected?.payload.id ?? null,
+    catalogState: catalog.catalog, channelCount: count };
+  return { ordinal: 1, metadata: { state, catalogState: catalog.catalog, channelCount: count, ...paused }, payload,
+    ...(selected && { channelOrdinal: candidateOrdinal, channelDigest: digestChannel(selected) }) };
+}
+
+function digestChannel({ payload, metadata }) {
+  const bytes = Buffer.from(JSON.stringify(payload));
+  try { return whatsappChannelFingerprint(bytes, metadata); }
+  finally { bytes.fill(0); }
+}
+
+async function withCatalogScan(directory, selection, sources, count, kind, use) {
+  return inspectAcceptedLegacyChannelSources(directory, selection.workspaceId, sources, async database => {
+    const configurations = [];
+    const catalog = readCatalog(database, null, sources.channels.status === 'present', configurations);
+    if (catalog.catalog === 'present' && configurations.length !== count) throw invalidArchiveSource();
+    let active = true, busy = false, borrowed;
+    const scan = async consume => {
+      if (!active || busy || typeof consume !== 'function') throw invalidArchiveSource();
+      busy = true;
+      try {
+        const records = kind === 'channel' ? configurations.map(item => ({ ordinal: item.report.ordinal, codes: item.report.codes,
+          ...privateChannel(item) })) : [prepareDefault(database, catalog, configurations, count)];
+        for (const { payload, ...record } of records) {
+          if (!active) throw invalidArchiveSource();
+          const bytes = payload ? Buffer.from(JSON.stringify(payload)) : null;
+          borrowed = bytes;
+          try { await consume(bytes && bytes.length <= channelLimit ? { ...record, bytes }
+            : { ordinal: record.ordinal, codes: record.codes, code: 'channel_configuration_requires_review' }); }
+          finally { bytes?.fill(0); borrowed = null; }
+          if (!active) throw invalidArchiveSource();
+        }
+      } finally { busy = false; }
+    };
+    try { return await use(scan); }
+    finally { active = false; borrowed?.fill(0); }
+  }, { observeSessions: false });
+}
+
+const workspaceSources = databases => {
+  const find = name => databases.find(({ file }) => file === name || file.endsWith(`/${name}`));
+  return { channels: find('channels.sqlite'), inbox: find('inbox.sqlite') };
+};
+const invalidArchiveSource = () => Object.assign(new Error('A configuração de canais diverge da cópia aceita.'), { code: 'LEGACY_WHATSAPP_INVALID' });
+
+/** Private catalog and selection projections, each rechecked against the same accepted SQLite files. */
+export async function prepareLegacyWhatsAppArchiveSource(directory, acceptedInventory, workspaceId) {
+  const manifest = structuredClone(acceptedInventory);
+  const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
+  const company = manifest.workspaces.find(({ id }) => id === workspaceId);
+  if (!company) throw invalidArchiveSource();
+  const sources = workspaceSources(company.databases);
+  const count = Number(sources.channels?.tables?.find(({ name }) => name === 'whatsapp_channels')?.rows ?? 0);
+  if (!Number.isInteger(count) || count < 0 || count > 2_147_483_647) throw invalidArchiveSource();
+  const selection = Object.freeze({ workspaceId, sourceManifestSha256, channelPlanSha256: legacyWhatsAppPlanSha256(sourceManifestSha256) });
+  const source = (kind, status, records) => ({ selection, status, count: records, withRecords(use) {
+    if (status !== 'ready' || typeof use !== 'function') throw invalidArchiveSource();
+    return withCatalogScan(directory, selection, sources, count, kind, use);
+  } });
+  return {
+    channels: source('channel', !company.provisioned ? 'unprovisioned' : sources.channels.status === 'present' ? 'ready' : 'absent', count),
+    defaultSelection: source('default', company.provisioned ? 'ready' : 'unprovisioned', Number(company.provisioned))
+  };
+}
+
 /** Reconcile a frozen installation without opening a WhatsApp connector or credential file. */
 export async function inventoryLegacyWhatsApp(directory, acceptedInventory) {
   try {
@@ -164,8 +270,7 @@ export async function inventoryLegacyWhatsApp(directory, acceptedInventory) {
     const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
     const workspaces = [];
     for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
-      const files = name => databases.find(({ file }) => file === name || file.endsWith(`/${name}`));
-      const channels = files('channels.sqlite'), inbox = files('inbox.sqlite');
+      const { channels, inbox } = workspaceSources(databases);
       const evidence = provisioned ? await inspectAcceptedLegacyChannelSources(directory, workspaceId, { channels, inbox },
         (database, session) => inspectWorkspace(database, session, channels?.status === 'present'))
         : { source: 'unprovisioned', channels: [], legacyPrimarySession: null, defaultSelection: { status: 'unrecorded' },

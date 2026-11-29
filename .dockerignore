@@ -98,6 +98,7 @@
 !storage/legacy-workflows.js
 !storage/legacy-channel-source.js
 !storage/legacy-whatsapp.js
+!storage/whatsapp-channels.js
 !storage/legacy-ai.js
 !storage/workflow-definitions.js
 !storage/workflow-archive.js

@@ -301,3 +301,11 @@ SELECT NOT EXISTS (
   \ir 036-workflow-event-evidence.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (36, 'workflow-event-evidence');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 37
+) AS apply_037 \gset
+\if :apply_037
+  \ir 037-whatsapp-channel-catalog.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (37, 'whatsapp-channel-catalog');
+\endif

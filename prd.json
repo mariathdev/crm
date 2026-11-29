@@ -1222,8 +1222,8 @@
         "Ensaiar duas empresas, retomada e restauro com chaves históricas."
       ],
       "priority": 94,
-      "passes": false,
-      "notes": "Plano 04-69. O inventário de configuração e histórico da MIG-65 foi aceito."
+      "passes": true,
+      "notes": "Plano 04-69 aprovado. Restauro de seis canais e três seleções com chaves históricas, checkpoints e conexões pausadas."
     },
     {
       "id": "MIG-68",
@@ -1237,6 +1237,19 @@
       "priority": 95,
       "passes": false,
       "notes": "Plano 04-70. O inventário da MIG-66 foi aceito."
+    },
+    {
+      "id": "MIG-69",
+      "title": "Autenticar e arquivar as definições de ações de IA",
+      "description": "Autenticar o cofre de origem no escopo da empresa e proteger as definições privadas no destino com execução pausada.",
+      "acceptanceCriteria": [
+        "Conferir a vinculação criptográfica à empresa e registrar material legado ausente ou divergente.",
+        "Cifrar envelopes de definição e autenticar checkpoints no manifesto aceito.",
+        "Ensaiar ação HTTPS, ação nativa, troca de origem, retomada e restauro com chaves históricas."
+      ],
+      "priority": 96,
+      "passes": false,
+      "notes": "Plano 04-71. O inventário da MIG-66 foi aceito."
     }
   ]
 }

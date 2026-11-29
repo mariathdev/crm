@@ -341,9 +341,9 @@ export function inspectAcceptedLegacyWorkflowSources(directory, workspaceId, { w
 }
 
 /** Read the frozen channel and inbox databases and observe only metadata of session files. */
-export function inspectAcceptedLegacyChannelSources(directory, workspaceId, { channels, inbox }, inspect) {
+export function inspectAcceptedLegacyChannelSources(directory, workspaceId, { channels, inbox }, inspect, { observeSessions = true } = {}) {
   return inspectAcceptedSources(directory, workspaceId, [[channelSource, channels], [inboxSource, inbox]], inspect,
-    { primary: channelSource, inspectSessions: true });
+    { primary: channelSource, inspectSessions: observeSessions, recheckSources: true });
 }
 
 /** Compare frozen AI, workflow and contact evidence within one accepted workspace. */

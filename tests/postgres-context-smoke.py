@@ -45,6 +45,7 @@ EMAIL_DELIVERY_RESTORE_READY = "PostgreSQL: histórico de envio de e-mail pronto
 WORKFLOW_DEFINITIONS_RESTORE_READY = "PostgreSQL: definições de automação prontas para exportação."
 WORKFLOW_RUNS_RESTORE_READY = "PostgreSQL: execuções de automação prontas para exportação."
 WORKFLOW_EVENTS_RESTORE_READY = "PostgreSQL: evidências de automação prontas para exportação."
+WHATSAPP_CATALOG_RESTORE_READY = "PostgreSQL: canais de WhatsApp prontos para exportação."
 
 
 def verify():
@@ -679,6 +680,30 @@ def verify():
         print(f"PostgreSQL: cópia cifrada preservou {count} evidências de automação e seus checkpoints.")
         run(*psql, "-d", "crm_workflow_events_restore_fixture", "-c", "NOTIFY crm_test_workflow_events_restore_complete")
 
+    def restore_whatsapp_catalog():
+        run(*psql, "-d", "crm_whatsapp_catalog_fixture", "-c", """DO $$
+          BEGIN
+            UPDATE crm.whatsapp_channels c SET tag = pg_catalog.set_byte(c.tag, 0, pg_catalog.get_byte(c.tag, 0) # 1)
+              WHERE EXISTS (SELECT FROM crm.whatsapp_channel_selections s WHERE s.workspace_id=c.workspace_id AND s.channel_batch_id=c.batch_id);
+            RAISE EXCEPTION 'O envelope de canal referenciado deveria ser imutável';
+          EXCEPTION WHEN foreign_key_violation THEN NULL;
+          END $$""", stdout=subprocess.PIPE)
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_whatsapp_catalog_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.whatsapp_channels", "--table=crm.whatsapp_channel_selections", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG67_CONFIGURACAO_PRIVADA", b"5511987600067", b"5511987600167", b"11111111-1111-4111-8111-111111111111")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.whatsapp_channels ") != 6 or dump.count(b"'canais-whatsapp'") != 6
+                or dump.count(b"INSERT INTO crm.whatsapp_channel_selections ") != 3 or dump.count(b"'selecao-canais-whatsapp'") != 3
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia do catálogo de canais diverge dos checkpoints ou contém conteúdo privado legível.")
+        run(*psql, "-d", "crm_whatsapp_catalog_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada preservou seis canais, três seleções e seus checkpoints.")
+        run(*psql, "-d", "crm_whatsapp_catalog_restore_fixture", "-c", "NOTIFY crm_test_whatsapp_catalog_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -863,6 +888,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_runs_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_events_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_events_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_whatsapp_catalog_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_whatsapp_catalog_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -980,7 +1007,9 @@ def verify():
             "-c", "REVOKE CONNECT ON DATABASE crm_workflow_runs_fixture, crm_workflow_runs_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_workflow_runs_fixture, crm_workflow_runs_restore_fixture TO crm_runtime, crm_backup",
             "-c", "REVOKE CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture FROM PUBLIC",
-            "-c", "GRANT CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture TO crm_runtime, crm_backup")
+            "-c", "GRANT CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture TO crm_runtime, crm_backup",
+            "-c", "REVOKE CONNECT ON DATABASE crm_whatsapp_catalog_fixture, crm_whatsapp_catalog_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_whatsapp_catalog_fixture, crm_whatsapp_catalog_restore_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -1237,6 +1266,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-events.test.js"],
                           WORKFLOW_EVENTS_RESTORE_READY, restore_workflow_events,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-whatsapp-channels.test.js"],
+                          WHATSAPP_CATALOG_RESTORE_READY, restore_whatsapp_catalog,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
