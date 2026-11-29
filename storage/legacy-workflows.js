@@ -20,8 +20,12 @@ const runLimit = 200n;
 const graphLimit = 24 * 1024 * 1024;
 const contextLimit = 4 * 1024 * 1024;
 export const maxWorkflowDefinitionBytes = 26 * 1024 * 1024;
+export const maxWorkflowRunBytes = 30 * 1024 * 1024;
 export const legacyWorkflowDefinitionPlanSha256 = manifestSha256 =>
   createHash('sha256').update(JSON.stringify(['follow-leadz.crm.workflow-definitions', 1, manifestSha256])).digest('hex');
+export const legacyWorkflowDefinitionFingerprint = (bytes, flags) => createHash('sha256').update(JSON.stringify([
+  flags.historicalEnabled, flags.graphState, flags.webhookBinding, flags.triggersPaused, flags.effectsPaused
+])).update(bytes).digest('hex');
 const upstreamCodes = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH']);
 
@@ -158,34 +162,52 @@ async function scanPrivateDefinitions(database, count, consume, active, track) {
   if (ordinal !== count) throw invalid();
 }
 
-/** Read private definitions in the inventory's ordinal order and on a single frozen source lease. */
-export async function prepareLegacyWorkflowDefinitionSource(directory, inventory, workspaceId) {
+function workflowSources(databases) {
+  const find = name => databases.find(({ file }) => file === name || file.endsWith(`/${name}`));
+  return { workflow: find('workflows.sqlite'), inbox: find('inbox.sqlite'), channels: find('channels.sqlite') };
+}
+
+async function prepareWorkflowSource(directory, inventory, workspaceId, tableName) {
   if (!isPostgresWorkspaceId(workspaceId)) throw invalid();
   const manifest = structuredClone(inventory);
   const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
   const company = manifest.workspaces.find(({ id }) => id === workspaceId);
   if (!company) throw invalid();
-  const workflow = company.databases.find(({ file }) => file === 'workflows.sqlite' || file.endsWith('/workflows.sqlite'));
+  const sources = workflowSources(company.databases);
+  const { workflow } = sources;
   const status = workflow?.status === 'present' ? 'ready' : company.provisioned ? 'absent' : 'unprovisioned';
-  const count = Number(workflow?.tables?.find(({ name }) => name === 'workflows')?.rows ?? 0);
+  const table = workflow?.tables?.find(({ name }) => name === tableName);
+  const count = Number(table?.rows ?? 0);
   if (!Number.isInteger(count) || count < 0 || count > 2_147_483_647) throw invalid();
   const selection = Object.freeze({ workspaceId, sourceManifestSha256, workflowPlanSha256: legacyWorkflowDefinitionPlanSha256(sourceManifestSha256) });
-  return { selection, status, count, async withDefinitions(use) {
-    if (status !== 'ready' || typeof use !== 'function') throw invalid();
-    return inspectAcceptedLegacyWorkflowSources(directory, workspaceId, { workflow }, async database => {
-      let active = true, busy = false, borrowed;
-      try {
-        return await use(async consume => {
-          if (!active || busy || typeof consume !== 'function') throw invalid();
-          busy = true;
-          try { await scanPrivateDefinitions(database, count, consume, () => active, bytes => { borrowed = bytes; }); }
-          finally { busy = false; }
-        });
-      } finally {
-        active = false;
-        borrowed?.fill(0);
-      }
-    });
+  return { selection, status: status === 'ready' && !table ? 'unrecorded' : status, count, sources };
+}
+
+async function withWorkflowScan(directory, scope, sources, scanner, use) {
+  if (typeof use !== 'function') throw invalid();
+  return inspectAcceptedLegacyWorkflowSources(directory, scope.selection.workspaceId, sources, async database => {
+    let active = true, busy = false, borrowed;
+    try {
+      return await use(async consume => {
+        if (!active || busy || typeof consume !== 'function') throw invalid();
+        busy = true;
+        try { await scanner(database, scope.count, consume, () => active, bytes => { borrowed = bytes; }); }
+        finally { busy = false; }
+      });
+    } finally {
+      active = false;
+      borrowed?.fill(0);
+    }
+  });
+}
+
+/** Read private definitions in the inventory's ordinal order and on a single frozen source lease. */
+export async function prepareLegacyWorkflowDefinitionSource(directory, inventory, workspaceId) {
+  const scope = await prepareWorkflowSource(directory, inventory, workspaceId, 'workflows');
+  const { selection, status, count } = scope;
+  return { selection, status, count, withDefinitions(use) {
+    if (status !== 'ready') throw invalid();
+    return withWorkflowScan(directory, scope, { workflow: scope.sources.workflow }, scanPrivateDefinitions, use);
   } };
 }
 
@@ -329,10 +351,10 @@ function waitIssue(run, state, graph, context, evidence, created, updated) {
     ? null : 'run_wait_evidence_incompatible';
 }
 
-function runs(database, decoder, flows, sources, logs) {
+function* runs(database, decoder, flows, sources, logs) {
   const columns = table(database, 'main', 'workflow_runs',
     ['id', 'flow_id', 'lead_id', 'account', 'snapshot', 'node_id', 'status', 'due_at', 'context', 'steps', 'created_at', 'updated_at'], true);
-  if (!columns) return null;
+  if (!columns) return;
   const contacts = contactLookup(database, sources.inbox?.status === 'present');
   const channels = channelLookup(database, sources.channels?.status === 'present');
   const rows = readBigInts(database.prepare(`SELECT ${bounded('r.id', 144)} AS id, ${bounded('flow_id', 144)} AS flow_id, lead_id,
@@ -342,9 +364,10 @@ function runs(database, decoder, flows, sources, logs) {
     count(*) OVER(PARTITION BY r.id COLLATE BINARY) AS id_matches,
     count(*) OVER(PARTITION BY status COLLATE BINARY IN ('pending','processing','waiting_input','waiting_delay'),
       lead_id, account COLLATE BINARY) AS peers FROM main.workflow_runs r ORDER BY r.id COLLATE BINARY`));
-  const result = [];
+  let ordinal = 0;
   for (const row of rows.iterate()) {
-    const ordinal = result.length + 1, codes = [];
+    ordinal += 1;
+    const codes = [];
     const state = knownStates.has(row.status) ? row.status : 'unknown';
     const graph = graphProof(row.snapshot, decoder, { strict: true, persisted: true });
     const context = decode(row.context, decoder);
@@ -388,9 +411,8 @@ function runs(database, decoder, flows, sources, logs) {
         if (!codes.length) disposition = 'wait_corroborated';
       }
     }
-    result.push({ ordinal, ...(flow && { workflowOrdinal: flow.ordinal }), state, disposition, codes });
+    yield { row, graph, context, report: { ordinal, ...(flow && { workflowOrdinal: flow.ordinal }), state, disposition, codes } };
   }
-  return result;
 }
 
 function inspect(database, sources) {
@@ -406,8 +428,84 @@ function inspect(database, sources) {
       row.codes.push('workflow_unbound_effect_requires_review');
     }
   }
-  const executions = runs(database, decoder, flows.byId, sources, logs);
-  return { workflows: flows.result, runs: executions ?? [], runSource: executions ? 'present' : 'unrecorded' };
+  const executions = Array.from(runs(database, decoder, flows.byId, sources, logs), item => item.report);
+  return { workflows: flows.result, runs: executions,
+    runSource: table(database, 'main', 'workflow_runs', [], true) ? 'present' : 'unrecorded' };
+}
+
+const runFields = ['id', 'flowId', 'leadId', 'account', 'graph', 'nodeId', 'dueAt', 'context', 'steps', 'createdAt', 'updatedAt', 'codes'];
+const validRunId = value => typeof value === 'string' && uuid.test(value);
+const validRunText = (value, maximum) => typeof value === 'string' && value.length <= maximum && value.isWellFormed();
+
+/** Validate the private run format and the paused classifications authenticated by the envelope. */
+export function validLegacyWorkflowRun(payload, state, disposition) {
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).length !== runFields.length
+    || !runFields.every(field => Object.hasOwn(payload, field)) || !knownStates.has(state)) return false;
+  const { id, flowId, leadId, account, graph, nodeId, dueAt, context, steps, createdAt, updatedAt, codes } = payload;
+  if (!validRunId(id) || !validRunId(flowId) || typeof leadId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(leadId)
+    || BigInt(leadId) > 9223372036854775807n || !validRunText(account, 120)
+    || (nodeId !== null && !validRunText(nodeId, 80)) || (dueAt !== null && !validRunText(dueAt, 40))
+    || !context || typeof context !== 'object' || Array.isArray(context)
+    || !Number.isInteger(steps) || steps < 0 || steps > Number(runLimit) || time(createdAt) === null || time(updatedAt) === null
+    || !Array.isArray(codes) || codes.length > 32 || !codes.every(code => typeof code === 'string' && /^run_[a-z_]+$/.test(code))) return false;
+  if (disposition === 'wait_corroborated' && (codes.length || !['waiting_delay', 'waiting_input'].includes(state))) return false;
+  if (disposition === 'closed' && !closed.has(state)) return false;
+  if (['processing', 'uncertain'].includes(state) && disposition !== 'effect_uncertain') return false;
+  if (!['wait_corroborated', 'closed', 'effect_uncertain', 'requires_review'].includes(disposition)) return false;
+  try { return isDeepStrictEqual(graph, validateGraph(graph, { strict: true })); }
+  catch { return false; }
+}
+
+async function scanPrivateRuns(database, sources, count, consume, active, track) {
+  if (!table(database, 'main', 'workflow_runs', [], true)) {
+    if (count !== 0) throw invalid();
+    return;
+  }
+  const decoder = new TextDecoder(database.prepare('PRAGMA main.encoding').get().encoding, { fatal: true, ignoreBOM: true });
+  const flows = definitions(database, decoder);
+  const definitionDigests = new Map();
+  const definitionCount = Number(sources.workflow.tables.find(({ name }) => name === 'workflows')?.rows ?? 0);
+  await scanPrivateDefinitions(database, definitionCount, ({ ordinal, bytes, metadata }) => {
+    if (bytes) definitionDigests.set(ordinal, legacyWorkflowDefinitionFingerprint(bytes, metadata));
+  }, active, track);
+  const logs = logIndex(database);
+  let seen = 0;
+  for (const { row, graph, context, report } of runs(database, decoder, flows.byId, sources, logs)) {
+    if (!active()) throw invalid();
+    seen += 1;
+    const { workflowOrdinal, state, disposition, codes } = report;
+    const definitionDigest = definitionDigests.get(workflowOrdinal);
+    const metadata = { state, disposition, workersPaused: true, effectsPaused: true };
+    const payload = { id: row.id, flowId: row.flow_id, leadId: row.lead_id?.toString(), account: row.account,
+      graph: graph && { start: graph.start, nodes: graph.nodes }, nodeId: row.node_id, dueAt: row.due_at, context,
+      steps: typeof row.steps === 'bigint' ? Number(row.steps) : null, createdAt: row.created_at, updatedAt: row.updated_at, codes };
+    const shape = (row.node_id !== null || row.no_node === 1n) && (row.due_at !== null || row.due_missing === 1n)
+      && validLegacyWorkflowRun(payload, state, disposition);
+    const bytes = shape && definitionDigest ? Buffer.from(JSON.stringify(payload)) : null;
+    track(bytes);
+    try {
+      const code = !definitionDigest ? 'workflow_run_definition_source_unverified' : 'workflow_run_payload_requires_review';
+      await consume(bytes && bytes.length <= maxWorkflowRunBytes
+        ? { ...report, metadata, bytes, definitionDigest }
+        : { ...report, code });
+      if (!active()) throw invalid();
+    } finally {
+      bytes?.fill(0);
+      track(null);
+    }
+  }
+  if (seen !== count) throw invalid();
+}
+
+/** Borrow execution bytes and evidence derived from the same frozen definition, inbox and channel snapshots. */
+export async function prepareLegacyWorkflowRunSource(directory, inventory, workspaceId) {
+  const scope = await prepareWorkflowSource(directory, inventory, workspaceId, 'workflow_runs');
+  const { selection, status, count, sources } = scope;
+  return { selection, status, count, withRuns(use) {
+    if (status !== 'ready' && status !== 'unrecorded') throw invalid();
+    const scan = (database, ...args) => scanPrivateRuns(database, sources, ...args);
+    return withWorkflowScan(directory, scope, sources, scan, use);
+  } };
 }
 
 /** Inventory execution evidence without opening the workflow engine, transports or session keys. */
@@ -417,8 +515,7 @@ export async function inventoryLegacyWorkflows(directory, acceptedInventory) {
     const { manifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
     const workspaces = [];
     for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
-      const find = name => databases.find(({ file }) => file === name || file.endsWith(`/${name}`));
-      const sources = { workflow: find('workflows.sqlite'), inbox: find('inbox.sqlite'), channels: find('channels.sqlite') };
+      const sources = workflowSources(databases);
       const status = sources.workflow?.status === 'present' ? 'ready' : provisioned ? 'absent' : 'unprovisioned';
       const evidence = status === 'ready' ? await inspectAcceptedLegacyWorkflowSources(directory, workspaceId, sources,
         database => inspect(database, sources)) : { workflows: [], runs: [], runSource: 'absent' };

@@ -1144,8 +1144,21 @@
         "Ensaiar retomada e restauro com chaves históricas em duas empresas com IDs coincidentes."
       ],
       "priority": 88,
+      "passes": true,
+      "notes": "Plano 04-63 aprovado em revisão independente. A migração 035 restaurou 26 execuções e 27 definições de duas empresas com chaves históricas, vínculo autenticado e workers pausados."
+    },
+    {
+      "id": "MIG-62",
+      "title": "Conciliar reservas de eventos e evidências de efeito da automação",
+      "description": "Inventariar o histórico de reservas, execução e recebimento na origem aceita e registrar vínculos e lacunas por empresa.",
+      "acceptanceCriteria": [
+        "Distinguir os formatos históricos de reserva e a evidência insuficiente de processamento.",
+        "Registrar pendências, colisões e falta de vínculo com ordinais e códigos técnicos.",
+        "Ensaiar duas empresas, eventos sem execução comprovada e efeitos pausados."
+      ],
+      "priority": 89,
       "passes": false,
-      "notes": "Plano 04-63. Depende da prova de inventário e do arquivo cifrado das definições."
+      "notes": "Plano 04-64. Depende do arquivo de execuções e das regras de reconciliação de efeitos da fila."
     }
   ]
 }

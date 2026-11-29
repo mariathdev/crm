@@ -289,6 +289,14 @@ O envelope conserva identificador, nome, condição do gatilho, grafo normalizad
 
 Inclua `crm.workflow_definitions`, `crm.import_batches` e `crm.imported_memberships` na cópia lógica. Depois do restauro, repita a carga com o mesmo manifesto e as chaves históricas. Use `withArchivedWorkflowDefinition({ pool, keyProvider }, selection, callback)` no processo autorizado para verificar os bytes recuperados. A seleção inclui empresa, manifesto, plano `workflowPlanSha256` e ordinal. O buffer emprestado é limpo ao terminar o callback. Uma carga interrompida preserva os lotes confirmados. O lote interrompido é revertido junto com seu checkpoint. [Migração](034-workflow-definitions.sql) · [Ensaio PostgreSQL](../../tests/postgres-workflow-definitions.test.js)
 
+## Carga e restauro das execuções de automação
+
+Execute `importLegacyWorkflowRuns({ pool, auditPool, keyProvider }, directory, manifest, { workspaceId })` após arquivar as definições da mesma empresa. O leitor usa as cópias aceitas de automação, inbox e canais e aplica o inventário aos registros da execução. O vínculo ao envelope da definição inclui empresa, identidade, plano, ordinal, versão, chave e impressão digital com os estados autenticados. A carga também compara a definição recuperada com a definição da origem aceita antes de arquivar uma execução.
+
+A finalidade `workflow-run` protege identificadores, grafo executado, posição, prazo, contexto e referências. Estado legado e disposição para recuperação são autenticados separadamente. Uma execução com definição alterada pode manter o grafo original como evidência cifrada e continuar pendente de revisão. Execuções sem definição comprovável ou com payload incompatível ficam pendentes por ordinal. Workers e efeitos permanecem pausados.
+
+Inclua `crm.workflow_runs`, `crm.workflow_definitions`, `crm.import_batches` e `crm.imported_memberships` no backup. Repita a carga restaurada com o mesmo manifesto e as chaves históricas da definição e da execução. `withArchivedWorkflowRun` autentica os dois envelopes antes de emprestar o buffer no callback de recuperação. [Migração](035-workflow-runs.sql) · [Ensaio PostgreSQL](../../tests/postgres-workflow-runs.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

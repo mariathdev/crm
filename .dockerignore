@@ -97,6 +97,8 @@
 !storage/legacy-email-recovery.js
 !storage/legacy-workflows.js
 !storage/workflow-definitions.js
+!storage/workflow-archive.js
+!storage/workflow-runs.js
 !storage/email-archive-headers.js
 !storage/email-delivery-evidence.js
 !storage/email-reply-evidence.js
@@ -146,6 +148,7 @@
 !tests/legacy-company-profile-fixture.js
 !tests/legacy-oauth-fixture.js
 !tests/legacy-email-fixture.js
+!tests/legacy-workflow-fixture.js
 !tests/legacy-task-provenance-fixture.js
 !tests/legacy-meeting-fixture.js
 !tests/crm-16-integration-smoke.py
