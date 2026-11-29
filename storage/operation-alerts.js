@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { RequestError } from '../server-utils.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyOperationAlertDisposition, legacyOperationAlertPlanSha256, readLegacyOperationAlertBatch,
@@ -49,11 +50,12 @@ function timestamp(raw, normalized) {
   } catch { throw mismatch(); }
 }
 
-function prepareAlerts(alerts, { batchSize, batchNumber }, tasks) {
+function prepareAlerts(alerts, { batchSize, batchNumber }, tasks, ordinals) {
   if (!Array.isArray(alerts) || !alerts.length || alerts.length > batchSize) throw mismatch();
   return alerts.map((data, index) => {
-    const batchPosition = index + 1;
-    const ordinal = (batchNumber - 1) * batchSize + batchPosition;
+    const offset = (batchNumber - 1) * batchSize;
+    const ordinal = ordinals ? ordinals[index] : offset + index + 1;
+    const batchPosition = ordinal - offset;
     if (data?.ordinal !== ordinal) throw mismatch();
     const task = tasks.get(data.taskOrdinal);
     const { id, taskId, userId, type, version: alertVersion } = data;
@@ -72,17 +74,20 @@ function prepareAlerts(alerts, { batchSize, batchNumber }, tasks) {
   });
 }
 
-function readRows(tx, { workspaceId, batchId, sourceManifestSha256, tasksPlanSha256, alertsPlanSha256,
-  identityBatchId, batchNumber, batchSize }) {
+const readScope = `FROM crm.operation_alerts WHERE workspace_id=$1 AND batch_id=$2 AND source_manifest_sha256=$3 AND tasks_plan_sha256=$4
+  AND alerts_plan_sha256=$5 AND identity_batch_id=$6 AND batch_number=$7 AND batch_size=$8`;
+const readScopeFields = ({ workspaceId, batchId, sourceManifestSha256, tasksPlanSha256, alertsPlanSha256, identityBatchId, batchNumber, batchSize }) =>
+  [workspaceId, batchId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(tasksPlanSha256, 'hex'),
+    Buffer.from(alertsPlanSha256, 'hex'), identityBatchId, batchNumber, batchSize];
+
+function readRows(tx, scope, ordinals = null) {
   return tx.query(`SELECT alert_ordinal::text AS ordinal, batch_position AS "batchPosition", task_ordinal::text AS "taskOrdinal",
     source_task_version::text AS "taskVersion", source_task_status AS "taskStatus", source_task_assignee_id AS "taskAssigneeId",
     recipient_user_id AS "recipientId", alert_version::text AS "alertVersion", alert_type AS type, created_at_ms::text AS "createdMs",
     read_at_ms::text AS "readMs", disposition, dispatch_paused AS "dispatchPaused", envelope_version AS version, key_id AS "keyId",
     pg_catalog.encode(nonce,'hex') AS nonce, pg_catalog.encode(tag,'hex') AS tag, pg_catalog.encode(ciphertext,'hex') AS ciphertext
-    FROM crm.operation_alerts WHERE workspace_id=$1 AND batch_id=$2 AND source_manifest_sha256=$3 AND tasks_plan_sha256=$4
-      AND alerts_plan_sha256=$5 AND identity_batch_id=$6 AND batch_number=$7 AND batch_size=$8 ORDER BY batch_position`,
-  [workspaceId, batchId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(tasksPlanSha256, 'hex'),
-    Buffer.from(alertsPlanSha256, 'hex'), identityBatchId, batchNumber, batchSize]);
+    ${readScope} AND ($9::bigint[] IS NULL OR alert_ordinal=ANY($9::bigint[])) ORDER BY batch_position`,
+  [...readScopeFields(scope), ordinals]);
 }
 
 async function verifyParents(tx, scope, parents, entries) {
@@ -126,13 +131,19 @@ export function createOperationAlertRepository({ pool, keyProvider }) {
   const tasks = createOperationTaskRepository({ pool, keyProvider });
   const parentsFor = (scope, alerts) => tasks.verifyTaskReferences(scope, alerts.map(alert => alert.taskOrdinal));
 
-  async function readSnapshot(tx, scope) {
+  async function readSnapshot(tx, scope, ordinals = null) {
     const { workspaceId, batchId, alertsPlanSha256, batchNumber } = scope;
     const { rows: [saved] } = await tx.query(`SELECT record_count FROM crm.import_batches
       WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
     [workspaceId, batchId, domain, Buffer.from(alertsPlanSha256, 'hex'), version, batchNumber]);
-    const { rows } = await readRows(tx, scope);
-    if (!rows.length || saved?.record_count !== rows.length) throw mismatch();
+    const { rows } = await readRows(tx, scope, ordinals);
+    let count = rows.length;
+    if (ordinals) {
+      if (rows.length !== ordinals.length) throw mismatch();
+      const { rows: [total] } = await tx.query(`SELECT count(*)::int AS count ${readScope}`, readScopeFields(scope));
+      count = total.count;
+    }
+    if (!rows.length || saved?.record_count !== count) throw mismatch();
     return rows;
   }
 
@@ -168,7 +179,52 @@ export function createOperationAlertRepository({ pool, keyProvider }) {
     return saved;
   }
 
+  async function readArchivedInTransaction(tx, workspaceId, member, loadVisibleTasks) {
+    const { rows } = await tx.query(`SELECT pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256",
+      pg_catalog.encode(tasks_plan_sha256,'hex') AS "tasksPlanSha256",
+      pg_catalog.encode(alerts_plan_sha256,'hex') AS "alertsPlanSha256",
+      batch_number AS "batchNumber",batch_size AS "batchSize",alert_ordinal::text AS ordinal,
+      task_ordinal::text AS "taskOrdinal",pg_catalog.octet_length(ciphertext) AS bytes
+      FROM crm.operation_alerts WHERE workspace_id=$1 AND recipient_user_id=$2 AND disposition='current'
+      ORDER BY created_at_ms DESC,alert_ordinal DESC LIMIT 100`, [workspaceId, member.id]);
+    if (!rows.length) return [];
+    const { sourceManifestSha256, tasksPlanSha256 } = rows[0];
+    if (rows.some(row => row.sourceManifestSha256 !== sourceManifestSha256 || row.tasksPlanSha256 !== tasksPlanSha256)) throw mismatch();
+    const taskOrdinals = [...new Set(rows.map(({ taskOrdinal }) => Number(taskOrdinal)))];
+    const visible = await loadVisibleTasks({ sourceManifestSha256, tasksPlanSha256, taskOrdinals });
+    const parents = new Map(visible.map(task => [task.ordinal, { ...task, version: String(task.version) }]));
+    const groups = new Map();
+    let budget = 4 * 1024 * 1024;
+    for (const row of rows) {
+      if (!parents.has(Number(row.taskOrdinal))) continue;
+      budget -= row.bytes;
+      if (budget < 0) throw new RequestError(409, 'O histórico de alertas excede o limite da consulta.');
+      if (!groups.has(row.batchNumber)) groups.set(row.batchNumber, { scope: operationAlertPosition({ workspaceId, ...row }), ordinals: [] });
+      const { scope, ordinals } = groups.get(row.batchNumber);
+      if (scope.batchSize !== row.batchSize || scope.alertsPlanSha256 !== row.alertsPlanSha256) throw mismatch();
+      ordinals.push(Number(row.ordinal));
+    }
+    return withBatchRecordEncryption(keyProvider, async encryption => {
+      const notifications = [];
+      for (const { scope, ordinals } of groups.values()) {
+        ordinals.sort((a, b) => a - b);
+        const sealed = await readSnapshot(tx, scope, ordinals);
+        const data = await openAlerts(encryption, scope, sealed);
+        const entries = prepareAlerts(data, scope, parents, ordinals);
+        if (!isDeepStrictEqual(sealed.map(coordinates), entries.map(({ row }) => row))
+          || !await matchesImportedActivity(tx, scope, data.map(alert => [alert.userId, alert.userActive]))) throw mismatch();
+        for (const alert of data) {
+          if (!alert.current || alert.userId !== member.id) throw mismatch();
+          const { id, taskId, userId, type, message, dueAt, createdAt, readAt } = alert;
+          notifications.push({ id, taskId, userId, type, message, dueAt, createdAt, readAt, archived: true });
+        }
+      }
+      return notifications.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id));
+    });
+  }
+
   return {
+    readArchivedInTransaction,
     async readBatch(selection, { taskLeadReferences } = {}) {
       const entries = await readVerified(operationAlertPosition(selection), taskLeadReferences);
       return entries.map(({ data, row }) => ({ ...data, disposition: row.disposition, dispatchPaused: row.dispatchPaused }));

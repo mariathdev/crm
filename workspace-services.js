@@ -79,7 +79,8 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    const board=await runtime.readBoard({canRead:value=>canAccessLead(viewer,value),includeHistory:false,includeActivity:false,checkAccess});
    const team=await members();
    await checkAccess();
-   return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true});
+   return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true,
+    taskAlertsArchived:Boolean(runtime.readArchivedTaskAlerts)});
   }
   return respond({members:await members(),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(leadOption),pipelines:pipelines()});
  }
@@ -229,6 +230,17 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  found=match(path,'/api/tasks/'+uuid);
  if(found){const value=task(found[1],method!=='GET');if(method==='GET')return respond({task:value});if(['PATCH','PUT'].includes(method)){const input=await read();if(input.leadId)lead(input.leadId);return respond({task:ops.updateTask(value.id,input,actor)});}}
  if(path==='/api/task-alerts'&&method==='GET'){
+  if(runtime.readArchivedTaskAlerts){
+   const accessVersion=runtime.leadAccessVersion();
+   const alerts=await runtime.readArchivedTaskAlerts(async tx=>{
+    const member=await currentMember(request,tx);
+    enforceRoutePermissions({user:member,path,method,params});
+    return member;
+   });
+   await currentMember();
+   runtime.assertLeadAccessVersion(accessVersion);
+   return respond({alerts,notifications:alerts,unreadCount:alerts.filter(value=>!value.readAt).length,archiveOnly:true});
+  }
   ops.checkDue();const alerts=ops.notifications(actor).filter(value=>{try{return Boolean(task(value.taskId));}catch{return false;}});return respond({alerts,notifications:alerts,unreadCount:alerts.filter(value=>!value.readAt&&!value.read).length});
  }
  found=match(path,'/api/task-alerts/'+uuid);

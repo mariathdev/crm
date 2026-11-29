@@ -21,7 +21,8 @@ import { openCrm } from '../crm.js';
 import { createEmailService } from '../email-service.js';
 import { createOperations } from '../operations.js';
 import { createOperationTaskRepository } from '../storage/operation-tasks.js';
-import { planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
+import { createOperationAlertRepository } from '../storage/operation-alerts.js';
+import { legacyOperationAlertPlanSha256, planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
 import { createEmailMessageRepository } from '../storage/email-messages.js';
 import { createEmailAttachmentRepository } from '../storage/email-attachments.js';
@@ -1709,11 +1710,15 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
   const archiveOwner = { id: 'owner', name: 'Responsável do ensaio', permissions: ['tasks.manage'] };
-  const operations = createOperations({ directory: sourceDirectory, team: [archiveOwner] });
+  let operationTime = Date.parse('2027-02-01T16:00:00.000Z');
+  const operations = createOperations({ directory: sourceDirectory, team: [archiveOwner], now: () => operationTime });
   let task;
   try {
     task = operations.createTask({ title: 'Retorno comercial arquivado', description: 'Tarefa sintética migrada com o e-mail.',
       dueAt: '2027-02-01T17:00:00.000Z' }, archiveOwner);
+    operationTime += 2 * 60 * 60 * 1000;
+    assert.equal(operations.checkDue().created, 1);
+    [task.archiveAlert] = operations.notifications(archiveOwner);
   } finally { operations.close(); }
   const manifest = await inventoryLegacyCopy(sourceDirectory);
   const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
@@ -1731,10 +1736,16 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const taskPlan = await planLegacyOperationTasks(sourceDirectory, manifest);
   const taskCustody = readFileSync(join(sourceDirectory, 'operations-vault.key'));
   try {
-    const checkpoint = await createOperationTaskRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, {
+    const taskScope = {
       workspaceId: 'default', sourceManifestSha256: taskPlan.manifestSha256, tasksPlanSha256: taskPlan.planSha256, batchNumber: 1
-    }, { getLegacyKey: () => taskCustody });
+    };
+    const taskKeys = { getLegacyKey: () => taskCustody };
+    const checkpoint = await createOperationTaskRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, taskScope, taskKeys);
     assert.equal(checkpoint.expectedCount, 1);
+    const alertCheckpoint = await createOperationAlertRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, {
+      ...taskScope, alertsPlanSha256: legacyOperationAlertPlanSha256(taskPlan.planSha256)
+    }, taskKeys);
+    assert.equal(alertCheckpoint.expectedCount, 1);
   } finally { taskCustody.fill(0); }
   return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task };
 }
@@ -1743,6 +1754,7 @@ async function verifyHttpTaskArchive(api, cookie, expected) {
   const context = await api('/api/workspace-context', undefined, cookie);
   assert.equal(context.status, 200, context.body);
   assert.equal(JSON.parse(context.body).taskArchive, true);
+  assert.equal(JSON.parse(context.body).taskAlertsArchived, true);
   const list = await api('/api/tasks?status=open', undefined, cookie);
   assert.equal(list.status, 200, list.body);
   const payload = JSON.parse(list.body);
@@ -1754,6 +1766,13 @@ async function verifyHttpTaskArchive(api, cookie, expected) {
   const filtered = await api('/api/tasks?' + new URLSearchParams({ id: expected.id, mine: '1', status: 'active' }), undefined, cookie);
   assert.equal(filtered.status, 200, filtered.body);
   assert.equal(JSON.parse(filtered.body).tasks[0].id, expected.id);
+  const alerts = await api('/api/task-alerts', undefined, cookie);
+  assert.equal(alerts.status, 200, alerts.body);
+  const result = JSON.parse(alerts.body);
+  assert.equal(result.archiveOnly, true);
+  assert.equal(result.unreadCount, 1);
+  assert.deepEqual(result.alerts.map(({ id, taskId, message }) => [id, taskId, message]),
+    [[expected.archiveAlert.id, expected.id, expected.archiveAlert.message]]);
 }
 
 async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText }) {

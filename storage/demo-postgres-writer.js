@@ -16,6 +16,7 @@ import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader } from './email-messages.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
+import { createOperationAlertRepository } from './operation-alerts.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -150,6 +151,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const archivedEmail = createArchivedEmailReader(keyProvider);
   const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
   const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
+  const archivedAlerts = createOperationAlertRepository({ pool: writerPool, keyProvider });
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -317,6 +319,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
+      if (method === 'GET' && path === '/api/task-alerts') return;
       if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
@@ -523,6 +526,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
             return archivedTasks.readArchivedInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member));
+          });
+        },
+        readArchivedTaskAlerts(requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            return archivedAlerts.readArchivedInTransaction(tx, workspaceId, member, references =>
+              archivedTasks.readArchivedInTransaction(tx, workspaceId, member, { mine: '1' }, canReadArchivedLead(tx, member), references));
           });
         },
         readArchivedEmail(query, requireViewer) {

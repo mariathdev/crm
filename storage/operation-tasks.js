@@ -269,7 +269,7 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
     });
   }
 
-  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead) {
+  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, references = null) {
     const { id = null, assigneeId = '', status = 'all', search = '' } = input;
     let leadId = null;
     if (input.leadId) {
@@ -282,6 +282,10 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
       WHERE workspace_id=$1 ORDER BY source_manifest_sha256 LIMIT 2`, [workspaceId]);
     if (!sources.length) return [];
     if (sources.length > 1) throw new RequestError(409, 'Há mais de um arquivo de tarefas para esta empresa. Concilie a origem.');
+    if (references && (references.sourceManifestSha256 !== sources[0].sourceManifestSha256
+      || references.tasksPlanSha256 !== sources[0].tasksPlanSha256 || !Array.isArray(references.taskOrdinals)
+      || references.taskOrdinals.length > 100
+      || references.taskOrdinals.some(ordinal => !Number.isSafeInteger(ordinal) || ordinal < 1))) throw mismatch();
 
     const root = { workspaceId, ...sources[0], identityBatchId: identityBatchId(workspaceId, sources[0].sourceManifestSha256) };
     const stored = await readPin(tx, root);
@@ -304,8 +308,10 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
           AND ($8='all' OR t.status=$8 OR ($8='active' AND t.status IN ('open','in_progress'))
             OR ($8='overdue' AND t.status IN ('open','in_progress') AND t.due_at_ms<$9))
           AND ($10::bigint IS NULL OR t.due_at_ms>=$10) AND ($11::bigint IS NULL OR t.due_at_ms<$11)
+          AND ($12::bigint[] IS NULL OR t.task_ordinal=ANY($12))
         ORDER BY t.task_ordinal LIMIT 3201`,
-      [workspaceId, root.sourceManifestSha256, team, member.id, idDigest, assigneeId, leadId, status, at, from, until]);
+      [workspaceId, root.sourceManifestSha256, team, member.id, idDigest, assigneeId, leadId, status, at, from, until,
+        references?.taskOrdinals ?? null]);
       if (rows.length > 3200) throw archiveLimit();
       const batches = new Map(), leadAccess = new Map();
       let budget = 8 * 1024 * 1024;
@@ -335,7 +341,9 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
             if (task.leadIssue || (!team && member.id !== task.ownerUserId && member.id !== task.assigneeId)) continue;
             if (task.linkedLeadId && !leadAccess.get(task.linkedLeadId)) continue;
             const dto = taskDto(task, at);
-            if (!needle || `${dto.title} ${dto.description} ${dto.assigneeName}`.toLocaleLowerCase('pt-BR').includes(needle)) accepted.push(dto);
+            if (!needle || `${dto.title} ${dto.description} ${dto.assigneeName}`.toLocaleLowerCase('pt-BR').includes(needle)) {
+              accepted.push(references ? { ...dto, ordinal: task.ordinal } : dto);
+            }
           }
         }
         return accepted;

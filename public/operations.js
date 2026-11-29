@@ -42,11 +42,13 @@ async function loadContext(force=false){
  if(!force&&Date.now()-contextAt<30000)return context;
  try{
    const raw=await api('/workspace-context');
-   context={members:array(raw,'members'),leads:array(raw,'leads'),taskArchive:raw.taskArchive===true};
+   context={members:array(raw,'members'),leads:array(raw,'leads'),taskArchive:raw.taskArchive===true,
+    taskAlertsArchived:raw.taskAlertsArchived===true};
    const alertButton=document.getElementById('ops-alert-button');
-   if(alertButton)alertButton.hidden=context.taskArchive;
+   if(alertButton)alertButton.hidden=context.taskArchive&&!context.taskAlertsArchived;
    contextAt=Date.now();
- }catch{context={members:me?[{id:me.id,name:me.name||me.email}]:[],leads:[],taskArchive:context.taskArchive};}
+ }catch{context={members:me?[{id:me.id,name:me.name||me.email}]:[],leads:[],taskArchive:context.taskArchive,
+   taskAlertsArchived:context.taskAlertsArchived};}
  return context;
 }
 function info(node,text='',error=false){node.textContent=text;node.hidden=!text;node.dataset.error=String(error);}
@@ -80,7 +82,8 @@ async function fileData(file){if(!file||!file.size||file.size>8*1024*1024)throw 
 export async function openTaskCenter(){
   await session();await loadContext();const panel=createPanel('tasks','Cada próximo passo, no lugar certo.','Organize os compromissos da operação e acompanhe o que precisa acontecer.','TAREFAS & EXECUÇÃO');
   panel.actions.replaceChildren(action('Alertas','bell',openAlerts,'ops-secondary'),action('Nova tarefa','check',()=>taskEditor(),'ops-primary'));panel.actions.lastChild.dataset.permission='tasks.create';
-  for(const control of panel.actions.children)control.hidden=context.taskArchive===true;
+  panel.actions.children[0].hidden=context.taskArchive&&!context.taskAlertsArchived;
+  panel.actions.children[1].hidden=context.taskArchive===true;
   openSection('tasks','Tarefas da equipe');await loadTasks();clearInterval(taskTimer);taskTimer=setInterval(()=>{if(!panel.root.hidden&&!document.hidden)void loadTasks(true);},60000);
 }
 export function closeTaskCenter(){closeSection('tasks');clearInterval(taskTimer);}
@@ -107,10 +110,15 @@ async function loadTasks(silent=false){
     await loadContext();
     const mode=context.taskArchive||tasksState.archiveOnly;
     const result=await api('/tasks'+(mode?archivedTaskFilter():'')),archiveOnly=result.archiveOnly===true;
-    const alerts=archiveOnly?[]:array(await api('/task-alerts'),'alerts');
+    let alerts=[];
+    if(!archiveOnly||context.taskAlertsArchived){
+      try{alerts=array(await api('/task-alerts'),'alerts');}
+      catch(error){if(!archiveOnly)throw error;}
+    }
     if(epoch!==tasksState.epoch)return;
     tasksState.archiveOnly=archiveOnly;tasksState.tasks=array(result,'tasks');tasksState.alerts=alerts;
-    for(const control of panel.actions.children)control.hidden=archiveOnly;
+    panel.actions.children[0].hidden=archiveOnly&&!context.taskAlertsArchived;
+    panel.actions.children[1].hidden=archiveOnly;
     renderTasks();updateAlertBadge(alerts);
   }
   catch(error){if(epoch===tasksState.epoch){
@@ -143,7 +151,7 @@ function renderTasks(){
   }
   toolbar.append(filters);main.append(toolbar);const list=el('div',undefined,'ops-task-list');list.id='ops-task-list';main.append(list);renderTaskRows(list);
   const aside=el('aside',undefined,'ops-task-aside'),card=el('section',undefined,'ops-panel ops-reminder-card');
-  if(tasksState.archiveOnly)aside.append(notice('Histórico de tarefas. Edição e alertas aguardam migração.','shield'));
+  if(tasksState.archiveOnly)aside.append(notice('Histórico de tarefas. Edição aguarda migração.','shield'));
   else{card.append(glyph('bell','ops-aside-symbol'),el('h3','Um prazo não precisa virar surpresa.'),el('p','Os alertas aparecem antes do vencimento e continuam disponíveis para tarefas atrasadas.'));const unread=tasksState.alerts.filter(alert=>!alert.readAt);card.append(button(unread.length?`Ver ${unread.length} alertas pendentes`:'Consultar meus alertas',openAlerts,'ops-secondary'));if('Notification'in window)card.append(button(browserAlerts?'Alertas do navegador ativados':'Ativar alertas no navegador',enableBrowserAlerts,'ops-quiet'));aside.append(card,notice('As sugestões aparecem no histórico do lead e ajudam a criar a próxima tarefa com contexto. Você revisa o prazo e o responsável antes de confirmar.','sparkles'));}
   layout.append(main,aside);content.append(layout);
 }
@@ -173,10 +181,10 @@ async function taskEditor(task,defaults={}){
   form.onsubmit=async event=>{event.preventDefault();if(!writable||!form.reportValidity())return;const parsed=safeDate(due.value);if(!parsed)return info(feedback,'Informe um prazo válido.',true);setBusy(save,true);try{const payload={title:title.value.trim(),description:description.value.trim(),dueAt:parsed.toISOString(),assigneeId:assignee.value,leadId:lead.value?Number(lead.value):null,priority:priority.value,status:status.value,alertMinutes:Number(minutes.value),...(defaults.suggestionKey?{suggestionKey:defaults.suggestionKey}:{})};await api('/tasks'+(editing?'/'+encodeURIComponent(task.id):''),editing?'PATCH':'POST',payload);panel.close();if(panels.has('tasks'))await loadTasks(true);await refreshLeadActivities();}catch(error){info(feedback,error.message,true);}finally{setBusy(save,false);}};panel.showModal();title.focus();
 }
 async function enableBrowserAlerts(){if(!('Notification'in window))return;const permission=await Notification.requestPermission();browserAlerts=permission==='granted';if(panels.has('tasks'))renderTasks();if(!browserAlerts)notify('tasks','Os alertas continuam disponíveis dentro do CRM. O navegador não liberou as notificações.');}
-function updateAlertBadge(alerts){const unread=alerts.filter(alert=>!alert.readAt),node=document.getElementById('ops-alert-count');if(node){node.textContent=String(unread.length);node.hidden=!unread.length;}const nav=document.getElementById('nav-tasks');if(nav)nav.dataset.pending=String(unread.length);if(browserAlerts&&Notification.permission==='granted')for(const alert of unread){if(notified.has(alert.id))continue;notified.add(alert.id);new Notification('Follow Leadz CRM · Prazo de tarefa',{body:alert.message,tag:alert.id});}}
-async function pollAlerts(){if(!me||!can('tasks.view')||document.hidden)return;const permissionEpoch=tasksState.permissionEpoch;await loadContext();if(context.taskArchive||permissionEpoch!==tasksState.permissionEpoch)return;try{const raw=await api('/task-alerts');if(permissionEpoch!==tasksState.permissionEpoch)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);}catch{}}
-function installAlertButton(){if(document.getElementById('ops-alert-button'))return;const container=document.querySelector('.topbar-actions');if(!container)return;const node=action('','bell',openAlerts,'icon-button ops-alert-button');node.id='ops-alert-button';node.hidden=context.taskArchive===true;node.dataset.permission='tasks.view';node.setAttribute('aria-label','Alertas de tarefas');const count=el('span','0','ops-alert-count');count.id='ops-alert-count';count.hidden=true;node.append(count);container.prepend(node);}
-async function openAlerts(){await loadContext();if(context.taskArchive||!can('tasks.view'))return;const panel=modal('Prazos sob controle.','Avisos de vencimento e pendências dos seus compromissos.','ops-alert-dialog');const body=el('div',undefined,'ops-dialog-body');body.append(el('p','Consultando os alertas…','ops-muted'));panel.append(body);panel.showModal();try{const raw=await api('/task-alerts');if(!panel.open)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);body.replaceChildren();if(!tasksState.alerts.length){body.append(empty('Nenhum alerta pendente.','Quando um prazo estiver próximo ou vencer, o aviso aparecerá aqui.'));return;}for(const alert of tasksState.alerts){const row=el('article',undefined,'ops-alert-row');row.dataset.read=String(Boolean(alert.readAt));row.append(glyph(alert.type==='overdue'?'clock':'bell'),el('div'));const copy=row.lastChild;copy.append(el('strong',alert.type==='overdue'?'Prazo vencido':'Prazo se aproximando'),el('p',alert.message),el('small','Prazo: '+dateTime(alert.dueAt)));if(!alert.readAt)row.append(button('Marcar como lido',async event=>{event.currentTarget.disabled=true;try{await api('/task-alerts/'+encodeURIComponent(alert.id),'PATCH',{read:true});alert.readAt=new Date().toISOString();row.dataset.read='true';event.currentTarget.remove();updateAlertBadge(tasksState.alerts);}catch(error){info(copy.appendChild(el('p')),error.message,true);}},'ops-quiet'));body.append(row);}}catch(error){body.replaceChildren(notice(error.message));}}
+function updateAlertBadge(alerts){const unread=alerts.filter(alert=>!alert.readAt),node=document.getElementById('ops-alert-count');if(node){node.textContent=String(unread.length);node.hidden=!unread.length;}const nav=document.getElementById('nav-tasks');if(nav)nav.dataset.pending=String(unread.length);if(browserAlerts&&Notification.permission==='granted')for(const alert of unread){if(alert.archived||notified.has(alert.id))continue;notified.add(alert.id);new Notification('Follow Leadz CRM · Prazo de tarefa',{body:alert.message,tag:alert.id});}}
+async function pollAlerts(){if(!me||!can('tasks.view')||document.hidden)return;const permissionEpoch=tasksState.permissionEpoch;await loadContext();if((context.taskArchive&&!context.taskAlertsArchived)||permissionEpoch!==tasksState.permissionEpoch)return;try{const raw=await api('/task-alerts');if(permissionEpoch!==tasksState.permissionEpoch)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);}catch{}}
+function installAlertButton(){if(document.getElementById('ops-alert-button'))return;const container=document.querySelector('.topbar-actions');if(!container)return;const node=action('','bell',openAlerts,'icon-button ops-alert-button');node.id='ops-alert-button';node.hidden=context.taskArchive&&!context.taskAlertsArchived;node.dataset.permission='tasks.view';node.setAttribute('aria-label','Alertas de tarefas');const count=el('span','0','ops-alert-count');count.id='ops-alert-count';count.hidden=true;node.append(count);container.prepend(node);}
+async function openAlerts(){await loadContext();if((context.taskArchive&&!context.taskAlertsArchived)||!can('tasks.view'))return;const panel=modal('Prazos sob controle.','Avisos de vencimento e pendências dos seus compromissos.','ops-alert-dialog');const body=el('div',undefined,'ops-dialog-body');body.append(el('p','Consultando os alertas…','ops-muted'));panel.append(body);panel.showModal();try{const raw=await api('/task-alerts');if(!panel.open)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);body.replaceChildren();if(!tasksState.alerts.length){body.append(raw.archiveOnly?empty('Nenhum alerta no arquivo','Os alertas históricos aparecem aqui.'):empty('Nenhum alerta pendente.','Quando um prazo estiver próximo ou vencer, o aviso aparecerá aqui.'));return;}for(const alert of tasksState.alerts){const row=el('article',undefined,'ops-alert-row');row.dataset.read=String(Boolean(alert.readAt));row.append(glyph(alert.type==='overdue'?'clock':'bell'),el('div'));const copy=row.lastChild;copy.append(el('strong',alert.type==='overdue'?'Prazo vencido':'Prazo se aproximando'),el('p',alert.message),el('small',alert.dueAt?'Prazo: '+dateTime(alert.dueAt):'Prazo indisponível'));if(!alert.archived&&!alert.readAt)row.append(button('Marcar como lido',async event=>{event.currentTarget.disabled=true;try{await api('/task-alerts/'+encodeURIComponent(alert.id),'PATCH',{read:true});alert.readAt=new Date().toISOString();row.dataset.read='true';event.currentTarget.remove();updateAlertBadge(tasksState.alerts);}catch(error){info(copy.appendChild(el('p')),error.message,true);}},'ops-quiet'));body.append(row);}}catch(error){body.replaceChildren(notice(error.message));}}
 
 // Calendar, events and meeting history.
 export async function openCalendarCenter(){await session();const panel=createPanel('calendar','Seu tempo também faz parte do funil.','Reuniões, agendas e histórico do relacionamento em um único lugar.','AGENDA & REUNIÕES');panel.actions.replaceChildren(action('Minhas agendas','plug',calendarConnections,'ops-secondary'),action('Nova reunião','calendar',()=>eventEditor(),'ops-primary'));panel.actions.firstChild.dataset.permission='calendar.view';panel.actions.lastChild.dataset.permission='calendar.manage';openSection('calendar','Agenda e reuniões');await loadCalendar();clearInterval(calendarTimer);calendarTimer=setInterval(()=>{if(!panel.root.hidden&&!document.hidden)void loadCalendar(true);},60000);}

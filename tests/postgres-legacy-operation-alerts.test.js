@@ -202,9 +202,13 @@ test('carga e restaura os alertas cifrados por versão e destinatário com efeit
   const auditPool = connect('crm_operation_alerts_fixture', 'crm_backup', backupPassword);
   const restored = connect('crm_operation_alerts_restore_fixture');
   t.after(async () => { await Promise.all([pool.end(), auditPool.end(), restored.end()]); });
-  const { directory, inventory, taskPages, alertPages, custody, peer } = await fixture(t);
+  const { directory, inventory, taskPages, alertPages, custody, peer, member } = await fixture(t);
   const keyProvider = destinationKeys();
   const repository = (db = pool) => createOperationAlertRepository({ pool: db, keyProvider });
+  const archived = (db, workspaceId, actor, allowLead) => withWorkspaceTransaction(db, workspaceId, tx =>
+    repository(db).readArchivedInTransaction(tx, workspaceId, actor, references =>
+      createOperationTaskRepository({ pool: db, keyProvider }).readArchivedInTransaction(tx, workspaceId, actor, { mine: '1' },
+        async id => allowLead && id === '1', references)));
   const importPage = (page = alertPages[0], db = pool) => repository(db).importBatch(directory, inventory, page, custody);
   const checkpoints = [];
   const counts = async () => (await auditPool.query(`SELECT
@@ -294,6 +298,21 @@ test('carga e restaura os alertas cifrados por versão e destinatário com efeit
     await assert.rejects(() => repository(alteredParent).readBatch(alertPages[0]), { code: 'RECORD_ENVELOPE_INVALID' });
   });
 
+  await t.test('preserva alertas atuais só para o destinatário e a tarefa visível', async () => {
+    const scoped = await archived(pool, 'default', owner, true);
+    assert.equal(scoped.length, 2);
+    assert.deepEqual(new Set(scoped.map(alert => alert.type)), new Set(['due_soon', 'overdue']));
+    assert.ok(scoped.every(alert => alert.taskId === sameTaskId && alert.userId === owner.id && alert.archived));
+    assert.equal(scoped.find(alert => alert.id === sameAlertId).readAt, new Date(rawRead).toISOString());
+    assert.deepEqual(await archived(pool, 'default', member, true), []);
+    assert.equal((await archived(pool, peer, owner, true)).length, 1);
+    const denied = intercept(pool, (client, sql, args) => {
+      assert.ok(!(sql.includes('FROM crm.operation_alerts') && sql.includes('AS ciphertext')));
+      return client.query(sql, args);
+    });
+    assert.deepEqual(await archived(denied, 'default', owner, false), []);
+  });
+
   await t.test('restaura versões, horários e estados originais com as chaves históricas', async () => {
     const listener = await restored.connect();
     try {
@@ -302,6 +321,7 @@ test('carga e restaura os alertas cifrados por versão e destinatário com efeit
       console.log('PostgreSQL: alertas operacionais prontos para exportação.');
       await ready;
     } finally { listener.release(); }
+    assert.deepEqual(await archived(restored, 'default', owner, true), await archived(pool, 'default', owner, true));
     for (const [index, page] of alertPages.entries()) {
       const { alerts } = await readLegacyOperationAlertBatch(directory, inventory, page, custody);
       const reread = await repository(restored).readBatch(page);

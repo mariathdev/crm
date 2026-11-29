@@ -811,3 +811,7 @@ Passaram 66 migrações com isolamento, 32 verificações focadas de arquivo, 15
 2026-11-29 | MIG-73 em execução | Consulta de tarefas arquivadas
 Lista e detalhe reutilizam as tarefas cifradas, os checkpoints e a chave de identificação histórica. A autorização combina proprietário, responsável, equipe e carteira. Os filtros operam no PostgreSQL para status, período e responsável. A interface mantém os controles quando o arquivo ultrapassa o orçamento, revalida o detalhe e limpa os dados se o acesso mudar. O contexto da empresa agora usa o quadro e o diretório PostgreSQL sem abrir o histórico das mensagens.
 Passaram oito testes focados de carga e restauro, 34 testes locais, revisão independente e a jornada HTTP integrada com a cópia SQLite indisponível. O arquivo permanece em consulta. A próxima ação é abrir os alertas históricos com o estado de leitura original, sem gerar novos efeitos.
+
+2026-11-29 | MIG-73 em execução | Alertas históricos de tarefas
+A consulta autentica a versão e a origem da tarefa, verifica a carteira e confirma o destinatário antes de entregar o alerta. Preserva horários e estado de leitura. A interface exibe o histórico sem repetir notificações no navegador. Uma falha isolada da consulta de alertas mantém as tarefas acessíveis.
+Passaram 16 testes focados de tarefas e alertas, 34 verificações locais, a revisão independente e o corte integrado com prova de leitura antes e depois da restauração. A próxima ação é criar e editar tarefas no PostgreSQL, com autor, revisão, idempotência e continuidade dos IDs existentes.
