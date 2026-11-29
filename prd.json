@@ -728,8 +728,21 @@
         "Comparar a projeção com duas empresas sintéticas e identificar dependências de conciliação usando apenas coordenadas técnicas."
       ],
       "priority": 56,
+      "passes": true,
+      "notes": "Plano 04-31 aprovado em revisão independente. Projetou cinco agendas e onze compromissos de duas empresas e confirmou as configurações técnicas sob custódia."
+    },
+    {
+      "id": "MIG-30",
+      "title": "Importar configurações cifradas de agendas em PostgreSQL",
+      "description": "Preservar configurações de agenda por página com titular, checkpoint e origem da mesma empresa, mantendo a sincronização pausada.",
+      "acceptanceCriteria": [
+        "Autenticar a cópia e vincular titular, visibilidade e atividade à raiz aceita.",
+        "Cifrar nome, fuso, referências de recurso nativo e configurações de conector, preservando capacidade e estado original.",
+        "Comprovar rollback, repetição concorrente, rotação e restauro com a sincronização pausada."
+      ],
+      "priority": 57,
       "passes": false,
-      "notes": "Plano 04-31. Depende do inventário de operações e da identidade e caixa comercial da mesma raiz."
+      "notes": "Plano 04-32. Depende da projeção de agendas, da identidade e da custódia da empresa. A ativação OAuth segue para verificação própria."
     }
   ]
 }

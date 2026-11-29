@@ -79,6 +79,8 @@
 !storage/ad-conversion-deliveries.js
 !storage/legacy-ad-conversion-import.js
 !storage/legacy-operation-tasks.js
+!storage/legacy-operations-source.js
+!storage/legacy-calendars.js
 !storage/operation-tasks.js
 !storage/operation-alerts.js
 !storage/legacy-operation-import.js

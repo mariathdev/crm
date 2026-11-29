@@ -171,7 +171,7 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
       }));
     } catch (error) {
       if (['LEGACY_IDENTITY_INVALID', 'LEGACY_INBOX_INVALID', 'LEGACY_PIPELINES_INVALID', 'LEGACY_COMMERCIAL_INVALID',
-        'LEGACY_AD_CONVERSIONS_INVALID', 'LEGACY_OPERATION_TASKS_INVALID'].includes(error.code)) throw error;
+        'LEGACY_AD_CONVERSIONS_INVALID', 'LEGACY_OPERATION_TASKS_INVALID', 'LEGACY_CALENDARS_INVALID'].includes(error.code)) throw error;
       throw inventoryError('LEGACY_DATABASE_INVALID', `A cópia de ${file} não é um banco SQLite válido para este domínio.`);
     }
     if (sha256 !== await checksum(path, entry)) throw changed();
