@@ -107,7 +107,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   return {
     restoreHistory(workspaces) {
       const intents = createSendIntentRepository({ pool: writerPool, keyProvider });
-      return restoreDemoHistory({ pool: writerPool, messages: repository, intents, attachments }, workspaces);
+      return restoreDemoHistory({ pool: writerPool, messages: repository, intents, attachments, mediaStore }, workspaces);
     },
     async close() {
       holder.removeListener('error', lost);
@@ -130,7 +130,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const lead = source.prepare("SELECT * FROM leads WHERE id=? AND channel='demo'");
       const stages = source.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
       const suppression = source.prepare('SELECT 1 FROM opt_out WHERE lead_id=?');
-      const schedules = source.prepare('SELECT * FROM scheduled_messages WHERE lead_id=? ORDER BY due_at DESC,id LIMIT 100');
+      const recoveredSchedules = source.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovered_manual_sends' AND type='table'").get();
+      const schedules = source.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
+        FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
+        WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
       const mediaReferences = source.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
         JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
       const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
@@ -142,7 +145,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         async schedules(leadId) {
           const current = await durable.schedules(leadId);
           const transferred = new Set(current.map(job => job.id));
-          return current.concat(schedules.all(leadId).filter(job => !transferred.has(job.id))).slice(0, 100);
+          const frozen = schedules.all(leadId).map(({ recovered_intent: intentId, ...row }) => ({ ...row, id: intentId ?? row.id }));
+          return current.concat(frozen.filter(job => !transferred.has(job.id))).slice(0, 100);
         },
         async attachment(mediaId, { canReadLead }) {
           if (!Number.isSafeInteger(mediaId) || mediaId < 1) return null;

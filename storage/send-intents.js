@@ -220,7 +220,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       });
     },
 
-    async legacySchedulesForRollback(workspaceId) {
+    async schedulesForRollback(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
         const { rows } = await tx.query(`SELECT ${scheduleColumns}, schedule.contact_id::text AS contact_id FROM crm.send_intents job
           LEFT JOIN crm.manual_scheduled_sends schedule ON schedule.workspace_id=job.workspace_id AND schedule.intent_id=job.id
@@ -228,9 +228,10 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         const schedules = [];
         for (const row of rows) {
           const payload = await encryption.open(encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
-          if (payload.legacyScheduleId === undefined && row.legacy_schedule_id === null) continue;
-          if (!payload.historyRequired || payload.scheduled !== true || !validLegacyScheduleId(payload.legacyScheduleId)
-            || payload.legacyScheduleId !== row.legacy_schedule_id || payload.leadId !== row.contact_id) {
+          if (payload.scheduled !== true && payload.legacyScheduleId === undefined && row.legacy_schedule_id === null) continue;
+          if (!payload.historyRequired || payload.scheduled !== true
+            || (payload.legacyScheduleId !== undefined && !validLegacyScheduleId(payload.legacyScheduleId))
+            || (payload.legacyScheduleId ?? null) !== row.legacy_schedule_id || payload.leadId !== row.contact_id) {
             throw Object.assign(new Error('O agendamento de origem diverge da intenção.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
           }
           schedules.push({ ...payload, jobId: row.id, dueAt: row.available_at.toISOString(), state: row.state, reason: row.blocked_reason });
@@ -382,12 +383,13 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       const receipt = await encryption.open(receiptContext(workspaceId, identity), receiptEnvelope(row));
       const result = { state: row.state, externalId: receipt.providerReference };
       if (!includeMessage) return result;
-      const { leadId, actorId, accountId, channelId, body, media, legacyScheduleId } = await encryption.open(
+      const { leadId, actorId, accountId, channelId, body, media, legacyScheduleId, scheduled } = await encryption.open(
         encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
       if (leadId !== receipt.leadId || channelId !== receipt.channelId || accountId !== receipt.accountId) {
         throw new Error('O recibo diverge do comando de envio.');
       }
-      return { ...result, leadId, actorId, accountId, channelId, body, ...(media && { media }), ...(legacyScheduleId && { legacyScheduleId }) };
+      return { ...result, leadId, actorId, accountId, channelId, body, ...(media && { media }), ...(scheduled && { scheduled }),
+        ...(legacyScheduleId && { legacyScheduleId }) };
     },
 
     async confirmReceipt(workspaceId, identity, receipt) {

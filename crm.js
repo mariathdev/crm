@@ -54,6 +54,10 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
       due_at TEXT NOT NULL, body TEXT NOT NULL, audio_id INTEGER REFERENCES audio_clips(id),
       account TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
     );
+    CREATE TABLE IF NOT EXISTS recovered_manual_sends (
+      intent_id TEXT PRIMARY KEY NOT NULL,
+      schedule_id INTEGER NOT NULL UNIQUE REFERENCES scheduled_messages(id) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS auto_configs (
       account TEXT PRIMARY KEY, config TEXT NOT NULL
     );
@@ -286,9 +290,9 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
   }
   const getQuick = db.prepare('SELECT * FROM quick_replies WHERE id = ?');
   const findSchedules = db.prepare(`
-    SELECT id, due_at, body, audio_id, status, run_id, step_no, delay_seconds, channel_id, account, blocked_reason
-    FROM scheduled_messages WHERE lead_id = ?
-    ORDER BY (status IN ('pending', 'waiting', 'sending')) DESC, (status = 'blocked') DESC, due_at DESC, id DESC LIMIT 100
+    SELECT COALESCE(r.intent_id,s.id) AS id, due_at, body, audio_id, status, run_id, step_no, delay_seconds, channel_id, account, blocked_reason
+    FROM scheduled_messages s LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id WHERE lead_id = ?
+    ORDER BY (status IN ('pending', 'waiting', 'sending')) DESC, (status = 'blocked') DESC, due_at DESC, s.id DESC LIMIT 100
   `);
   const manualSchedule = "campaign_id IS NULL AND COALESCE(automation_kind, '') NOT IN ('welcome', 'graph', 'ai')";
   const nextSchedule = db.prepare(`
@@ -695,11 +699,18 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     if(inserted&&(metadata.senderKind==='human'||metadata.userId)&&get.get(id)?.outcome==='open')openHandling(id,metadata);
   }
 
-  function restoreScheduleState({ id, leadId, status, reason }) {
-    if (!['sent', 'blocked', 'cancelled'].includes(status)
-      || db.prepare(`UPDATE scheduled_messages SET status=?,blocked_reason=? WHERE id=? AND lead_id=? AND status='pending'
-        AND campaign_id IS NULL AND run_id IS NULL AND automation_kind IS NULL AND account='demo'`).run(status, reason, id, leadId).changes !== 1) {
-      throw Object.assign(new Error('O agendamento local diverge da reversão.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
+  function restoreScheduleState({ id, intentId, leadId, status, reason, dueAt, body, actorId }, attachment) {
+    const mismatch = () => Object.assign(new Error('O agendamento local diverge da reversão.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
+    if (!['sent', 'blocked', 'cancelled'].includes(status)) throw mismatch();
+    if (intentId) {
+      const { lastInsertRowid } = db.prepare(`INSERT INTO scheduled_messages(lead_id,due_at,body,audio_id,account,channel_id,sender_user_id,status,blocked_reason)
+        VALUES(?,?,?,?,'demo','demo',?,?,?)`).run(leadId, dueAt, body, storeAttachment(attachment), actorId, status, reason);
+      db.prepare('INSERT INTO recovered_manual_sends(intent_id,schedule_id) VALUES(?,?)').run(intentId, lastInsertRowid);
+      return;
+    }
+    if (db.prepare(`UPDATE scheduled_messages SET status=?,blocked_reason=? WHERE id=? AND lead_id=? AND status='pending'
+      AND campaign_id IS NULL AND run_id IS NULL AND automation_kind IS NULL AND account='demo'`).run(status, reason, id, leadId).changes !== 1) {
+      throw mismatch();
     }
   }
 
@@ -878,8 +889,10 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
         RETURNING id,due_at,body,audio_id,status,channel_id,account
       `).get(leadId,dueAt,body,storeAttachment(audioId),account,metadata.channelId??null,metadata.userId??null)));
     },
-    cancelSchedule(leadId, id) {
+    cancelSchedule(leadId, identity) {
       return transaction(() => {
+        const id = typeof identity === 'string' ? db.prepare('SELECT schedule_id FROM recovered_manual_sends WHERE intent_id=?').get(identity)?.schedule_id : identity;
+        if (!id) return { changes: 0 };
         const job = db.prepare('SELECT run_id, status FROM scheduled_messages WHERE id = ? AND lead_id = ?').get(id, leadId);
         if (job?.run_id && ['pending', 'waiting', 'blocked'].includes(job.status)) {
           return db.prepare("UPDATE scheduled_messages SET status = 'cancelled' WHERE run_id = ? AND status IN ('pending', 'waiting', 'blocked')").run(job.run_id);
@@ -962,10 +975,10 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
           addDetails.run(media.id, media.kind, media.name, media.mime);
         }
         recordOutbound(leadId, reference, body, false, media?.id, account, metadata, messageId);
-        if (schedule?.pending) restoreScheduleState(schedule);
+        if (schedule?.pending) restoreScheduleState(schedule, media?.id);
       });
     },
-    restoreLegacyScheduleState: schedule => transaction(() => restoreScheduleState(schedule)),
+    restoreScheduleState: (schedule, attachment) => transaction(() => restoreScheduleState(schedule, attachment)),
     close: () => db.close()
   };
 }

@@ -718,7 +718,7 @@ const server=createServer(async(request,response)=>{
           return json(response, 201, job);
         }
       }
-      const jobId = Number(scheduleMatch[2]);
+      const jobId = scheduleMatch[2] && (/^\d+$/.test(scheduleMatch[2]) ? Number(scheduleMatch[2]) : scheduleMatch[2]);
       if (method === 'DELETE' && jobId) {
         if (!crm.cancelSchedule(leadId, jobId).changes) throw new RequestError(409, 'O envio já começou ou foi cancelado.');
         publishUpdate();

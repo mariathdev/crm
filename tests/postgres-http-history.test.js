@@ -377,8 +377,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const scheduleKey = { 'Idempotency-Key': randomUUID() };
   const legacyBody = 'Agendamento legado com anexo';
   const legacyAttachment = '%PDF-documento-agendado-na-origem';
+  const cancelledAttachment = '%PDF-documento-agendado-no-destino';
   const legacyIds = [];
-  let scheduled, blocked, ownerCookie, scheduleInput;
+  let scheduled, blocked, ownerCookie, scheduleInput, cancelledScheduleId, peerNativeId;
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
@@ -439,6 +440,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(linked.length, 1);
       if (index) {
         assert.equal((await api(schedulePath + '/' + legacyIds[index], undefined, cookie, {}, 'DELETE')).status, 200);
+        const peerNativePath = '/api/leads/3/scheduled';
+        const planned = await api(peerNativePath, { body: 'Agendamento cancelado no lead da segunda empresa',
+          dueAt: new Date(Date.now() + 3600000).toISOString() }, cookie, { 'Idempotency-Key': randomUUID() });
+        assert.equal(planned.status, 201, planned.body);
+        peerNativeId = JSON.parse(planned.body).id;
+        assert.equal((await api(peerNativePath + '/' + peerNativeId, undefined, cookie, {}, 'DELETE')).status, 200);
       }
       const confirmed = history.filter(row => row.body === draft[index]);
       assert.equal(confirmed.length, 1);
@@ -477,10 +484,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     const scheduler = await api('/api/auth/login', { email: schedulerEmail, password });
     assert.equal(scheduler.status, 200);
     const cancelledKey = { 'Idempotency-Key': randomUUID() };
-    const toCancel = { body: 'Agendamento cancelado na origem', dueAt: new Date(Date.now() + 3600000).toISOString() };
+    const toCancel = { body: 'Agendamento cancelado no destino', dueAt: new Date(Date.now() + 3600000).toISOString(),
+      upload: { name: 'Documento cancelado.pdf', mode: 'document', mime: 'application/pdf', data: Buffer.from(cancelledAttachment).toString('base64') } };
     const planned = await api(schedulePath, toCancel, ownerCookie, cancelledKey);
     assert.equal(planned.status, 201, planned.body);
     const job = JSON.parse(planned.body);
+    cancelledScheduleId = job.id;
     assert.equal(job.status, 'pending');
     const staleLease = randomUUID();
     await withWorkspaceTransaction(pool, 'default', tx => tx.query(`UPDATE crm.send_intents
@@ -585,7 +594,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     } };
   } };
   const torn = createSendIntentRepository({ pool: tornPool, keyProvider: fixtureKeys(configuration.secret, configuration.directory) });
-  await assert.rejects(torn.legacySchedulesForRollback(peer), { code: 'DEMO_ROLLBACK_MISMATCH' });
+  await assert.rejects(torn.schedulesForRollback(peer), { code: 'DEMO_ROLLBACK_MISMATCH' });
   const setState = (state, reason) => withWorkspaceTransaction(pool, peer, tx => tx.query(
     'UPDATE crm.send_intents SET state=$3,uncertain_reason=$4 WHERE workspace_id=$1 AND command_id=$2',
     [peer, key['Idempotency-Key'], state, reason]));
@@ -608,6 +617,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.ok(blocked.stderr.includes('ATTACHMENT_OBJECT_MISSING'));
     assert.deepEqual(sourceDigests(), frozen);
   } finally { renameSync(peerObject + '.hold', peerObject); }
+  const cancelledObject = join(configuration.directory, 'objects', 'outgoing', 'default.' + cancelledScheduleId + '.enc');
+  renameSync(cancelledObject, cancelledObject + '.hold');
+  try {
+    const blocked = await runConfiguredRollback(dataDirectory);
+    assert.equal(blocked.code, 1);
+    assert.ok(blocked.stderr.includes('ATTACHMENT_OBJECT_MISSING'));
+    assert.deepEqual(sourceDigests(), frozen);
+  } finally { renameSync(cancelledObject + '.hold', cancelledObject); }
   const peerFile = join(workspaces[1].directory, 'inbox.sqlite');
   const conflictingId = restoredIds[1];
   const editPeer = operation => {
@@ -635,12 +652,28 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     editPeer(database => database.prepare('UPDATE scheduled_messages SET body=? WHERE id=?').run(legacyBody, legacyIds[1]));
   }
+  editPeer(database => database.prepare("UPDATE leads SET channel='email' WHERE id=3").run());
+  try {
+    const withConflict = sourceDigests();
+    const blocked = await runConfiguredRollback(dataDirectory);
+    assert.equal(blocked.code, 1);
+    assert.ok(blocked.stderr.includes('DEMO_ROLLBACK_MISMATCH'));
+    assert.deepEqual(sourceDigests(), withConflict);
+  } finally {
+    editPeer(database => database.prepare("UPDATE leads SET channel='demo' WHERE id=3").run());
+  }
   for (const restored of [4, 0]) {
     const report = await runConfiguredRollback(dataDirectory);
     assert.equal(report.code, 0, report.stderr);
-    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 2 }) });
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 6 }) });
     assert.ok(existsSync(marker));
   }
+  await withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const result = await api('/api/leads/2', undefined, owner.cookie);
+    const schedules = JSON.parse(result.body).schedules.filter(row => row.body === scheduledBody);
+    assert.deepEqual(schedules.map(({ id }) => id), [JSON.parse(scheduled.body).id]);
+  }, { demoWriter: true });
   rmSync(marker);
   await withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
@@ -661,7 +694,18 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const uploaded = await api('/api/media/' + restoredMediaIds[index], undefined, cookie);
       assert.equal(uploaded.status, 200);
       assert.deepEqual(uploaded.bytes, restoredMediaBytes[index]);
-      if (!index) assert.equal(history.filter(row => row.body === scheduledBody).length, 1);
+      if (!index) {
+        assert.equal(history.filter(row => row.body === scheduledBody).length, 1);
+        const schedules = JSON.parse(opened.body).schedules;
+        assert.equal(schedules.find(row => row.id === JSON.parse(scheduled.body).id)?.status, 'sent');
+        assert.equal(schedules.find(row => row.id === JSON.parse(blocked.body).id)?.status, 'blocked');
+        const cancelled = schedules.find(row => row.id === cancelledScheduleId);
+        assert.equal(cancelled?.status, 'cancelled');
+        assert.equal((await api('/api/media/' + cancelled.audio_id, undefined, cookie)).body, cancelledAttachment);
+      } else {
+        const lead = JSON.parse((await api('/api/leads/3', undefined, cookie)).body);
+        assert.equal(lead.schedules.find(row => row.id === peerNativeId)?.status, 'cancelled');
+      }
     }
   });
 }
