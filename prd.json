@@ -962,8 +962,21 @@
         "Ensaiar cópia trocada, referências órfãs, ausência de segredos e dados de cliente e inventário sem conexão a provedores."
       ],
       "priority": 74,
+      "passes": true,
+      "notes": "Plano 04-49 aprovado em revisão independente. A projeção confere escopo de caixas, cursores, mensagens e anexos, preservando vínculos ambíguos e envios incertos para conciliação."
+    },
+    {
+      "id": "MIG-48",
+      "title": "Autenticar e arquivar caixas de e-mail por empresa",
+      "description": "Autenticar uma caixa do inventário sob custódia e arquivar sua configuração privada com identidade, visibilidade e efeitos pausados.",
+      "acceptanceCriteria": [
+        "Selecionar o ordinal pela raiz aceita, verificar titularidade e autenticar a configuração sob custódia da empresa.",
+        "Arquivar endereços, credenciais, servidores e referências de concessão em envelope cifrado com checkpoint por ordinal.",
+        "Ensaiar papéis, falha transacional, rotação, retomada e restauro com sincronização e envio pausados."
+      ],
+      "priority": 75,
       "passes": false,
-      "notes": "Plano 04-49. Depende do inventário de identidade e da conciliação OAuth. Sincronização e envio ficam pausados."
+      "notes": "Plano 04-50. A prova de vínculo OAuth da caixa virá da concessão da mesma raiz. A carga não ativa a integração."
     }
   ]
 }

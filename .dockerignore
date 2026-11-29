@@ -89,6 +89,7 @@
 !storage/oauth-registrations.js
 !storage/oauth-grants.js
 !storage/legacy-oauth-import.js
+!storage/legacy-email.js
 !storage/legacy-calendar-import.js
 !storage/legacy-meeting-transcripts.js
 !storage/legacy-meeting-import.js

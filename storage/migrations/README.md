@@ -169,6 +169,14 @@ A pré-verificação autentica registros disponíveis, identidade, envelopes exi
 
 O relatório registra os estados arquivados, os vínculos comprovados, as pendências e as contagens de estados temporários destinados ao descarte no corte. Configuração, renovação e recursos seguem pausados. Para verificar o restauro com as chaves históricas, repita a carga na base restaurada e confira as contagens e os checkpoints reaplicados. [Coordenador](../legacy-oauth-import.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-oauth-import.test.js)
 
+## Inventário das caixas e do histórico de e-mail
+
+Execute `planLegacyEmail(directory, manifest)` com a cópia SQLite congelada e seu manifesto aceito. O inventário verifica a identidade, os leads da caixa de entrada e o arquivo `email.sqlite` da mesma empresa. O relatório mostra caixas ativas ou arquivadas, privadas ou compartilhadas, e o estado de titularidade. O tipo de conexão da caixa depende da autenticação posterior da configuração. A forma dos cursores e das coordenadas das mensagens permite distinguir IMAP, origem nativa e histórico local.
+
+Os diagnósticos assinalam envios de resultado incerto, cópias da pasta Enviados que exigem conferência, poda de conteúdo por limite, referências órfãs, colisões de coordenada remota e respostas ambíguas. Um lead criado depois do registro da mensagem exige verificação devido à reutilização possível de IDs após fusões e a vínculos manuais posteriores. A ausência de tabelas opcionais ou de metadados antigos é identificada sem inventar estados.
+
+Os ordinais se referem somente à cópia aceita. Identificadores privados, remetentes e destinatários, servidores, credenciais, assuntos, corpos, bytes de anexos e valores de cursor permanecem sob custódia da origem. O inventário funciona sem chaves e representa sincronização e envio pausados. [Inventário e diagnósticos](../legacy-email.js) · [Ensaio sintético](../../legacy-email.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

@@ -212,6 +212,7 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
 const operationsSource = 'operations.sqlite';
 const meetingRequestSource = 'meeting-transcriptions.sqlite';
 const oauthSource = 'integration-oauth.sqlite';
+const emailSource = 'email.sqlite';
 
 async function inspectAcceptedSources(directory, workspaceId, sources, inspect, { installation = false, primary = operationsSource } = {}) {
   if ((!installation && !isPostgresWorkspaceId(workspaceId)) || typeof inspect !== 'function') throw invalidPath();
@@ -236,7 +237,8 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect, 
     return { name, path, entry, sha256: accepted.sha256 };
   });
 
-  const scratch = await mkdtemp(join(tmpdir(), primary === oauthSource ? 'follow-crm-oauth-read-' : 'follow-crm-operation-read-'));
+  const scratch = await mkdtemp(join(tmpdir(), { [oauthSource]: 'follow-crm-oauth-read-', [emailSource]: 'follow-crm-email-read-' }[primary]
+    ?? 'follow-crm-operation-read-'));
   try {
     for (const { name, path, entry, sha256 } of files) {
       if (await checksum(path, entry, join(scratch, name)) !== sha256) throw changed();
@@ -275,4 +277,9 @@ export function inspectAcceptedLegacyMeetingSources(directory, workspaceId, { op
 export function inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, inspect) {
   return inspectAcceptedSources(directory, workspaceId, [[oauthSource, accepted]], inspect,
     { installation: workspaceId === null, primary: oauthSource });
+}
+
+/** Open the frozen workspace mail database without opening its credential key. */
+export function inspectAcceptedLegacyEmail(directory, workspaceId, accepted, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[emailSource, accepted]], inspect, { primary: emailSource });
 }
