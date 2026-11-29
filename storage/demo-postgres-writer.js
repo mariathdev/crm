@@ -155,6 +155,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if ((await catalogs.readStageHistory(id, baseline))?.size) {
           throw Object.assign(new Error('As alterações de etapas exigem conciliação antes do retorno.'), { code: 'DEMO_PIPELINE_RETURN_UNAVAILABLE' });
         }
+        if (await display.hasLabelRevisions(id)) {
+          throw Object.assign(new Error('As alterações de etiquetas exigem conciliação antes do retorno.'), { code: 'DEMO_LABEL_RETURN_UNAVAILABLE' });
+        }
       }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
       const changes = await authIdentity.planReturnSnapshot(snapshot);
@@ -241,6 +244,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (mfaOrigin && method === 'GET' && path === '/api/auth/mfa/credentials') return;
       if (mfaOrigin && method === 'POST' && ['/api/auth/setup', '/api/auth/mfa/finish', '/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) return;
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;
+      if (method === 'PATCH' && /^\/api\/leads\/\d+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
@@ -380,6 +384,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let ticking = false;
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        async editLocalLabel(id, input, requireEditor, canRead) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const editor = await requireEditor(tx);
+            const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate), lock: true });
+            if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            const labels = await display.editLabels(tx, workspaceId, id, editor.id, input);
+            return { lead: { ...lead, labels }, editor };
+          });
+        },
         async savePipelineStages(pipelineId, input, requireEditor, { existingIdsOnly = false } = {}) {
           const id = pipelineId === undefined ? currentCatalog()?.pipelines.find(row => row.isDefault).id : pipelineId;
           const revisions = await catalogs.saveOperationalStages(workspaceId, baseline, id, input, { requireEditor, existingIdsOnly });

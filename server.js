@@ -856,6 +856,18 @@ const server=createServer(async(request,response)=>{
       if (method === 'PATCH') {
         const data = await readWorkspaceJson(request);
         if (Object.keys(data).filter(key=>key!=='channelId').length !== 1) throw new RequestError(400, 'Altere um campo por vez.');
+        if (runtime.editLocalLabel) {
+          if (!['add', 'remove'].includes(data.label?.action)) throw new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
+          const value = requiredText(data.label.value, 32);
+          if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');
+          const result = await runtime.editLocalLabel(lead.id, { action: data.label.action, value }, async tx => {
+            const editor = await currentMember(request, tx);
+            if (!hasPermission(editor, 'tags.manage')) throw new RequestError(403, 'Esta ação não está liberada para o seu usuário.');
+            return editor;
+          }, canAccessLead);
+          publishUpdate();
+          return json(response, 200, visibleLead(result.editor, result.lead));
+        }
         if(data.profile){requireCapability('leads.edit');crm.updateLead(lead.id,data.profile,actor);runtime.emailService.linkKnownMessagesForLead(lead.id);
         }else if(data.pipeline){requireCapability('leads.edit');crm.moveLeadPipeline(lead.id,data.pipeline.id||data.pipeline.pipelineId,data.pipeline.stageId,actor);
         }else if (crm.pipeline(lead.pipeline_id||'default').some(([id]) => id === data.stage)) {

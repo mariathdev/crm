@@ -747,6 +747,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   };
   const protectedDraft = 'Rascunho sintético protegido do lead';
   const protectedLabel = 'Acompanhamento sintético';
+  const alternateLabel = protectedLabel.toUpperCase();
   const historicalMediaId = Number.MAX_SAFE_INTEGER - 50_000;
   const pastSchedule = 'Agendamento terminal do legado';
   let pastScheduleId;
@@ -754,6 +755,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     db.prepare('INSERT INTO opt_out(lead_id) VALUES(3)').run();
     db.prepare('UPDATE leads SET draft=? WHERE id=2').run(protectedDraft);
     db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('acompanhamento sintetico', protectedLabel);
+    db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('legado-duplicado', alternateLabel);
     db.prepare('UPDATE leads SET handoff=1 WHERE id=3').run();
     db.prepare('INSERT INTO audio_clips (id,bytes) VALUES (?,?)').run(historicalMediaId, Buffer.from('Reserva sintética'));
     const past = db.prepare("INSERT INTO scheduled_messages (lead_id,due_at,body,account,status) VALUES (2,?,?,'demo','sent')")
@@ -1189,7 +1191,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const { lead, messages } = JSON.parse(response.body);
       assert.equal(lead.name, contactName);
       assert.equal(lead.draft, protectedDraft);
-      assert.deepEqual(lead.labels, [protectedLabel]);
+      assert.deepEqual(lead.labels, [protectedLabel, alternateLabel]);
       const historical = JSON.parse(response.body).schedules.find(row => row.id === pastScheduleId);
       assert.equal(historical?.body, pastSchedule);
       assert.equal(historical.status, 'sent');
@@ -1206,7 +1208,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(view.pipelines[0].leadCount, 2);
       assert.equal(view.leads[0].name, contactName);
       assert.equal(view.leads[0].draft, protectedDraft);
-      assert.deepEqual(view.leads[0].labels, [protectedLabel]);
+      assert.deepEqual(view.leads[0].labels, [protectedLabel, alternateLabel]);
       assert.equal(view.leads[1].handoff, true);
       assert.equal(view.leads[0].stage, 'pgsql-test-stage');
       assert.equal(view.leads[0].value, 100);
@@ -1419,6 +1421,29 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const view = await api('/api/leads/2', undefined, owner.cookie);
       assert.equal(view.status, 200, view.body);
       assert.ok(JSON.parse(view.body).schedules.some(row => row.id === pastScheduleId && row.status === 'sent'));
+      const editLabel = (action, value, cookie = owner.cookie) => api('/api/leads/2', { label: { action, value } }, cookie, {}, 'PATCH');
+      const allowed = await Promise.all(['Cliente A', 'Cliente B'].map(name => editLabel('add', name)));
+      assert.equal(allowed[0].status, 200, allowed[0].body);
+      assert.equal(allowed[1].status, 200, allowed[1].body);
+      const duplicate = await editLabel('add', 'CLIENTE A');
+      assert.equal(duplicate.status, 200, duplicate.body);
+      assert.deepEqual(JSON.parse(duplicate.body).labels, [protectedLabel, alternateLabel, 'Cliente A', 'Cliente B']);
+      const removed = await editLabel('remove', protectedLabel.toUpperCase());
+      assert.equal(removed.status, 200, removed.body);
+      assert.deepEqual(JSON.parse(removed.body).labels, ['Cliente A', 'Cliente B']);
+      assert.equal((await editLabel('remove', protectedLabel)).status, 200);
+      const reader = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+      assert.equal((await editLabel('add', 'Alteração recusada', reader.cookie)).status, 403);
+      const board = await api('/api/board', undefined, owner.cookie);
+      assert.deepEqual(JSON.parse(board.body).leads.find(lead => lead.id === 2).labels, ['Cliente A', 'Cliente B']);
+      await withWorkspaceTransaction(pool, 'default', async tx => {
+        const { rows } = await tx.query('SELECT revision,ciphertext FROM crm.inbox_contact_label_history ORDER BY revision');
+        assert.deepEqual(rows.map(row => row.revision), ['1', '2', '3']);
+        assert.ok(rows.every(row => !row.ciphertext.includes('Cliente A')));
+      });
+      await withWorkspaceTransaction(pool, workspaces[1].id, async tx => {
+        assert.equal((await tx.query('SELECT * FROM crm.inbox_contact_label_history')).rowCount, 0);
+      });
       const commandId = randomUUID();
       const input = { ...payloads[0], body: 'Envio sintético com ID de mídia ocupado' };
       for (const attempt of [1, 2]) {
