@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { openLegacyOperationRecord } from '../operations-vault.js';
 import { inspectAcceptedLegacyOperations, inventoryLegacyCopy } from './legacy-inventory.js';
-import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTrimCharactersSql, operationsVaultMarker, readLegacyOperationOriginMarkers,
+import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTrimCharactersSql, operationsVaultMarker,
   reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
@@ -16,6 +16,7 @@ const oauthStatuses = ['connected', 'reconnect_required', 'disconnected'];
 export const calendarEventLeadIssues = Object.freeze(['event_lead_missing', 'event_lead_creation_unknown', 'event_lead_newer_than_link']);
 export const legacyCalendarEventOrder = 'start_at, id COLLATE BINARY';
 const oauthFile = file => file === 'integration-oauth.sqlite' || file.endsWith('/integration-oauth.sqlite');
+const openCalendarSources = new WeakMap();
 
 function invalid(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_CALENDARS_INVALID' });
@@ -194,7 +195,7 @@ function pages(records, batchSize) {
   return batches;
 }
 
-function projectWorkspace(database, tables, members, leads, batchSize) {
+function projectWorkspace(database, tables, members, leads, batchSize, includeMarkers) {
   const hasCalendars = hasOperationTable(database, tables, 'op_calendars', invalid);
   const hasEvents = hasOperationTable(database, tables, 'op_events', invalid);
   if (!hasCalendars) {
@@ -205,9 +206,11 @@ function projectWorkspace(database, tables, members, leads, batchSize) {
   const note = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
   const { ids, projected: calendars } = readCalendars(database, members);
   const events = hasEvents ? readEvents(database, ids, members, leads, note) : [];
-  const origin = operationsVaultMarker(database, tables, invalid) ? 'custody_required' : 'marker_absent';
-  return { status: 'ready', origin, totals: { calendars: calendars.length, events: events.length }, diagnostics,
+  const marker = operationsVaultMarker(database, tables, invalid, { includeValue: includeMarkers });
+  const origin = marker ? 'custody_required' : 'marker_absent';
+  const projection = { status: 'ready', origin, totals: { calendars: calendars.length, events: events.length }, diagnostics,
     overlappingEvents: overlapCount(events, note), calendars: pages(calendars, batchSize), events: pages(events, batchSize) };
+  return { projection, marker };
 }
 
 function readOAuthAccounts(database, tables) {
@@ -220,16 +223,19 @@ function readOAuthAccounts(database, tables) {
   return accounts;
 }
 
-async function inspectPlan(directory, manifest, batchSize) {
+async function inspectPlan(directory, manifest, batchSize, { includeMarkers = false } = {}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new TypeError('Informe um tamanho de lote de agenda de 1 a 100.');
   const { leads, members, manifestSha256 } = await reconcileLegacyOperationScope(directory, manifest, invalid);
   const projected = new Map();
   const accounts = new Map();
+  const markers = new Map();
   const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId }) => {
     if (!workspaceId) return;
     if (isOperationsFile(file)) {
       if (!members.has(workspaceId) || !leads.has(workspaceId)) throw invalid('As agendas não têm identidade e caixa da mesma empresa.');
-      projected.set(workspaceId, projectWorkspace(database, tables, members.get(workspaceId), leads.get(workspaceId), batchSize));
+      const source = projectWorkspace(database, tables, members.get(workspaceId), leads.get(workspaceId), batchSize, includeMarkers);
+      if (includeMarkers) markers.set(workspaceId, source?.marker);
+      projected.set(workspaceId, source?.projection);
     }
     if (oauthFile(file)) accounts.set(workspaceId, readOAuthAccounts(database, tables));
   });
@@ -254,7 +260,7 @@ async function inspectPlan(directory, manifest, batchSize) {
     }
     return { workspaceId, ...projection };
   });
-  return { plan: { formatVersion, manifestSha256, batchSize, planSha256: legacyCalendarPlanSha256(manifestSha256, batchSize), workspaces }, accounts };
+  return { plan: { formatVersion, manifestSha256, batchSize, planSha256: legacyCalendarPlanSha256(manifestSha256, batchSize), workspaces }, accounts, markers };
 }
 
 /** Project calendar and event semantics without opening protected calendar settings or OAuth tokens. */
@@ -296,69 +302,148 @@ function calendarSettings(row, calendar, scope, key, accounts) {
   return { settings, config };
 }
 
-async function inspectPrivateCalendarPage(directory, inventory, selection, { getLegacyKey } = {}, domain, project) {
+function calendarPageSelection(selection, domain) {
   const { workspaceId, calendarPlanSha256, batchNumber, batchSize = 100 } = selection ?? {};
-  if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647) {
+  if (!['calendars', 'events'].includes(domain) || !isPostgresWorkspaceId(workspaceId)
+    || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647) {
     throw new TypeError('Informe a empresa e a página do plano aceito de agendas.');
   }
-  const manifest = structuredClone(inventory);
-  const { plan, accounts } = await inspectPlan(directory, manifest, batchSize);
-  const workspace = plan.workspaces.find(item => item.workspaceId === workspaceId);
+  return { workspaceId, calendarPlanSha256, batchNumber, batchSize };
+}
+
+function chosenCalendarPage(plan, workspace, selection, domain) {
+  const { workspaceId, calendarPlanSha256, batchNumber, batchSize } = calendarPageSelection(selection, domain);
   const batch = workspace?.[domain]?.[batchNumber - 1];
-  if (calendarPlanSha256 !== plan.planSha256 || !batch || workspace.origin !== 'custody_required'
+  if (workspaceId !== workspace?.workspaceId || batchSize !== plan.batchSize || calendarPlanSha256 !== plan.planSha256 || !batch
+    || workspace.origin !== 'custody_required' || (selection.sourceManifestSha256 !== undefined && selection.sourceManifestSha256 !== plan.manifestSha256)
     || (domain === 'events' && selection.eventsPlanSha256 !== legacyCalendarEventsPlanSha256(plan.planSha256))) {
     throw invalid('A página ou a origem da cópia de agendas não consta no plano aceito.');
   }
-  const { markers, sourceManifestSha256 } = await readLegacyOperationOriginMarkers(directory, manifest, new Set([workspaceId]), invalid);
-  const scope = { workspaceId, sourceManifestSha256 };
-  const accepted = manifest.workspaces.find(item => item.id === workspaceId).databases.find(({ file }) => isOperationsFile(file));
-  const records = await withLegacyOperationKey(markers.get(workspaceId), scope, getLegacyKey, invalid,
-    key => inspectAcceptedLegacyOperations(directory, workspaceId, accepted,
-      database => project({ database, batch, batchSize, workspace, scope, key, accounts: accounts.get(workspaceId) })));
-  return { sourceManifestSha256, [domain]: records };
+  return batch;
 }
 
-function readCalendarSettingsPage(directory, inventory, selection, custody, project) {
-  return inspectPrivateCalendarPage(directory, inventory, selection, custody, 'calendars', ({ database, batch, batchSize, scope, key, accounts }) => {
-    const statement = database.prepare('SELECT id, encrypted, created_at, updated_at FROM main.op_calendars ORDER BY created_at, id COLLATE BINARY LIMIT ? OFFSET ?');
-    const found = Array.from(statement.iterate(batchSize, (batch.batchNumber - 1) * batchSize),
-      (row, index) => project(row, calendarSettings(row, batch.records[index], scope, key, accounts)));
-    if (found.length !== batch.records.length) throw invalid('A página de configurações diverge do plano aceito.');
-    return found;
+function readCalendarSettingsPage({ database, batch, batchSize, scope, key, accounts }, includePrivate) {
+  const statement = database.prepare('SELECT id, encrypted, created_at, updated_at FROM main.op_calendars ORDER BY created_at, id COLLATE BINARY LIMIT ? OFFSET ?');
+  const found = Array.from(statement.iterate(batchSize, (batch.batchNumber - 1) * batchSize), (row, index) => {
+    if (!batch.records[index]) throw invalid('A página de configurações diverge do plano aceito.');
+    const { settings, config } = calendarSettings(row, batch.records[index], scope, key, accounts);
+    return includePrivate ? { ...settings, id: row.id, sourceCreatedAt: row.created_at, sourceUpdatedAt: row.updated_at, config } : settings;
   });
+  if (found.length !== batch.records.length) throw invalid('A página de configurações diverge do plano aceito.');
+  return found;
+}
+
+function readCalendarEventPage({ database, batch, batchSize, workspace }) {
+  const issues = new Map(workspace.diagnostics.filter(({ code }) => calendarEventLeadIssues.includes(code))
+    .map(({ ordinal, code }) => [ordinal, code]));
+  const statement = database.prepare(`SELECT id, calendar_id, external_id, request_id, payload, start_at, end_at, created_at, updated_at
+    FROM main.op_events ORDER BY ${legacyCalendarEventOrder} LIMIT ? OFFSET ?`);
+  const events = Array.from(statement.iterate(batchSize, (batch.batchNumber - 1) * batchSize), (row, index) => {
+    const coordinate = batch.records[index];
+    if (!coordinate) throw invalid('A página de compromissos diverge do plano aceito.');
+    let payload;
+    try { payload = JSON.parse(row.payload); }
+    catch { throw invalid('O conteúdo privado do compromisso é inválido.'); }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalid('O conteúdo privado do compromisso é inválido.');
+    return { ...coordinate, id: row.id, calendarId: row.calendar_id, externalId: row.external_id, requestId: row.request_id, payload,
+      sourceStart: row.start_at, sourceEnd: row.end_at, sourceCreatedAt: row.created_at, sourceUpdatedAt: row.updated_at,
+      leadIssue: issues.get(coordinate.ordinal) ?? null };
+  });
+  if (events.length !== batch.records.length) throw invalid('A página de compromissos diverge do plano aceito.');
+  return events;
+}
+
+function readCalendarPage(source, selection, domain, includePrivate) {
+  const opened = openCalendarSources.get(source);
+  if (!opened?.isActive() || !['calendars', 'events'].includes(domain)) {
+    throw invalid('A página requer uma cópia de agendas autenticada e aberta.');
+  }
+  const batch = chosenCalendarPage(opened.plan, opened.workspace, selection, domain);
+  const page = { ...opened, batch, batchSize: opened.plan.batchSize };
+  const records = domain === 'calendars' ? readCalendarSettingsPage(page, includePrivate) : readCalendarEventPage(page);
+  return { sourceManifestSha256: opened.plan.manifestSha256, [domain]: records };
+}
+
+export function readPreparedLegacyCalendarBatch(source, selection, domain) {
+  return readCalendarPage(source, selection, domain, true);
+}
+
+/** Fix the technical plan and open one verified SQLite copy at a time under workspace custody. */
+export async function prepareLegacyCalendarImport(directory, inventory, { batchSize = 100 } = {}) {
+  const manifest = structuredClone(inventory);
+  const { plan, accounts, markers } = await inspectPlan(directory, manifest, batchSize, { includeMarkers: true });
+  const workspaces = new Map(plan.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+  const sources = new Map(manifest.workspaces.map(({ id, databases }) => [id, databases.find(({ file }) => isOperationsFile(file))]));
+  const scopeFor = workspaceId => ({ workspaceId, sourceManifestSha256: plan.manifestSha256 });
+  const originFailureWorkspaces = new WeakMap();
+
+  async function open(workspaceId, getLegacyKey, use, isActive) {
+    if (!isActive()) throw invalid('A autorização da cópia de agendas foi encerrada.');
+    const workspace = workspaces.get(workspaceId);
+    const accepted = sources.get(workspaceId);
+    const scope = scopeFor(workspaceId);
+    const marker = markers.get(workspaceId);
+    return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, key => {
+      if (!isActive()) throw invalid('A autorização da cópia de agendas foi encerrada.');
+      return inspectAcceptedLegacyOperations(directory, workspaceId, accepted, async database => {
+        if (!isActive()) throw invalid('A autorização da cópia de agendas foi encerrada.');
+        const tables = new Set(accepted.tables.map(({ name }) => name));
+        const copiedMarker = operationsVaultMarker(database, tables, invalid, { includeValue: true });
+        if (copiedMarker?.value !== marker.value) throw invalid('O marcador da cópia de agendas diverge do manifesto aceito.');
+        const source = Object.freeze({});
+        openCalendarSources.set(source, { database, plan, workspace, scope, key, accounts: accounts.get(workspaceId), isActive });
+        try { return await use(source); }
+        finally { openCalendarSources.delete(source); }
+      });
+    });
+  }
+
+  return {
+    plan: structuredClone(plan),
+    reportedOriginWorkspace(error) { return originFailureWorkspaces.get(error); },
+    read(selection, { getLegacyKey } = {}, domain, includePrivate) {
+      const chosen = { ...selection };
+      chosenCalendarPage(plan, workspaces.get(chosen.workspaceId), chosen, domain);
+      return open(chosen.workspaceId, getLegacyKey, source => readCalendarPage(source, chosen, domain, includePrivate), () => true);
+    },
+    async authorize(workspaceIds, { getLegacyKey } = {}, run) {
+      const authorized = new Set(workspaceIds);
+      for (const workspaceId of authorized) {
+        if (workspaces.get(workspaceId)?.origin !== 'custody_required') throw invalid('A empresa informada precisa de origem comprovada.');
+        try {
+          await withLegacyOperationKey(markers.get(workspaceId), scopeFor(workspaceId), getLegacyKey, invalid, () => {});
+        } catch (error) {
+          originFailureWorkspaces.set(error, workspaceId);
+          throw error;
+        }
+      }
+      let active = true;
+      try {
+        return await run((workspaceId, use) => {
+          if (!authorized.has(workspaceId)) throw invalid('A cópia da empresa está fora da autorização atual.');
+          return open(workspaceId, getLegacyKey, use, () => active);
+        });
+      } finally { active = false; }
+    }
+  };
+}
+
+async function inspectPrivateCalendarPage(directory, inventory, selection, custody, domain, includePrivate) {
+  const chosen = { ...selection };
+  const { batchSize } = calendarPageSelection(chosen, domain);
+  const prepared = await prepareLegacyCalendarImport(directory, inventory, { batchSize });
+  return prepared.read(chosen, custody, domain, includePrivate);
 }
 
 /** Open only the selected settings page with operations custody and return its technical fields. */
 export function readLegacyCalendarSettingsBatch(directory, inventory, selection, custody) {
-  return readCalendarSettingsPage(directory, inventory, selection, custody, (_row, { settings }) => settings);
+  return inspectPrivateCalendarPage(directory, inventory, selection, custody, 'calendars', false);
 }
 
-/** Private port for the encrypted import. The technical plan and its report stay free of these fields. */
 export function readLegacyPrivateCalendarSettingsBatch(directory, inventory, selection, custody) {
-  return readCalendarSettingsPage(directory, inventory, selection, custody, (row, { settings, config }) => ({
-    ...settings, id: row.id, sourceCreatedAt: row.created_at, sourceUpdatedAt: row.updated_at, config
-  }));
+  return inspectPrivateCalendarPage(directory, inventory, selection, custody, 'calendars', true);
 }
 
-/** Read the original payload and identifiers only from the selected, authenticated event page. */
 export function readLegacyPrivateCalendarEventBatch(directory, inventory, selection, custody) {
-  return inspectPrivateCalendarPage(directory, inventory, { ...selection }, custody, 'events', ({ database, batch, batchSize, workspace }) => {
-    const issues = new Map(workspace.diagnostics.filter(({ code }) => calendarEventLeadIssues.includes(code))
-      .map(({ ordinal, code }) => [ordinal, code]));
-    const statement = database.prepare(`SELECT id, calendar_id, external_id, request_id, payload, start_at, end_at, created_at, updated_at
-      FROM main.op_events ORDER BY ${legacyCalendarEventOrder} LIMIT ? OFFSET ?`);
-    const events = Array.from(statement.iterate(batchSize, (batch.batchNumber - 1) * batchSize), (row, index) => {
-      const coordinate = batch.records[index];
-      if (!coordinate) throw invalid('A página de compromissos diverge do plano aceito.');
-      let payload;
-      try { payload = JSON.parse(row.payload); }
-      catch { throw invalid('O conteúdo privado do compromisso é inválido.'); }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalid('O conteúdo privado do compromisso é inválido.');
-      return { ...coordinate, id: row.id, calendarId: row.calendar_id, externalId: row.external_id, requestId: row.request_id, payload,
-        sourceStart: row.start_at, sourceEnd: row.end_at, sourceCreatedAt: row.created_at, sourceUpdatedAt: row.updated_at,
-        leadIssue: issues.get(coordinate.ordinal) ?? null };
-    });
-    if (events.length !== batch.records.length) throw invalid('A página de compromissos diverge do plano aceito.');
-    return events;
-  });
+  return inspectPrivateCalendarPage(directory, inventory, selection, custody, 'events', true);
 }

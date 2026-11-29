@@ -427,6 +427,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_settings_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_events_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_events_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_import_other_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_transcript_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_transcript_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_receipt_fixture TEMPLATE crm_fixture")
@@ -480,6 +482,9 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_calendar_events_fixture, crm_calendar_events_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_calendar_events_fixture, crm_calendar_events_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_calendar_events_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_calendar_import_fixture, crm_calendar_import_other_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_calendar_import_fixture TO crm_runtime",
+            "-c", "GRANT CONNECT ON DATABASE crm_calendar_import_fixture, crm_calendar_import_other_fixture TO crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_meeting_transcript_fixture, crm_meeting_transcript_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_transcript_fixture, crm_meeting_transcript_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_transcript_fixture TO crm_backup")
@@ -633,6 +638,9 @@ def verify():
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-calendar-events.test.js"],
                           CALENDAR_EVENTS_RESTORE_READY, restore_calendar_events,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-calendar-import.test.js",
+            env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcripts.test.js"],
                           MEETING_TRANSCRIPTS_RESTORE_READY, restore_meeting_transcripts,

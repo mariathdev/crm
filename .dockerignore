@@ -81,6 +81,7 @@
 !storage/legacy-operation-tasks.js
 !storage/legacy-operations-source.js
 !storage/legacy-calendars.js
+!storage/legacy-calendar-import.js
 !storage/legacy-meeting-transcripts.js
 !storage/meeting-transcripts.js
 !storage/meeting-transcript-receipts.js

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyCalendarPlanSha256, readLegacyPrivateCalendarSettingsBatch } from './legacy-calendars.js';
+import { legacyCalendarPlanSha256, readLegacyPrivateCalendarSettingsBatch, readPreparedLegacyCalendarBatch } from './legacy-calendars.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption } from './record-encryption.js';
@@ -168,6 +168,22 @@ export function createCalendarSettingsRepository({ pool, keyProvider }) {
     return page.data;
   }
 
+  async function importPage(chosen, { sourceManifestSha256, calendars }) {
+    const scope = calendarSettingsPosition({ ...chosen, sourceManifestSha256 });
+    const entries = prepareCalendars(calendars, scope);
+    const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCalendars(encryption, scope, entries));
+    let saved;
+    try {
+      saved = await applyImportBatch(pool, scope.workspaceId, calendarSettingsCheckpoint(scope, entries.length),
+        tx => writeCalendars(tx, scope, entries, sealed));
+    } catch (error) {
+      if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+      throw error;
+    }
+    if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), calendars)) throw mismatch();
+    return saved;
+  }
+
   return {
     async readBatch(selection) {
       const calendars = await readVerified(calendarSettingsPosition(selection));
@@ -194,20 +210,11 @@ export function createCalendarSettingsRepository({ pool, keyProvider }) {
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
-      const { sourceManifestSha256, calendars } = await readLegacyPrivateCalendarSettingsBatch(directory, inventory, chosen, custody);
-      const scope = calendarSettingsPosition({ ...chosen, sourceManifestSha256 });
-      const entries = prepareCalendars(calendars, scope);
-      const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCalendars(encryption, scope, entries));
-      let saved;
-      try {
-        saved = await applyImportBatch(pool, scope.workspaceId, calendarSettingsCheckpoint(scope, entries.length),
-          tx => writeCalendars(tx, scope, entries, sealed));
-      } catch (error) {
-        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-        throw error;
-      }
-      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), calendars)) throw mismatch();
-      return saved;
+      return importPage(chosen, await readLegacyPrivateCalendarSettingsBatch(directory, inventory, chosen, custody));
+    },
+    async importPreparedBatch(source, selection) {
+      const chosen = { ...selection };
+      return importPage(chosen, readPreparedLegacyCalendarBatch(source, chosen, 'calendars'));
     }
   };
 }

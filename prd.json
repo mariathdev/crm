@@ -832,8 +832,21 @@
         "Conciliar contagens, vínculos e checkpoints em duas empresas após falha e rotação, com diagnósticos técnicos."
       ],
       "priority": 64,
+      "passes": true,
+      "notes": "Plano 04-39 aprovado em revisão independente. Conciliou cinco agendas, onze compromissos e nove checkpoints de duas empresas e registrou origem pendente."
+    },
+    {
+      "id": "MIG-38",
+      "title": "Coordenar carga e conciliação das transcrições de reuniões",
+      "description": "Coordenar sessões, trechos, recibos e solicitações sob a raiz reconciliada das agendas, com retomada e efeitos pausados.",
+      "acceptanceCriteria": [
+        "Autenticar origem, custódia, agenda e checkpoints existentes antes de gravar novas páginas.",
+        "Conciliar o arquivo e o cache, com evidência de coleta quando a fonte contém apenas o cache.",
+        "Ensaiar interrupção, rotação, auditor de outra base e vínculo divergente, preservando diagnósticos técnicos e efeitos pausados."
+      ],
+      "priority": 65,
       "passes": false,
-      "notes": "Plano 04-39. A coordenação de agendas prepara a conciliação da carga completa das reuniões."
+      "notes": "Plano 04-40. A agenda conciliada é pré-requisito para a carga coordenada das reuniões."
     }
   ]
 }

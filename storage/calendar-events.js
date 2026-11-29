@@ -3,7 +3,7 @@ import { calendarSettingsPosition, createCalendarSettingsRepository } from './ca
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { calendarEventLeadIssues, legacyCalendarEventRecovery, legacyCalendarEventsPlanSha256,
-  readLegacyPrivateCalendarEventBatch } from './legacy-calendars.js';
+  readLegacyPrivateCalendarEventBatch, readPreparedLegacyCalendarBatch } from './legacy-calendars.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
@@ -217,6 +217,25 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
     return events;
   }
 
+  async function importPage(chosen, { sourceManifestSha256, events }) {
+    const scope = calendarEventsPosition({ ...chosen, sourceManifestSha256 });
+    const references = await referencesFor(scope, events);
+    return withIdentity(scope, true, async identity => {
+      const entries = prepareEvents(events, scope, references.calendars, identity.digest);
+      const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealEvents(encryption, scope, identity.pin, entries));
+      let saved;
+      try {
+        saved = await applyImportBatch(pool, scope.workspaceId, calendarEventsCheckpoint(scope, entries.length),
+          tx => writeEvents(tx, scope, identity.pin, references, entries, sealed));
+      } catch (error) {
+        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+        throw error;
+      }
+      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), events)) throw mismatch();
+      return saved;
+    });
+  }
+
   return {
     /** Authenticate just the appointments cited by the dependent batch. */
     async verifyCalendarEventReferences(selection, ordinals) {
@@ -247,23 +266,11 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
-      const { sourceManifestSha256, events } = await readLegacyPrivateCalendarEventBatch(directory, inventory, chosen, custody);
-      const scope = calendarEventsPosition({ ...chosen, sourceManifestSha256 });
-      const references = await referencesFor(scope, events);
-      return withIdentity(scope, true, async identity => {
-        const entries = prepareEvents(events, scope, references.calendars, identity.digest);
-        const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealEvents(encryption, scope, identity.pin, entries));
-        let saved;
-        try {
-          saved = await applyImportBatch(pool, scope.workspaceId, calendarEventsCheckpoint(scope, entries.length),
-            tx => writeEvents(tx, scope, identity.pin, references, entries, sealed));
-        } catch (error) {
-          if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-          throw error;
-        }
-        if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), events)) throw mismatch();
-        return saved;
-      });
+      return importPage(chosen, await readLegacyPrivateCalendarEventBatch(directory, inventory, chosen, custody));
+    },
+    async importPreparedBatch(source, selection) {
+      const chosen = { ...selection };
+      return importPage(chosen, readPreparedLegacyCalendarBatch(source, chosen, 'events'));
     }
   };
 }

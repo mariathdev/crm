@@ -2,12 +2,44 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { legacyCalendarPlanSha256, planLegacyCalendars, readLegacyCalendarSettingsBatch } from './storage/legacy-calendars.js';
+import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256, planLegacyCalendars, prepareLegacyCalendarImport,
+  readLegacyCalendarSettingsBatch, readPreparedLegacyCalendarBatch } from './storage/legacy-calendars.js';
 import { inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at, calendarFixture as fixture, edit, marker, oauthId, owner, records, remoteCalendar, remoteId, sameCalendar,
   sameEvent, select } from './tests/legacy-calendar-fixture.js';
 
 const invalid = { code: 'LEGACY_CALENDARS_INVALID' };
+
+test('reusa a cópia de agendas sob custódia e fecha a autorização ao sair do escopo', async t => {
+  const { directory, manifest, peer, keys } = await fixture(t);
+  const prepared = await prepareLegacyCalendarImport(directory, manifest, { batchSize: 2 });
+  const plan = prepared.plan;
+  const selection = { ...select('default', plan, 1), sourceManifestSha256: plan.manifestSha256,
+    eventsPlanSha256: legacyCalendarEventsPlanSha256(plan.planSha256) };
+  const allowed = t.mock.fn(({ workspaceId }) => keys.get(workspaceId));
+  plan.workspaces[0].calendars[0].records[0].provider = 'injetado';
+  let savedSource, savedOpen;
+  await prepared.authorize(['default'], { getLegacyKey: allowed }, async open => {
+    savedOpen = open;
+    await assert.rejects(async () => open(peer, () => assert.fail('Empresa não autorizada')), invalid);
+    await open('default', source => {
+      savedSource = source;
+      const { calendars } = readPreparedLegacyCalendarBatch(source, selection, 'calendars');
+      assert.equal(calendars[0].provider, 'local');
+      assert.equal(calendars[0].config.name, marker);
+      assert.equal(readPreparedLegacyCalendarBatch(source, selection, 'events').events[0].id, sameEvent);
+      const wrongPages = [{ batchNumber: 8 }, { sourceManifestSha256: '0'.repeat(64) }, { workspaceId: peer }, { batchSize: 3 }];
+      for (const overrides of wrongPages) {
+        assert.throws(() => readPreparedLegacyCalendarBatch(source, { ...selection, ...overrides }, 'calendars'), invalid);
+      }
+      assert.equal(allowed.mock.callCount(), 2);
+    });
+    assert.throws(() => readPreparedLegacyCalendarBatch(savedSource, selection, 'calendars'), invalid);
+  });
+  await assert.rejects(() => savedOpen('default', () => assert.fail('Autorização encerrada')), invalid);
+  assert.throws(() => readPreparedLegacyCalendarBatch({}, selection, 'events'), invalid);
+  assert.equal(allowed.mock.callCount(), 2);
+});
 
 test('projeta ordem, titularidade, privacidade, fusos e sincronização de duas empresas', async t => {
   const { directory, manifest, peer, absent, unprovisioned, member, root, other } = await fixture(t);

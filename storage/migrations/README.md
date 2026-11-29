@@ -94,6 +94,12 @@ Use a mesma raiz e o tamanho de página do plano de transcrições. Com o arquiv
 
 O destino cifra texto, erros, hashes de áudio, identidade legada e evidência de coleta. O resultado arquivado exige igualdade de texto e provedor com o trecho autenticado. Respostas vazias, resultados confirmados ainda sem arquivo e solicitações interrompidas ou falhas conservam seus estados, com novas tentativas pausadas. Inclua `crm.meeting_transcript_requests` e seus checkpoints no mesmo backup que a identidade, as agendas e o arquivo de reuniões. Confira as amostras sob as chaves históricas e a ausência de chamadas aos provedores durante o restauro. [Migração](024-meeting-transcript-requests.sql) · [Repositório](../meeting-transcript-requests.js)
 
+## Carga coordenada e retomada de agendas
+
+Execute `importLegacyCalendars` no destino isolado com identidade, caixa e dados comerciais já conciliados. Informe o manifesto congelado, a custódia da instalação e o papel de backup da mesma base. Reutilize os tamanhos de página da primeira execução. O coordenador autentica os checkpoints existentes de todas as empresas antes de acrescentar registros. Cada passagem usa uma cópia verificada por empresa para as páginas necessárias. As configurações são carregadas antes dos compromissos pendentes, com a sincronização pausada.
+
+O relatório registra totais, ordinais de diagnóstico e páginas reaproveitadas por empresa. A ausência de marcador de custódia deixa a empresa em `awaiting_origin`, com a contagem da origem disponível. Na divergência de checkpoint ou vínculo, conserve a cópia e a base do ensaio para conferência e use a posição registrada para obter a página autorizada. [Coordenador](../legacy-calendar-import.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
