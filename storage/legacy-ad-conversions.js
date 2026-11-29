@@ -26,6 +26,10 @@ export function legacyAdConversionPlanSha256(commercialPlanSha256) {
   return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.ad-conversions', formatVersion, commercialPlanSha256])).digest('hex');
 }
 
+export function legacyAdSalesPlanSha256(adPlanSha256, batchSize) {
+  return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.ad-sales', formatVersion, adPlanSha256, batchSize])).digest('hex');
+}
+
 function integerRows(database, sql) {
   const statement = database.prepare(sql);
   statement.setReadBigInts(true);
@@ -134,7 +138,7 @@ function readSales(database, catalog, events, cursor, note) {
     else if (!eventMatches) note('sale_event_mismatch', 'sales', ordinal);
     else if (event.leadId !== leadId) note('sale_event_lead_changed', 'sales', ordinal);
     if (cursor !== null && BigInt(sourceEventId) > BigInt(cursor)) note('sale_beyond_cursor', 'sales', ordinal);
-    return { ordinal, leadId, pipelineOrdinal, sourceEventId, at, historicalEventLeadId: eventMatches ? event.leadId : null,
+    return { ordinal, leadId, pipelineOrdinal, sourceEventId, at, sourceEventPresent: !!event, historicalEventLeadId: eventMatches ? event.leadId : null,
       currentLeadMatches: lead?.pipelineId === row.pipeline_id && lead?.outcome === 'won',
       matchesHistory: eventMatches && event.leadId === leadId };
   });
@@ -288,8 +292,7 @@ function selectedConfig(database, workspace) {
   return { present: true, cursor, maximumEventId, enabled, automaticRouting, currency, dispatchPaused: true, connections, rules };
 }
 
-async function openConnections(connections, getLegacyKey, scope) {
-  if (!connections.length) return [];
+async function withLegacyAdKey(getLegacyKey, scope, operation) {
   let provided;
   try { provided = await getLegacyKey?.(scope); }
   catch { /* Leave errors from credentials providers outside migration reports. */ }
@@ -297,38 +300,81 @@ async function openConnections(connections, getLegacyKey, scope) {
     throw Object.assign(new Error('Chave legada de conversões indisponível para a empresa.'), { code: 'LEGACY_AD_KEY_UNAVAILABLE' });
   }
   const key = Buffer.from(provided);
-  try {
-    return connections.map(({ encoded, ...row }) => {
-      const configuration = openLegacyAdRecord(key, encoded);
-      if (!isObject(configuration) || configuration.provider !== row.provider
-        || (!row.archived && (configuration.name !== row.name || configuration.enabled !== row.enabled))) {
-        throw invalidConversions('O envelope legado diverge da configuração da conexão.');
-      }
-      return { ...row, configuration };
-    });
-  } finally { key.fill(0); }
+  try { return await operation(key); }
+  finally { key.fill(0); }
 }
 
-/** Select one workspace from the accepted copy, using a workspace-scoped legacy key only after verification. */
-export async function readLegacyAdConversionConfig(directory, expectedInventory, selection, { getLegacyKey } = {}) {
-  const chosen = { ...selection };
+function openConnections(connections, getLegacyKey, scope) {
+  if (!connections.length) return [];
+  return withLegacyAdKey(getLegacyKey, scope, key => connections.map(({ encoded, ...row }) => {
+    const configuration = openLegacyAdRecord(key, encoded);
+    if (!isObject(configuration) || configuration.provider !== row.provider
+      || (!row.archived && (configuration.name !== row.name || configuration.enabled !== row.enabled))) {
+      throw invalidConversions('O envelope legado diverge da configuração da conexão.');
+    }
+    return { ...row, configuration };
+  }));
+}
+
+async function selectAdWorkspace(directory, expectedInventory, chosen, project) {
   const { workspaceId, adPlanSha256 } = chosen;
   if (!isPostgresWorkspaceId(workspaceId) || typeof adPlanSha256 !== 'string' || !digestPattern.test(adPlanSha256)) {
     throw new TypeError('Informe a empresa e o plano aceito de conversões.');
   }
   let selected;
   const plan = await inspectAdConversions(directory, expectedInventory, chosen, (id, database, workspace) => {
-    if (id === workspaceId) selected = selectedConfig(database, workspace);
+    if (id === workspaceId) selected = project(database, workspace);
   });
   const workspace = plan.workspaces.find(item => item.workspaceId === workspaceId);
   if (plan.planSha256 !== adPlanSha256 || !workspace || workspace.status === 'unprovisioned') {
     throw invalidConversions('A empresa ou a configuração diverge do plano aceito de conversões.');
   }
-  const scope = { workspaceId, sourceManifestSha256: plan.manifestSha256 };
+  return { workspaceId, sourceManifestSha256: plan.manifestSha256, selected };
+}
+
+/** Select one workspace from the accepted copy, using a workspace-scoped legacy key only after verification. */
+export async function readLegacyAdConversionConfig(directory, expectedInventory, selection, { getLegacyKey } = {}) {
+  const { workspaceId, sourceManifestSha256, selected } = await selectAdWorkspace(directory, expectedInventory, { ...selection }, selectedConfig);
   if (!selected) {
-    return { sourceManifestSha256: plan.manifestSha256, config: { present: false, cursor: null, maximumEventId: null, enabled: null,
+    return { sourceManifestSha256, config: { present: false, cursor: null, maximumEventId: null, enabled: null,
       automaticRouting: null, currency: null, dispatchPaused: true, connections: [], rules: [] } };
   }
-  const connections = await openConnections(selected.connections, getLegacyKey, scope);
-  return { sourceManifestSha256: plan.manifestSha256, config: { ...selected, connections } };
+  const connections = await openConnections(selected.connections, getLegacyKey, { workspaceId, sourceManifestSha256 });
+  return { sourceManifestSha256, config: { ...selected, connections } };
+}
+
+function selectedSales(database, workspace, offset, limit) {
+  const expected = workspace.sales.slice(offset, offset + limit);
+  const statement = database.prepare(`SELECT id, lead_id, pipeline_id, source_event_id, occurred_at, created_at, snapshot
+    FROM main.ads_sales ORDER BY id COLLATE BINARY LIMIT ? OFFSET ?`);
+  statement.setReadBigInts(true);
+  const rows = statement.all(limit, offset);
+  if (!expected.length || rows.length !== expected.length) throw invalidConversions('A página de vendas não consta no plano aceito.');
+  return rows.map((row, index) => {
+    const coordinates = expected[index];
+    utc(row.created_at);
+    if (coordinates.leadId !== positiveId(row.lead_id) || coordinates.sourceEventId !== positiveId(row.source_event_id)
+      || coordinates.at !== utc(row.occurred_at)) throw invalidConversions('A venda diverge da página aceita.');
+    return { ...coordinates, id: row.id, pipelineId: row.pipeline_id, sourceOccurredAt: row.occurred_at, createdAt: row.created_at, encoded: row.snapshot };
+  });
+}
+
+/** Open only the selected page of sales from the verified legacy workspace. */
+export async function readLegacyAdSaleBatch(directory, expectedInventory, selection, { getLegacyKey } = {}) {
+  const chosen = { ...selection };
+  const { adPlanSha256, batchNumber, batchSize = 100, salesPlanSha256 } = chosen;
+  if (!Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
+    || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 || typeof salesPlanSha256 !== 'string' || !digestPattern.test(salesPlanSha256)) {
+    throw new TypeError('Informe a página e o plano de vendas de conversões.');
+  }
+  if (legacyAdSalesPlanSha256(adPlanSha256, batchSize) !== salesPlanSha256) throw invalidConversions('O plano de vendas está divergente.');
+  const { workspaceId, sourceManifestSha256, selected } = await selectAdWorkspace(directory, expectedInventory, chosen,
+    (database, workspace) => selectedSales(database, workspace, (batchNumber - 1) * batchSize, batchSize));
+  if (!selected) throw invalidConversions('A empresa não tem página de vendas no plano aceito.');
+  const sales = await withLegacyAdKey(getLegacyKey, { workspaceId, sourceManifestSha256 }, key => selected.map(({ encoded, ...row }) => {
+    const snapshot = openLegacyAdRecord(key, encoded);
+    if (!isObject(snapshot)) throw invalidConversions('O instantâneo legado de venda é inválido.');
+    return { ...row, snapshot };
+  }));
+  return { sourceManifestSha256, sales };
 }

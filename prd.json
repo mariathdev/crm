@@ -637,8 +637,21 @@
         "Verificar falta de chave, escopo cruzado, rollback e replay por checkpoint em duas empresas."
       ],
       "priority": 49,
+      "passes": true,
+      "notes": "Plano 04-24 aprovado no PostgreSQL descartável e em revisão independente. Restaurou quatro vendas de duas empresas, incluindo duas para conciliação e ganho com o maior ID de 64 bits."
+    },
+    {
+      "id": "MIG-23",
+      "title": "Importar entregas de conversão com cifragem",
+      "description": "Conservar identidade de idempotência, destino, recibo e estado das entregas e vincular a venda ao plano pausado da empresa.",
+      "acceptanceCriteria": [
+        "Preservar tentativas, horários, recibo e chaves originais sem conteúdo privado em texto claro.",
+        "Manter confirmação terminal e classificar envios em andamento como incertos para revisão.",
+        "Confirmar vínculos, rejeição de alterações, rollback, replay e restauro sem chamadas externas."
+      ],
+      "priority": 50,
       "passes": false,
-      "notes": "Plano 04-24. Depende do inventário de conversões, da carga comercial e das configurações pausadas. As entregas têm carga própria."
+      "notes": "Plano 04-25. Depende da configuração pausada, do inventário de estados e da carga de vendas cifradas."
     }
   ]
 }

@@ -92,16 +92,17 @@ function prepareEvents(events, scope, catalog) {
   });
 }
 
-function readRows(tx, { workspaceId, batchId }) {
-  return tx.query(`SELECT event_id::text AS id, contact_id::text AS "leadId", occurred_at_ms::text AS "atMs", batch_id::text AS "batchId",
+const eventColumns = `event_id::text AS id, contact_id::text AS "leadId", occurred_at_ms::text AS "atMs", batch_id::text AS "batchId",
     identity_batch_id::text AS "identityBatchId", catalog_batch_id::text AS "catalogBatchId",
     pg_catalog.encode(source_manifest_sha256, 'hex') AS "sourceManifestSha256", pg_catalog.encode(catalog_plan_sha256, 'hex') AS "catalogPlanSha256",
     pg_catalog.encode(history_plan_sha256, 'hex') AS "commercialPlanSha256", batch_size AS "batchSize", batch_position AS "batchPosition",
     pipeline_id AS "pipelineOrdinal", previous_pipeline_id AS "previousPipelineOrdinal", from_stage_pipeline_id AS "fromStagePipelineOrdinal",
     from_stage_id AS "fromStageOrdinal", to_stage_id AS "toStageOrdinal", touch_id::text AS "touchId", canonical_touch_id::text AS "canonicalTouchId",
     conversion, envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce, 'hex') AS nonce, pg_catalog.encode(tag, 'hex') AS tag,
-    pg_catalog.encode(ciphertext, 'hex') AS ciphertext FROM crm.commercial_events WHERE workspace_id = $1 AND batch_id = $2 ORDER BY batch_position
-  `, [workspaceId, batchId]);
+    pg_catalog.encode(ciphertext, 'hex') AS ciphertext`;
+
+function readRows(tx, { workspaceId, batchId }) {
+  return tx.query(`SELECT ${eventColumns} FROM crm.commercial_events WHERE workspace_id = $1 AND batch_id = $2 ORDER BY batch_position`, [workspaceId, batchId]);
 }
 
 async function checkActors(tx, scope, prepared) {
@@ -149,6 +150,28 @@ async function openEvents(encryption, workspaceId, rows) {
       tag: Buffer.from(tag, 'hex'), ciphertext: Buffer.from(ciphertext, 'hex') }));
   }
   return events;
+}
+
+/** Read the historical events used to reconcile another domain without exposing their private details. */
+export async function verifyCommercialEventReferences({ pool, keyProvider }, { workspaceId, sourceManifestSha256, commercialPlanSha256 }, ids) {
+  async function find(tx) {
+    const { rows } = await tx.query(`SELECT ${eventColumns} FROM crm.commercial_events WHERE workspace_id = $1
+      AND source_manifest_sha256 = $2 AND history_plan_sha256 = $3 AND event_id = ANY($4::bigint[]) ORDER BY event_id`,
+    [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(commercialPlanSha256, 'hex'), ids]);
+    return rows;
+  }
+  const rows = await withWorkspaceTransaction(pool, workspaceId, find);
+  const decoded = await withBatchRecordEncryption(keyProvider, encryption => openEvents(encryption, workspaceId, rows));
+  const events = new Map(rows.map((row, index) => {
+    const { id, leadId, pipelineId, pipelineOrdinal, at, sourceOccurredAt, type, outcome } = decoded[index];
+    if (row.id !== id || row.leadId !== leadId || row.pipelineOrdinal !== pipelineOrdinal || row.atMs !== String(legacyUtcMillis(sourceOccurredAt))
+      || new Date(Number(row.atMs)).toISOString() !== at || !isCommercialEventOutcome(type, outcome)
+      || row.conversion !== (type === 'outcome' && outcome === 'won')) throw mismatch();
+    return [id, { leadId, pipelineId, pipelineOrdinal, at, conversion: row.conversion }];
+  }));
+  return { events, async assertUnchanged(tx) {
+    if (!isDeepStrictEqual(await find(tx), rows)) throw mismatch();
+  } };
 }
 
 /** Porta offline para um plano aprovado e uma empresa já autorizada. */

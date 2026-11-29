@@ -18,7 +18,7 @@ function mismatch() {
   return Object.assign(new Error('O destino diverge da configuração aceita de conversões.'), { code: 'IMPORT_AD_CONVERSION_CONFIG_MISMATCH' });
 }
 
-function scopeFor(workspaceId, selection) {
+export function adConversionConfigPosition(workspaceId, selection) {
   const { sourceManifestSha256, catalogPlanSha256, commercialPlanSha256, adPlanSha256, historyBatchSize = 100 } = selection ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(historyBatchSize) || historyBatchSize < 1 || historyBatchSize > 100
     || [sourceManifestSha256, catalogPlanSha256, commercialPlanSha256, adPlanSha256].some(value => typeof value !== 'string' || !digestPattern.test(value))) {
@@ -181,31 +181,44 @@ async function openRecords(encryption, scope, catalogBatchId, rows) {
 export function createAdConversionConfigRepository({ pool, keyProvider }) {
   const catalogs = createPipelineCatalogRepository({ pool, keyProvider });
 
-  async function readVerified(scope, catalog) {
+  async function readSnapshot(tx, scope, catalog) {
     const { workspaceId, batchId, adPlanSha256 } = scope;
-    const rows = await withWorkspaceTransaction(pool, workspaceId, async tx => {
-      await catalog.assertUnchanged(tx);
-      const { rows: stored } = await readRows(tx, scope, catalog.batchId);
-      const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
-        WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4 AND transform_version = $5 AND batch_number = 1`,
-      [workspaceId, batchId, domain, Buffer.from(adPlanSha256, 'hex'), transformVersion]);
-      if (stored[0]?.kind !== 'config' || checkpoint?.record_count !== stored.length) throw mismatch();
-      return stored;
-    });
+    await catalog.assertUnchanged(tx);
+    const { rows } = await readRows(tx, scope, catalog.batchId);
+    const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
+      WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4 AND transform_version = $5 AND batch_number = 1`,
+    [workspaceId, batchId, domain, Buffer.from(adPlanSha256, 'hex'), transformVersion]);
+    if (rows[0]?.kind !== 'config' || checkpoint?.record_count !== rows.length) throw mismatch();
+    return rows;
+  }
+
+  async function readVerified(scope, catalog) {
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readSnapshot(tx, scope, catalog));
     const decoded = await withBatchRecordEncryption(keyProvider, encryption => openRecords(encryption, scope, catalog.batchId, rows));
     const prepared = prepare(decoded);
     if (!isDeepStrictEqual(rows.map(coordinates), prepared.map(({ row }) => row))) throw mismatch();
-    return { decoded, prepared };
+    return { decoded, prepared, rows };
   }
 
   return {
     async readConfig(workspaceId, selection) {
-      const scope = scopeFor(workspaceId, selection);
+      const scope = adConversionConfigPosition(workspaceId, selection);
       const catalog = await catalogs.verifyCatalog(workspaceId, scope.catalogPlanSha256);
       return (await readVerified(scope, catalog)).decoded;
     },
+    async verifyPausedConfig(workspaceId, selection) {
+      const scope = adConversionConfigPosition(workspaceId, selection);
+      const catalog = await catalogs.verifyCatalog(workspaceId, scope.catalogPlanSha256);
+      const { decoded, rows } = await readVerified(scope, catalog);
+      if (!decoded.present || decoded.dispatchPaused !== true) throw mismatch();
+      return { batchId: scope.batchId, cursor: decoded.cursor, catalogBatchId: catalog.batchId,
+        async assertUnchanged(tx) {
+          if (!isDeepStrictEqual(await readSnapshot(tx, scope, catalog), rows)) throw mismatch();
+        }
+      };
+    },
     async applyConfigImport(workspaceId, selection, config) {
-      const scope = scopeFor(workspaceId, selection);
+      const scope = adConversionConfigPosition(workspaceId, selection);
       const records = prepare(structuredClone(config));
       const catalog = await catalogs.verifyCatalog(workspaceId, scope.catalogPlanSha256);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealRecords(encryption, scope, catalog.batchId, records));
