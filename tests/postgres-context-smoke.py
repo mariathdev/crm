@@ -32,6 +32,7 @@ COMPANY_IMPORT_RESTORE_READY = "PostgreSQL: perfis, materiais e vínculos pronto
 OAUTH_REGISTRATION_RESTORE_READY = "PostgreSQL: aplicativos OAuth prontos para exportação."
 OAUTH_GRANT_RESTORE_READY = "PostgreSQL: concessões OAuth prontas para exportação."
 OAUTH_IMPORT_RESTORE_READY = "PostgreSQL: arquivo OAuth coordenado pronto para exportação."
+EMAIL_MAILBOX_RESTORE_READY = "PostgreSQL: caixas de e-mail prontas para exportação."
 
 
 def verify():
@@ -414,6 +415,24 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou quatro aplicativos, quatro concessões e oito checkpoints.")
         run(*psql, "-d", "crm_oauth_import_restore_fixture", "-c", "NOTIFY crm_test_oauth_import_restore_complete")
 
+    def restore_email_mailboxes():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_mailbox_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.email_mailboxes", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG47_PRIVADO", b"mig47-mailbox@example.test", b"mig47-native@example.test",
+                   b"mig48-archived@example.test", b"imap.mig47.example.com", b"accessToken", b"oauthAccountId", b"lastError")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.email_mailboxes ") != 4
+                or dump.count(b"'caixas-email'") != 4
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia de caixas de e-mail diverge dos checkpoints ou contém dados privados legíveis.")
+        run(*psql, "-d", "crm_email_mailbox_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou quatro caixas de e-mail e quatro checkpoints.")
+        run(*psql, "-d", "crm_email_mailbox_restore_fixture", "-c", "NOTIFY crm_test_email_mailbox_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -571,6 +590,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_grant_alternate_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_import_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_oauth_import_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_mailbox_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_mailbox_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -649,6 +670,9 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_oauth_grant_fixture TO crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_oauth_import_fixture, crm_oauth_import_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_oauth_import_fixture, crm_oauth_import_restore_fixture TO crm_runtime, crm_oauth_archive, crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_email_mailbox_fixture, crm_email_mailbox_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_email_mailbox_fixture TO crm_runtime, crm_oauth_archive, crm_backup",
+            "-c", "GRANT CONNECT ON DATABASE crm_email_mailbox_restore_fixture TO crm_runtime")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -840,6 +864,12 @@ def verify():
                            "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-oauth-import.test.js"],
                           OAUTH_IMPORT_RESTORE_READY, restore_oauth_import,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
+                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
+                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-mailboxes.test.js"],
+                          EMAIL_MAILBOX_RESTORE_READY, restore_email_mailboxes,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
                                "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
     finally:

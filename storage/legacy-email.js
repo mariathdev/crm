@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
+import { isEmailServerHost, normalizeEmail } from '../email-service.js';
+import { openEmailConfiguration } from '../email-vault.js';
 import { isLegacyActorId } from './import-memberships.js';
 import { inspectAcceptedLegacyEmail } from './legacy-inventory.js';
 import { hasOperationTable, legacyLeadReferenceIssue, reconcileLegacyOperationScope } from './legacy-operations-source.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const file = 'email.sqlite';
 const directions = ['in', 'out', 'unknown'];
@@ -14,6 +17,10 @@ const actorStates = ['none', 'active', 'inactive', 'outside_scope', 'invalid'];
 const messageOrigins = ['local', 'imap', 'native', 'unrecorded', 'unknown'];
 const replyStates = ['none', 'candidate', 'unresolved', 'ambiguous', 'unrecorded', 'unknown'];
 const attachmentMaxBytes = 10 * 1024 * 1024;
+const envelopeMaxChars = 256 * 1024;
+export const legacyEmailConfigurationMaxBytes = 192 * 1024;
+const digest = /^[0-9a-f]{64}$/;
+const mailboxId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sourceFailures = new Set([
   'LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INBOX_INVALID', 'LEGACY_INVENTORY_MISMATCH', 'LEGACY_EMAIL_INVALID'
@@ -80,7 +87,7 @@ function envelopeShaped() {
   const iv = "json_extract(encrypted,'$.iv')";
   const tag = "json_extract(encrypted,'$.tag')";
   const data = "json_extract(encrypted,'$.data')";
-  return `CASE WHEN ${boundedText('encrypted', 256 * 1024)} AND json_valid(encrypted)
+  return `CASE WHEN ${boundedText('encrypted', envelopeMaxChars)} AND json_valid(encrypted)
     THEN json_type(encrypted)='object'
       AND ${withoutDuplicateKeys('encrypted', ['iv', 'tag', 'data'])}
       AND json_type(encrypted,'$.iv')='text' AND length(${iv})=16 AND ${iv} NOT GLOB '*[^A-Za-z0-9+/]*' AND instr(${iv},char(0))=0
@@ -89,25 +96,36 @@ function envelopeShaped() {
     ELSE 0 END`;
 }
 
-function readAccounts(database, schema, members, diagnose) {
-  const accounts = [];
-  const verified = schema.columns.has('verified')
+function accountFields(columns) {
+  const verified = columns.has('verified')
     ? "CASE verified WHEN 1 THEN 'verified' WHEN 0 THEN 'unverified' ELSE 'unknown' END" : "'unrecorded'";
-  scan(database, schema, `SELECT ${uuid('id')} AS valid_id, ${boundedActor('owner_user_id')} AS owner,
+  return `${uuid('id')} AS valid_id, ${boundedActor('owner_user_id')} AS owner,
     CASE shared WHEN 1 THEN 'shared' WHEN 0 THEN 'private' ELSE 'unknown' END AS visibility,
     CASE active WHEN 1 THEN 'active' WHEN 0 THEN 'archived' ELSE 'unknown' END AS lifecycle,
-    ${verified} AS verification, ${envelopeShaped()} AS shaped FROM main.email_accounts ORDER BY id COLLATE BINARY`, (row, ordinal) => {
-    const { visibility, lifecycle, verification } = row;
-    const owner = classifyActor(row.owner, members);
-    const envelope = row.shaped === 1n ? 'shaped' : 'invalid';
-    if (row.valid_id !== 1n) diagnose('account_reference_invalid', 'accounts', ordinal);
-    if (owner !== 'active') diagnose(`account_owner_${owner}`, 'accounts', ordinal);
-    if (visibility === 'unknown') diagnose('account_visibility_invalid', 'accounts', ordinal);
-    if (lifecycle === 'unknown') diagnose('account_lifecycle_invalid', 'accounts', ordinal);
-    if (verification === 'unknown') diagnose('account_verification_invalid', 'accounts', ordinal);
-    if (envelope === 'invalid') diagnose('account_envelope_invalid', 'accounts', ordinal);
-    accounts.push({ ordinal, visibility, lifecycle, verification, owner, envelope,
-      connection: envelope === 'shaped' ? 'awaiting_custody' : 'requires_review',
+    ${verified} AS verification, ${envelopeShaped()} AS shaped`;
+}
+
+function accountEvidence(row, ordinal, members, diagnose) {
+  const { visibility, lifecycle, verification } = row;
+  const owner = classifyActor(row.owner, members);
+  const envelope = row.shaped === 1n ? 'shaped' : 'invalid';
+  if (row.valid_id !== 1n) diagnose('account_reference_invalid', 'accounts', ordinal);
+  if (owner !== 'active') diagnose(`account_owner_${owner}`, 'accounts', ordinal);
+  if (visibility === 'unknown') diagnose('account_visibility_invalid', 'accounts', ordinal);
+  if (lifecycle === 'unknown') diagnose('account_lifecycle_invalid', 'accounts', ordinal);
+  if (verification === 'unknown') diagnose('account_verification_invalid', 'accounts', ordinal);
+  if (envelope === 'invalid') diagnose('account_envelope_invalid', 'accounts', ordinal);
+  return { ordinal, visibility, lifecycle, verification, owner, envelope };
+}
+
+const mailboxTable = (database, counts) => table(database, counts, 'email_accounts', 'id COLLATE BINARY',
+  ['id', 'owner_user_id', 'active', 'shared', 'encrypted']);
+
+function readAccounts(database, schema, members, diagnose) {
+  const accounts = [];
+  scan(database, schema, `SELECT ${accountFields(schema.columns)} FROM main.email_accounts ORDER BY id COLLATE BINARY`, (row, ordinal) => {
+    const account = accountEvidence(row, ordinal, members, diagnose);
+    accounts.push({ ...account, connection: account.envelope === 'shaped' ? 'awaiting_custody' : 'requires_review',
       cursorCounts: { imap: 0, native: 0, unknown: 0 }, messages: 0 });
   });
   return accounts;
@@ -344,7 +362,7 @@ function readAttachments(database, schema, messageTable, diagnose) {
 
 function project(database, accepted, members, leads) {
   const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
-  const accountsTable = table(database, counts, 'email_accounts', 'id COLLATE BINARY', ['id', 'owner_user_id', 'active', 'shared', 'encrypted']);
+  const accountsTable = mailboxTable(database, counts);
   if (!accountsTable) throw invalid();
   const cursorsTable = table(database, counts, 'email_cursors', 'account_id COLLATE BINARY, folder COLLATE BINARY',
     ['account_id', 'folder', 'uidvalidity', 'last_uid', 'backfill_before']);
@@ -366,17 +384,25 @@ export function legacyEmailPlanSha256(sourceManifestSha256) {
   return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.email', 1, sourceManifestSha256])).digest('hex');
 }
 
-/** Inventory scoped mail evidence without reading keys, contacting providers or resuming effects. */
-export async function planLegacyEmail(directory, acceptedInventory) {
+function copyManifest(acceptedInventory) {
   let manifest;
   try { manifest = structuredClone(acceptedInventory); }
   catch { /* Input details remain outside the diagnostic. */ }
   if (manifest?.formatVersion !== 1) throw new TypeError('Informe o manifesto congelado para o inventário de e-mail.');
+  return manifest;
+}
+
+const acceptedVault = workspace => workspace.databases.find(source => source.file === file || source.file.endsWith(`/${file}`));
+
+/** Inventory scoped mail evidence without reading keys, contacting providers or resuming effects. */
+export async function planLegacyEmail(directory, acceptedInventory) {
+  const manifest = copyManifest(acceptedInventory);
   try {
     const { manifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
     const workspaces = [];
-    for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
-      const accepted = databases.find(source => source.file === file || source.file.endsWith(`/${file}`));
+    for (const workspace of manifest.workspaces) {
+      const { id: workspaceId, provisioned } = workspace;
+      const accepted = acceptedVault(workspace);
       let projection = { status: provisioned ? 'absent' : 'unprovisioned' };
       if (accepted?.status === 'present') {
         projection = await inspectAcceptedLegacyEmail(directory, workspaceId, accepted, database => {
@@ -389,4 +415,153 @@ export async function planLegacyEmail(directory, acceptedInventory) {
     return { formatVersion: 1, manifestSha256, planSha256: legacyEmailPlanSha256(manifestSha256),
       synchronizationPaused: true, sendPaused: true, workspaces };
   } catch (error) { throw readFailure(error); }
+}
+
+export function legacyEmailMailboxScope(selection) {
+  const { workspaceId, sourceManifestSha256, emailPlanSha256, ordinal } = selection ?? {};
+  if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647
+    || typeof sourceManifestSha256 !== 'string' || !digest.test(sourceManifestSha256)
+    || emailPlanSha256 !== legacyEmailPlanSha256(sourceManifestSha256)) {
+    throw new TypeError('Informe a empresa, o plano aceito e o ordinal da caixa de e-mail.');
+  }
+  return { workspaceId, sourceManifestSha256, emailPlanSha256, ordinal };
+}
+
+const sourceFields = [
+  ['created_at', 'createdAt', 40], ['updated_at', 'updatedAt', 40], ['verified_at', 'verifiedAt', 40],
+  ['last_sync_at', 'lastSyncAt', 40], ['last_error', 'lastError', 4096]
+];
+
+function selectedMailbox(database, accepted, members, ordinal) {
+  const schema = mailboxTable(database, new Map(accepted.tables.map(({ name, rows }) => [name, rows])));
+  if (!schema) throw invalid();
+  const position = ordinal - 1;
+  const selection = database.prepare(`SELECT ${accountFields(schema.columns)}
+    FROM main.email_accounts ORDER BY id COLLATE BINARY LIMIT 1 OFFSET ?`);
+  selection.setReadBigInts(true);
+  const row = selection.get(position);
+  if (!row && schema.count === '0') return { status: 'absent', diagnostics: [] };
+  if (!row) throw invalid();
+  const diagnostics = [];
+  const evidence = accountEvidence(row, ordinal, members, (code, domain, item) => diagnostics.push({ code, domain, ordinal: item }));
+  const pending = { status: 'requires_review', diagnostics };
+  if (diagnostics.some(({ code }) => code !== 'account_owner_inactive')) return pending;
+
+  if (!['name', 'email'].every(column => schema.columns.has(column))) throw invalid();
+  const allowed = ([column, , limit]) => schema.columns.has(column)
+    ? `(m.${column} IS NULL OR (typeof(m.${column})='text' AND length(m.${column})<=${limit} AND instr(m.${column},char(0))=0))` : '1';
+  const optional = sourceFields.map(field => `${schema.columns.has(field[0])
+    ? `CASE WHEN ${allowed(field)} THEN m.${field[0]} END` : 'NULL'} AS "${field[1]}"`);
+  const selected = database.prepare(`SELECT m.id, m.encrypted,
+    CASE WHEN ${boundedText('m.name', 254)} THEN m.name END AS name,
+    CASE WHEN ${boundedText('m.email', 254)} THEN m.email END AS email,
+    ${optional.join(',')}, (${sourceFields.map(allowed).join(' AND ')}) AS source_valid,
+    EXISTS(SELECT 1 FROM main.email_accounts other WHERE other.id COLLATE BINARY<>m.id
+      AND (other.encrypted COLLATE BINARY=m.encrypted OR
+        (other.email COLLATE BINARY=m.email AND other.name COLLATE BINARY=m.name AND other.shared=m.shared
+          AND other.active=m.active))) AS competing_binding
+    FROM main.email_accounts m ORDER BY m.id COLLATE BINARY LIMIT 1 OFFSET ?`).get(position);
+  const { id, encrypted, name, email, createdAt, updatedAt, verifiedAt, lastSyncAt, lastError } = selected;
+  if (!mailboxId.test(id) || !name || !email || selected.source_valid !== 1
+    || [createdAt, updatedAt, verifiedAt, lastSyncAt].some(time => time !== null && !datesShaped(time))
+    || (createdAt && updatedAt && legacyUtcMillis(createdAt) > legacyUtcMillis(updatedAt))) {
+    diagnostics.push({ code: 'account_metadata_invalid', domain: 'accounts', ordinal });
+    return pending;
+  }
+  // The old envelope authenticates the workspace only. Shared coordinates cannot prove which mailbox owns the configuration.
+  if (selected.competing_binding === 1) {
+    diagnostics.push({ code: 'account_legacy_binding_ambiguous', domain: 'accounts', ordinal });
+    return pending;
+  }
+  return { status: 'ready', diagnostics, evidence, id, ownerId: row.owner, encrypted, name, email,
+    source: { createdAt, updatedAt, verifiedAt, lastSyncAt, lastError } };
+}
+
+async function readMailboxSelection(directory, manifest, scope) {
+  const { workspaceId, sourceManifestSha256, ordinal } = scope;
+  try {
+    const { manifestSha256, members } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads: false });
+    const workspace = manifest.workspaces.find(({ id }) => id === workspaceId);
+    if (manifestSha256 !== sourceManifestSha256 || !workspace) throw invalid();
+    const accepted = acceptedVault(workspace);
+    if (accepted?.status !== 'present') return { status: 'absent', diagnostics: [] };
+    return await inspectAcceptedLegacyEmail(directory, workspaceId, accepted, database => {
+      try { return selectedMailbox(database, accepted, members.get(workspaceId), ordinal); }
+      catch { throw invalid(); }
+    });
+  } catch (error) { throw readFailure(error); }
+}
+
+const configText = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit
+  && value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
+const secretText = value => value === undefined || (typeof value === 'string' && value.length <= 8192 && !/[\r\n\x00]/.test(value));
+const baseConfigFields = ['name', 'email', 'shared', 'syncEnabled', 'createLeads', 'native'];
+const nativeConfigFields = new Set([...baseConfigFields, 'provider', 'oauthAccountId']);
+const customConfigFields = new Set([...baseConfigFields, 'imap', 'smtp']);
+const protocolFields = new Set(['host', 'port', 'secure', 'user', 'authType', 'password', 'accessToken']);
+const knownFields = (value, keys) => typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.has(key));
+
+function classifyProtocol(config) {
+  if (!config || !knownFields(config, protocolFields) || !configText(config.host, 253) || !isEmailServerHost(config.host)
+    || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535
+    || typeof config.secure !== 'boolean' || !configText(config.user, 320)
+    || !['password', 'oauth2'].includes(config.authType) || !secretText(config.password) || !secretText(config.accessToken)) return 'unknown';
+  if (!config.password && !config.accessToken) return 'empty';
+  if (config.authType === 'password' ? config.password && !config.accessToken : config.accessToken && !config.password) return 'credential';
+  return 'unknown';
+}
+
+function mailboxConfiguration(plaintext, selected) {
+  let config;
+  try {
+    if (!plaintext.length || plaintext.length > legacyEmailConfigurationMaxBytes) return null;
+    config = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(plaintext));
+    if (!config || Array.isArray(config) || !configText(config.name, 254) || config.name !== selected.name
+      || config.email !== selected.email || normalizeEmail(config.email) !== config.email
+      || config.shared !== (selected.evidence.visibility === 'shared')
+      || ['syncEnabled', 'createLeads'].some(field => config[field] !== undefined && typeof config[field] !== 'boolean')) return null;
+  } catch { return null; }
+  const active = selected.evidence.lifecycle === 'active';
+  if (config.native === true) {
+    if (!knownFields(config, nativeConfigFields) || !['google', 'microsoft'].includes(config.provider)
+      || (active ? !configText(config.oauthAccountId, 2048) : config.oauthAccountId !== null)) return null;
+    return { connectionKind: 'native', nativeGrant: active ? 'awaiting_verification' : 'removed' };
+  }
+  if (!knownFields(config, customConfigFields) || (config.native !== undefined && config.native !== false)) return null;
+  const state = active ? 'credential' : 'empty';
+  if ([config.imap, config.smtp].some(protocol => classifyProtocol(protocol) !== state)) return null;
+  return { connectionKind: 'imap_smtp', nativeGrant: 'none' };
+}
+
+/** Give authorized migration code one borrowed mailbox configuration buffer. */
+export async function withLegacyEmailMailbox(directory, inventory, selection, custody, use) {
+  const scope = legacyEmailMailboxScope(selection);
+  if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da configuração legada.');
+  const { workspaceId, sourceManifestSha256, ordinal } = scope;
+  const selected = await readMailboxSelection(directory, copyManifest(inventory), scope);
+  const { status, diagnostics, evidence } = selected;
+  if (!evidence) return use({ status, ordinal, diagnostics, mailbox: null });
+  let provided;
+  try { provided = await custody?.getLegacyEmailKey?.({ workspaceId, sourceManifestSha256 }); }
+  catch { /* The opaque custody port can contain private details. */ }
+  if (!Buffer.isBuffer(provided) || provided.length !== 32) {
+    return use({ status: 'awaiting_custody', ordinal, diagnostics: [...diagnostics,
+      { code: 'account_key_unavailable', domain: 'accounts', ordinal }], mailbox: null });
+  }
+  const key = Buffer.from(provided);
+  let bytes;
+  try { bytes = openEmailConfiguration(workspaceId, key, selected.encrypted); }
+  catch {
+    throw Object.assign(new Error('O envelope da caixa de e-mail falhou na autenticação da empresa.'),
+      { code: 'LEGACY_EMAIL_AUTHENTICATION_FAILED' });
+  } finally { key.fill(0); }
+  try {
+    const config = mailboxConfiguration(bytes, selected);
+    if (!config) return await use({ status: 'requires_review', ordinal, diagnostics: [...diagnostics,
+      { code: 'account_configuration_invalid', domain: 'accounts', ordinal }], mailbox: null });
+    const { visibility, lifecycle, verification, owner } = evidence;
+    return await use({ status: diagnostics.length ? 'requires_review' : 'ready', ordinal, diagnostics,
+      mailbox: { id: selected.id, ownerId: selected.ownerId, source: selected.source, visibility, lifecycle, verification, ownerState: owner,
+        ...config, bytes } });
+  } finally { bytes.fill(0); }
 }

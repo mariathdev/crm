@@ -177,6 +177,14 @@ Os diagnósticos assinalam envios de resultado incerto, cópias da pasta Enviado
 
 Os ordinais se referem somente à cópia aceita. Identificadores privados, remetentes e destinatários, servidores, credenciais, assuntos, corpos, bytes de anexos e valores de cursor permanecem sob custódia da origem. O inventário funciona sem chaves e representa sincronização e envio pausados. [Inventário e diagnósticos](../legacy-email.js) · [Ensaio sintético](../../legacy-email.test.js)
 
+## Carga e restauro das caixas de e-mail
+
+Execute `createEmailMailboxRepository({ pool, keyProvider }).importMailbox(directory, manifest, selection, custody)` na base isolada. Informe o ordinal da caixa, o `workspaceId`, o `sourceManifestSha256` e o `emailPlanSha256`. A porta explícita `getLegacyEmailKey({ workspaceId, sourceManifestSha256 })` entrega a chave sob custódia. O arquivo do destino usa a chave da empresa com finalidade `email-mailbox`. A carga verifica a identidade e a atividade histórica do titular antes de confirmar o arquivo e o checkpoint na mesma transação.
+
+O cofre legado autentica a empresa. A carga também compara os metadados de nome, endereço e visibilidade com a configuração autenticada. Envelopes reutilizados ou caixas do mesmo ciclo com coordenadas iguais ficam pendentes. Uma caixa arquivada só é recuperada quando a configuração registra a remoção das credenciais. Uma referência OAuth ativa permanece cifrada e pendente de comprovação pela concessão da mesma raiz. Sincronização, envio e ativação nativa ficam pausados.
+
+Inclua `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` no backup. Use `withMailbox(selection, callback)` com as chaves históricas para autenticar e verificar os bytes no escopo do callback. A verificação de checkpoint já arquivado também abre a chave histórica. O restauro exige as chaves ativas somente quando houver novas gravações. [Migração](030-email-mailboxes.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-mailboxes.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

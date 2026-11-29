@@ -975,8 +975,21 @@
         "Ensaiar papéis, falha transacional, rotação, retomada e restauro com sincronização e envio pausados."
       ],
       "priority": 75,
+      "passes": true,
+      "notes": "Plano 04-50 aprovado em revisão independente. Quatro caixas e quatro checkpoints foram restaurados com chaves históricas, efeitos pausados e referência OAuth pendente de comprovação."
+    },
+    {
+      "id": "MIG-49",
+      "title": "Arquivar os cursores de e-mail vinculados à caixa autenticada",
+      "description": "Autenticar a referência à caixa da mesma raiz, cifrar o cursor legado e preservar o estado de retomada com sincronização pausada.",
+      "acceptanceCriteria": [
+        "Conferir a prova da caixa e o formato IMAP ou nativo, mantendo valores de cursor e referências privadas no envelope.",
+        "Preservar cursor concluído ou pendente e registrar origens incompatíveis e referências órfãs por ordinal.",
+        "Ensaiar prova divergente, isolamento, rollback, concorrência, chaves históricas e restauro com efeitos pausados."
+      ],
+      "priority": 76,
       "passes": false,
-      "notes": "Plano 04-50. A prova de vínculo OAuth da caixa virá da concessão da mesma raiz. A carga não ativa a integração."
+      "notes": "Plano 04-51. Retomada do provedor depende da conciliação do histórico e da prontidão da caixa."
     }
   ]
 }

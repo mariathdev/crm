@@ -75,13 +75,19 @@ export function createRecordEncryption(keyProvider, scopeIsActive = () => true) 
     }
     if (!scopeIsActive() || !Buffer.isBuffer(key) || key.length !== 32) throw keyUnavailable();
 
+    let part, final;
     try {
       const decipher = createDecipheriv(algorithm, key, nonce, { authTagLength: tagLength });
       decipher.setAAD(authenticatedData(context, formatVersion, keyId, binary));
       decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      part = decipher.update(ciphertext);
+      final = decipher.final();
+      return Buffer.concat([part, final]);
     } catch {
       throw invalidEnvelope();
+    } finally {
+      part?.fill(0);
+      final?.fill(0);
     }
   }
 
@@ -95,7 +101,7 @@ export function createRecordEncryption(keyProvider, scopeIsActive = () => true) 
         return JSON.parse(plaintext.toString('utf8'));
       } catch {
         throw invalidEnvelope();
-      }
+      } finally { plaintext.fill(0); }
     },
     sealBytes(context, bytes) {
       return seal(context, bytes, true);

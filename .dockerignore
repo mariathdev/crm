@@ -24,6 +24,7 @@
 !crm.js
 !dashboard-pdf.js
 !email-service.js
+!email-vault.js
 !integration-oauth-providers.js
 !integration-oauth-routes.js
 !integration-oauth.js
@@ -90,6 +91,7 @@
 !storage/oauth-grants.js
 !storage/legacy-oauth-import.js
 !storage/legacy-email.js
+!storage/email-mailboxes.js
 !storage/legacy-calendar-import.js
 !storage/legacy-meeting-transcripts.js
 !storage/legacy-meeting-import.js
@@ -129,6 +131,7 @@
 !tests/legacy-calendar-fixture.js
 !tests/legacy-company-profile-fixture.js
 !tests/legacy-oauth-fixture.js
+!tests/legacy-email-fixture.js
 !tests/legacy-task-provenance-fixture.js
 !tests/legacy-meeting-fixture.js
 !tests/crm-16-integration-smoke.py

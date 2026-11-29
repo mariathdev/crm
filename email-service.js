@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomBytes, randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
@@ -9,6 +9,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
+import { openEmailConfiguration, sealEmailConfiguration } from './email-vault.js';
 import { isPublicAddress } from './workflow.js';
 
 export class EmailServiceError extends Error {
@@ -25,11 +26,17 @@ export function normalizeEmail(value) {
   return local+'@'+domain;
 }
 const masked=value=>value?value.slice(0,1)+'***'+(value.includes('@')?'@'+value.split('@').at(-1):''):'';
+/** Validate the configured hostname or literal without DNS or a connection. */
+export function isEmailServerHost(host) {
+  if (typeof host !== 'string' || !host || host === 'localhost' || /\.(?:localhost|local|internal|test)$/.test(host)) return false;
+  return isIP(host) ? isPublicAddress(host) : /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host);
+}
+
 function protocol(input,previous,email,kind) {
   if(input!==undefined&&(!input||typeof input!=='object'||Array.isArray(input)))fail(400,'Confira a configuração '+kind+'.','invalid_email_settings');
   input=input||{};previous=previous||{};
   const host=label(input.host,253,'Servidor '+kind,previous.host||'').toLowerCase().replace(/^\[|\]$/g,'');
-  if(!host||!isIP(host)&&!/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host)||host==='localhost'||/\.(?:localhost|local|internal|test)$/.test(host)||isIP(host)&&!isPublicAddress(host))fail(400,'Use um servidor de e-mail público, sem protocolo ou caminho.','invalid_email_host');
+  if(!isEmailServerHost(host))fail(400,'Use um servidor de e-mail público, sem protocolo ou caminho.','invalid_email_host');
   const port=input.port===undefined?(previous.port||(kind==='IMAP'?993:465)):Number(input.port);
   if(!Number.isInteger(port)||port<1||port>65535)fail(400,'Informe uma porta válida entre 1 e 65535.','invalid_email_settings');
   const secure=input.secure===undefined?(previous.secure??true):input.secure;if(typeof secure!=='boolean')fail(400,'Selecione TLS direto ou STARTTLS.','invalid_email_settings');
@@ -89,8 +96,13 @@ export function createEmailService({directory,workspaceId='default',crm,transpor
   const busy=new Set();let closed=false,cachedKey;
   const timestamp=()=>new Date(now()).toISOString();
   function key(create=false){if(cachedKey)return cachedKey;try{if(!existsSync(keyFile)){if(!create||db.prepare('SELECT count(*) AS n FROM email_accounts').get().n)throw new Error('missing');const fd=openSync(keyFile,'wx',0o600);try{writeFileSync(fd,randomBytes(32));}finally{closeSync(fd);}}const value=readFileSync(keyFile);if(value.length!==32)throw new Error('invalid');chmodSync(keyFile,0o600);cachedKey=value;return value;}catch{fail(500,'Não foi possível abrir as credenciais protegidas de e-mail. Preserve as chaves locais da empresa.','email_storage');}}
-  function encrypt(value){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key(true),iv);cipher.setAAD(Buffer.from('follow-leadz-email:'+workspaceId));const data=Buffer.concat([cipher.update(JSON.stringify(value),'utf8'),cipher.final()]);return JSON.stringify({iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:data.toString('base64')});}
-  function decrypt(value){try{const stored=JSON.parse(value),decipher=createDecipheriv('aes-256-gcm',key(),Buffer.from(stored.iv,'base64'));decipher.setAAD(Buffer.from('follow-leadz-email:'+workspaceId));decipher.setAuthTag(Buffer.from(stored.tag,'base64'));return JSON.parse(Buffer.concat([decipher.update(Buffer.from(stored.data,'base64')),decipher.final()]).toString('utf8'));}catch(error){if(error instanceof EmailServiceError)throw error;fail(500,'Não foi possível abrir as credenciais protegidas de e-mail. Preserve as chaves locais da empresa.','email_storage');}}
+  function encrypt(value){return sealEmailConfiguration(workspaceId,key(true),value);}
+  function decrypt(value){
+    let plaintext;
+    try{plaintext=openEmailConfiguration(workspaceId,key(),value);return JSON.parse(plaintext.toString('utf8'));}
+    catch(error){if(error instanceof EmailServiceError)throw error;fail(500,'Não foi possível abrir as credenciais protegidas de e-mail. Preserve as chaves locais da empresa.','email_storage');}
+    finally{plaintext?.fill(0);}
+  }
   function check(){if(closed)fail(503,'O serviço de e-mail foi encerrado.','email_closed');}
   function rowFor(id,includeArchived=false){check();if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))fail(404,'Conta de e-mail não encontrada nesta empresa.','email_account_not_found');const row=db.prepare('SELECT * FROM email_accounts WHERE id=?'+(includeArchived?'':' AND active=1')).get(id);if(!row)fail(404,'Conta de e-mail não encontrada nesta empresa.','email_account_not_found');return row;}
   function accountView(row){const cfg=decrypt(row.encrypted),publicProtocol=value=>({host:value?.host||'',port:value?.port||null,secure:value?.secure??true,authType:value?.authType||'oauth2',userMasked:masked(value?.user||cfg.email),passwordConfigured:Boolean(value?.password),accessTokenConfigured:Boolean(value?.accessToken||cfg.native&&cfg.oauthAccountId)});return {id:row.id,name:row.name,email:row.email,provider:cfg.native?cfg.provider:'custom',native:Boolean(cfg.native),ownerUserId:row.owner_user_id,shared:Boolean(row.shared),syncEnabled:cfg.syncEnabled,createLeads:cfg.createLeads,imap:publicProtocol(cfg.imap),smtp:publicProtocol(cfg.smtp),active:Boolean(row.active),busy:busy.has(row.id),verified:Boolean(row.verified),verifiedAt:row.verified_at,lastSyncAt:row.last_sync_at,lastError:row.last_error,createdAt:row.created_at,updatedAt:row.updated_at};}
@@ -146,5 +158,5 @@ export function createEmailService({directory,workspaceId='default',crm,transpor
     finally{transport?.close?.();}
     let sentCopyStatus='unavailable';try{await withImap(cfg.imap,async client=>{const sent=sentFolder(await client.list());if(sent){const mailboxLock=await client.getMailboxLock(sent);try{const copies=await client.search({header:{'message-id':messageId}},{uid:true});if(!copies?.length)await client.append(sent,raw,['\\Seen'],message.date);sentCopyStatus='stored';}finally{mailboxLock.release();}}});}catch{sentCopyStatus='failed';}
     db.prepare('UPDATE email_messages SET sent_copy_status=? WHERE id=?').run(sentCopyStatus,saved.id);onUpdate();return {message:getMessage(saved.id),accepted,sentCopyStatus,...(sentCopyStatus!=='stored'&&{warning:'O SMTP aceitou o destinatário. A cópia local foi preservada, mas não foi confirmada na pasta Enviados do provedor.'})};});}
-  return {listAccounts,getAccount,createAccount,createNativeAccount,updateAccount,removeAccount,testAccount,syncAccount,syncAllDue,listMessages,exportMessages,getMessage,attachment,send,linkMessage,linkKnownMessagesForLead,close(){if(closed)return;closed=true;db.close();}};
+  return {listAccounts,getAccount,createAccount,createNativeAccount,updateAccount,removeAccount,testAccount,syncAccount,syncAllDue,listMessages,exportMessages,getMessage,attachment,send,linkMessage,linkKnownMessagesForLead,close(){if(closed)return;closed=true;try{db.close();}finally{cachedKey?.fill(0);cachedKey=undefined;}}};
 }

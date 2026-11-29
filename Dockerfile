@@ -22,6 +22,7 @@ COPY tests/*.test.js ./tests/
 COPY tests/private-storage-fixture.js tests/legacy-calendar-fixture.js tests/legacy-task-provenance-fixture.js tests/legacy-meeting-fixture.js ./tests/
 COPY tests/legacy-company-profile-fixture.js ./tests/
 COPY tests/legacy-oauth-fixture.js ./tests/
+COPY tests/legacy-email-fixture.js ./tests/
 COPY tests/postgres-context-check.mjs tests/postgres-attachment-check.mjs ./tests/
 CMD ["node", "--test"]
 

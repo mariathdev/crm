@@ -1,120 +1,15 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, renameSync } from 'node:fs';
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { copyFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import MailComposer from 'nodemailer/lib/mail-composer/index.js';
-import { createAuth } from './auth.js';
-import { openCrm } from './crm.js';
-import { createEmailService } from './email-service.js';
-import { legacyEmailPlanSha256, planLegacyEmail } from './storage/legacy-email.js';
+import { sealEmailConfiguration } from './email-vault.js';
+import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailMailbox } from './storage/legacy-email.js';
 import { inspectAcceptedLegacyEmail, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
-import { temporaryDirectory } from './tests/private-storage-fixture.js';
 
-const filename = 'email.sqlite';
-const marker = 'MIG47_PRIVADO';
-const owner = { id: 'owner', name: marker };
-const clientAddress = 'mig47-client@example.test';
-const mailbox = 'mig47-mailbox@example.test';
-const sharedAddress = 'mig47-native@example.test';
-const rfcId = '<mig47-message@example.test>';
-const remoteId = `${marker}-remote-message`;
-const cursor = `https://graph.microsoft.com/v1.0/me/messages?skiptoken=${marker}`;
-const folder = `${marker}-Sent`;
-const attachment = { filename: `${marker}.txt`, content: `${marker} anexo` };
-const settings = {
-  name: marker, email: mailbox,
-  imap: { host: 'imap.mig47.example.com', user: mailbox, port: 993, secure: true, password: `${marker}-imap` },
-  smtp: { host: 'smtp.mig47.example.com', user: mailbox, port: 587, secure: false, password: `${marker}-smtp` }
-};
-
-async function workspaceMail(directory, workspaceId, nativeOwner,
-  { custom = false, finishBackfill = false, sentFolder = folder, reuseLeadId = false } = {}) {
-  const crm = openCrm(join(directory, 'inbox.sqlite'));
-  const lead = crm.captureLead({ name: marker, channel: 'email', address: clientAddress, email: clientAddress, createdAt: at(1) });
-  const raw = await new MailComposer({ from: clientAddress, to: mailbox, subject: marker, text: marker,
-    messageId: rfcId, date: new Date(at(2)), attachments: [attachment] }).compile().build();
-  const providerCalls = [];
-  const service = createEmailService({
-    directory, workspaceId, crm, now: () => Date.parse(at(3)),
-    transportFactory: () => ({ async verify() { return true; }, async sendMail() { providerCalls.push('send'); return { accepted: [clientAddress] }; } }),
-    imapFactory: () => ({
-      async connect() {}, async logout() {}, async list() { return [{ path: 'INBOX' }, { path: sentFolder, specialUse: '\\Sent' }]; },
-      async getMailboxLock(path) { this.mailbox = { uidValidity: '3471703518', exists: Number(path === 'INBOX') }; return { release() {} }; },
-      async fetchAll() { providerCalls.push('fetch'); return this.mailbox.exists ? [{ uid: 520321, size: raw.length }] : []; },
-      async fetchOne() { return { source: raw }; }, async search() { return []; }, async append() { providerCalls.push('append'); }
-    }),
-    nativeAdapter: () => ({
-      async list(options) {
-        providerCalls.push('list');
-        if (finishBackfill && options.cursor) return { items: [] };
-        return { items: [{ id: remoteId }], nextCursor: cursor };
-      },
-      async raw() { return raw; },
-      async send() { providerCalls.push('native_send'); return { accepted: true, sentCopyStatus: 'pending', asynchronous: true }; }
-    })
-  });
-  try {
-    const native = await service.createNativeAccount({ provider: 'microsoft', email: sharedAddress, name: marker,
-      oauthAccountId: `${marker}-oauth`, shared: true }, nativeOwner);
-    assert.equal((await service.syncAccount(native.id)).imported, 1);
-    if (finishBackfill) assert.equal((await service.syncAccount(native.id)).remainingBackfill, 0);
-    const nativeReceived = service.listMessages({ accountId: native.id }).messages[0];
-    let imap, imapReceived, outgoing, pending;
-    if (custom) {
-      imap = await service.createAccount(settings, owner);
-      assert.equal((await service.syncAccount(imap.id)).imported, 1);
-      imapReceived = service.listMessages({ accountId: imap.id }).messages[0];
-      outgoing = (await service.send({ accountId: imap.id, leadId: lead.id, subject: marker, text: marker, inReplyTo: imapReceived.id }, owner)).message;
-      pending = (await service.send({ accountId: native.id, leadId: lead.id, subject: marker, text: marker }, nativeOwner)).message;
-      service.removeAccount(native.id);
-      if (reuseLeadId) {
-        const address = '5511999999999@s.whatsapp.net';
-        const alternate = '56912@lid';
-        const input = { channel: 'whatsapp', body: marker, createdAt: at(1) };
-        const retained = crm.receive({ ...input, address, externalId: 'mig47-primary' });
-        const mergedAway = crm.receive({ ...input, address: alternate, externalId: 'mig47-alternate' });
-        const sent = (await service.send({ accountId: imap.id, leadId: mergedAway.id, to: clientAddress, subject: marker, text: marker }, owner)).message;
-        assert.equal(crm.receive({ ...input, address, alternate, externalId: 'mig47-merge', createdAt: at(4) }).id, retained.id);
-        assert.equal(crm.get(mergedAway.id), undefined);
-        const reused = crm.captureLead({ channel: 'email', address: 'mig47-other-lead@example.test', createdAt: at(5) });
-        assert.equal(reused.id, mergedAway.id);
-        assert.equal(service.getMessage(sent.id).leadId, reused.id);
-      }
-    }
-    return { lead, native, nativeReceived, imap, imapReceived, outgoing, pending, providerCalls };
-  } finally {
-    service.close();
-    crm.close();
-  }
-}
-
-async function fixture(t, options) {
-  const { directory } = temporaryDirectory(t, 'follow-crm-legacy-email-');
-  const ownerEmail = 'mig47-owner@example.test';
-  const password = 'Senha sintética usada só na massa de e-mail';
-  const auth = createAuth({ directory, ownerEmail });
-  let member, peer, absent, unprovisioned, peerDirectory, defaultMail, peerMail;
-  try {
-    const client = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
-    const setup = new URLSearchParams(new URL(auth.bootstrapUrl).hash.slice(1)).get('setup');
-    const session = auth.setup({ email: ownerEmail, token: setup, password }, client);
-    const request = { ...client, headers: { cookie: session.cookies.map(cookie => cookie.split(';')[0]).join('; ') } };
-    member = auth.createTeamMember({ name: marker, email: 'mig47-member@example.test', password, jobRole: 'sdr' }, request).member;
-    peer = auth.createWorkspace({ name: 'Empresa com e-mail' }, request).workspace.id;
-    absent = auth.createWorkspace({ name: 'Empresa sem e-mail' }, request).workspace.id;
-    unprovisioned = auth.createWorkspace({ name: 'Empresa sem caixa de entrada' }, request).workspace.id;
-    peerDirectory = auth.workspaceDirectory(peer);
-    const empty = auth.workspaceDirectory(absent);
-    for (const path of [peerDirectory, empty]) mkdirSync(path, { recursive: true });
-    openCrm(join(empty, 'inbox.sqlite')).close();
-    defaultMail = await workspaceMail(directory, 'default', member, { custom: true, ...options });
-    peerMail = await workspaceMail(peerDirectory, peer, owner);
-    auth.updateTeamMember(member.id, { active: false }, request);
-  } finally { auth.close(); }
-  return { directory, peerDirectory, peer, absent, unprovisioned, member, defaultMail, peerMail };
-}
+import { clientAddress, cursor, filename, folder, legacyEmailFixture as fixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
+  sharedAddress } from './tests/legacy-email-fixture.js';
 
 const view = (plan, workspaceId = 'default') => plan.workspaces.find(item => item.workspaceId === workspaceId);
 const projection = async directory => planLegacyEmail(directory, await inventoryLegacyCopy(directory));
@@ -283,4 +178,116 @@ test('inventory distinguishes historical optional fields and rejects incompatibl
   copyFileSync(join(peerDirectory, filename), join(directory, filename));
   await assert.rejects(planLegacyEmail(directory, manifest), error => error.code === 'LEGACY_INVENTORY_MISMATCH'
     && !error.message.includes(directory) && error.cause === undefined);
+});
+
+test('mailbox custody opens legacy bytes only for the expected scope and clears the borrowed buffer', async t => {
+  const { directory, peerDirectory, peer, absent, member, defaultMail, peerMail } = await fixture(t, { archiveCustom: true });
+  const key = readFileSync(join(directory, 'email-vault.key'));
+  const wrongKey = readFileSync(join(peerDirectory, 'email-vault.key'));
+  t.after(() => { key.fill(0); wrongKey.fill(0); });
+  const encoded = Buffer.from(JSON.stringify({ name: marker, email: mailbox, shared: false, createLeads: false, syncEnabled: true,
+    imap: { host: 'imap.example.com', port: 993, secure: true, user: mailbox, authType: 'password', password: marker },
+    smtp: { host: 'smtp.example.com', port: 587, secure: false, user: mailbox, authType: 'password', password: marker }
+  }, null, 2) + '\n');
+  t.after(() => encoded.fill(0));
+  const iv = randomBytes(12);
+  const original = createCipheriv('aes-256-gcm', key, iv);
+  original.setAAD(Buffer.from('follow-leadz-email:default'));
+  const data = Buffer.concat([original.update(encoded), original.final()]).toString('base64');
+  const encrypted = JSON.stringify({ iv: iv.toString('base64'), tag: original.getAuthTag().toString('base64'), data });
+  edit(directory, filename, db => db.prepare('UPDATE email_accounts SET encrypted=? WHERE id=?')
+    .run(encrypted, defaultMail.imap.id));
+  const manifest = await inventoryLegacyCopy(directory);
+  const plan = await planLegacyEmail(directory, manifest);
+  const select = (workspaceId, ordinal) => ({ workspaceId, ordinal, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 });
+  const home = select('default', mailboxOrdinal(directory, defaultMail.imap.id));
+  const centralCustody = t.mock.fn(scope => {
+    assert.deepEqual(scope, { workspaceId: 'default', sourceManifestSha256: plan.manifestSha256 });
+    return key;
+  });
+  const never = () => assert.fail('A caixa fora da custódia abriu material privado.');
+  let borrowed;
+  await withLegacyEmailMailbox(directory, manifest, home, { getLegacyEmailKey: centralCustody }, async ({ mailbox: entry }) => {
+    assert.deepEqual(entry.bytes, encoded);
+    assert.equal(entry.ownerId, 'owner');
+    assert.equal(entry.connectionKind, 'imap_smtp');
+    borrowed = entry.bytes;
+    entry.bytes = Buffer.alloc(0);
+  });
+  assert.ok(borrowed.every(byte => byte === 0));
+  assert.ok(key.some(byte => byte !== 0));
+  assert.equal(centralCustody.mock.callCount(), 1);
+  await assert.rejects(withLegacyEmailMailbox(directory, manifest, home, { getLegacyEmailKey: () => wrongKey }, never),
+    { code: 'LEGACY_EMAIL_AUTHENTICATION_FAILED' });
+  const missing = await withLegacyEmailMailbox(directory, manifest, home,
+    { getLegacyEmailKey() { throw new Error(marker); } }, result => result);
+  assert.deepEqual([missing.status, missing.mailbox, missing.diagnostics[0].code], ['awaiting_custody', null, 'account_key_unavailable']);
+  const none = await withLegacyEmailMailbox(directory, manifest, select(absent, 1), { getLegacyEmailKey: never }, result => result);
+  assert.equal(none.status, 'absent');
+  const peerSelection = select(peer, mailboxOrdinal(peerDirectory, peerMail.native.id));
+  await assert.rejects(withLegacyEmailMailbox(directory, manifest, peerSelection, { getLegacyEmailKey: () => key }, never),
+    { code: 'LEGACY_EMAIL_AUTHENTICATION_FAILED' });
+  await withLegacyEmailMailbox(directory, manifest, select('default', mailboxOrdinal(directory, defaultMail.native.id)),
+    { getLegacyEmailKey: centralCustody }, async ({ mailbox: entry }) => {
+      assert.deepEqual([entry.ownerId, entry.ownerState, entry.nativeGrant], [member.id, 'inactive', 'removed']);
+      assert.equal(JSON.parse(entry.bytes.toString()).oauthAccountId, null);
+    });
+  await withLegacyEmailMailbox(directory, manifest, select('default', mailboxOrdinal(directory, defaultMail.archived.id)),
+    { getLegacyEmailKey: centralCustody }, ({ mailbox: entry }) => {
+      const archive = JSON.parse(entry.bytes.toString());
+      assert.equal(entry.lifecycle, 'archived');
+      for (const channel of [archive.imap, archive.smtp]) assert.deepEqual([channel.password, channel.accessToken], ['', '']);
+    });
+});
+
+test('mailbox custody declines a foreign owner, a same-company binding collision and archived credentials', async t => {
+  const { directory, peerDirectory, peer, member, defaultMail, peerMail } = await fixture(t);
+  const duplicate = randomUUID();
+  const key = readFileSync(join(directory, 'email-vault.key'));
+  t.after(() => key.fill(0));
+  edit(directory, filename, db => {
+    db.prepare(`INSERT INTO email_accounts SELECT ?,name,email,?,shared,encrypted,active,verified,verified_at,last_sync_at,last_error,created_at,updated_at
+      FROM email_accounts WHERE id=?`).run(duplicate, member.id, defaultMail.imap.id);
+  });
+  edit(peerDirectory, filename, db => db.prepare('UPDATE email_accounts SET owner_user_id=? WHERE id=?').run(member.id, peerMail.native.id));
+  let manifest = await inventoryLegacyCopy(directory);
+  let plan = await planLegacyEmail(directory, manifest);
+  const inspect = (workspaceId, ordinal, getLegacyEmailKey) => withLegacyEmailMailbox(directory, manifest,
+    { workspaceId, ordinal, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 }, { getLegacyEmailKey }, result => result);
+  const never = t.mock.fn(() => key);
+  for (const [workspaceId, ordinal, issue] of [
+    ['default', mailboxOrdinal(directory, defaultMail.imap.id), 'account_legacy_binding_ambiguous'],
+    [peer, mailboxOrdinal(peerDirectory, peerMail.native.id), 'account_owner_outside_scope']
+  ]) {
+    const result = await inspect(workspaceId, ordinal, never);
+    assert.equal(result.mailbox, null);
+    assert.ok(result.diagnostics.some(({ code }) => code === issue));
+  }
+  assert.equal(never.mock.callCount(), 0);
+  edit(directory, filename, db => db.prepare("UPDATE email_accounts SET owner_user_id='owner', encrypted=? WHERE id=?")
+    .run(sealEmailConfiguration('default', key, { name: marker }), duplicate));
+  manifest = await inventoryLegacyCopy(directory);
+  plan = await planLegacyEmail(directory, manifest);
+  const sameOwner = await inspect('default', mailboxOrdinal(directory, defaultMail.imap.id), never);
+  assert.equal(sameOwner.mailbox, null);
+  assert.equal(sameOwner.diagnostics[0].code, 'account_legacy_binding_ambiguous');
+  assert.equal(never.mock.callCount(), 0);
+  edit(directory, filename, db => {
+    db.prepare('DELETE FROM email_accounts WHERE id=?').run(duplicate);
+    db.prepare('UPDATE email_accounts SET active=0, verified=0 WHERE id=?').run(defaultMail.imap.id);
+  });
+  manifest = await inventoryLegacyCopy(directory);
+  plan = await planLegacyEmail(directory, manifest);
+  const archived = await inspect('default', mailboxOrdinal(directory, defaultMail.imap.id), () => key);
+  assert.deepEqual([archived.status, archived.mailbox, archived.diagnostics[0].code], ['requires_review', null, 'account_configuration_invalid']);
+  const invalidHost = sealEmailConfiguration('default', key, { name: marker, email: mailbox, shared: false,
+    imap: { host: 'bad host/path', port: 993, user: mailbox, secure: true, authType: 'password', password: marker },
+    smtp: { host: 'smtp.example.com', port: 587, user: mailbox, secure: true, authType: 'password', password: marker } });
+  edit(directory, filename, db => db.prepare('UPDATE email_accounts SET active=1, encrypted=? WHERE id=?')
+    .run(invalidHost, defaultMail.imap.id));
+  manifest = await inventoryLegacyCopy(directory);
+  plan = await planLegacyEmail(directory, manifest);
+  const badConfiguration = await inspect('default', mailboxOrdinal(directory, defaultMail.imap.id), () => key);
+  assert.deepEqual([badConfiguration.status, badConfiguration.mailbox, badConfiguration.diagnostics[0].code],
+    ['requires_review', null, 'account_configuration_invalid']);
 });
