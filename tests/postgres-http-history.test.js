@@ -374,6 +374,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const restoredMediaBytes = [];
   const schedulePath = '/api/leads/2/scheduled';
   const scheduledBody = 'Mensagem agendada que deve sobreviver ao reinício';
+  const postgresOnlyBody = 'Resposta enviada com o inbox SQLite indisponível';
   const blockedBody = 'Mensagem agendada por um ator cujo acesso foi desativado';
   const scheduleKey = { 'Idempotency-Key': randomUUID() };
   const legacyBody = 'Agendamento legado com anexo';
@@ -398,6 +399,28 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       legacyIds.push(scheduled.id);
     } finally { crm.close(); }
   }
+  const defaultInbox = join(workspaces[0].directory, 'inbox.sqlite');
+  const editDefault = operation => {
+    const database = new DatabaseSync(defaultInbox);
+    try { operation(database); }
+    finally { database.close(); }
+  };
+  editDefault(db => db.prepare('INSERT INTO opt_out(lead_id) VALUES(3)').run());
+  const authoritySource = sourceDigests();
+  for (const [imported, replayed] of [[4, 0], [0, 4]]) {
+    const report = await runConfiguredRollback(dataDirectory, '--import-demo-inbox-authority');
+    assert.equal(report.code, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, imported, replayed });
+    assert.deepEqual(sourceDigests(), authoritySource);
+  }
+  const accounts = createAuth({ directory: dataDirectory, ownerEmail });
+  try {
+    const readerId = accounts.team('default').find(item => item.email === readerEmail).id;
+    editDefault(db => {
+      db.prepare('UPDATE leads SET assigned_user_id=? WHERE id=2').run(readerId);
+      db.prepare('DELETE FROM opt_out WHERE lead_id=3').run();
+    });
+  } finally { accounts.close(); }
   const frozen = sourceDigests();
   const contactName = 'Nome presente somente no PostgreSQL';
   const { id: contactId, ...contact } = await repository.getContact('default', 2);
@@ -428,6 +451,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal((await api(schedulePath, { body: 'Agendamento sem data' }, cookie)).status, 400);
     assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
     assert.equal((await api('/api/leads/1', { body: 'Destino fora do ensaio' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 404);
+    assert.equal((await api('/api/leads/2', undefined, restricted.cookie)).status, 404);
+    assert.equal((await api('/api/leads/3', { body: 'Envio suprimido pelo PostgreSQL' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 403);
     for (const [index, workspace] of workspaces.entries()) {
       if (index) {
         const switched = await api('/api/accounts/switch', { workspaceId: workspace.id }, cookie);
@@ -580,6 +605,26 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.ok(!JSON.parse(unaffected.body).schedules.some(row => row.id === unmarked.jobId));
     assert.equal((await api('/api/leads/3/scheduled/' + unmarked.jobId, undefined, defaultOwner.cookie, {}, 'DELETE')).status, 409);
   }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') });
+  renameSync(defaultInbox, defaultInbox + '.hold');
+  try {
+    await withServer(dataDirectory, null, async api => {
+      const owner = await api('/api/auth/login', { email: ownerEmail, password });
+      const reader = await api('/api/auth/login', { email: readerEmail, password });
+      assert.equal((await api('/api/leads/2', undefined, reader.cookie)).status, 404);
+      const command = { 'Idempotency-Key': randomUUID() };
+      const written = await api('/api/leads/2', { body: postgresOnlyBody }, owner.cookie, command);
+      assert.equal(written.status, 201, written.body);
+      const repeated = await api('/api/leads/2', { body: postgresOnlyBody }, owner.cookie, command);
+      assert.equal(repeated.body, written.body);
+      const response = await api('/api/leads/2', undefined, owner.cookie);
+      assert.equal(response.status, 200, response.body);
+      const { lead, messages } = JSON.parse(response.body);
+      assert.equal(lead.name, contactName);
+      assert.equal(messages.filter(row => row.body === postgresOnlyBody).length, 1);
+      assert.equal((await api('/api/media/' + restoredMediaIds[0], undefined, owner.cookie)).body, pdf);
+      assert.equal(existsSync(defaultInbox), false);
+    }, { demoWriter: true });
+  } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   for (const [index, workspace] of workspaces.entries()) {
     const page = await repository.page(workspace.id, 2);
     const rows = page.messages.filter(message => message.externalId === receipts[index] && message.direction === 'out');
@@ -670,7 +715,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     editPeer(database => database.prepare("UPDATE leads SET channel='demo' WHERE id=3").run());
   }
-  for (const restored of [4, 0]) {
+  for (const restored of [5, 0]) {
     const report = await runConfiguredRollback(dataDirectory);
     assert.equal(report.code, 0, report.stderr);
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 6 }) });
@@ -704,6 +749,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.deepEqual(uploaded.bytes, restoredMediaBytes[index]);
       if (!index) {
         assert.equal(history.filter(row => row.body === scheduledBody).length, 1);
+        assert.equal(history.filter(row => row.body === postgresOnlyBody).length, 1);
         const schedules = JSON.parse(opened.body).schedules;
         assert.equal(schedules.find(row => row.id === JSON.parse(scheduled.body).id)?.status, 'sent');
         assert.equal(schedules.find(row => row.id === JSON.parse(blocked.body).id)?.status, 'blocked');

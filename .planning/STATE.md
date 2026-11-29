@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — reverteu também os agendamentos criados no PostgreSQL, com UUIDs e anexos preservados nas duas empresas.
+Last activity: 2026-11-29 — validou perfil, autorização de lead, supressão, leitura e envio no PostgreSQL com o inbox SQLite indisponível no ensaio.
 
 ## Próxima sessão
 
-O foco é colocar o runtime sobre o PostgreSQL. A migração deve transferir as fontes operacionais de autorização, contatos e filas. SQLite é origem legada para a migração. A próxima prova precisa confirmar que o runtime atende o fluxo migrado com a cópia SQLite do domínio indisponível. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O foco é colocar o runtime sobre o PostgreSQL. O fluxo demonstrado já lê e grava com o SQLite do inbox indisponível. A migração ainda precisa transferir identidade e sessões, os vínculos históricos de anexos e funis e as demais filas. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

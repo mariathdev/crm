@@ -18,7 +18,7 @@ export function createManualSendAuthorization({ findActor, findLead, findDestina
     if (destination?.channelId !== channelId || destination.accountId !== accountId || destination.ready !== true) {
       return 'destination_unavailable';
     }
-    if (await isSuppressed({ ...scope, leadId, channelId, accountId }) !== false) return 'suppressed';
+    if (await isSuppressed({ ...scope, lead, leadId, channelId, accountId }) !== false) return 'suppressed';
     return null;
   };
 }

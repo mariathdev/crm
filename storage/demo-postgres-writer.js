@@ -1,11 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { RequestError } from '../server-utils.js';
 import { createContactMessageRepository } from './contact-messages.js';
+import { createInboxContactAuthority } from './inbox-contact-authority.js';
+import { withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
 import { createManualSendAuthorization } from './manual-send-worker.js';
 import { createSendIntentRepository } from './send-intents.js';
@@ -69,6 +71,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     if (!lock.acquired) throw new Error('Escritor concorrente.');
     await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
     await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
   } catch {
     holder?.release(true);
     await pool.end();
@@ -101,6 +104,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
+  const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const attachments = store && createMessageAttachmentRepository({ pool: writerPool, keyProvider, store });
   const mediaStore = stagingStore && createSendMediaStore({ store: stagingStore, keyProvider });
 
@@ -126,60 +130,63 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       throw unavailable();
     },
     attach({ workspaceId, directory: workspaceDirectory, auth }) {
-      const source = new DatabaseSync(join(workspaceDirectory, 'inbox.sqlite'), { readOnly: true });
-      const lead = source.prepare("SELECT * FROM leads WHERE id=? AND channel='demo'");
-      const stages = source.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
-      const suppression = source.prepare('SELECT 1 FROM opt_out WHERE lead_id=?');
-      const recoveredSchedules = source.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovered_manual_sends' AND type='table'").get();
-      const schedules = source.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
+      const legacyInbox = join(workspaceDirectory, 'inbox.sqlite');
+      const source = existsSync(legacyInbox) ? new DatabaseSync(legacyInbox, { readOnly: true }) : null;
+      const lead = source?.prepare("SELECT * FROM leads WHERE id=? AND channel='demo'");
+      const stages = source?.prepare('SELECT id,name FROM pipeline_stages WHERE pipeline_id=? ORDER BY position,id');
+      const recoveredSchedules = source?.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovered_manual_sends' AND type='table'").get();
+      const schedules = source?.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
         FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
         WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
-      const mediaReferences = source.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
+      const mediaReferences = source?.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
         JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
-      const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
-      function combineLead(legacy, contact) {
-        if (!legacy || contact?.channel !== 'demo') return null;
-        return { ...legacy, name: contact.name, channel: contact.channel, address: contact.address, email: contact.email };
+      const occupiedMedia = source?.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
+      async function loadLeadInTransaction(tx, id, { lock = false } = {}) {
+        const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
+        if (contact?.channel !== 'demo') return null;
+        const access = await authority.getInTransaction(tx, workspaceId, id);
+        if (!access) return null;
+        return { ...lead?.get(Number(id)), id: Number(contact.id), name: contact.name, channel: contact.channel, address: contact.address, email: contact.email,
+          assigned_user_id: access.assignedUserId, assigned_user_name: access.assignedUserName, optedOut: access.suppressed };
       }
       async function loadLead(id) {
         if (!Number.isSafeInteger(id) || id < 1) return null;
-        const legacy = lead.get(id);
-        if (!legacy) return null;
-        return combineLead(legacy, await repository.getContact(workspaceId, id));
+        return withWorkspaceTransaction(writerPool, workspaceId, tx => loadLeadInTransaction(tx, id));
       }
       const crm = {
-        get: leadId => lead.get(Number(leadId)),
+        get: leadId => lead?.get(Number(leadId)),
         canonicalId: record => record.id,
-        pipeline: pipelineId => stages.all(pipelineId).map(row => [row.id, row.name]),
+        pipeline: pipelineId => (stages?.all(pipelineId) ?? []).map(row => [row.id, row.name]),
         getLeadChannels: () => [],
         async schedules(leadId) {
           const current = await durable.schedules(leadId);
           const transferred = new Set(current.map(job => job.id));
-          const frozen = schedules.all(leadId).map(({ recovered_intent: intentId, ...row }) => ({ ...row, id: intentId ?? row.id }));
+          const frozen = (schedules?.all(leadId) ?? []).map(({ recovered_intent: intentId, ...row }) => ({ ...row, id: intentId ?? row.id }));
           return current.concat(frozen.filter(job => !transferred.has(job.id))).slice(0, 100);
         },
         async attachment(mediaId, { canReadLead }) {
           if (!Number.isSafeInteger(mediaId) || mediaId < 1) return null;
-          const references = mediaReferences.all(mediaId);
+          const references = mediaReferences?.all(mediaId) ?? [];
           if (mediaId > demoMediaOffset && !references.length) {
             const messageId = String(mediaId - demoMediaOffset);
             const leadId = await repository.contactIdForMessage(workspaceId, messageId);
             if (leadId) references.push({ messageId, leadId: Number(leadId) });
           }
           for (const { messageId, leadId } of references) {
-            if (!canReadLead(leadId)) continue;
+            const access = await loadLead(leadId);
+            if (!canReadLead(leadId, access)) continue;
             const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
             if (pair?.contact.channel !== 'demo') continue;
             const metadata = pair.message.metadata;
             const attachmentId = targetAttachmentId(workspaceId, String(messageId), String(mediaId));
             if (metadata?.legacyAttachmentId !== String(mediaId) || metadata.attachmentId !== attachmentId) return null;
             if (!isLegacyAttachmentMetadata({ kind: metadata.attachmentKind, name: metadata.attachmentName, mime: metadata.attachmentMime })) return null;
-            if (!canReadLead(leadId)) return null;
-            const object = await attachments.get(workspaceId, { id: attachmentId, messageId }, { canOpen: () => canReadLead(leadId) });
+            if (!canReadLead(leadId, access)) return null;
+            const object = await attachments.get(workspaceId, { id: attachmentId, messageId }, { canOpen: () => canReadLead(leadId, access) });
             if (!object) continue;
             let allowed = false;
             try {
-              allowed = object.name === metadata.attachmentName && object.mime === metadata.attachmentMime && canReadLead(leadId);
+              allowed = object.name === metadata.attachmentName && object.mime === metadata.attachmentMime && canReadLead(leadId, access);
               return allowed ? { name: object.name, kind: metadata.attachmentKind, mime: object.mime, bytes: object.bytes,
                 authorizedLeadId: leadId } : null;
             } finally { if (!allowed) object.bytes.fill(0); }
@@ -204,13 +211,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           const actor = auth.workspaceUser(workspaceId, actorId);
           return actor && { ...actor, active: true };
         },
-        async findLead({ tx, leadId }) {
-          const legacy = crm.get(Number(leadId));
-          if (!legacy) return null;
-          return combineLead(legacy, await repository.readContactInTransaction(tx, workspaceId, leadId, { lock: true }));
-        },
+        findLead: ({ tx, leadId }) => loadLeadInTransaction(tx, leadId, { lock: true }),
         findDestination: () => ({ channelId: 'demo', accountId: 'demo', ready: true }),
-        isSuppressed: ({ leadId }) => Boolean(suppression.get(Number(leadId)))
+        isSuppressed: ({ lead }) => lead.optedOut
       });
       const durable = createDurableManualSend({
         workspaceId, pool: writerPool, keyProvider, authorize, mediaStore,
@@ -226,7 +229,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const metadata = { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' };
               if (media) {
                 const mediaId = demoMediaId(messageId);
-                if (occupiedMedia.get(Number(mediaId), Number(mediaId))) throw new Error('Identificador de anexo ocupado na origem.');
+                if (occupiedMedia?.get(Number(mediaId), Number(mediaId))) throw new Error('Identificador de anexo ocupado na origem.');
                 const id = targetAttachmentId(workspaceId, messageId, mediaId);
                 attachment = { id, messageId, name: media.name, mime: media.mime, bytes };
                 Object.assign(metadata, { legacyAttachmentId: mediaId, attachmentId: id, attachmentKind: media.kind,
@@ -245,7 +248,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
-        closeSource: () => source.close(),
+        closeSource: () => source?.close(),
+        async importLeadAuthority() {
+          let imported = 0, replayed = 0;
+          for (const row of source.prepare(`SELECT l.id,l.address,l.assigned_user_id,l.assigned_user_name,o.lead_id IS NOT NULL AS suppressed
+            FROM leads l LEFT JOIN opt_out o ON o.lead_id=l.id WHERE l.channel='demo' ORDER BY l.id`).iterate()) {
+            const fresh = await authority.importFrozen(workspaceId, row.id, {
+              assignedUserId: row.assigned_user_id, assignedUserName: row.assigned_user_name, suppressed: Boolean(row.suppressed)
+            }, async tx => {
+              const contact = await repository.readContactInTransaction(tx, workspaceId, row.id, { lock: true });
+              return contact?.channel === 'demo' && contact.address === row.address;
+            });
+            if (fresh) imported += 1;
+            else replayed += 1;
+          }
+          return { imported, replayed };
+        },
         importLegacySchedule({ legacyScheduleId, upload, ...command }) {
           if (upload && !mediaStore) {
             throw Object.assign(new Error('Provisione o volume privado antes de importar mídia agendada.'), { code: 'DEMO_LEGACY_SCHEDULE_INVALID' });

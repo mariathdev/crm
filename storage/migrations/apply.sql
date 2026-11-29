@@ -357,3 +357,11 @@ SELECT NOT EXISTS (
   \ir 043-legacy-manual-schedule-links.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (43, 'legacy-manual-schedule-links');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 44
+) AS apply_044 \gset
+\if :apply_044
+  \ir 044-inbox-contact-authority.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (44, 'inbox-contact-authority');
+\endif

@@ -127,6 +127,7 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.ai_action_definitions') IS NULL
        AND to_regclass('crm.ai_action_run_history') IS NULL
        AND to_regclass('crm.manual_scheduled_sends') IS NULL
+       AND to_regclass('crm.inbox_contact_authority') IS NULL
        AND to_regclass('crm.ai_provider_configurations') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
@@ -137,7 +138,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 43 ]]
+[[ ${#applied_versions[@]} == 44 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -181,8 +182,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[40]}" == 41\|ai-action-run-history\|* ]]
 [[ "${applied_versions[41]}" == 42\|manual-scheduled-sends\|* ]]
 [[ "${applied_versions[42]}" == 43\|legacy-manual-schedule-links\|* ]]
+[[ "${applied_versions[43]}" == 44\|inbox-contact-authority\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 043 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 044 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -215,9 +217,9 @@ BEGIN
                       'crm.workflow_runs'::regclass, 'crm.workflow_event_evidence'::regclass,
                       'crm.whatsapp_channels'::regclass, 'crm.whatsapp_channel_selections'::regclass, 'crm.ai_agent_configurations'::regclass,
                       'crm.ai_action_definitions'::regclass, 'crm.ai_provider_configurations'::regclass, 'crm.ai_action_run_history'::regclass,
-                      'crm.manual_scheduled_sends'::regclass)
+                      'crm.manual_scheduled_sends'::regclass, 'crm.inbox_contact_authority'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 52 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 53 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

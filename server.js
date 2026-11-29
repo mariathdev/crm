@@ -47,18 +47,31 @@ if(demoWriter){
 }
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoSchedules = process.argv.includes('--import-demo-schedules');
-if(revertDemo || importDemoSchedules) {
-  if (!demoWriter || (revertDemo && importDemoSchedules)) throw new Error('Informe uma operação em modo de demonstração.');
+const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority');
+if(revertDemo || importDemoSchedules || importDemoAuthority) {
+  if (!demoWriter || [revertDemo, importDemoSchedules, importDemoAuthority].filter(Boolean).length !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const workspaces = auth.allWorkspaces().map(({ id }) => ({ id, directory: auth.workspaceDirectory(id) }));
   const opened = new Map();
+  const runtimeFor = workspaceId => {
+    if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, directory: auth.workspaceDirectory(workspaceId), auth }));
+    return opened.get(workspaceId);
+  };
   try {
-    const report = revertDemo ? await demoWriter.restoreHistory(workspaces) : await importDemoLegacySchedules(workspaces, workspaceId => {
-      if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, directory: auth.workspaceDirectory(workspaceId), auth }));
-      return opened.get(workspaceId);
-    });
+    let report;
+    if (revertDemo) report = await demoWriter.restoreHistory(workspaces);
+    else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
+    else {
+      report = { workspaces: workspaces.length, imported: 0, replayed: 0 };
+      for (const { id, directory: workspaceDirectory } of workspaces) {
+        if (!existsSync(resolve(workspaceDirectory, 'inbox.sqlite'))) continue;
+        const counts = await runtimeFor(id).importLeadAuthority();
+        report.imported += counts.imported;
+        report.replayed += counts.replayed;
+      }
+    }
     console.log(JSON.stringify(report));
   } catch(error) {
-    console.error(error.code || (revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_SCHEDULE_IMPORT_FAILED'));
+    console.error(error.code || (revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_IMPORT_FAILED'));
     process.exitCode=1;
   } finally {
     for (const runtime of opened.values()) runtime.closeSource();
@@ -233,6 +246,8 @@ const server=createServer(async(request,response)=>{
   enforceRoutePermissions({user,path,method,params});
   const analytics=scopedAnalytics(runtime,user);
   const objectLead=/^\/api\/leads\/(\d+)(?:\/|$)/.exec(path);
+  let postgresLead;
+  const scopedLead = id => runtime.loadLead ? postgresLead : crm.get(id);
   const currentMember=(input=request)=>{
     if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
     const member=auth.requireWorkspace(input,user.workspaceId);
@@ -246,7 +261,7 @@ const server=createServer(async(request,response)=>{
   const readWorkspaceJson=async(input,limit)=>{
     const payload=await readJson(input,limit);
     const member=currentMember(input);
-    if(objectLead)requireLeadAccess(member,crm.get(Number(objectLead[1])));
+    if(objectLead)requireLeadAccess(member,scopedLead(Number(objectLead[1])));
     return payload;
   };
   const requireCapability=capability=>{if(!hasPermission(user,capability))throw new RequestError(403,'Esta ação não está liberada para o seu usuário.');};
@@ -261,7 +276,7 @@ const server=createServer(async(request,response)=>{
     }
     if (data.upload && (typeof data.upload !== 'object' || Array.isArray(data.upload))) throw new RequestError(400, 'Informe um anexo válido.');
     const member = currentMember();
-    const assertCurrent = () => requireLeadAccess(currentMember(), crm.get(lead.id));
+    const assertCurrent = () => requireLeadAccess(currentMember(), scopedLead(lead.id));
     assertCurrent();
     let upload;
     try {
@@ -331,14 +346,12 @@ const server=createServer(async(request,response)=>{
     const snapshot=crm.analyticsSnapshot(),visible=new Set(snapshot.leads.filter(lead=>canAccessLead(user,lead)).map(lead=>lead.id));
     return json(response,200,{rows:adRanking(snapshot,visible)});
   }
-  let postgresLead;
   if(objectLead) {
     const id = Number(objectLead[1]);
-    const allowed = requireLeadAccess(user, crm.get(id));
     if (runtime.loadLead) {
-      postgresLead = requireLeadAccess(user, await runtime.loadLead(allowed.id));
+      postgresLead = await runtime.loadLead(id);
       requireLeadAccess(currentMember(), postgresLead);
-    }
+    } else requireLeadAccess(user, crm.get(id));
   }
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
   if(await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
@@ -653,16 +666,18 @@ const server=createServer(async(request,response)=>{
       const mediaId=Number(mediaMatch[2]);
       const canReadMedia = member => demoWriter ? hasPermission(member,'inbox.view') : canReadAttachment(member,crm,mediaId);
       if(!canReadMedia(user))throw new RequestError(404,'Anexo indisponível.');
-      const media = await crm.attachment(mediaId, {canReadLead:id=>{
+      const media = await crm.attachment(mediaId, {canReadLead:(id, authorityLead)=>{
         const member=currentMember();
-        return canReadMedia(member)&&canAccessLead(member,crm.get(id));
+        return canReadMedia(member)&&canAccessLead(member,runtime.loadLead ? authorityLead : crm.get(id));
       }});
       let allowed=false;
       try {
         if (media && (mediaMatch[1] !== 'audio' || media.kind === 'audio')) {
+          const lead = media.authorizedLeadId === undefined ? null : runtime.loadLead
+            ? await runtime.loadLead(media.authorizedLeadId) : crm.get(media.authorizedLeadId);
           const member=currentMember();
           allowed=canReadMedia(member) &&
-            (media.authorizedLeadId===undefined||canAccessLead(member,crm.get(media.authorizedLeadId)));
+            (media.authorizedLeadId===undefined||canAccessLead(member,lead));
         }
         if(!allowed)throw new RequestError(404,'Anexo indisponível.');
       } finally { if(!allowed&&media?.authorizedLeadId!==undefined)media.bytes.fill(0); }
@@ -706,7 +721,7 @@ const server=createServer(async(request,response)=>{
     if (scheduleMatch) {
       const leadId = Number(scheduleMatch[1]);
       if (runtime.cancelDurableSchedule) {
-        const assertCurrent = () => requireLeadAccess(currentMember(), crm.get(leadId));
+        const assertCurrent = () => requireLeadAccess(currentMember(), scopedLead(leadId));
         if (method === 'DELETE' && scheduleMatch[2]) {
           assertCurrent();
           const cancelled = await runtime.cancelDurableSchedule(leadId, scheduleMatch[2], assertCurrent);
@@ -854,7 +869,7 @@ const server=createServer(async(request,response)=>{
 server.once('close',releaseRuntimeWriter);
 server.listen(port,bindAddress,()=>{
  if(demoWriter) {
-   for (const { id } of auth.allWorkspaces()) if (existsSync(resolve(auth.workspaceDirectory(id), 'inbox.sqlite'))) getRuntime(id);
+   for (const { id } of auth.allWorkspaces()) getRuntime(id);
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
  } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
