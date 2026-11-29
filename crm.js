@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, initialPipeline, routingContext } from './pipeline-routing.js';
 import { adClickKeys, trafficKeys } from './lead-tools.js';
-import { checkedContactProfile, InvalidContactIdentifier } from './contact-normalization.js';
+import { checkedContactProfile, InvalidContactIdentifier, isContactOptOutMessage } from './contact-normalization.js';
 
 const quotePattern = /\b(pre[cç]o|valor|or[cç]amento)\b/i;
 const humanPattern = /\b(atendente|humano|consultor)\b/i;
@@ -674,7 +674,7 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
       if (mediaId) db.prepare("UPDATE messages SET audio_id=? WHERE lead_id=? AND direction='in' AND external_id=?")
         .run(mediaId, lead.id, storedId);
       if (externalAutomations) {
-        if (!event.listRowId && ['sair', 'pare', 'cancelar inscrição', 'descadastrar', 'stop'].includes(keyword(body))) {
+        if (!event.listRowId && isContactOptOutMessage(body)) {
           db.prepare('INSERT OR IGNORE INTO opt_out VALUES (?)').run(lead.id);
           cancelAutomation(lead.id);
           db.prepare("UPDATE scheduled_messages SET status='cancelled' WHERE lead_id=? AND campaign_id IS NOT NULL AND status IN ('pending','waiting')").run(lead.id);

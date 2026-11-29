@@ -143,7 +143,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 61 ]]
+[[ ${#applied_versions[@]} == 62 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -205,8 +205,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[58]}" == 59\|auth-workspace-creations\|* ]]
 [[ "${applied_versions[59]}" == 60\|inbox-contact-assignments\|* ]]
 [[ "${applied_versions[60]}" == 61\|inbox-contact-stage-moves\|* ]]
+[[ "${applied_versions[61]}" == 62\|inbox-demo-contact-addresses\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 061 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 062 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -248,9 +249,10 @@ BEGIN
                       'crm.inbox_contact_display'::regclass, 'crm.inbox_legacy_media_ids'::regclass, 'crm.inbox_schedule_history'::regclass,
                       'crm.inbox_contact_label_history'::regclass, 'crm.inbox_contact_profile_history'::regclass,
                       'crm.inbox_contact_email_index'::regclass, 'crm.inbox_confirmed_drafts'::regclass, 'crm.auth_workspace_creations'::regclass,
-                      'crm.inbox_contact_assignments'::regclass, 'crm.inbox_contact_stage_moves'::regclass)
+                      'crm.inbox_contact_assignments'::regclass, 'crm.inbox_contact_stage_moves'::regclass,
+                      'crm.inbox_demo_contact_addresses'::regclass, 'crm.inbox_postgres_inbound'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 76 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 78 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

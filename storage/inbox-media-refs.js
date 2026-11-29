@@ -34,10 +34,22 @@ export function createInboxMediaRefs({ pool, keyProvider }) {
       WHERE workspace_id=$1 ORDER BY media_id`, [workspaceId]);
     if (!batch && !rows.length) {
       const contacts = await tx.query('SELECT 1 FROM crm.contacts WHERE workspace_id=$1 LIMIT 1', [workspaceId]);
-      if (!contacts.rowCount) return;
+      if (!contacts.rowCount) return null;
     }
     if (!batch || batch.record_count !== rows.length || rows.some(row => row.batch_id !== batchId)
       || reservationManifest(rows.map(row => row.id)) !== batch.digest) throw reservationMismatch();
+    return batch;
+  }
+
+  async function reserveIds(tx, workspaceId, batchId, values) {
+    const batch = { batchId, domain: reservationDomain, batchNumber: 1, transformVersion: 1,
+      manifestSha256: reservationManifest(values), expectedCount: values.length };
+    await applyImportBatchInTransaction(tx, workspaceId, batch, async () => {
+      const { rowCount } = await tx.query(`INSERT INTO crm.inbox_legacy_media_ids (workspace_id,media_id,batch_id)
+        SELECT $1,id,$2 FROM pg_catalog.unnest($3::bigint[]) AS id`, [workspaceId, batchId, values]);
+      return rowCount;
+    });
+    await verifyReservations(tx, workspaceId, batchId);
   }
 
   async function bindInTransaction(tx, workspaceId, { id, messageId, mediaId }) {
@@ -58,20 +70,18 @@ export function createInboxMediaRefs({ pool, keyProvider }) {
     assertLegacyReservations(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, tx => verifyReservations(tx, workspaceId, reservationId(workspaceId)));
     },
+    async prepareForNewContact(tx, workspaceId, isNativeWorkspace) {
+      const batchId = reservationId(workspaceId);
+      if (await verifyReservations(tx, workspaceId, batchId)) return;
+      if (!isNativeWorkspace) throw reservationMismatch();
+      await reserveIds(tx, workspaceId, batchId, []);
+    },
     async importLegacyReservations(workspaceId, sourceIds) {
       const batchId = reservationId(workspaceId);
       const ids = sourceIds?.map(publicId);
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
-        if (!ids) return verifyReservations(tx, workspaceId, batchId);
-        const values = ids;
-        const batch = { batchId, domain: reservationDomain, batchNumber: 1, transformVersion: 1,
-          manifestSha256: reservationManifest(values), expectedCount: values.length };
-        await applyImportBatchInTransaction(tx, workspaceId, batch, async () => {
-          const { rowCount } = await tx.query(`INSERT INTO crm.inbox_legacy_media_ids (workspace_id,media_id,batch_id)
-            SELECT $1,id,$2 FROM pg_catalog.unnest($3::bigint[]) AS id`, [workspaceId, batchId, values]);
-          return rowCount;
-        });
-        await verifyReservations(tx, workspaceId, batchId);
+        if (ids) await reserveIds(tx, workspaceId, batchId, ids);
+        else await verifyReservations(tx, workspaceId, batchId);
       });
     },
     async legacyIdReserved(tx, workspaceId, id) {

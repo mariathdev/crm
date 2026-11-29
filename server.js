@@ -789,6 +789,22 @@ const server=createServer(async(request,response)=>{
     if (method === 'POST' && path === '/api/demo/inbound') {
       const data = await readWorkspaceJson(request);
       const address = requiredText(data.address, 40).toLowerCase();
+      if (runtime.receiveDemoContact) {
+        const name = requiredText(data.name, 100);
+        const body = requiredText(data.body, 4000);
+        if (address.length > 40 || ![address, name, body].every(value => value.isWellFormed())
+          || Object.keys(data).some(field => !['address', 'name', 'body', 'channelId'].includes(field))
+          || (data.channelId !== undefined && data.channelId !== 'demo')) {
+          throw new RequestError(400, 'Informe endereço, nome e mensagem para o canal de demonstração.');
+        }
+        const result = await runtime.receiveDemoContact({ address, name, body }, async tx => {
+          const member = await currentMember(request, tx);
+          enforceRoutePermissions({ user: member, path, method, params });
+          return member;
+        });
+        publishUpdate();
+        return json(response, 201, result.lead ? visibleLead(result.actor, result.lead) : { id: result.contactId });
+      }
       const lead = crm.receive({
         channel: 'demo', address, name: requiredText(data.name, 100),
         body: requiredText(data.body, 4000), externalId: randomUUID(), account: 'demo', channelId:data.channelId||'demo', traffic:runtime.trafficOf(data)

@@ -1,4 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isContactOptOutMessage } from '../contact-normalization.js';
+import { openMessage } from './contact-messages.js';
+import { nativeDemoContactSource } from './inbox-demo-contact-addresses.js';
 import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
@@ -20,6 +23,8 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
   const context = (workspaceId, id) => ({ workspaceId, purpose, recordId: postgresRecordId(id) });
   const revisionContext = (workspaceId, id, revision) => ({ workspaceId, purpose: 'inbox-contact-assignment',
     recordId: JSON.stringify([postgresRecordId(id), String(revision)]) });
+  const inboundContext = (workspaceId, contactId, messageId) => ({ workspaceId, purpose: 'inbox-contact-inbound-policy',
+    recordId: JSON.stringify([contactId, messageId]) });
   async function readFrozen(tx, workspaceId, id) {
     const scope = context(workspaceId, id);
     const { rows: [row] } = await tx.query(`SELECT envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
@@ -39,14 +44,54 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const { assignedUserId, assignedUserName } = current;
     return { assignment: { assignedUserId, assignedUserName }, revision: Number(row.revision) };
   }
+  async function isSuppressedByInbound(tx, workspaceId, id) {
+    const contactId = postgresRecordId(id);
+    const { rows: [row] } = await tx.query(`SELECT m.id::text,m.created_at,m.direction,m.envelope_version AS message_version,
+      m.key_id AS message_key_id,m.nonce AS message_nonce,m.tag AS message_tag,m.ciphertext AS message_ciphertext,
+      inbound.envelope_version AS version,inbound.key_id AS "keyId",inbound.nonce,inbound.tag,inbound.ciphertext
+      FROM crm.inbox_postgres_inbound inbound JOIN crm.messages m ON m.workspace_id=inbound.workspace_id
+        AND m.inbox_inbound_id=inbound.message_id AND m.contact_id=inbound.contact_id
+      WHERE inbound.workspace_id=$1 AND inbound.contact_id=$2 ORDER BY inbound.message_id DESC LIMIT 1`, [workspaceId, contactId]);
+    if (!row) return false;
+    const { body, metadata } = await openMessage(encryption, workspaceId, contactId, row.id, row);
+    const { suppressed } = await encryption.open(inboundContext(workspaceId, contactId, row.id), row);
+    if (metadata?.receivedKind !== nativeDemoContactSource || typeof suppressed !== 'boolean'
+      || (!suppressed && isContactOptOutMessage(body))) throw invalid();
+    return suppressed;
+  }
   async function getInTransaction(tx, workspaceId, id) {
     const frozen = await readFrozen(tx, workspaceId, id);
     if (!frozen) return null;
     const current = await latestAssignment(tx, workspaceId, id);
-    return current ? { ...frozen, ...current.assignment } : frozen;
+    const suppressed = frozen.suppressed || await isSuppressedByInbound(tx, workspaceId, id);
+    return { ...frozen, ...current?.assignment, suppressed };
+  }
+  async function registerInTransaction(tx, workspaceId, id, value) {
+    const scope = context(workspaceId, id);
+    const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(scope, validate(value));
+    const result = await tx.query(`INSERT INTO crm.inbox_contact_authority(workspace_id,contact_id,envelope_version,key_id,nonce,tag,ciphertext)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,contact_id) DO NOTHING`,
+    [workspaceId, scope.recordId, version, keyId, nonce, tag, ciphertext]);
+    const stored = await readFrozen(tx, workspaceId, scope.recordId);
+    if (!isDeepStrictEqual(stored, value)) throw invalid();
+    return result.rowCount === 1;
   }
   return {
     getInTransaction,
+    registerInTransaction,
+    async recordInboundInTransaction(tx, workspaceId, contact, message, body) {
+      const contactId = postgresRecordId(contact);
+      const messageId = postgresRecordId(message);
+      const prior = await isSuppressedByInbound(tx, workspaceId, contactId);
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(
+        inboundContext(workspaceId, contactId, messageId), { suppressed: prior || isContactOptOutMessage(body) });
+      await tx.query(`INSERT INTO crm.inbox_postgres_inbound
+        (workspace_id,contact_id,message_id,envelope_version,key_id,nonce,tag,ciphertext)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, contactId, messageId, version, keyId, nonce, tag, ciphertext]);
+    },
+    async hasInbound(tx, workspaceId) {
+      return (await tx.query('SELECT 1 FROM crm.inbox_postgres_inbound WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0;
+    },
     async assignInTransaction(tx, workspaceId, id, actorId, assignee) {
       const contactId = postgresRecordId(id);
       await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
@@ -76,16 +121,9 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
       return rows.map(row => row.id);
     },
     async importFrozen(workspaceId, id, value, verifySource) {
-      const scope = context(workspaceId, id);
-      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(scope, validate(value));
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
         if (!await verifySource(tx)) throw invalid();
-        const result = await tx.query(`INSERT INTO crm.inbox_contact_authority(workspace_id,contact_id,envelope_version,key_id,nonce,tag,ciphertext)
-          VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,contact_id) DO NOTHING`,
-        [workspaceId, scope.recordId, version, keyId, nonce, tag, ciphertext]);
-        const stored = await readFrozen(tx, workspaceId, scope.recordId);
-        if (!isDeepStrictEqual(stored, value)) throw invalid();
-        return result.rowCount === 1;
+        return registerInTransaction(tx, workspaceId, id, value);
       });
     }
   };

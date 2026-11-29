@@ -176,12 +176,12 @@ function prepareMessage(workspaceId, contactId, message) {
   };
 }
 
-async function insertMessage(tx, context, envelope) {
+async function insertMessage(tx, context, envelope, nativeInbound = false) {
   const { workspaceId, recordId, contactId, direction, createdAt } = context;
   await tx.query(`
     INSERT INTO crm.messages (
-      workspace_id, id, contact_id, direction, created_at, envelope_version, key_id, nonce, tag, ciphertext
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      workspace_id, id, contact_id, direction, created_at, envelope_version, key_id, nonce, tag, ciphertext${nativeInbound ? ', inbox_inbound_id' : ''}
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${nativeInbound ? ', $2' : ''})
   `, [workspaceId, recordId, contactId, direction, createdAt, ...envelopeValues(envelope)]);
   return { contactId, messageId: recordId };
 }
@@ -267,8 +267,15 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     return { id: contactId, name, channel, address, email };
   }
 
+  async function insertPreparedContact(tx, workspaceId, { contactId, contactData }) {
+    const entries = lookup ? await lookup.toWrite(workspaceId, contactIdentifiers(contactData)) : [];
+    const contactEnvelope = await encryption.seal({ workspaceId, purpose: 'contact', recordId: contactId }, contactData);
+    await insertContact(tx, workspaceId, contactId, contactEnvelope, entries);
+  }
+
   return {
     readContactInTransaction,
+    createContactInTransaction: (tx, workspaceId, contact) => insertPreparedContact(tx, workspaceId, prepareContact(contact)),
     async updateInboxProfileInTransaction(tx, workspaceId, id, input, actorId) {
       const contactId = postgresRecordId(id);
       await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
@@ -312,16 +319,13 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     },
 
     async createContactWithMessage(workspaceId, { contact, message }) {
-      const { contactId, contactData } = prepareContact(contact);
+      const prepared = prepareContact(contact);
+      const { contactId } = prepared;
       const { context, content } = prepareMessage(workspaceId, contactId, message);
-      const entries = lookup ? await lookup.toWrite(workspaceId, contactIdentifiers(contactData)) : [];
 
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
-        const contactEnvelope = await encryption.seal(
-          { workspaceId, purpose: 'contact', recordId: contactId }, contactData
-        );
         const messageEnvelope = await encryption.seal(context, content);
-        await insertContact(tx, workspaceId, contactId, contactEnvelope, entries);
+        await insertPreparedContact(tx, workspaceId, prepared);
         return insertMessage(tx, context, messageEnvelope);
       });
     },
@@ -437,7 +441,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     },
 
     /** Use only after legacy import is frozen and all live PostgreSQL writers use this allocator. */
-    async appendMessageInTransaction(tx, workspaceId, contactId, message) {
+    async appendMessageInTransaction(tx, workspaceId, contactId, message, { nativeInbound = false } = {}) {
       if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe um identificador de empresa válido para a transação.');
       await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('crm.messages:' || $1, 0))", [workspaceId]);
       const { rows: [row] } = await tx.query(`
@@ -448,7 +452,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       const messageId = id.toString();
       const prepared = typeof message === 'function' ? message(messageId) : message;
       const { context, envelope } = await sealedMessage(workspaceId, contactId, { ...prepared, id: messageId });
-      return insertMessage(tx, context, envelope);
+      return insertMessage(tx, context, envelope, nativeInbound);
     },
 
     async applyMessageImportBatch(workspaceId, { batch, contactSource, contact, messages }) {

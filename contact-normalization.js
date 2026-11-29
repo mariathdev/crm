@@ -1,5 +1,9 @@
 export class InvalidContactIdentifier extends Error {}
 
+export function isContactOptOutMessage(body) {
+  return ['sair', 'pare', 'cancelar inscrição', 'descadastrar', 'stop'].includes(body.normalize('NFKC').trim().toLocaleLowerCase('pt-BR'));
+}
+
 export function normalizeContactPhone(value) {
   const phone = String(value ?? '').trim().replace(/[+().\s-]/g, '');
   if (phone && !/^\d{8,15}$/.test(phone)) {

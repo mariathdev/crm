@@ -69,6 +69,13 @@ export function createInboxScheduleHistory({ pool, keyProvider }) {
     assertImported(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, tx => acceptedBatch(tx, workspaceId, batchIdFor(workspaceId)));
     },
+    async prepareForNewContact(tx, workspaceId, isNativeWorkspace) {
+      const batchId = batchIdFor(workspaceId);
+      if (await acceptedBatch(tx, workspaceId, batchId)) return;
+      if (!isNativeWorkspace) throw mismatch();
+      await applyImportBatchInTransaction(tx, workspaceId, { batchId, domain, batchNumber: 1, transformVersion: 1,
+        manifestSha256: createHash('sha256').digest('hex'), expectedCount: 0 }, () => 0);
+    },
     read(workspaceId, contact) {
       const contactId = postgresRecordId(contact);
       return withBatchRecordEncryption(keyProvider, encryption => withWorkspaceTransaction(pool, workspaceId, async tx => {
