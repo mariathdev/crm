@@ -72,7 +72,7 @@ test('archives private runs against exact definition envelopes and restores paus
   const history = new Map();
   t.after(() => { for (const key of history.values()) key.fill(0); });
   const getKey = ({ workspaceId, purpose, keyId }) => {
-    assert.ok(['workflow-run', 'workflow-definition'].includes(purpose));
+    assert.ok(['workflow-run', 'workflow-definition','workflow-definition-directory'].includes(purpose));
     assert.equal(keyId, 'mig61-history');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
     if (!history.has(coordinate)) history.set(coordinate, randomBytes(32));

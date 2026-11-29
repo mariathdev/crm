@@ -613,3 +613,11 @@ SELECT NOT EXISTS (
   \ir 075-operation-company-materials.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (75, 'operation-company-materials');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 76
+) AS apply_076 \gset
+\if :apply_076
+  \ir 076-workflow-definition-directory.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (76, 'workflow-definition-directory');
+\endif

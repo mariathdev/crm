@@ -37,6 +37,7 @@ let flows = [], flow, agents = [], savedReplies = [], stages = [], leads = [], p
 let selectedId, linkFrom, dirty = false, busy = false, zoom = 1, currentTab = 'all', search = '';
 let viewport, scene, lines, inspector, listContainer, statusLine, countLabel, saveButton, undoStack = [], redoStack = [], selectionPanel = 'block';
 let opened = false, renderRequest = 0, dashboardError = '', loadRequest = 0;
+let archiveOnly = null, archiveCursors = [0], nextArchivePage = null, archiveDialog, loadingDashboard = false;
 let pointerGesture, blockPicker, suppressPointerClick;
 const canEditFlow = () => Boolean(window.crmAccess?.can('automations.manage') ?? window.crmSessionUser?.()?.permissions?.includes('automations.manage'));
 const canAddType = type => Boolean(types[type]) && canEditFlow() && (type !== 'http' || Boolean(window.crmAccess?.can('integrations.manage') ?? window.crmSessionUser?.()?.permissions?.includes('integrations.manage')));
@@ -122,46 +123,128 @@ async function loadSupporting() {
 }
 window.openWorkflowStudio = async () => {
  announcement(); if (flow && dirty) { try { await loadSupporting(); } catch {} renderEditor(); return; }
- flow = undefined; selectedId = undefined; dirty = false; renderDashboard(true);
- const request = ++loadRequest;
- try { const values = await Promise.all([api('/workflows'), loadSupporting()]); if (request !== loadRequest) return; flows = values[0].flows || values[0]; dashboardError = ''; renderDashboard(); }
- catch (error) { if (request !== loadRequest) return; dashboardError = error.message; renderDashboard(); }
+ flow = undefined; selectedId = undefined; dirty = false;
+ await loadWorkflowPage([0]);
 };
-function dashboardHeader() {
+async function loadWorkflowPage(cursors) {
+ const request = ++loadRequest;
+ loadingDashboard = true;
+ renderDashboard(true);
+ try {
+  const after = cursors.at(-1);
+  const snapshot = await api('/workflows' + (after ? '?after=' + after : ''));
+  if (request !== loadRequest) return;
+  const archived = snapshot.archiveOnly === true;
+  if (!archived && !Array.isArray(snapshot)) throw new Error('Catálogo de automações indisponível.');
+  if (!archived) await loadSupporting();
+  if (request !== loadRequest) return;
+  archiveOnly = archived;
+  archiveCursors = cursors;
+  nextArchivePage = snapshot.nextAfter ?? null;
+  if (archiveOnly) currentTab = 'all';
+  flows = Array.isArray(snapshot) ? snapshot : snapshot.flows;
+  dashboardError = '';
+  renderDashboard();
+ } catch (error) {
+  if (request !== loadRequest) return;
+  archiveOnly = null;
+  flows = [];
+  dashboardError = error.message;
+  renderDashboard();
+ } finally {
+  if (request === loadRequest) loadingDashboard = false;
+ }
+}
+function dashboardHeader(loading) {
  const intro = make('div', undefined, 'wf-intro');
+ if (archiveOnly === null) {
+  intro.append(make('h1', 'Automações'));
+  return intro;
+ }
+ if (archiveOnly) {
+  const summary = make('div');
+  summary.append(make('h1', 'Automações arquivadas'),make('p','Gatilhos e efeitos pausados neste ambiente.','wf-muted'));
+  intro.append(summary);
+  return intro;
+ }
  const text = make('div'); text.append(make('p', 'AUTOMAÇÕES QUE MOVEM SEU NEGÓCIO', 'wf-eyebrow'), make('h1', 'Cada conversa, um próximo passo.'), make('p', 'Desenhe jornadas com mensagens, inteligência e ações conectadas.', 'wf-muted'));
- const create = button('Criar automação', () => createDialog(), 'wf-primary'); create.prepend(ico('plus')); intro.append(text, create); return intro;
+ intro.append(text);
+ if (!loading) {
+  const create = button('Criar automação', () => createDialog(), 'wf-primary');
+  create.prepend(ico('plus'));
+  intro.append(create);
+ }
+ return intro;
 }
 function renderDashboard(loading = false) {
  cancelPointerGesture();closeBlockPicker();
  section.classList.remove('is-editor');
- section.replaceChildren(dashboardHeader());
+ section.replaceChildren(dashboardHeader(loading));
+ if (loading || dashboardError || archiveOnly === null) {
+  const status = make('p', dashboardError && !loading ? dashboardError : 'Carregando suas automações…', 'wf-status');
+  status.setAttribute('role', dashboardError && !loading ? 'alert' : 'status');
+  section.append(status);
+  return;
+ }
  const metrics = make('div', undefined, 'wf-summary');
  for (const [name, value, caption] of [['Fluxos criados', flows.length, 'Jornadas do seu workspace'], ['Automações ativas', flows.filter(item => item.enabled).length, 'Prontas para receber seus contatos'], ['Blocos disponíveis', Object.keys(types).length, 'Do primeiro olá às suas integrações']]) { const item = make('div'); item.append(make('span', name), make('strong', String(value)), make('small', caption)); metrics.append(item); }
- section.append(metrics);
+ if(!archiveOnly)section.append(metrics);
  const heading = make('div', undefined, 'wf-list-toolbar'), tabs = make('div', undefined, 'wf-filter-tabs');
  for (const [id, label] of [['all', 'Todos os fluxos'], ['active', 'Ativos'], ['draft', 'Rascunhos']]) { const e = button(label, () => { currentTab = id; renderDashboard(); }); e.setAttribute('aria-pressed', String(currentTab === id)); tabs.append(e); }
- const input = textInput(search, 'Buscar automação…'); input.type = 'search'; input.setAttribute('aria-label', 'Buscar automações'); input.oninput = () => { search = input.value; renderFlowList(); }; const searchBox = make('div', undefined, 'wf-dashboard-search'); searchBox.append(ico('search'), input); heading.append(tabs, searchBox); section.append(heading);
+ const input = textInput(search, 'Buscar automação…'); input.type = 'search'; input.setAttribute('aria-label', 'Buscar automações'); input.oninput = () => { search = input.value; renderFlowList(); }; const searchBox = make('div', undefined, 'wf-dashboard-search'); searchBox.append(ico('search'), input); if(!archiveOnly)heading.append(tabs); heading.append(searchBox); section.append(heading);
  statusLine = make('p', dashboardError, 'wf-status'); statusLine.setAttribute('role', dashboardError ? 'alert' : 'status'); statusLine.dataset.error = String(Boolean(dashboardError)); section.append(statusLine);
  listContainer = make('div', undefined, 'wf-flow-grid'); section.append(listContainer);
- if (loading) { listContainer.append(make('p', 'Carregando suas automações…', 'wf-loading')); return; }
  renderFlowList();
+ if(archiveOnly){
+  const pagination=make('div',undefined,'wf-list-toolbar');
+  if(archiveCursors.length>1)pagination.append(button('Página anterior',()=>loadWorkflowPage(archiveCursors.slice(0,-1)),'wf-outline-button'));
+  if(Number.isInteger(nextArchivePage))pagination.append(button('Próxima página',()=>loadWorkflowPage([...archiveCursors,nextArchivePage]),'wf-outline-button'));
+  if(pagination.childElementCount)section.append(pagination);
+  return;
+ }
  const guide = make('div', undefined, 'wf-guide'); const content = make('div'); content.append(make('strong', 'Um construtor. Muitas possibilidades.'), make('p', 'Conecte blocos de mensagem, tempo, condições, tags, funil, webhooks e agentes de IA. Comece por um modelo e ajuste cada detalhe.'));
  guide.append(ico('workflow'), content, button('Explorar modelos', () => createDialog(), 'wf-text-button')); section.append(guide);
 }
 function renderFlowList() {
  const visible = flows.filter(item => (currentTab === 'all' || (currentTab === 'active' ? item.enabled : !item.enabled)) && item.name.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')));
  listContainer.replaceChildren();
- if (!visible.length) { const empty = make('div', undefined, 'wf-empty-dashboard'); empty.append(make('div', undefined, 'wf-feature-icon'), make('h2', search ? 'Nenhuma jornada encontrada' : 'Seu próximo fluxo começa aqui'), make('p', search ? 'Experimente outro nome ou filtro.' : 'Crie uma experiência de atendimento com o jeito do seu negócio.'), button('Criar minha primeira automação', () => createDialog(), 'wf-primary')); empty.firstChild.append(ico('workflow')); listContainer.append(empty); return; }
+ if (!visible.length) { const empty = make('div', undefined, 'wf-empty-dashboard'); empty.append(make('div', undefined, 'wf-feature-icon'), make('h2', search || archiveOnly ? 'Nenhuma jornada encontrada' : 'Seu próximo fluxo começa aqui'), make('p', search ? 'Experimente outro nome ou filtro.' : archiveOnly ? 'Os fluxos importados aparecem neste catálogo.' : 'Crie uma experiência de atendimento com o jeito do seu negócio.')); if(!archiveOnly)empty.append(button('Criar minha primeira automação', () => createDialog(), 'wf-primary')); empty.firstChild.append(ico('workflow')); listContainer.append(empty); return; }
  for (const item of visible) {
   const card = make('article', undefined, 'wf-flow-card'), top = make('div', undefined, 'wf-flow-card-top'), symbol = make('span', undefined, 'wf-flow-symbol'); symbol.append(ico(item.trigger?.type === 'webhook' ? 'plug' : 'workflow'));
-  top.append(symbol, make('span', item.enabled ? 'Ativo' : 'Rascunho', 'wf-badge ' + (item.enabled ? 'is-active' : '')));
-  const open = button(item.name, () => openFlow(item.id), 'wf-flow-name');
+  top.append(symbol, make('span', item.archived ? 'Arquivada' : item.enabled ? 'Ativo' : 'Rascunho', 'wf-badge ' + (item.enabled ? 'is-active' : '')));
+  const open = button(item.name, () => item.archived ? openArchivedFlow(item) : openFlow(item.id), 'wf-flow-name');
   const triggerNames = { first: 'Primeira mensagem', keyword: 'Palavra-chave', webhook: 'Webhook de entrada', manual: 'Início manual' };
   const details = make('p', triggerNames[item.trigger?.type] || 'Início manual', 'wf-flow-trigger'); details.prepend(ico('bolt'));
   const footer = make('div', undefined, 'wf-flow-card-footer'); footer.append(make('span', `${item.graph?.nodes?.length || item.nodeCount || 0} blocos`));
-  const actions = make('div', undefined, 'wf-row-actions'); actions.append(iconButton('copy', 'Duplicar ' + item.name, () => duplicateFlow(item)), iconButton('trash', 'Excluir ' + item.name, () => deleteFlow(item)), button('Abrir fluxo', () => openFlow(item.id), 'wf-small-button')); footer.append(actions);
+  const actions = make('div', undefined, 'wf-row-actions');
+  if(item.archived)actions.append(button('Consultar fluxo',()=>openArchivedFlow(item),'wf-small-button'));
+  else actions.append(iconButton('copy', 'Duplicar ' + item.name, () => duplicateFlow(item)), iconButton('trash', 'Excluir ' + item.name, () => deleteFlow(item)), button('Abrir fluxo', () => openFlow(item.id), 'wf-small-button'));
+  footer.append(actions);
   card.append(top, open, details, footer); listContainer.append(card);
+ }
+}
+async function openArchivedFlow(item) {
+ archiveDialog?.close();
+ const dialog=modal('Automação arquivada'),request=loadRequest;
+ archiveDialog=dialog;
+ const body=make('div',undefined,'wf-log-list');
+ body.append(make('p','Consultando a definição…','wf-muted'));
+ dialog.append(body);
+ dialog.addEventListener('close',()=>{if(archiveDialog===dialog)archiveDialog=undefined;},{once:true});
+ dialog.showModal();
+ try{
+  const {flow:archived}=await api('/workflows/'+encodeURIComponent(item.id)+'?ordinal='+item.ordinal);
+  if(!dialog.open||request!==loadRequest)return;
+  body.replaceChildren(make('h3',archived.name),make('p',archived.historicalEnabled?'Ativa na origem · execução pausada':'Inativa na origem','wf-muted'));
+  for(const node of archived.nodes){
+   const row=make('div',undefined,'wf-log-row'),label=types[node.type]?.name||'Bloco de automação';
+   row.append(make('strong',label));
+   if(node.name)row.append(make('p',node.name));
+   body.append(row);
+  }
+  if(archived.nodes.length<archived.nodeCount)body.append(make('p','A consulta mostra os primeiros '+archived.nodes.length+' blocos.','wf-muted'));
+ }catch(error){
+  if(dialog.open&&request===loadRequest)body.replaceChildren(make('p',error.message,'wf-status'));
  }
 }
 async function deleteFlow(item) { if (!window.confirm(`Excluir a automação “${item.name}”? As execuções pendentes serão interrompidas.`)) return; try { await api('/workflows/' + item.id, 'DELETE'); flows = flows.filter(flow => flow.id !== item.id); renderDashboard(); notify('Automação excluída.'); } catch (error) { notify(error.message, true); } }
@@ -549,8 +632,26 @@ function previewDialog() {
  }
  dialog.addEventListener('close',()=>{disposed=true;generation++;clearInterval(pollTimer);for(const card of section.querySelectorAll('.wf-node')){delete card.dataset.testCurrent;delete card.dataset.testVisited;}if(activeInteractiveTestDialog===dialog)activeInteractiveTestDialog=undefined;void destroy(session?.id);});dialog.showModal();initialMessage.focus();
 }
-document.addEventListener('crm:workspace-open',event=>{if(event.detail?.id!==section.id)activeInteractiveTestDialog?.close();});
-document.addEventListener('crm:permissions-changed',()=>activeInteractiveTestDialog?.close());
+document.addEventListener('crm:workspace-open',event=>{
+ if(event.detail?.id===section.id)return;
+ activeInteractiveTestDialog?.close();
+ archiveDialog?.close();
+});
+document.addEventListener('crm:permissions-changed',()=>{
+ activeInteractiveTestDialog?.close();
+ archiveDialog?.close();
+ const access=window.crmAccess;
+ const canView=!access||access.can('automations.view')||access.can('automations.manage');
+ if(archiveOnly||loadingDashboard||!canView){
+  loadRequest++;
+  renderRequest++;
+  flows=[];
+  flow=undefined;
+  dirty=false;
+  if(canView&&!section.hidden)void loadWorkflowPage([0]);
+  else section.replaceChildren();
+ }
+});
 
 function staticPreviewDialog() {
  const dialog = modal('Prévia dos caminhos', 'wf-preview-dialog'); dialog.append(make('p', 'Simulação local: não envia mensagens, não chama a IA e não executa webhooks externos.', 'wf-simulation-note'));

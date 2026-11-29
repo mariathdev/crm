@@ -560,3 +560,9 @@ Restaure `crm.operation_company_profiles` e `crm.operation_company_profile_revis
 A migração 075 grava o conteúdo e seu catálogo em envelopes separados. O recibo cifrado autentica a chave de idempotência, o ator e o material. O envio reaproveita arquivos ativos do mesmo tipo e conteúdo, inclusive os importados. A troca do logotipo exige revisão válida e grava o perfil na mesma transação. A retirada interrompe consultas e downloads, conserva o histórico cifrado e remove o logotipo vigente do perfil na mesma transação.
 
 Inclua os materiais nativos, os recibos de envio, os recibos de retirada, o estado de retirada dos materiais importados e o perfil na mesma cópia lógica. As referências deferidas rejeitam a falta do recibo de um material nativo ou arquivado cujo estado de retirada conste da cópia. Confira o inventário exportado para detectar um recorte que omita o estado e seu recibo. A retirada de acesso e a eliminação física têm decisões de retenção distintas. [Migração](075-operation-company-materials.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Catálogo de definições de automação
+
+A migração 076 separa o catálogo cifrado das definições inteiras. A lista busca até 50 entradas por página. A consulta individual mostra o tipo de gatilho e a estrutura resumida dos blocos. URLs, credenciais e configuração dos blocos permanecem no arquivo cifrado. A leitura exige permissão de automações da empresa ativa. Gatilhos, gravações e efeitos ficam pausados no ensaio.
+
+Inclua `crm.workflow_definitions`, `crm.workflow_definition_directory` e os respectivos checkpoints no mesmo backup. Para uma cópia anterior à 076, repita `importLegacyWorkflowDefinitions` com o manifesto e as chaves históricas. A repetição autentica a definição existente e preenche a projeção ausente. [Migração](076-workflow-definition-directory.sql) · [Ensaio de restauração](../../tests/postgres-workflow-definitions.test.js)

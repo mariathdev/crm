@@ -20,6 +20,8 @@ import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createEmailService } from '../email-service.js';
 import { createOperations } from '../operations.js';
+import { createWorkflowEngine } from '../workflow.js';
+import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
 import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
 import { createCalendarEventRepository } from '../storage/calendar-events.js';
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
@@ -1664,17 +1666,21 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const emailArchive = await prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, password });
   const emailSource = join(emailArchive.sourceDirectory, 'email.sqlite');
   const tasksSource = join(emailArchive.sourceDirectory, 'operations.sqlite');
+  const workflowSource = join(emailArchive.sourceDirectory, 'workflows.sqlite');
   renameSync(emailSource, emailSource + '.hold');
   try {
     renameSync(tasksSource, tasksSource + '.hold');
+    renameSync(workflowSource, workflowSource + '.hold');
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
       await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
       await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive(api, owner.cookie, emailArchive.company);
+      await verifyHttpWorkflowArchive(api, owner.cookie, emailArchive.workflow);
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
+      assert.equal((await api('/api/workflows', undefined, denied.cookie)).status, 403);
       const privateEvent = await api('/api/calendar-events/' + emailArchive.calendar.event.id, undefined, denied.cookie);
       assert.ok([403, 404].includes(privateEvent.status), privateEvent.body);
       assert.equal((await api('/api/company-profile', undefined, denied.cookie)).status, 403);
@@ -1683,6 +1689,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     renameSync(emailSource + '.hold', emailSource);
     if (existsSync(tasksSource + '.hold')) renameSync(tasksSource + '.hold', tasksSource);
+    if (existsSync(workflowSource + '.hold')) renameSync(workflowSource + '.hold', workflowSource);
   }
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
@@ -1776,10 +1783,30 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     assert.equal(operations.checkDue().created, 1);
     [task.archiveAlert] = operations.notifications(archiveOwner);
   } finally { operations.close(); }
+  const engine = createWorkflowEngine({ directory: sourceDirectory, send: () => assert.fail(), fetcher: () => assert.fail() });
+  let workflow;
+  try {
+    workflow = engine.create({ name: 'Automação sintética arquivada', enabled: true, trigger: { type: 'webhook' },
+      graph: { start: 'callback', nodes: [
+        { id: 'callback', type: 'http', url: 'https://automacao.example.com/fixture',
+          headers: { Authorization: 'synthetic-workflow-archive-only' }, body: '{}', next: 'fim' },
+        { id: 'fim', type: 'stop' }
+      ] } });
+  } finally { engine.close(); }
   const manifest = await inventoryLegacyCopy(sourceDirectory);
   const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
   const plan = await planLegacyEmail(sourceDirectory, manifest);
   await importLegacyMemberships(pool, identity, 'default');
+  const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
+  assert.match(backupPassword, /^[0-9a-f]{64}$/);
+  const auditPool = new pg.Pool({ host: 'postgres-fixture', database: 'crm_http_fixture', user: 'crm_backup',
+    password: backupPassword, max: 1, connectionTimeoutMillis: 5000 });
+  try {
+    const report = await importLegacyWorkflowDefinitions({ pool, auditPool, keyProvider }, sourceDirectory, manifest,
+      { workspaceId: 'default' });
+    assert.equal(report.triggersPaused, true);
+    assert.equal(report.effectsPaused, true);
+  } finally { await auditPool.end(); }
   const selected = { workspaceId: 'default', ordinal: 1, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 };
   const custody = readFileSync(join(sourceDirectory, 'email-vault.key'));
   try {
@@ -1834,7 +1861,31 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       (workspace_id,source_manifest_sha256,material_ordinal) VALUES ($1,$2,$3)`,
     ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
-  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar, company };
+  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
+    task, calendar, company, workflow };
+}
+
+async function verifyHttpWorkflowArchive(api, cookie, expected) {
+  const listing = await api('/api/workflows', undefined, cookie);
+  assert.equal(listing.status, 200, listing.body);
+  const { flows: [listed], nextAfter, archiveOnly } = JSON.parse(listing.body);
+  assert.equal(archiveOnly, true);
+  assert.equal(nextAfter, null);
+  assert.equal(listed.id, expected.id);
+  assert.equal(listed.name, expected.name);
+  assert.equal(listed.trigger.type, 'webhook');
+  assert.equal(listed.historicalEnabled, true);
+  assert.equal(listed.enabled, false);
+  assert.equal(listed.nodes, undefined);
+  const path = '/api/workflows/' + listed.id;
+  const detail = await api(path + '?ordinal=' + listed.ordinal, undefined, cookie);
+  assert.equal(detail.status, 200, detail.body);
+  assert.deepEqual(JSON.parse(detail.body).flow.nodes.map(node => node.type), ['http', 'stop']);
+  assert.doesNotMatch(detail.body, /automacao\.example|Authorization|synthetic-workflow-archive-only|webhookToken/);
+  assert.equal((await api(path + '?ordinal=' + (listed.ordinal + 1), undefined, cookie)).status, 404);
+  assert.equal((await api('/api/workflows?after=' + listed.ordinal, undefined, cookie)).status, 200);
+  assert.equal((await api('/api/workflows?after=-1', undefined, cookie)).status, 400);
+  assert.equal((await api('/api/workflows', { name: 'Prévia sem escrita de automações' }, cookie)).status, 409);
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
@@ -2370,6 +2421,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie,
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
+      await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.workflow);
       const material=await api('/api/company-files/'+materialWrites.document.id+'/download',undefined,signed.cookie,headers);
       assert.equal(material.status,200,material.body);
       assert.equal(material.body,materialWrites.text);

@@ -143,7 +143,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 75 ]]
+[[ ${#applied_versions[@]} == 76 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -219,8 +219,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[72]}" == 73\|company-material-directory\|* ]]
 [[ "${applied_versions[73]}" == 74\|operation-company-profile\|* ]]
 [[ "${applied_versions[74]}" == 75\|operation-company-materials\|* ]]
+[[ "${applied_versions[75]}" == 76\|workflow-definition-directory\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 075 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 076 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -273,9 +274,10 @@ BEGIN
                       'crm.company_material_directory'::regclass,'crm.operation_company_profiles'::regclass,
                       'crm.operation_company_profile_revisions'::regclass,'crm.operation_company_materials'::regclass,
                       'crm.operation_company_material_removals'::regclass,'crm.operation_company_material_uploads'::regclass,
-                      'crm.operation_company_archive_material_removal_state'::regclass)
+                      'crm.operation_company_archive_material_removal_state'::regclass,
+                      'crm.workflow_definition_directory'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 97 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 98 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

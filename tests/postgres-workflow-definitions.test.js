@@ -13,7 +13,8 @@ import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { legacyWorkflowDefinitionPlanSha256, prepareLegacyWorkflowDefinitionSource } from '../storage/legacy-workflows.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
-import { importLegacyWorkflowDefinitions, withArchivedWorkflowDefinition, workflowDefinitionPosition } from '../storage/workflow-definitions.js';
+import { importLegacyWorkflowDefinitions, readArchivedWorkflowDirectory, withArchivedWorkflowDefinition,
+  workflowDefinitionPosition } from '../storage/workflow-definitions.js';
 import { createWorkflowEngine } from '../workflow.js';
 import { at, edit } from './legacy-calendar-fixture.js';
 import { temporaryDirectory } from './private-storage-fixture.js';
@@ -106,12 +107,13 @@ test('archives workflow definitions, replays partial commits and restores by wor
   const manifest = await inventoryLegacyCopy(directory);
   const identity = await reconcileLegacyIdentity(directory, manifest);
   const approved = [ordinal(enabled.id), ordinal(draft.id)].sort((a, b) => a - b);
-  const keys = new Map(['default', peer].map(workspaceId => [workspaceId, randomBytes(32)]));
+  const purposes=['workflow-definition','workflow-definition-directory'];
+  const keys = new Map(['default',peer].flatMap(workspaceId=>purposes.map(purpose=>[workspaceId+':'+purpose,randomBytes(32)])));
   t.after(() => { for (const key of keys.values()) key.fill(0); });
   const getKey = ({ workspaceId, purpose, keyId }) => {
     assert.equal(keyId, 'mig60-history-a');
-    assert.equal(purpose, 'workflow-definition');
-    return keys.get(workspaceId);
+    assert.ok(purposes.includes(purpose));
+    return keys.get(workspaceId+':'+purpose);
   };
   const keyProvider = { getKey, getActiveKey: scope => ({ id: 'mig60-history-a', key: getKey({ ...scope, keyId: 'mig60-history-a' }) }) };
   const noActive = t.mock.fn(() => assert.fail('A leitura consultou a chave ativa.'));
@@ -173,6 +175,8 @@ test('archives workflow definitions, replays partial commits and restores by wor
   const read = (target, workspaceId, use) => withArchivedWorkflowDefinition({ ...target, keyProvider: history },
     coordinate(workspaceId, ordinal(enabled.id)), use);
   const names = new Map([['default', marker], [peer, marker + '-par']]);
+  const readCatalog=(target,workspaceId,filters={})=>withWorkspaceTransaction(target.pool,workspaceId,tx=>
+    readArchivedWorkflowDirectory(tx,history,workspaceId,filters));
   for (const workspaceId of ['default', peer]) {
     let borrowed;
     await read(live, workspaceId, ({ bytes, triggersPaused, effectsPaused }) => {
@@ -187,6 +191,16 @@ test('archives workflow definitions, replays partial commits and restores by wor
       assert.ok(!bytes.includes(token));
     });
     assert.ok(borrowed.every(byte => byte === 0));
+    const catalog=await readCatalog(live,workspaceId);
+    assert.equal(catalog.flows.length,2);
+    const listed=catalog.flows.find(flow=>flow.id===enabled.id);
+    assert.equal(listed.name,names.get(workspaceId));
+    assert.equal(listed.enabled,false);
+    assert.equal(listed.historicalEnabled,true);
+    assert.equal(listed.nodes,undefined);
+    const detail=(await readCatalog(live,workspaceId,{id:enabled.id,ordinal:listed.ordinal})).flows[0];
+    assert.deepEqual(detail.nodes.map(node=>node.type),['http','stop']);
+    assert.doesNotMatch(JSON.stringify(detail),/hooks\.example|Authorization|webhook_token|credentialsHidden|userId/);
   }
   await withWorkspaceTransaction(live.pool, 'default', async tx => {
     const { rows } = await tx.query('SELECT workspace_id FROM crm.workflow_definitions ORDER BY ordinal');
@@ -209,7 +223,9 @@ test('archives workflow definitions, replays partial commits and restores by wor
     await ready;
   } finally { listener.release(); }
   for (const report of [root, other]) {
+    assert.deepEqual(await load(report.workspaceId,restored),{...report,replayed:2});
     assert.deepEqual(await load(report.workspaceId, { ...restored, keyProvider: history }), { ...report, replayed: 2 });
+    assert.deepEqual(await readCatalog(restored,report.workspaceId),await readCatalog(live,report.workspaceId));
     const payload = await read(restored, report.workspaceId, ({ bytes }) => JSON.parse(bytes));
     assert.equal(payload.name, names.get(report.workspaceId));
     assert.deepEqual(payload.graph, enabled.graph);

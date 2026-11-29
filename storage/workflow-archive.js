@@ -157,29 +157,56 @@ async function useExisting(pool, encryption, archive, plan, source) {
     return readOrdinalEnvelope(tx, archive, scope);
   });
   if (!isDeepStrictEqual(technicalRow(archive, scope, row, archiveEnvelopeProof(row)), expected)) throw workflowArchiveFailure();
-  await openOrdinalEnvelope(encryption, archive, scope, row, (bytes, payload) => {
+  return openOrdinalEnvelope(encryption, archive, scope, row, async (bytes, payload) => {
     parent?.verifyPayload(payload);
     if (!bytes.equals(source)) throw workflowArchiveFailure();
+    if (!archive.directory) return false;
+    const existing = await withWorkspaceTransaction(pool, scope.workspaceId, tx => archive.directory.read(tx, scope));
+    if (existing) await archive.directory.verify(encryption, scope, existing, payload);
+    else await archive.directory.seal(encryption, scope, row, payload);
+    return !existing;
   });
+}
+
+async function restoreArchiveDirectory(pool,encryption,archive,scope,row,payload) {
+  const readCurrent=async tx=>{
+    if(!isDeepStrictEqual(await readOrdinalEnvelope(tx,archive,scope),row))throw workflowArchiveFailure();
+    return archive.directory.read(tx,scope);
+  };
+  const stored=await withWorkspaceTransaction(pool,scope.workspaceId,readCurrent);
+  if(stored)return archive.directory.verify(encryption,scope,stored,payload);
+  const projection=await archive.directory.seal(encryption,scope,row,payload);
+  const winner=await withWorkspaceTransaction(pool,scope.workspaceId,async tx=>{
+    const existing=await readCurrent(tx);
+    if(existing)return existing;
+    await archive.directory.write(tx,scope,projection);
+    return archive.directory.read(tx,scope);
+  });
+  await archive.directory.verify(encryption,scope,winner,payload);
 }
 
 async function archiveNew(pool, encryption, archive, plan, bytes) {
   const { scope, flags, parent } = plan;
   const envelope = await encryption.sealBytes(encryptionContext(archive, scope, flags), bytes);
-  await openOrdinalEnvelope(encryption, archive, scope, { ...flags, ...envelope }, (opened, payload) => {
+  const projection = await openOrdinalEnvelope(encryption, archive, scope, { ...flags, ...envelope }, async (opened, payload) => {
     parent?.verifyPayload(payload);
     if (!opened.equals(bytes)) throw workflowArchiveFailure();
+    return archive.directory?.seal(encryption,scope,flags,payload);
   });
   const { saved, existing } = await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
     await parent?.assertUnchanged(tx);
-    const saved = await applyImportBatchInTransaction(tx, scope.workspaceId, checkpoint(archive, scope),
-      tx => insertRecord(tx, archive, scope, flags, envelope));
+    const saved = await applyImportBatchInTransaction(tx, scope.workspaceId, checkpoint(archive, scope), async tx=>{
+      const count=await insertRecord(tx,archive,scope,flags,envelope);
+      if(projection&&!await archive.directory.write(tx,scope,projection))throw workflowArchiveFailure();
+      return count;
+    });
     return { saved, existing: saved.replayed ? await readOrdinalEnvelope(tx, archive, scope) : null };
   });
   if (!existing) return { envelope: archiveEnvelopeProof(envelope), replayed: false };
-  await openOrdinalEnvelope(encryption, archive, scope, existing, (opened, payload) => {
+  await openOrdinalEnvelope(encryption, archive, scope, existing, async (opened, payload) => {
     parent?.verifyPayload(payload);
     if (!isDeepStrictEqual(flagsFor(archive, existing), flags) || !opened.equals(bytes)) throw workflowArchiveFailure();
+    if(archive.directory)await restoreArchiveDirectory(pool,encryption,archive,scope,existing,payload);
   });
   return { envelope: archiveEnvelopeProof(existing), replayed: true };
 }
@@ -208,8 +235,10 @@ async function reconcile(archive, source, scan, pool, audit, encryption, at) {
     const plan = { scope, row, flags, parent, report: archive.report(ordinal, flags, item) };
     if (previous) {
       if (!isDeepStrictEqual(previous, row)) throw workflowArchiveFailure();
-      await useExisting(pool, encryption, archive, plan, bytes);
+      plan.needsDirectory=await useExisting(pool, encryption, archive, plan, bytes);
       replayed += 1;
+    } else if(archive.directory) {
+      await archive.directory.seal(encryption,scope,flags,JSON.parse(decoder.decode(bytes)));
     }
     planned.set(ordinal, plan);
   }));
@@ -218,11 +247,20 @@ async function reconcile(archive, source, scan, pool, audit, encryption, at) {
     if (planned.size) await withWorkspaceTransaction(pool, workspaceId,
       tx => verifyIdentity(tx, { workspaceId, sourceManifestSha256, identityBatchId: identityBatchId(workspaceId, sourceManifestSha256) }));
   });
-  if (replayed < planned.size) {
+  if (replayed < planned.size || [...planned.values()].some(plan=>plan.needsDirectory)) {
     await scan(({ ordinal, metadata, bytes }) => at({ workspaceId, stage: archive.stage, ordinal }, async () => {
       const plan = planned.get(ordinal);
-      if (!plan || audited.has(ordinal)) return;
+      if (!plan || (audited.has(ordinal)&&!plan.needsDirectory)) return;
       if (!bytes || !isDeepStrictEqual({ ...metadata, ...(plan.parent?.flags ?? archive.emptyParent) }, plan.flags)) throw workflowArchiveFailure();
+      if(plan.needsDirectory){
+        const saved=await withWorkspaceTransaction(pool,workspaceId,tx=>readOrdinalEnvelope(tx,archive,plan.scope));
+        if(!isDeepStrictEqual(technicalRow(archive,plan.scope,saved,archiveEnvelopeProof(saved)),plan.row))throw workflowArchiveFailure();
+        await openOrdinalEnvelope(encryption,archive,plan.scope,saved,(opened,payload)=>{
+          if(!opened.equals(bytes))throw workflowArchiveFailure();
+          return restoreArchiveDirectory(pool,encryption,archive,plan.scope,saved,payload);
+        });
+        return;
+      }
       const saved = await archiveNew(pool, encryption, archive, plan, bytes);
       plan.row = technicalRow(archive, plan.scope, plan.flags, saved.envelope);
       replayed += Number(saved.replayed);
