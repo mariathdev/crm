@@ -297,6 +297,12 @@ A finalidade `workflow-run` protege identificadores, grafo executado, posição,
 
 Inclua `crm.workflow_runs`, `crm.workflow_definitions`, `crm.import_batches` e `crm.imported_memberships` no backup. Repita a carga restaurada com o mesmo manifesto e as chaves históricas da definição e da execução. `withArchivedWorkflowRun` autentica os dois envelopes antes de emprestar o buffer no callback de recuperação. [Migração](035-workflow-runs.sql) · [Ensaio PostgreSQL](../../tests/postgres-workflow-runs.test.js)
 
+## Conciliação dos recebimentos e efeitos da automação
+
+Execute `inventoryLegacyWorkflowEvents(directory, manifest)` sobre a cópia aceita. O inventário verifica as reservas de entrada, de execução e de webhook, junto aos logs do motor e às mensagens de entrada da mesma empresa. A reserva de execução exige a mesma definição, contato, conta e data gravada na transação, com único candidato e log de abertura compatível. A reserva de webhook também precisa da mensagem de entrada que corresponde àquela execução e à cronologia registrada. Colisões, falta de registro ou vínculo incompatível ficam em revisão.
+
+Uma reserva de entrada pode ter mensagem correspondente na caixa de entrada e continuar com o processamento pendente. O log de envio ou ação externa registra o relato local do motor. A confirmação do provedor exige evidência própria. O esquema atual exige `run_id` nos logs. Uma falha de webhook antes de criar a execução pode deixar apenas a reserva, que fica pendente. O relatório usa ordinais e códigos técnicos. Chaves de evento, identificadores, endereços e texto dos logs permanecem na leitura privada. Entradas, workers e efeitos ficam pausados durante a conciliação. [Inventário](../legacy-workflows.js) · [Ensaio com o motor real](../../tests/legacy-workflow-events.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

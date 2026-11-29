@@ -6,6 +6,7 @@ import { inspectAcceptedLegacyWorkflowSources } from './legacy-inventory.js';
 import { legacyLeadCreationIssue } from './legacy-operations-source.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
+import { corroborateWorkflowLogs, corroborateWorkflowReservations, decodeWorkflowReservation } from './workflow-event-evidence.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$(?!\s)/;
 const whatsappAccount = /^[0-9]+@(?:s\.whatsapp\.net|lid)$(?!\s)/;
@@ -269,14 +270,21 @@ function channelLookup(database, available) {
   return account => index.get(account) ?? [];
 }
 
-function logIndex(database) {
+function logIndex(database, collect = false) {
   if (!table(database, 'main', 'workflow_logs', ['id', 'run_id', 'flow_id', 'node_id', 'type', 'status', 'created_at'], true)) return null;
   const rows = readBigInts(database.prepare(`SELECT id, ${bounded('run_id', 144)} AS run_id, ${bounded('flow_id', 144)} AS flow_id,
     ${bounded('node_id', 320)} AS node_id, ${bounded('type', 40)} AS type, ${bounded('status', 80)} AS status,
-    run_id IS NULL AS detached, type IS NULL AS no_type,
-    ${bounded('created_at', 160)} AS created_at FROM main.workflow_logs ORDER BY id`));
-  const byRun = new Map(), detached = new Set();
+    run_id IS NULL AS detached, type IS NULL AS no_type, node_id IS NULL AS no_node,
+    ${bounded('created_at', 160)} AS created_at${collect ? ', count(*) OVER(PARTITION BY id) AS id_matches' : ''}
+    FROM main.workflow_logs ORDER BY id`));
+  const byRun = new Map(), detached = new Set(), entries = [];
   for (const row of rows.iterate()) {
+    if (collect) {
+      if (row.id_matches > 1n) throw invalid();
+      entries.push({ ordinal: entries.length + 1, runId: row.run_id, flowId: row.flow_id, nodeId: row.node_id, kind: row.type,
+        state: row.status, detached: row.detached === 1n, kindMissing: row.no_type === 1n, nodeMissing: row.no_node === 1n,
+        at: typeof row.id === 'bigint' && row.id > 0n ? time(row.created_at) : null });
+    }
     if (row.detached === 1n && uuid.test(row.flow_id ?? '') && uncertainLogs.has(row.status)) detached.add(row.flow_id);
     if (!uuid.test(row.run_id ?? '')) continue;
     const prior = byRun.get(row.run_id);
@@ -289,7 +297,7 @@ function logIndex(database) {
     const assisted = Boolean(prior?.assisted || row.type === 'ai' || row.type === 'handoff');
     byRun.set(row.run_id, { first: prior?.first ?? row, last: row, wrongFlow, uncertain, invalidId, unrecognized, starters, steps, assisted });
   }
-  return { byRun, detached };
+  return { byRun, detached, entries };
 }
 
 function contactAndChannelIssues(run, context, created, contacts, channels, continuation) {
@@ -415,11 +423,77 @@ function* runs(database, decoder, flows, sources, logs) {
   }
 }
 
-function inspect(database, sources) {
+function reservationRows(database, decoder) {
+  if (!table(database, 'main', 'workflow_events', ['event_key', 'created_at'], true)) return null;
+  const rows = readBigInts(database.prepare(`SELECT ${json('e.event_key', 16384)} AS event_key,
+    ${bounded('e.created_at', 160)} AS created_at, count(*) OVER(PARTITION BY e.event_key COLLATE BINARY) AS key_matches
+    FROM main.workflow_events e ORDER BY e.event_key COLLATE BINARY`));
+  const items = [];
+  for (const row of rows.iterate()) {
+    if (row.key_matches > 1n) throw invalid();
+    const timestamp = time(row.created_at);
+    const at = timestamp !== null && new Date(timestamp).toISOString() === row.created_at ? timestamp : null;
+    items.push({ ordinal: items.length + 1, createdAt: row.created_at, timestamp, at,
+      ...decodeWorkflowReservation(decodeText(row.event_key, decoder)) });
+  }
+  return items;
+}
+
+function inboxEventEvidence(database, available) {
+  const required = ['lead_id', 'direction', 'external_id', 'created_at', 'account'];
+  const columns = available && table(database, 'inbox', 'messages', [], true);
+  const recorded = columns && required.every(column => columns.has(column));
+  const fields = `m.lead_id, ${bounded('m.created_at', 160)} AS created_at, ${bounded('m.account', 480)} AS account,
+    m.account IS NULL AS account_missing, ${bounded('l.channel', 32)} AS channel`;
+  const inbound = `FROM inbox.messages m JOIN inbox.leads l ON l.id=m.lead_id
+    WHERE typeof(m.lead_id)='integer' AND m.direction COLLATE BINARY='in'`;
+  const scoped = recorded && readBigInts(database.prepare(`SELECT ${fields} ${inbound}
+    AND m.lead_id=? AND m.external_id COLLATE BINARY=? LIMIT 2`));
+  const webhookRows = recorded && columns.has('raw_external_id') && readBigInts(database.prepare(
+    `SELECT ${fields}, ${bounded('m.raw_external_id', 16384)} AS event_key ${inbound} AND m.raw_external_id GLOB 'webhook:*'`));
+  const webhooks = new Map();
+  // Read webhook messages once. The raw external ID has no lookup index in the legacy schema.
+  for (const row of webhookRows?.iterate?.() ?? []) {
+    if (!row.event_key) continue;
+    const entries = webhooks.get(row.event_key) ?? [];
+    if (!entries.length) webhooks.set(row.event_key, entries);
+    if (entries.length < 2) entries.push(row);
+  }
+  const scopeMatches = (message, address) => address === 'demo'
+    ? message.channel === 'demo' && (message.account_missing === 1n || message.account === 'demo')
+    : message.channel === 'whatsapp' && message.account === address;
+  return {
+    inbound(event) {
+      if (!scoped) return 'event_inbox_unrecorded';
+      const options = scoped.all(BigInt(event.leadId), event.eventId);
+      if (options.length !== 1) return options.length ? 'event_inbox_ambiguous' : 'event_inbox_missing';
+      const [message] = options;
+      const at = time(message.created_at);
+      return scopeMatches(message, event.address) && at !== null && at <= event.at ? null : 'event_inbox_scope_or_time_unverified';
+    },
+    webhook(event, run) {
+      if (!webhookRows) return 'event_webhook_inbox_unrecorded';
+      const options = webhooks.get(`webhook:${event.flowId}:${event.eventId}`) ?? [];
+      if (options.length !== 1) return options.length ? 'event_webhook_inbox_ambiguous' : 'event_webhook_inbox_missing';
+      const [message] = options;
+      const at = time(message.created_at);
+      return message.lead_id.toString() === run.leadId && scopeMatches(message, run.address)
+        && at !== null && at >= event.at && at <= run.at ? null : 'event_webhook_inbox_scope_or_time_unverified';
+    }
+  };
+}
+
+const unverifiedRunOrigins = new Set(['run_id_invalid', 'run_status_invalid', 'run_snapshot_invalid', 'run_time_invalid',
+  'run_workflow_missing', 'run_workflow_provenance_invalid', 'run_lead_id_invalid', 'run_lead_missing', 'run_lead_ambiguous',
+  'run_lead_creation_ambiguous', 'run_lead_creation_unverified', 'run_lead_newer_than_run', 'run_channel_kind_mismatch',
+  'run_channel_missing', 'run_channel_ambiguous', 'run_channel_invalid', 'run_channel_reference_mismatch',
+  'run_channel_time_invalid', 'run_channel_updated_after_start']);
+
+function inspect(database, sources, includeEvents) {
   const encoding = database.prepare('PRAGMA main.encoding').get().encoding;
   const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
   const flows = definitions(database, decoder);
-  const logs = logIndex(database);
+  const logs = logIndex(database, includeEvents);
   for (const flowId of logs?.detached ?? []) {
     const flow = flows.byId.get(flowId);
     if (flow) {
@@ -428,9 +502,39 @@ function inspect(database, sources) {
       row.codes.push('workflow_unbound_effect_requires_review');
     }
   }
-  const executions = Array.from(runs(database, decoder, flows.byId, sources, logs), item => item.report);
-  return { workflows: flows.result, runs: executions,
-    runSource: table(database, 'main', 'workflow_runs', [], true) ? 'present' : 'unrecorded' };
+  const rows = runs(database, decoder, flows.byId, sources, logs);
+  if (!includeEvents) {
+    return { workflows: flows.result, runs: Array.from(rows, item => item.report),
+      runSource: table(database, 'main', 'workflow_runs', [], true) ? 'present' : 'unrecorded' };
+  }
+  const executions = new Map();
+  for (const { report, graph, row } of rows) {
+    const key = uuid.test(row.id ?? '') ? row.id : Symbol();
+    const at = time(row.created_at);
+    executions.set(key, { ordinal: report.ordinal, workflowOrdinal: report.workflowOrdinal,
+      state: report.state, disposition: report.disposition, steps: row.steps,
+      id: row.id, flowId: row.flow_id, leadId: row.lead_id?.toString(), address: row.account,
+      at, timestamp: at, updated: time(row.updated_at), createdAt: row.created_at, start: graph?.start,
+      nodes: new Map(graph?.nodes.map(node => [node.id, node.type])),
+      originValid: !report.codes.some(code => unverifiedRunOrigins.has(code)) });
+  }
+  const startEvidence = run => {
+    const evidence = logs?.byRun.get(run.id);
+    if (!evidence || evidence.wrongFlow || evidence.invalidId || evidence.starters !== 1) return null;
+    const { first } = evidence, at = time(first.created_at);
+    // A pending run can have its opening logged after the initial write without another row update.
+    const onlyOpening = run.state === 'pending' && run.steps === 0n && run.updated === run.at && first === evidence.last;
+    return first.flow_id === run.flowId && first.status === 'started' && first.no_type === 1n
+      && first.node_id === run.start && at !== null && at >= run.at && (at <= run.updated || onlyOpening) ? at : null;
+  };
+  const reservations = reservationRows(database, decoder);
+  const inbox = inboxEventEvidence(database, sources.inbox?.status === 'present');
+  return {
+    reservationSource: reservations ? 'present' : 'unrecorded',
+    logSource: logs ? 'present' : 'unrecorded',
+    reservations: corroborateWorkflowReservations(reservations ?? [], executions, flows.byId, inbox, startEvidence),
+    logs: corroborateWorkflowLogs(logs?.entries ?? [], executions, flows.byId, startEvidence)
+  };
 }
 
 const runFields = ['id', 'flowId', 'leadId', 'account', 'graph', 'nodeId', 'dueAt', 'context', 'steps', 'createdAt', 'updatedAt', 'codes'];
@@ -509,7 +613,7 @@ export async function prepareLegacyWorkflowRunSource(directory, inventory, works
 }
 
 /** Inventory execution evidence without opening the workflow engine, transports or session keys. */
-export async function inventoryLegacyWorkflows(directory, acceptedInventory) {
+async function workflowInventory(directory, acceptedInventory, includeEvents) {
   try {
     const manifest = structuredClone(acceptedInventory);
     const { manifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
@@ -517,14 +621,21 @@ export async function inventoryLegacyWorkflows(directory, acceptedInventory) {
     for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
       const sources = workflowSources(databases);
       const status = sources.workflow?.status === 'present' ? 'ready' : provisioned ? 'absent' : 'unprovisioned';
+      const empty = includeEvents ? { reservations: [], logs: [], reservationSource: 'absent', logSource: 'absent' }
+        : { workflows: [], runs: [], runSource: 'absent' };
       const evidence = status === 'ready' ? await inspectAcceptedLegacyWorkflowSources(directory, workspaceId, sources,
-        database => inspect(database, sources)) : { workflows: [], runs: [], runSource: 'absent' };
+        database => inspect(database, sources, includeEvents)) : empty;
+      if (includeEvents) {
+        workspaces.push({ workspaceId, status, ...evidence });
+        continue;
+      }
       const totals = { workflows: evidence.workflows.length, runs: evidence.runs.length, closed: 0,
         effect_uncertain: 0, requires_review: 0, wait_corroborated: 0 };
       for (const { disposition } of evidence.runs) totals[disposition] += 1;
       workspaces.push({ workspaceId, status, ...evidence, totals });
     }
-    return { sourceManifestSha256: manifestSha256, workspaces, workersPaused: true, effectsPaused: true };
+    return { sourceManifestSha256: manifestSha256, workspaces, workersPaused: true, effectsPaused: true,
+      ...(includeEvents && { inputsPaused: true }) };
   } catch (error) {
     let code;
     try {
@@ -533,4 +644,13 @@ export async function inventoryLegacyWorkflows(directory, acceptedInventory) {
     } catch { /* Opaque errors stay outside the inventory report. */ }
     throw invalid(code);
   }
+}
+
+export function inventoryLegacyWorkflows(directory, acceptedInventory) {
+  return workflowInventory(directory, acceptedInventory, false);
+}
+
+/** Inventory reserved events and their local evidence without activating any workflow or input. */
+export function inventoryLegacyWorkflowEvents(directory, acceptedInventory) {
+  return workflowInventory(directory, acceptedInventory, true);
 }

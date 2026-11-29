@@ -1157,8 +1157,34 @@
         "Ensaiar duas empresas, eventos sem execução comprovada e efeitos pausados."
       ],
       "priority": 89,
+      "passes": true,
+      "notes": "Plano 04-64 aprovado em revisão independente. Ensaio em duas empresas com reservas órfãs, colisões, cronologia incompatível, espera e efeitos pausados."
+    },
+    {
+      "id": "MIG-63",
+      "title": "Arquivar reservas de automação e evidências de efeito no PostgreSQL",
+      "description": "Preservar as chaves de deduplicação e evidências revisadas na empresa e origem autorizadas.",
+      "acceptanceCriteria": [
+        "Cifrar as chaves de reserva e as evidências admitidas com checkpoint e vínculo ao escopo.",
+        "Conservar registros pendentes e referências de execução comprovadas, com entradas e workers pausados.",
+        "Ensaiar retomada e restauro de duas empresas com chaves históricas."
+      ],
+      "priority": 90,
       "passes": false,
-      "notes": "Plano 04-64. Depende do arquivo de execuções e das regras de reconciliação de efeitos da fila."
+      "notes": "Plano 04-65. Depende do arquivo de execuções e da conciliação das reservas e efeitos."
+    },
+    {
+      "id": "MIG-64",
+      "title": "Registrar falhas de webhook sem execução vinculada",
+      "description": "Corrigir a persistência da incerteza quando o webhook reserva o evento e falha antes de criar a execução.",
+      "acceptanceCriteria": [
+        "Preservar as reservas e os logs na abertura de bancos legados.",
+        "Registrar incerteza por fluxo e preservar a falha de entrada e a deduplicação.",
+        "Ensaiar repetição e recuperação sem nova gravação de contato ou efeito externo."
+      ],
+      "priority": 91,
+      "passes": false,
+      "notes": "Plano 04-66. A MIG-62 confirmou que workflow_logs.run_id é NOT NULL e que a falha de webhook sem execução tenta gravar NULL."
     }
   ]
 }
