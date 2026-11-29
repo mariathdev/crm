@@ -385,7 +385,7 @@ O transporte de demonstração aceita texto e anexos. O alocador de ID usa bloqu
 
 ### Inicialização do escritor em ensaio
 
-Use uma cópia sintética em Linux ou Compose, com saída externa bloqueada. Encerre os processos que já usam seu diretório SQLite e importe a cópia aceita antes do corte. Nesta revisão, o servidor SQLite, o servidor PostgreSQL e a reversão compartilham a trava local `.crm-runtime-writer.sqlite`. Um processo que ainda usa uma revisão anterior ou uma ferramenta de manutenção também precisa ser parado antes de provisionar o marcador.
+Use uma cópia sintética em Linux ou Compose, com saída externa bloqueada. Encerre todos os processos que usam o diretório de dados, inclusive a versão anterior do servidor e ferramentas de manutenção, antes de trocar a revisão e importar a cópia aceita. Em Linux, servidor, importadores integrados, recuperação e reversão usam `flock` no arquivo privado `.crm-runtime-writer.lock`. Use um volume local de propriedade da conta do CRM, com a escrita restrita. Reserve um diretório independente para processos nativos Windows, que usam a trava SQLite legada. Mova dados entre plataformas com ambos os escritores parados.
 
 O marcador privado `postgres-demo-writer.json` fica no `DATA_DIR`, com permissão `0600` e dono igual ao processo do CRM. Informe `host`, `port`, `database`, `password`, `keyId` e `secret`. O segredo sintético requer 32 bytes em base64url e a mesma derivação de chaves da carga. A conexão usa o papel `crm_runtime`. Para consultar anexos já importados, informe também `objectDirectory` com o caminho absoluto do volume protegido. Use `CRM_DEMO_POSTGRES=1`, `WHATSAPP_ENABLED=0`, bind loopback e o mesmo `CRM_OWNER_EMAIL` sintético já provisionado. Mantenha a origem pública desativada.
 
