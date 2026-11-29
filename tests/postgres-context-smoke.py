@@ -142,7 +142,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "meeting_transcript_import_sources", "meeting_transcript_records",
                     "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions",
                     "company_profiles","company_materials","company_material_directory","company_logo_links",
-                    "operation_company_profiles","operation_company_profile_revisions")
+                    "operation_company_profiles","operation_company_profile_revisions",
+                    "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
+                    "operation_company_archive_material_removal_state")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -157,7 +159,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Pauta sintética protegida do compromisso.", "agenda-nativa@example.test",
                             "Empresa sintética de validação","Diretrizes da empresa.txt",
                             "Material sintético de inteligência migrado para o PostgreSQL.",
-                            "Empresa com perfil PostgreSQL revisado","Serviço protegido no PostgreSQL")
+                            "Empresa com perfil PostgreSQL revisado","Serviço protegido no PostgreSQL",
+                            "Material nativo de validação.txt","Documento novo cifrado do perfil empresarial.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -172,10 +175,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_task_notifications",), (b"operation_task_notification_read_fk",)),
             ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
             ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
-            ((b"company_materials", b"company_logo_links"), (b"company_material_directory_parent_fk",)),
+            ((b"company_materials", b"company_logo_links", b"operation_company_material_uploads", b"operation_company_material_removals",
+              b"operation_company_materials", b"operation_company_profile_revisions"), (b"company_material_directory_parent_fk",)),
             ((b"operation_company_profile_revisions",), (b"operation_company_profile_current_fk",)),
             ((b"company_profiles", b"company_logo_links"), (b"operation_company_profile_archive_fk",)),
-            ((b"company_material_directory",), (b"operation_company_profile_logo_fk",)),
+            ((b"company_material_directory",), (b"operation_company_profile_logo_fk",b"operation_company_material")),
+            ((b"operation_company_material_removals",), (b"operation_company_material_removal_fk",b"operation_company_archive_material_receipt_fk")),
+            ((b"operation_company_archive_material_removal_state",), (b"operation_company_archive_material_state_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))
@@ -202,6 +208,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro parcial falhou antes de validar a cadeia de revisões da agenda.") from failure
         else:
             raise RuntimeError("O restauro aceitou a cadeia de revisões de agenda sem a primeira revisão.")
+        archived_removals = [ll for ll in dump.splitlines(keepends=True)
+                             if ll.startswith(b"INSERT INTO crm.operation_company_material_removals ")
+                             and ll.split(b", ", 4)[3] == b"NULL"]
+        if len(archived_removals) != 1:
+            raise RuntimeError("A cópia precisa conter a retirada sintética do material arquivado.")
+        try:
+            run(*restore, input=dump.replace(archived_removals[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_company_archive_material_receipt_fk" not in failure.stderr:
+                raise RuntimeError("O restauro parcial falhou antes de conferir a retirada do material arquivado.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou um material arquivado sem a evidência de retirada.")
         run(*restore, input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
 

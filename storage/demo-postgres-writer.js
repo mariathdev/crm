@@ -25,6 +25,8 @@ import { createOperationCalendarRecords } from './operation-calendar-records.js'
 import { createOperationCalendarEvents } from './operation-calendar-events.js';
 import { createCompanyArchive } from './company-archive.js';
 import { createOperationCompanyProfile } from './operation-company-profile.js';
+import { createOperationCompanyMaterials } from './operation-company-materials.js';
+import { deterministicImportBatchId } from './import-batches.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -171,6 +173,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarEvents = createOperationCalendarEvents(keyProvider);
   const companyArchive = createCompanyArchive({ pool: writerPool, keyProvider });
   const companyProfiles = createOperationCompanyProfile(keyProvider);
+  const companyMaterials = createOperationCompanyMaterials(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -211,6 +214,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           (await tx.query('SELECT 1 FROM crm.operation_company_profiles WHERE workspace_id=$1',[id])).rowCount===1);
         if(hasCompanyProfile)throw Object.assign(new Error('O perfil de empresa gravado no PostgreSQL exige conciliação antes de retornar.'),
           {code:'DEMO_COMPANY_RETURN_UNAVAILABLE'});
+        const hasCompanyMaterials=await withWorkspaceTransaction(writerPool,id,async tx=>(await tx.query(`SELECT 1
+          WHERE EXISTS (SELECT 1 FROM crm.operation_company_material_uploads WHERE workspace_id=$1)
+            OR EXISTS (SELECT 1 FROM crm.operation_company_material_removals WHERE workspace_id=$1)`,[id])).rowCount===1);
+        if(hasCompanyMaterials)throw Object.assign(new Error('Os materiais gravados no PostgreSQL exigem conciliação antes de retornar.'),
+          {code:'DEMO_COMPANY_MATERIAL_RETURN_UNAVAILABLE'});
         const changedContacts = await withWorkspaceTransaction(writerPool, id, async tx => {
           if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)) return true;
           let after = '0';
@@ -359,6 +367,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
       if (method === 'GET' && (path==='/api/company-profile'||/^\/api\/company-files(?:\/[^/]{1,12288}\/download)?$/.test(path))) return;
       if (method === 'PUT' && path === '/api/company-profile') return;
+      if (method === 'POST' && path === '/api/company-files') return;
+      if (method === 'DELETE' && /^\/api\/company-files\/[^/]{1,12288}$/.test(path)) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -372,7 +382,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       throw unavailable();
     },
     attach({ workspaceId, auth }) {
-      let leadAccessVersion = 0, calendarAccessVersion = 0;
+      let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0;
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
@@ -560,6 +570,28 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             [workspaceId, ids])
         };
       }
+      async function readActiveCompanyMaterials(tx){
+        const {entries}=await companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:false,includeEntries:true});
+        const archive=await companyMaterials.applyArchiveRemovals(tx,workspaceId,entries);
+        const native=await companyMaterials.catalogInTransaction(tx,workspaceId);
+        const files=native.concat(archive);
+        if(files.length>20||new Set(files.map(file=>file.id)).size!==files.length)throw new RequestError(409,'O catálogo de materiais precisa ser conciliado.');
+        return files;
+      }
+      const logoLookup=files=>id=>files.find(file=>file.id===id&&file.kind==='logo');
+      async function readCurrentCompanyProfile(tx,files){
+        const current=await companyProfiles.readInTransaction(tx,workspaceId,logoLookup(files));
+        if(current)return current;
+        const {profile}=await companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:true});
+        if(profile.logoId&&!logoLookup(files)(profile.logoId))throw new RequestError(409,'O vínculo do logotipo precisa ser conciliado.');
+        return {...profile,version:0,shareWithAgents:profile.originalShareWithAgents??false,publicationPaused:true};
+      }
+      function saveCompanyData(tx,member,input,commandId,loadFiles){
+        return companyProfiles.saveInTransaction(tx,workspaceId,member,input,commandId,{
+          loadBaseline:()=>companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:true,includeBaseline:true}),
+          confirmLogo:async id=>logoLookup(await loadFiles())(id)
+        });
+      }
       function readEmailArchive(tx, member, query, messageBatchId) {
         return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
           loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
@@ -586,31 +618,62 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readCompanyArchive(options,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             await requireViewer(tx);
-            const catalog=await companyArchive.readCatalogInTransaction(tx,workspaceId,{
-              ...options,readPreferredProfile:logoPointers=>companyProfiles.readInTransaction(tx,workspaceId,id=>logoPointers.get(id))
-            });
-            if(options.includeProfile&&catalog.profile.version===undefined){
-              catalog.profile={...catalog.profile,version:0,shareWithAgents:catalog.profile.originalShareWithAgents??false,publicationPaused:true};
-            }
-            return {...catalog,profileWritable:true,filesWritable:false};
+            const materials=await readActiveCompanyMaterials(tx);
+            const files=materials.map(companyMaterials.publicMetadata).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)||a.id.localeCompare(b.id));
+            const profile=options.includeProfile?await readCurrentCompanyProfile(tx,materials):undefined;
+            return {files,...(options.includeProfile?{profile}:{}),storage:'postgres',archiveOnly:false,profileWritable:true,filesWritable:true};
           });
         },
         saveCompanyProfile(input,commandId,requireActor) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             const member=await requireActor(tx);
             let materials;
-            const loadBaseline=()=>companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:true,includeBaseline:true});
-            const confirmLogo=async id=>(await (materials??=companyArchive.readCatalogInTransaction(tx,workspaceId,
-              {includeProfile:false,includeBaseline:true}))).logoPointers.get(id);
-            return companyProfiles.saveInTransaction(tx,workspaceId,member,input,commandId,{loadBaseline,confirmLogo});
+            return saveCompanyData(tx,member,input,commandId,()=>materials??=readActiveCompanyMaterials(tx));
           });
+        },
+        uploadCompanyMaterial(upload,commandId,profileVersion,requireActor) {
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+            const member=await requireActor(tx);
+            const loadFiles=()=>readActiveCompanyMaterials(tx);
+            const {file,logo,replayed}=await companyMaterials.uploadInTransaction(tx,workspaceId,member,upload,commandId,profileVersion,loadFiles);
+            const materials=await loadFiles();
+            let profile=await readCurrentCompanyProfile(tx,materials);
+            if(logo&&!replayed&&profile.logoId!==logo.id){
+              const profileCommand=deterministicImportBatchId(['company-material-profile','upload',workspaceId,commandId]);
+              profile=await saveCompanyData(tx,member,{version:profileVersion,logoId:logo.id},profileCommand,()=>materials);
+            }
+            return { file,profile };
+          });
+        },
+        deleteCompanyMaterial(id,commandId,requireActor) {
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+            const member=await requireActor(tx);
+            let materials;
+            const loadFiles=()=>materials??=readActiveCompanyMaterials(tx);
+            const result=await companyMaterials.deleteInTransaction(tx,workspaceId,member,id,commandId,loadFiles,async file=>{
+              const profile=await readCurrentCompanyProfile(tx,await loadFiles());
+              if(profile.logoId!==file.id)return;
+              const profileCommand=deterministicImportBatchId(['company-material-profile','remove',workspaceId,commandId]);
+              await saveCompanyData(tx,member,{version:profile.version,logoId:null},profileCommand,loadFiles);
+            });
+            companyMaterialsVersion+=1;
+            return {...result,profile:await readCurrentCompanyProfile(tx,await readActiveCompanyMaterials(tx))};
+          });
+        },
+        companyMaterialsVersion:()=>companyMaterialsVersion,
+        assertCompanyMaterialsVersion(version){
+          if(version!==companyMaterialsVersion)throw new RequestError(409,'Os materiais foram alterados. Atualize a consulta.');
         },
         async readCompanyArchiveFile(id,requireViewer) {
           let file;
           try{
             return await withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
               await requireViewer(tx);
-              file=await companyArchive.downloadInTransaction(tx,workspaceId,id);
+              const selected=(await readActiveCompanyMaterials(tx)).find(record=>record.id===id);
+              if(!selected)throw new RequestError(404,'Arquivo indisponível para este acesso.');
+              file=selected.nativeId?await companyMaterials.downloadInTransaction(tx,workspaceId,id)
+                :await companyArchive.downloadInTransaction(tx,workspaceId,id);
+              if(!file)throw new RequestError(404,'Arquivo indisponível para este acesso.');
               return file;
             });
           }catch(error){file?.bytes.fill(0);throw error;}

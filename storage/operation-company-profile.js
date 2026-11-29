@@ -9,6 +9,7 @@ const fields=[...Object.keys(companyProfileFields),'shareWithAgents','logoId','v
 const columns=`c.workspace_id AS "workspaceId",pg_catalog.encode(c.archive_source_manifest_sha256,'hex') AS "archiveRoot",
   r.revision::text,r.command_id AS "commandId",r.actor_user_id AS "actorId",
   pg_catalog.encode(r.logo_source_manifest_sha256,'hex') AS "logoRoot",r.logo_material_ordinal AS "logoOrdinal",
+  r.logo_native_id AS "logoNativeId",
   r.envelope_version AS version,r.key_id AS "keyId",
   r.nonce,r.tag,r.ciphertext`;
 const joined=`FROM crm.operation_company_profiles c JOIN crm.operation_company_profile_revisions r ON r.workspace_id=c.workspace_id`;
@@ -16,8 +17,10 @@ const current=`${joined} AND r.revision=c.current_revision`;
 const conflict=()=>new RequestError(409,'A chave já pertence a outra edição do perfil.');
 const invalid=()=>Object.assign(new Error('O perfil diverge da revisão autenticada.'), {code:'COMPANY_PROFILE_REVISION_INVALID'});
 
-function context({ workspaceId,archiveRoot,revision,commandId,actorId,logoRoot,logoOrdinal }) {
-  return {workspaceId,purpose:'operation-company-profile',recordId:JSON.stringify([archiveRoot,revision,commandId,actorId,logoRoot,logoOrdinal])};
+function context({ workspaceId,archiveRoot,revision,commandId,actorId,logoRoot,logoOrdinal,logoNativeId }) {
+  const identity=[archiveRoot,revision,commandId,actorId,logoRoot,logoOrdinal];
+  if(logoNativeId)identity.push(logoNativeId);
+  return {workspaceId,purpose:'operation-company-profile',recordId:JSON.stringify(identity)};
 }
 
 function validLogoId(value) {
@@ -79,6 +82,7 @@ export function createOperationCompanyProfile(keyProvider) {
     const profile=publicProfile(row,await open(row));
     const logo=profile.logoId?await confirmLogo(profile.logoId):null;
     if((logo?.sourceManifestSha256??null)!==row.logoRoot||(logo?.ordinal??null)!==row.logoOrdinal
+      ||(logo?.nativeId??null)!==row.logoNativeId
       ||Boolean(profile.logoId)!==Boolean(logo))throw invalid();
     return profile;
   }
@@ -109,7 +113,7 @@ export function createOperationCompanyProfile(keyProvider) {
       const revision=BigInt(currentRow?.revision??0)+1n;
       if(revision>9223372036854775807n)throw new RequestError(409,'O perfil atingiu o limite de revisões.');
       const row={workspaceId,archiveRoot:baseline.archiveRoot??null,revision:String(revision),commandId,actorId:member.id,
-        logoRoot:logo?.sourceManifestSha256??null,logoOrdinal:logo?.ordinal??null};
+        logoRoot:logo?.sourceManifestSha256??null,logoOrdinal:logo?.ordinal??null,logoNativeId:logo?.nativeId??null};
       const data={...validatedFields(input,baseline.profile),logoId,updatedAt:new Date().toISOString(),fingerprint,
         shareWithAgents:input.shareWithAgents??baseline.profile?.originalShareWithAgents??baseline.profile?.shareWithAgents??false};
       const envelope=await encryption.seal(context(row),data);
@@ -117,9 +121,10 @@ export function createOperationCompanyProfile(keyProvider) {
         (workspace_id,current_revision,archive_source_manifest_sha256) VALUES ($1,$2,pg_catalog.decode($3,'hex'))`,
       [workspaceId,row.revision,row.archiveRoot]);
       await tx.query(`INSERT INTO crm.operation_company_profile_revisions
-        (workspace_id,revision,command_id,actor_user_id,logo_source_manifest_sha256,logo_material_ordinal,envelope_version,key_id,nonce,tag,ciphertext)
-        VALUES ($1,$2,$3,$4,pg_catalog.decode($5,'hex'),$6,$7,$8,$9,$10,$11)`,
-      [workspaceId,row.revision,commandId,member.id,row.logoRoot,row.logoOrdinal,envelope.version,envelope.keyId,envelope.nonce,envelope.tag,envelope.ciphertext]);
+        (workspace_id,revision,command_id,actor_user_id,logo_source_manifest_sha256,logo_material_ordinal,logo_native_id,envelope_version,key_id,nonce,tag,ciphertext)
+        VALUES ($1,$2,$3,$4,pg_catalog.decode($5,'hex'),$6,$7,$8,$9,$10,$11,$12)`,
+      [workspaceId,row.revision,commandId,member.id,row.logoRoot,row.logoOrdinal,row.logoNativeId,
+        envelope.version,envelope.keyId,envelope.nonce,envelope.tag,envelope.ciphertext]);
       if(currentRow&&(await tx.query(`UPDATE crm.operation_company_profiles SET current_revision=$2
         WHERE workspace_id=$1 AND current_revision=$3`,[workspaceId,row.revision,currentRow.revision])).rowCount!==1)throw invalid();
       return view(await read(tx,workspaceId),confirmLogo);

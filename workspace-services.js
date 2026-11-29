@@ -3,6 +3,7 @@ import { hasPermission,canAccessLead } from './permissions.js';
 import { enforceRoutePermissions } from './route-permissions.js';
 import { RequestError,json,readJson as readRequestJson } from './server-utils.js';
 import { serviceActor,requireCapability,requireServiceLead,visibleLinkedRecord,canReadMailbox,safeMailbox,canReadCalendar,canEditCalendar,safeCalendar,canReadTask,canEditTask } from './workspace-service-access.js';
+import { prepareCompanyFile } from './storage/company-file-uploads.js';
 
 const uuid='([a-f0-9-]{36})';
 const match=(path,pattern)=>new RegExp('^'+pattern+'$').exec(path);
@@ -419,6 +420,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
 
  const archivedCompanyFile=match(path,'/api/company-files/([^/]{1,12288})/download');
  if(runtime.readCompanyArchive&&method==='GET'&&(path==='/api/company-profile'||path==='/api/company-files'||archivedCompanyFile)){
+  const materialsVersion=runtime.companyMaterialsVersion?.();
   const requireViewer=async tx=>{
    const member=await currentMember(request,tx);
    enforceRoutePermissions({user:member,path,method,params});
@@ -427,6 +429,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!archivedCompanyFile){
    const data=await runtime.readCompanyArchive({includeProfile:path==='/api/company-profile'},requireViewer);
    await currentMember();
+   runtime.assertCompanyMaterialsVersion?.(materialsVersion);
    return respond(data);
   }
   let id;
@@ -436,6 +439,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   let sent=false;
   try{
    await currentMember();
+   runtime.assertCompanyMaterialsVersion?.(materialsVersion);
    if(response.destroyed||response.writableEnded)return true;
    response.setHeader('Cache-Control','private, no-store');
    response.once('finish',clear);
@@ -444,6 +448,36 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    sent=true;
    return true;
   }finally{if(!sent)clear();}
+ }
+ const companyMaterialRoute=match(path,'/api/company-files/([^/]{1,12288})');
+ if(runtime.uploadCompanyMaterial&&((path==='/api/company-files'&&method==='POST')||(companyMaterialRoute&&method==='DELETE'))){
+  const requireEditor=async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  };
+  const commandId=request.headers['idempotency-key'];
+  if(typeof commandId!=='string'||!new RegExp('^'+uuid+'$').test(commandId)){
+   throw new RequestError(400,'Informe uma chave de operação válida.');
+  }
+  if(method==='DELETE'){
+   let id;
+   try{id=decodeURIComponent(companyMaterialRoute[1]);}catch{throw new RequestError(400,'Informe um arquivo válido.');}
+   if(!id||id.length>1024||id.includes('\0')||!id.isWellFormed())throw new RequestError(400,'Informe um arquivo válido.');
+   const result=await runtime.deleteCompanyMaterial(id,commandId,requireEditor);
+   runtime.publishUpdate();
+   await currentMember();
+   return respond(result);
+  }
+  await requireEditor();
+  const input=await read(12*1024*1024);
+  const upload=await prepareCompanyFile(input);
+  try{
+   const result=await runtime.uploadCompanyMaterial(upload,commandId,input.profileVersion,requireEditor);
+   runtime.publishUpdate();
+   await currentMember();
+   return respond(result,201);
+  }finally{upload.bytes.fill(0);}
  }
  if(runtime.saveCompanyProfile&&path==='/api/company-profile'&&method==='PUT'){
   const input=await read(256*1024);

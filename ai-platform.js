@@ -95,55 +95,67 @@ function zipExpandedSize(bytes) {
   }
   if (!records) fail(400, 'O arquivo DOCX não é válido.');
 }
-export async function extractKnowledge({ name, mime, data }) {
+export async function extractKnowledge({ name, mime, data, bytes: suppliedBytes }) {
   name = safeName(name);
-  if (!name || typeof data !== 'string' || data.length > 4 * Math.ceil(FILE_LIMIT / 3) || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) fail(400, 'Selecione um arquivo de até 8 MB.');
-  const bytes = Buffer.from(data, 'base64');
-  if (!bytes.length || bytes.length > FILE_LIMIT) fail(413, 'Selecione um arquivo de até 8 MB.');
-  const ext = name.split('.').at(-1).toLowerCase();
-  let extracted = '';
-  if (['jpg','jpeg','png'].includes(ext)) {
-    const png = bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
-    const jpeg = bytes.subarray(0, 3).equals(Buffer.from([255,216,255]));
-    if (!png && !jpeg) fail(400, 'A imagem precisa ser um arquivo JPG ou PNG válido.');
-    return { name, mime: png ? 'image/png' : 'image/jpeg', size: bytes.length, kind: 'image', bytes, extracted: '', chunks: [] };
-  }
-  if (ext === 'pdf') {
-    if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) fail(400, 'O arquivo não é um PDF válido.');
-    let doc, loading;
-    try {
-      const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-      loading = getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, isEvalSupported: false, disableFontFace: true, verbosity: 0 });
-      doc = await loading.promise;
-      if (doc.numPages > 100) fail(413, 'Use um PDF de até 100 páginas.');
-      for (let page = 1; page <= doc.numPages; page++) {
-        const content = await (await doc.getPage(page)).getTextContent();
-        extracted += content.items.map(item => item.str ?? '').join(' ') + '\n';
-        if (extracted.length > MAX_EXTRACTED) fail(413, 'O PDF excede 200 mil caracteres. Divida o documento.');
+  const provided = Buffer.isBuffer(suppliedBytes);
+  if (!name || (!provided && (typeof data !== 'string' || data.length > 4 * Math.ceil(FILE_LIMIT / 3)
+    || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)))) fail(400, 'Selecione um arquivo de até 8 MB.');
+  const bytes = provided ? suppliedBytes : Buffer.from(data, 'base64');
+  let transferBuffer = false;
+  try {
+    if (!bytes.length || bytes.length > FILE_LIMIT) fail(413, 'Selecione um arquivo de até 8 MB.');
+    const ext = name.split('.').at(-1).toLowerCase();
+    let extracted = '';
+    if (['jpg','jpeg','png'].includes(ext)) {
+      const png = bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+      const jpeg = bytes.subarray(0, 3).equals(Buffer.from([255,216,255]));
+      if (!png && !jpeg) fail(400, 'A imagem precisa ser um arquivo JPG ou PNG válido.');
+      transferBuffer = true;
+      return { name, mime: png ? 'image/png' : 'image/jpeg', size: bytes.length, kind: 'image', bytes, extracted: '', chunks: [] };
+    }
+    if (ext === 'pdf') {
+      if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) fail(400, 'O arquivo não é um PDF válido.');
+      let doc, loading, pdfBytes;
+      try {
+        const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        pdfBytes = new Uint8Array(bytes);
+        loading = getDocument({ data: pdfBytes, useSystemFonts: false, isEvalSupported: false, disableFontFace: true, verbosity: 0 });
+        doc = await loading.promise;
+        if (doc.numPages > 100) fail(413, 'Use um PDF de até 100 páginas.');
+        for (let page = 1; page <= doc.numPages; page++) {
+          const content = await (await doc.getPage(page)).getTextContent();
+          extracted += content.items.map(item => item.str ?? '').join(' ') + '\n';
+          if (extracted.length > MAX_EXTRACTED) fail(413, 'O PDF excede 200 mil caracteres. Divida o documento.');
+        }
+      } catch (error) {
+        if (error instanceof AiPlatformError) throw error;
+        fail(400, 'Não foi possível extrair o texto do PDF. Remova a senha ou use uma versão com texto selecionável.');
+      } finally {
+        try { if (loading?.destroy) await loading.destroy(); }
+        finally { if (pdfBytes?.byteLength) pdfBytes.fill(0); }
       }
-    } catch (error) {
-      if (error instanceof AiPlatformError) throw error;
-      fail(400, 'Não foi possível extrair o texto do PDF. Remova a senha ou use uma versão com texto selecionável.');
-    } finally { if (loading?.destroy) await loading.destroy(); }
-    mime = 'application/pdf';
-  } else if (ext === 'docx') {
-    zipExpandedSize(bytes);
-    try {
-      const mammoth = await import('mammoth');
-      extracted = (await mammoth.extractRawText({ buffer: bytes })).value;
-    } catch { fail(400, 'Não foi possível ler o DOCX. Salve uma nova cópia e tente novamente.'); }
-    mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  } else if (['txt','md','csv','json','html','htm'].includes(ext)) {
-    if (bytes.includes(0)) fail(400, 'O arquivo de texto contém dados binários. Use UTF-8.');
-    try { extracted = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-    catch { fail(400, 'Não foi possível ler o texto. Salve o arquivo em UTF-8 e tente novamente.'); }
-    if (['html','htm'].includes(ext)) extracted = extracted.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-    mime = ext === 'json' ? 'application/json' : ext === 'csv' ? 'text/csv' : 'text/plain';
-  } else fail(400, 'Formatos de conhecimento: PDF, DOCX, TXT, MD, CSV, JSON, HTML, JPG e PNG.');
-  extracted = extracted.trim();
-  if (!extracted) fail(400, 'Nenhum texto foi encontrado. Para PDF digitalizado, envie uma versão com OCR ou uma imagem JPG/PNG.');
-  if (extracted.length > MAX_EXTRACTED) fail(413, 'O documento excede 200 mil caracteres. Divida o conteúdo em arquivos menores.');
-  return { name, mime, size: bytes.length, kind: 'text', bytes: null, extracted, chunks: chunksFor(extracted) };
+      mime = 'application/pdf';
+    } else if (ext === 'docx') {
+      zipExpandedSize(bytes);
+      try {
+        const mammoth = await import('mammoth');
+        extracted = (await mammoth.extractRawText({ buffer: bytes })).value;
+      } catch { fail(400, 'Não foi possível ler o DOCX. Salve uma nova cópia e tente novamente.'); }
+      mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    } else if (['txt','md','csv','json','html','htm'].includes(ext)) {
+      if (bytes.includes(0)) fail(400, 'O arquivo de texto contém dados binários. Use UTF-8.');
+      try { extracted = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+      catch { fail(400, 'Não foi possível ler o texto. Salve o arquivo em UTF-8 e tente novamente.'); }
+      if (['html','htm'].includes(ext)) extracted = extracted.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+      mime = ext === 'json' ? 'application/json' : ext === 'csv' ? 'text/csv' : 'text/plain';
+    } else fail(400, 'Formatos de conhecimento: PDF, DOCX, TXT, MD, CSV, JSON, HTML, JPG e PNG.');
+    extracted = extracted.trim();
+    if (!extracted) fail(400, 'Nenhum texto foi encontrado. Para PDF digitalizado, envie uma versão com OCR ou uma imagem JPG/PNG.');
+    if (extracted.length > MAX_EXTRACTED) fail(413, 'O documento excede 200 mil caracteres. Divida o conteúdo em arquivos menores.');
+    return { name, mime, size: bytes.length, kind: 'text', bytes: null, extracted, chunks: chunksFor(extracted) };
+  } finally {
+    if (!provided && !transferBuffer) bytes.fill(0);
+  }
 }
 
 export function createAiPlatform({ directory, fetcher = fetch, generate = generateReply, allowEnvironmentCredentials = true, actionRegistry, companyContext, attachmentCatalog = () => [] } = {}) {

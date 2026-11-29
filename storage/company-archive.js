@@ -45,13 +45,13 @@ export function createCompanyArchive({ pool,keyProvider }) {
   }
 
   return {
-    async readCatalogInTransaction(tx,workspaceId,{ includeProfile,includeBaseline = false,readPreferredProfile }) {
+    async readCatalogInTransaction(tx,workspaceId,{ includeProfile,includeBaseline = false,includeEntries = false,readPreferredProfile }) {
       const archive=await openArchive(tx,workspaceId);
       if(!archive){
         const emptyLogos=new Map();
         const profile=includeProfile
           ? await readPreferredProfile?.(emptyLogos)??presentArchivedCompanyProfile(null,null) : undefined;
-        return {files:[],...(includeProfile?{profile}:{}),archiveOnly:true,
+        return {files:[],...(includeProfile?{profile}:{}),archiveOnly:true,...(includeEntries?{entries:[]}:{}),
           ...(includeBaseline?{archiveRoot:null,logoPointers:emptyLogos}:{})};
       }
       const {scope,files,hasProfile}=archive;
@@ -59,6 +59,8 @@ export function createCompanyArchive({ pool,keyProvider }) {
       const logoPointers=new Map([...files].filter(([,file])=>file.kind==='logo').map(([ordinal,file])=>
         [file.id,{sourceManifestSha256:scope.sourceManifestSha256,ordinal}]));
       const baseline=includeBaseline?{archiveRoot:hasProfile?scope.sourceManifestSha256:null,logoPointers}:{};
+      if(includeEntries)baseline.entries=[...files].map(([ordinal,file])=>
+        ({...file,archived:true,sourceManifestSha256:scope.sourceManifestSha256,ordinal}));
       if(!includeProfile)return {files:result,archiveOnly:true,...baseline};
       const preferred=await readPreferredProfile?.(logoPointers);
       if(preferred)return {profile:preferred,files:result,archiveOnly:true,...baseline};

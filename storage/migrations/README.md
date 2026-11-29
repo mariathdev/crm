@@ -554,3 +554,9 @@ Inclua `crm.company_profiles`, `crm.company_materials`, `crm.company_material_di
 A migração 074 guarda cada versão cifrada do perfil com a autoria e a referência à origem. A escrita exige a versão esperada e uma chave de idempotência. O logotipo selecionado é vinculado ao catálogo pela raiz e pelo ordinal autenticados. A revisão vigente usa a própria chave de cifra e pode ser consultada quando a chave do perfil histórico estiver indisponível. A preferência de compartilhamento é preservada com publicação pausada.
 
 Restaure `crm.operation_company_profiles` e `crm.operation_company_profile_revisions` com o perfil histórico e o catálogo de materiais. As referências rejeitam a falta da origem, do logotipo e da revisão vigente. O retorno operacional à cópia anterior exige conciliação das revisões gravadas no PostgreSQL. [Migração](074-operation-company-profile.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Gravação e retirada de materiais
+
+A migração 075 grava o conteúdo e seu catálogo em envelopes separados. O recibo cifrado autentica a chave de idempotência, o ator e o material. O envio reaproveita arquivos ativos do mesmo tipo e conteúdo, inclusive os importados. A troca do logotipo exige revisão válida e grava o perfil na mesma transação. A retirada interrompe consultas e downloads, conserva o histórico cifrado e remove o logotipo vigente do perfil na mesma transação.
+
+Inclua os materiais nativos, os recibos de envio, os recibos de retirada, o estado de retirada dos materiais importados e o perfil na mesma cópia lógica. As referências deferidas rejeitam a falta do recibo de um material nativo ou arquivado cujo estado de retirada conste da cópia. Confira o inventário exportado para detectar um recorte que omita o estado e seu recibo. A retirada de acesso e a eliminação física têm decisões de retenção distintas. [Migração](075-operation-company-materials.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

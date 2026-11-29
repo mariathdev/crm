@@ -1692,6 +1692,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedCompanyReturn=await runConfiguredRollback(dataDirectory);
   assert.equal(blockedCompanyReturn.code,1);
   assert.match(blockedCompanyReturn.stderr,/DEMO_COMPANY_RETURN_UNAVAILABLE/);
+  const materialWrites=await withoutLegacyAuth(()=>withServer(dataDirectory,null,api=>
+    exerciseNativeCompanyMaterials(api,password,emailArchive.company,companyWrite,provisioned.id),{demoWriter:true}));
   const calendarWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeCalendarWrites(api, pool, password, emailArchive.calendar, provisioned.id), { demoWriter: true }));
   const blockedCalendarReturn = await runConfiguredRollback(dataDirectory);
@@ -1715,7 +1717,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, companyWrite });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites });
   }
 }
 
@@ -1835,13 +1837,14 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar, company };
 }
 
-async function verifyHttpCompanyArchive(api,cookie,expected,native){
+async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
   const result=await api('/api/company-profile',undefined,cookie);
   assert.equal(result.status,200,result.body);
   const catalog=JSON.parse(result.body);
-  assert.equal(catalog.archiveOnly,true);
+  assert.equal(catalog.archiveOnly,false);
+  assert.equal(catalog.storage,'postgres');
   assert.equal(catalog.profileWritable,true);
-  assert.equal(catalog.filesWritable,false);
+  assert.equal(catalog.filesWritable,true);
   if(native)assert.deepEqual(catalog.profile,native);
   else{
     assert.equal(catalog.profile.name,expected.profile.name);
@@ -1852,16 +1855,19 @@ async function verifyHttpCompanyArchive(api,cookie,expected,native){
     assert.equal(catalog.profile.publicationPaused,true);
     assert.equal(catalog.profile.version,0);
   }
-  assert.equal(catalog.profile.logoId,expected.logo.id);
+  assert.equal(catalog.profile.logoId,native?native.logoId:expected.logo.id);
   assert.doesNotMatch(result.body,/base64|updatedBy|sourceManifest|ciphertext/);
-  assert.deepEqual(catalog.files.filter(file=>file.kind==='document').map(file=>[file.id,file.name,file.characters]),
-    [[expected.file.id,expected.file.name,expected.file.characters]]);
+  const archivedDocuments=catalog.files.filter(file=>file.kind==='document'&&file.archived);
+  assert.deepEqual(archivedDocuments.map(file=>[file.id,file.name,file.characters]),
+    documentRemoved?[]:[[expected.file.id,expected.file.name,expected.file.characters]]);
   const download=await api('/api/company-files/'+expected.file.id+'/download?inline=1',undefined,cookie);
-  assert.equal(download.status,200,download.body);
-  assert.equal(download.headers.get('content-type'),'application/octet-stream');
-  assert.equal(download.headers.get('cache-control'),'private, no-store');
-  assert.match(download.headers.get('content-disposition'),/^attachment;/);
-  assert.equal(download.body,expected.text);
+  assert.equal(download.status,documentRemoved?404:200,download.body);
+  if(!documentRemoved){
+    assert.equal(download.headers.get('content-type'),'application/octet-stream');
+    assert.equal(download.headers.get('cache-control'),'private, no-store');
+    assert.match(download.headers.get('content-disposition'),/^attachment;/);
+    assert.equal(download.body,expected.text);
+  }
   const image=await api('/api/company-files/'+expected.logo.id+'/download?inline=1',undefined,cookie);
   assert.equal(image.status,200,image.body);
   assert.equal(image.headers.get('content-type'),'image/png');
@@ -1869,6 +1875,61 @@ async function verifyHttpCompanyArchive(api,cookie,expected,native){
   assert.deepEqual(image.bytes,expected.logoBytes);
   const unknown=await api('/api/company-files/'+randomUUID()+'/download',undefined,cookie);
   assert.equal(unknown.status,404,unknown.body);
+}
+
+async function exerciseNativeCompanyMaterials(api,password,fixture,profile,peerId){
+  const owner=await api('/api/auth/login',{email:ownerEmail,password});
+  assert.equal(owner.status,200,owner.body);
+  const upload=(payload,key=randomUUID(),cookie=owner.cookie)=>api('/api/company-files',payload,cookie,{'Idempotency-Key':key},'POST');
+  const remove=(id,key=randomUUID(),cookie=owner.cookie)=>api('/api/company-files/'+id,undefined,cookie,{'Idempotency-Key':key},'DELETE');
+  const filePath=id=>'/api/company-files/'+id+'/download';
+  const text='Documento novo cifrado do perfil empresarial.';
+  const body={name:'Material nativo de validação.txt',kind:'document',mime:'text/plain',data:Buffer.from(text).toString('base64')};
+  const operation=randomUUID();
+  const pair=await Promise.all([upload(body,operation),upload(body,operation)]);
+  for(const response of pair)assert.equal(response.status,201,response.body);
+  const stored=JSON.parse(pair[0].body);
+  assert.deepEqual(JSON.parse(pair[1].body),stored);
+  const deduplicated=await upload({...body,name:'Mesmo conteúdo em outro nome.txt'});
+  assert.equal(deduplicated.status,201,deduplicated.body);
+  assert.deepEqual(JSON.parse(deduplicated.body).file,stored.file);
+  assert.equal((await upload({...body,name:'Chave repetida com outro nome.txt'},operation)).status,409);
+  const sameArchive=await upload({...body,data:Buffer.from(fixture.text).toString('base64')});
+  assert.equal(sameArchive.status,201,sameArchive.body);
+  assert.equal(JSON.parse(sameArchive.body).file.id,fixture.file.id);
+  const document=await api(filePath(stored.file.id)+'?inline=1',undefined,owner.cookie);
+  assert.equal(document.status,200,document.body);
+  assert.equal(document.body,text);
+  assert.equal(document.headers.get('content-type'),'application/octet-stream');
+  const logoBytes=Buffer.concat([fixture.logoBytes,Buffer.from('logo-sintetico-v2')]);
+  const logoInput={name:'Logotipo nativo.png',kind:'logo',mime:'image/png',data:logoBytes.toString('base64'),profileVersion:profile.version};
+  assert.equal((await upload({...logoInput,profileVersion:0})).status,409);
+  const logoKey=randomUUID();
+  const newLogo=await upload(logoInput,logoKey);
+  assert.equal(newLogo.status,201,newLogo.body);
+  const logo=JSON.parse(newLogo.body);
+  assert.equal(logo.profile.logoId,logo.file.id);
+  assert.equal(logo.profile.version,profile.version+1);
+  assert.equal((await upload({...logoInput,profileVersion:profile.version+1},logoKey)).status,409);
+  const opened=await api(filePath(logo.file.id)+'?inline=1',undefined,owner.cookie);
+  assert.equal(opened.status,200,opened.body);
+  assert.equal(opened.headers.get('content-type'),'image/png');
+  assert.deepEqual(opened.bytes,logoBytes);
+  const readOnly=await api('/api/auth/login',{email:readerEmail,password});
+  assert.equal((await remove(stored.file.id,randomUUID(),readOnly.cookie)).status,403);
+  const peer=await api('/api/auth/login',{email:ownerEmail,password,workspaceId:peerId});
+  assert.equal((await api(filePath(stored.file.id),undefined,peer.cookie)).status,404);
+  const removeKey=randomUUID();
+  const removed=await remove(logo.file.id,removeKey);
+  assert.equal(removed.status,200,removed.body);
+  const result=JSON.parse(removed.body);
+  assert.equal(result.profile.logoId,null);
+  assert.equal(result.profile.version,logo.profile.version+1);
+  assert.deepEqual(JSON.parse((await remove(logo.file.id,removeKey)).body),result);
+  assert.equal((await api(filePath(logo.file.id),undefined,owner.cookie)).status,404);
+  assert.equal((await remove(fixture.file.id)).status,200);
+  assert.equal((await api(filePath(fixture.file.id),undefined,owner.cookie)).status,404);
+  return {document:stored.file,text,profile:result.profile,removedLogoId:logo.file.id};
 }
 
 async function exerciseNativeCompanyProfile(api,pool,keyProvider,password,fixture,peerId){
@@ -2269,7 +2330,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, companyWrite }) {
+  eventWrites, materialWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -2307,7 +2368,12 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
-      await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.company, companyWrite);
+      await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie,
+        emailArchive.company,materialWrites.profile,{documentRemoved:true});
+      const material=await api('/api/company-files/'+materialWrites.document.id+'/download',undefined,signed.cookie,headers);
+      assert.equal(material.status,200,material.body);
+      assert.equal(material.body,materialWrites.text);
+      assert.equal((await api('/api/company-files/'+materialWrites.removedLogoId+'/download',undefined,signed.cookie,headers)).status,404);
       const calendar = await api('/api/calendars/' + calendarWrites.id, undefined, signed.cookie, headers);
       assert.equal(calendar.status,200,calendar.body);
       assert.deepEqual(JSON.parse(calendar.body).calendar,calendarWrites);
