@@ -18,6 +18,8 @@ import { demoMediaId, demoProviderReference, restoreDemoHistory } from './demo-h
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from './message-attachments.js';
 import { isLegacyAttachmentMetadata, targetAttachmentId } from './legacy-history.js';
 import { createSendMediaStore } from './send-media.js';
+import { createAuthSessionRepository } from './auth-sessions.js';
+import { createDemoPostgresAuth } from './demo-postgres-auth.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me']);
@@ -64,8 +66,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     stagingStore = await createFilesystemAttachmentStore(stagingDirectory);
   }
 
-  const pool = new pg.Pool({ host, port, database, user: 'crm_runtime', password, max: 1, application_name: 'follow-leadz-demo-writer',
-    connectionTimeoutMillis: 5000, statement_timeout: 15000 });
+  const connection = { host, port, database, user: 'crm_runtime', password, connectionTimeoutMillis: 5000, statement_timeout: 15000 };
+  const pool = new pg.Pool({ ...connection, max: 1, application_name: 'follow-leadz-demo-writer' });
   let holder;
   try {
     holder = await pool.connect();
@@ -76,6 +78,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
   } catch {
     holder?.release(true);
     await pool.end();
@@ -87,6 +90,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   };
   holder.once('error', lost);
   holder.once('end', lost);
+  const authPool = new pg.Pool({ ...connection, max: 3, application_name: 'follow-leadz-demo-auth' });
+  authPool.on('error', error => console.error('Falha em uma conexão de autenticação ociosa.', error.code || ''));
   // Every transaction uses the same PostgreSQL session that owns the writer lock.
   let previous = Promise.resolve();
   const writerPool = { async connect() {
@@ -117,6 +122,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const mediaStore = stagingStore && createSendMediaStore({ store: stagingStore, keyProvider });
 
   return {
+    // Authorization can run while the writer transaction waits for the current session.
+    sessionAuth: identity => createDemoPostgresAuth({ identity, sessions: createAuthSessionRepository({ pool: authPool, keyProvider }) }),
+    resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
     indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
     async prepareWorkspace(workspaceId) {
       await mediaRefs.assertIndexed(workspaceId);
@@ -130,7 +138,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       holder.removeListener('error', lost);
       holder.removeListener('end', lost);
       holder.release(true);
-      try { await pool.end(); }
+      try { await Promise.all([pool.end(), authPool.end()]); }
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
@@ -157,7 +165,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const access = await authority.getInTransaction(tx, workspaceId, id);
         if (!access) return null;
         const scoped = { id: numericId, channel: 'demo', assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
-        if (canRead && !canRead(scoped)) return null;
+        if (canRead && !await canRead(scoped)) return null;
         const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
         if (contact?.channel !== 'demo') return null;
         if (!commercial) return scoped;
@@ -196,19 +204,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           for await (const { id: attachmentId, messageId, leadId: contactId } of mediaRefs.references(workspaceId, mediaId)) {
             const leadId = Number(contactId);
             const access = await loadLead(leadId, { commercial: false });
-            if (!canReadLead(leadId, access)) continue;
+            if (!await canReadLead(leadId, access)) continue;
             const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
             if (pair?.contact.channel !== 'demo') continue;
             const metadata = pair.message.metadata;
             if (metadata?.legacyAttachmentId !== String(mediaId) || metadata.attachmentId !== attachmentId) return null;
             if (targetAttachmentId(workspaceId, messageId, String(mediaId)) !== attachmentId) return null;
             if (!isLegacyAttachmentMetadata({ kind: metadata.attachmentKind, name: metadata.attachmentName, mime: metadata.attachmentMime })) return null;
-            if (!canReadLead(leadId, access)) return null;
+            if (!await canReadLead(leadId, access)) return null;
             const object = await attachments.get(workspaceId, { id: attachmentId, messageId }, { canOpen: () => canReadLead(leadId, access) });
             if (!object) continue;
             let allowed = false;
             try {
-              allowed = object.name === metadata.attachmentName && object.mime === metadata.attachmentMime && canReadLead(leadId, access);
+              allowed = object.name === metadata.attachmentName && object.mime === metadata.attachmentMime && await canReadLead(leadId, access);
               return allowed ? { name: object.name, kind: metadata.attachmentKind, mime: object.mime, bytes: object.bytes,
                 authorizedLeadId: leadId } : null;
             } finally { if (!allowed) object.bytes.fill(0); }
@@ -284,7 +292,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           const counts = new Map();
           let after = '0';
           for (;;) {
-            checkAccess();
+            await checkAccess();
             const page = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
               const ids = await authority.listIdsInTransaction(tx, workspaceId, after);
               const visible = [];

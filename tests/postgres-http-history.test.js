@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import pg from 'pg';
 import { createAuth } from '../auth.js';
+import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createDurableManualSend } from '../storage/durable-manual-send.js';
@@ -28,7 +29,7 @@ import { applyImportBatch } from '../storage/import-batches.js';
 import { legacyContactBatchMetadata } from '../storage/legacy-contact-import.js';
 import { legacyInboxPlanSha256 } from '../storage/legacy-inbox-batches.js';
 import { legacyPipelinePlanSha256 } from '../storage/legacy-pipelines.js';
-import { withWorkspaceTransaction } from '../storage/postgres.js';
+import { withPostgresTransaction, withWorkspaceTransaction } from '../storage/postgres.js';
 
 const pgPassword = process.env.CRM_TEST_PG_PASSWORD;
 const childFixture = process.env.CRM_TEST_HTTP_HISTORY_FIXTURE;
@@ -393,7 +394,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const legacyAttachment = '%PDF-documento-agendado-na-origem';
   const cancelledAttachment = '%PDF-documento-agendado-no-destino';
   const legacyIds = [];
-  let scheduled, blocked, ownerCookie, scheduleInput, cancelledScheduleId, peerNativeId;
+  let scheduled, blocked, ownerCookie, schedulerCookie, scheduleInput, cancelledScheduleId, peerNativeId;
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
@@ -491,10 +492,38 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await assert.rejects(withServer(dataDirectory, null, disabled), bootFailure);
   await repository.addMessage('default', 1, { id: '12000', direction: 'in', createdAt: timestamp,
     body: 'Sequência temporária do ensaio', externalId: 'fixture-gap' });
+  const identity = createAuth({ directory: dataDirectory, ownerEmail });
+  const loginRequest = { socket: { remoteAddress: '127.0.0.1' } };
+  let legacyOwnerCookie;
+  try { legacyOwnerCookie = cookieHeader(identity.login({ email: ownerEmail, password }, loginRequest).cookies); }
+  finally { identity.close(); }
+  const sessionRow = cookie => withPostgresTransaction(pool, async tx => {
+    const hash = hashAuthToken(readAuthCookie({ headers: { cookie } }));
+    await tx.query("SELECT pg_catalog.set_config('crm.session_hash', $1, true)", [hash]);
+    const { rows: [row] } = await tx.query('SELECT token_hash, expires_at, ciphertext FROM crm.auth_sessions');
+    assert.ok(!row || row.token_hash === hash);
+    return row;
+  });
+  const sqliteSessionCount = () => {
+    const database = new DatabaseSync(join(dataDirectory, 'auth.sqlite'), { readOnly: true });
+    try { return database.prepare('SELECT count(*) AS total FROM auth_sessions').get().total; }
+    finally { database.close(); }
+  };
+  const legacySessionCount = sqliteSessionCount();
   await withServer(dataDirectory, null, async api => {
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
+    assert.equal((await api('/api/auth/me', undefined, legacyOwnerCookie)).status, 401);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     const restricted = await api('/api/auth/login', { email: readerEmail, password });
+    assert.equal(owner.status, 200, owner.body);
+    assert.equal(restricted.status, 200, restricted.body);
+    assert.equal(sqliteSessionCount(), legacySessionCount);
+    const storedSession = await sessionRow(owner.cookie);
+    assert.ok(storedSession.ciphertext.length > 0 && !storedSession.ciphertext.includes(Buffer.from('default')));
+    assert.equal((await pool.query('SELECT count(*)::integer AS total FROM crm.auth_sessions')).rows[0].total, 0);
+    await assert.rejects(pool.query('SELECT crm.reset_auth_sessions()'), { code: '42501' });
+    assert.equal((await api('/api/auth/me', undefined, owner.cookie)).status, 200);
+    assert.equal((await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, restricted.cookie)).status, 403);
     let cookie = owner.cookie;
     assert.equal((await api(schedulePath, { body: 'Agendamento sem data' }, cookie)).status, 400);
     assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
@@ -503,8 +532,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal((await api('/api/leads/3', { body: 'Envio suprimido pelo PostgreSQL' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 403);
     for (const [index, workspace] of workspaces.entries()) {
       if (index) {
-        const switched = await api('/api/accounts/switch', { workspaceId: workspace.id }, cookie);
-        assert.equal(switched.status, 200);
+        const switchAccount = () => api('/api/accounts/switch', { workspaceId: workspace.id }, cookie);
+        const switches = await Promise.all([switchAccount(), switchAccount()]);
+        assert.deepEqual(switches.map(row => row.status).sort(), [200, 401]);
+        const switched = switches.find(row => row.status === 200);
+        assert.equal((await api('/api/auth/me', undefined, cookie)).status, 401);
+        assert.equal((await api('/api/auth/logout', {}, cookie)).status, 409);
+        assert.equal(await sessionRow(cookie), undefined);
+        assert.equal((await sessionRow(switched.cookie)).expires_at, storedSession.expires_at);
         cookie = switched.cookie;
       }
       const response = await api('/api/leads/2', payloads[index], cookie, key);
@@ -564,6 +599,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     ownerCookie = defaultOwner.cookie;
     const scheduler = await api('/api/auth/login', { email: schedulerEmail, password });
     assert.equal(scheduler.status, 200);
+    schedulerCookie = scheduler.cookie;
     const cancelledKey = { 'Idempotency-Key': randomUUID() };
     const toCancel = { body: 'Agendamento cancelado no destino', dueAt: new Date(Date.now() + 3600000).toISOString(),
       upload: { name: 'Documento cancelado.pdf', mode: 'document', mime: 'application/pdf', data: Buffer.from(cancelledAttachment).toString('base64') } };
@@ -593,6 +629,10 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(blocked.status, 201, blocked.body);
     assert.equal(JSON.parse(scheduled.body).status, 'pending');
     assert.equal(JSON.parse(blocked.body).status, 'pending');
+    const logout = await api('/api/auth/logout', {}, cookie);
+    assert.equal(logout.status, 200, logout.body);
+    assert.equal(await sessionRow(cookie), undefined);
+    assert.equal((await api('/api/auth/me', undefined, cookie)).status, 401);
     const terminated = await pool.query("SELECT pg_catalog.pg_terminate_backend(pid) AS stopped FROM pg_catalog.pg_stat_activity WHERE application_name='follow-leadz-demo-writer' AND datname=pg_catalog.current_database()");
     assert.deepEqual(terminated.rows, [{ stopped: true }]);
     await until(() => api('/api/auth/status').then(() => false, () => true));
@@ -605,7 +645,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const auth = createAuth({ directory: dataDirectory, ownerEmail });
   try {
     const member = auth.team('default').find(item => item.email === schedulerEmail);
-    auth.updateTeamMember(member.id, { active: false }, { headers: { cookie: ownerCookie }, socket: { remoteAddress: '127.0.0.1' } });
+    auth.updateTeamMember(member.id, { active: false }, { ...loginRequest, headers: { cookie: legacyOwnerCookie } });
   } finally { auth.close(); }
   const intents = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory),
     recordConfirmation: async () => assert.fail('A associação sem autorização foi executada.') });
@@ -614,11 +654,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   (tx, jobId) => intents.linkScheduleInTransaction(tx, 'default', '3', jobId));
   await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['12000']));
   await withServer(dataDirectory, null, async api => {
-    const owner = await api('/api/auth/login', { email: ownerEmail, password });
-    const replay = await api('/api/leads/2', payloads[0], owner.cookie, key);
+    assert.equal((await api('/api/auth/me', undefined, ownerCookie)).status, 200);
+    assert.ok(await sessionRow(schedulerCookie));
+    assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
+    const replay = await api('/api/leads/2', payloads[0], ownerCookie, key);
     assert.equal(replay.status, 201);
     assert.equal(JSON.parse(replay.body).externalId, receipts[0]);
-    const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+    const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, ownerCookie);
     const replayVoice = await api('/api/leads/2', payloads[1], switched.cookie, key);
     assert.equal(replayVoice.status, 201, replayVoice.body);
     assert.equal(JSON.parse(replayVoice.body).externalId, receipts[1]);
@@ -652,6 +694,15 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(unaffected.status, 200, unaffected.body);
     assert.ok(!JSON.parse(unaffected.body).schedules.some(row => row.id === unmarked.jobId));
     assert.equal((await api('/api/leads/3/scheduled/' + unmarked.jobId, undefined, defaultOwner.cookie, {}, 'DELETE')).status, 409);
+    const legacyAuth = createAuth({ directory: dataDirectory, ownerEmail });
+    try {
+      const scheduler = legacyAuth.team('default').find(item => item.email === schedulerEmail);
+      legacyAuth.updateTeamMember(scheduler.id, { active: true }, { ...loginRequest, headers: { cookie: legacyOwnerCookie } });
+    } finally { legacyAuth.close(); }
+    assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
+    const freshScheduler = await api('/api/auth/login', { email: schedulerEmail, password });
+    assert.equal(freshScheduler.status, 200, freshScheduler.body);
+    assert.equal((await api('/api/auth/me', undefined, freshScheduler.cookie)).status, 200);
   }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') });
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
@@ -808,6 +859,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.ok(existsSync(marker));
   }
   await withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
+    assert.equal(await sessionRow(schedulerCookie), undefined);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     const result = await api('/api/leads/2', undefined, owner.cookie);
     const schedules = JSON.parse(result.body).schedules.filter(row => row.body === scheduledBody);
@@ -815,6 +868,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   }, { demoWriter: true });
   rmSync(marker);
   await withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/api/auth/me', undefined, legacyOwnerCookie)).status, 401);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     let cookie = owner.cookie;
     for (const [index, workspace] of workspaces.entries()) {

@@ -17,6 +17,7 @@
 !audio.js
 !auth-reset.mjs
 !auth-mfa.js
+!auth-session.js
 !bootstrap-delivery.js
 !auth.js
 !calendar-ai-actions.js
@@ -145,6 +146,8 @@
 !storage/durable-manual-send.js
 !storage/send-media.js
 !storage/demo-postgres-writer.js
+!storage/auth-sessions.js
+!storage/demo-postgres-auth.js
 !storage/demo-history-rollback.js
 !storage/demo-legacy-schedules.js
 !storage/runtime-writer-lock.js

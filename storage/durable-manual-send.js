@@ -36,7 +36,7 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
       if (dueAt && !legacyScheduleId && Date.parse(dueAt) <= Date.now()) {
         throw Object.assign(new Error('Escolha uma data e hora futuras.'), { code: 'SEND_SCHEDULE_TIME' });
       }
-      const { account: accountId, channelId: selectedChannel } = resolveDelivery();
+      const { account: accountId, channelId: selectedChannel } = await resolveDelivery();
       const bytes = upload?.prepareBytes ? await upload.prepareBytes() : upload?.bytes;
       // Immediate commands use a stable availability value so retries compare the exact payload.
       try {
@@ -44,20 +44,20 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
         const queued = await repository.enqueue(workspaceId, { kind: 'manual-message', commandId, availableAt,
           actorId, leadId, channelId: selectedChannel, accountId, body, ...(media && { media }), ...(dueAt && { scheduled: true }),
           ...(legacyScheduleId && { legacyScheduleId }) }, async (tx, newJobId) => {
-          assertCurrent();
+          await assertCurrent();
           const denied = await authorize({ tx, workspaceId, actorId, leadId, channelId: selectedChannel, accountId });
           if (denied !== null) throw Object.assign(new Error('O envio perdeu a autorização.'), { code: 'SEND_NOT_AUTHORIZED' });
           if (dueAt) await repository.linkScheduleInTransaction(tx, workspaceId, leadId, newJobId, legacyScheduleId);
           if (media) {
             await mediaStore.stage(workspaceId, newJobId, media, bytes);
-            assertCurrent();
+            await assertCurrent();
           }
         });
         jobId = queued.jobId;
         replayed = queued.replayed;
       } finally { if (bytes !== upload?.bytes) bytes?.fill(0); }
     }
-    assertCurrent();
+    await assertCurrent();
     if (dueAt) {
       const [job] = await repository.schedules(workspaceId, leadId, { jobId });
       if (!job) throw new Error('O agendamento confirmado não está disponível.');

@@ -1,18 +1,17 @@
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { allPermissions, roles, permissionPresets, permissionCatalog, normalizePermissions, normalizeStoredMembershipPermissions, hasPermission, canDelegate, permissionMetadata } from './permissions.js';
 import { configureMfaOrigin, createMfaStore } from './auth-mfa.js';
+import { sessionCookie as COOKIE, sessionTtlMs, hashAuthToken as digest, readAuthCookie as cookieToken, formatAuthCookie } from './auth-session.js';
 
-const COOKIE = 'follow_leadz_session';
 const BUNDLE_COOKIE = 'follow_leadz_bundle';
 const MFA_COOKIE = 'follow_leadz_mfa';
 const factorChangeOperations = new Set(['backup_authentication', 'backup', 'revoke']);
 const HOUR = 60 * 60 * 1000;
 const passwordHash = (value, salt) => scryptSync(value, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
-const digest = value => createHash('sha256').update(value).digest('hex');
 const equalHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.length === b.length
   && a.length % 2 === 0 && /^[a-f0-9]+$/.test(a) && /^[a-f0-9]+$/.test(b)
   && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
@@ -27,6 +26,13 @@ export class AuthError extends Error {
   constructor(status, message, code = 'auth_error') { super(message); this.status = status; this.code = code; }
 }
 const fail = (status, message, code) => { throw new AuthError(status, message, code); };
+
+export function assertWorkspaceIdentity(request, user, expectedWorkspace) {
+  const expectedUser = request?.headers?.['x-user-id'];
+  if (expectedUser !== undefined && expectedUser !== user.id) fail(409, 'O usuário conectado mudou. Atualize o painel antes de continuar.', 'session_changed');
+  const expected = expectedWorkspace ?? request?.headers?.['x-workspace-id'];
+  if (expected !== undefined && expected !== user.workspaceId) fail(409, 'A conta de trabalho mudou. Atualize o painel antes de continuar.', 'workspace_changed');
+}
 const nameFor = (value, label = 'Nome', max = 80) => {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail(400, `${label}: use de 1 a ${max} caracteres.`);
   return value.trim();
@@ -35,7 +41,7 @@ const nameFor = (value, label = 'Nome', max = 80) => {
 /** Central identities and memberships. Each workspace has an independent CRM directory. */
 export function createAuth({
   directory, ownerEmail, port = 3000, recovery = false,
-  clock = Date.now, sessionTtl = 12 * HOUR, setupTtl = HOUR / 2,
+  clock = Date.now, sessionTtl = sessionTtlMs, setupTtl = HOUR / 2,
   maxAttempts = 10, attemptWindow = HOUR / 4, invitationTtl = 48 * HOUR,
   requirePrivilegedMfa = false, publicOrigin, mfaChallengeTtl = 5 * 60 * 1000, mfaProofTtl = 8 * HOUR
 } = {}) {
@@ -204,14 +210,7 @@ export function createAuth({
     for(const bucket of [key.scoped,key.aggregate])add.run(bucket,clock());
   }
   function cookieFor(token, request, clear = false, name = COOKIE, ttl = sessionTtl) {
-    const secure = (request?.socket?.encrypted || request?.crmTrustedHttps === true) ? '; Secure' : '';
-    return `${name}=${clear ? '' : token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${clear ? 0 : Math.floor(ttl / 1000)}${secure}`;
-  }
-  function cookieToken(request, name = COOKIE) {
-    const cookie = request?.headers?.cookie;
-    if (typeof cookie !== 'string' || cookie.length > 16384) return null;
-    const token = cookie.split(';').map(part => part.trim()).find(part => part.startsWith(name + '='))?.slice(name.length + 1);
-    return token && /^[a-zA-Z0-9_-]{43}$/.test(token) ? token : null;
+    return formatAuthCookie(request, { token, clear, name, ttl });
   }
   const sessionRow = request => {
     const token = cookieToken(request);
@@ -244,8 +243,7 @@ export function createAuth({
     if (!canDelegate(actor, permissions)) fail(403, 'Você só pode conceder permissões que possui nesta empresa.', 'permission_delegation_denied');
   }
   function roleLabel(id) { return roles.find(role => role.id === id)?.label ?? id; }
-  function userFrom(row) {
-    const record = db.prepare('SELECT id,email,name,global_role,active FROM auth_users WHERE id=?').get(row.user_id);
+  function userFrom(row, record = db.prepare('SELECT id,email,name,global_role,active FROM auth_users WHERE id=?').get(row.user_id)) {
     const membership = activeMembership(row.workspace_id, row.user_id);
     if (!record?.active || !membership) return null;
     return { id: record.id, email: record.email, name: membership.name || record.name,
@@ -253,6 +251,15 @@ export function createAuth({
       workspaceId: row.workspace_id, workspaceRole: membership.role,
       jobRole: membership.job_role, permissions: storedPermissions(membership), permissionRevision: membership.permission_revision,
       workspace: { id: row.workspace_id, name: membership.workspace_name } };
+  }
+  function browserIdentity(workspaceId, userId, record = db.prepare(
+    'SELECT id,email,name,global_role,active,password_hash FROM auth_users WHERE id=?'
+  ).get(userId)) {
+    if (!record?.password_hash) return null;
+    const user = userFrom({ workspace_id: workspaceId, user_id: userId }, record);
+    const installationHash = owner().password_hash;
+    if (!user || !installationHash) return null;
+    return { user, accessVersion: digest(JSON.stringify([installationHash, record.password_hash, user.permissionRevision])) };
   }
   const trustedAccess = request => !mfa.origin || request?.crmTrustedHttps === true;
   function requireTrustedAccess(request, { ceremony = false } = {}) {
@@ -275,15 +282,9 @@ export function createAuth({
     if (!user) fail(401, 'Entre na sua conta para continuar.', 'authentication_required');
     return user;
   }
-  function checkExpectedIdentity(request, user) {
-    const expectedUser = request?.headers?.['x-user-id'];
-    if (expectedUser !== undefined && expectedUser !== user.id) fail(409, 'O usuário conectado mudou. Atualize o painel antes de continuar.', 'session_changed');
-  }
   function requireWorkspace(request, expectedWorkspace) {
     const user = requireSession(request);
-    checkExpectedIdentity(request, user);
-    const expected = expectedWorkspace ?? request?.headers?.['x-workspace-id'];
-    if (expected !== undefined && expected !== user.workspaceId) fail(409, 'A conta de trabalho mudou. Atualize o painel antes de continuar.', 'workspace_changed');
+    assertWorkspaceIdentity(request, user, expectedWorkspace);
     return user;
   }
   function requirePermission(request, capability, expectedWorkspace) {
@@ -877,6 +878,15 @@ export function createAuth({
     get bootstrapUrl() { const value = bootstrap; bootstrap = undefined; return value; },
     status: authStatus,
     readSession, requireWorkspace, requirePermission, hasPermission, canDelegate, setup, login, logout, logoutAll, connected, connectIdentity, switchIdentity,
+    verifyPasswordIdentity(data, request) {
+      if (mfa.origin) fail(409, 'A autenticação deste modo exige WebAuthn.', 'mfa_reauthentication_required');
+      const { record, workspaceId } = verifyCredentials(data, request);
+      return browserIdentity(workspaceId, record.id, record);
+    },
+    browserIdentity,
+    revokeBrowserSessions() {
+      transaction(() => db.exec('DELETE FROM auth_connected; DELETE FROM auth_sessions; DELETE FROM auth_bundles; DELETE FROM auth_mfa_challenges;'));
+    },
     workspaceUser: (workspaceId, userId) => userFrom({ workspace_id: workspaceId, user_id: userId }),
     isPlatformAdmin: id => Boolean(db.prepare("SELECT 1 FROM auth_users WHERE id=? AND global_role='owner' AND active=1").get(id)),
     sessionBinding: request => { const row = sessionRow(request); return trustedAccess(request) && authorizedUser(row) ? row.token_hash : null; },

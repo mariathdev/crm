@@ -40,7 +40,7 @@ const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoWriter=await openDemoPostgresWriter({directory,setting:process.env.CRM_DEMO_POSTGRES,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,ownerEmail:process.env.CRM_OWNER_EMAIL});
-const auth=createAuth({directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin});
+let auth=createAuth({directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin});
 if(demoWriter){
   const owner=auth.team('default').find(member=>member.id==='owner');
   if(!auth.status().initialized||owner?.email!==process.env.CRM_OWNER_EMAIL)throw new Error('Provisione o proprietário sintético antes do ensaio.');
@@ -60,7 +60,11 @@ if(demoOperations) {
   };
   try {
     let report;
-    if (revertDemo) report = await demoWriter.restoreHistory(workspaces);
+    if (revertDemo) {
+      report = await demoWriter.restoreHistory(workspaces);
+      await demoWriter.resetSessions();
+      auth.revokeBrowserSessions();
+    }
     else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
     else if (indexDemoMedia) {
       report = { workspaces: workspaces.length, indexed: 0, replayed: 0, unindexed: 0 };
@@ -93,6 +97,7 @@ if(demoOperations) {
 }
 if (demoWriter) {
   for (const { id } of auth.allWorkspaces()) await demoWriter.prepareWorkspace(id);
+  auth=demoWriter.sessionAuth(auth);
 }
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;
@@ -116,8 +121,9 @@ function getRuntime(id){
   }
   return runtimes.get(id);
 }
-function trackWorkspaceRequest(request, response) {
-  const binding=auth.sessionBinding(request);
+async function trackWorkspaceRequest(request, response) {
+  const binding=await auth.sessionBinding(request);
+  if(!binding||response.destroyed)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
   const state={active:true};
   const requests=workspaceRequests.get(binding)??new Set();
   requests.add(state);
@@ -243,7 +249,7 @@ const server=createServer(async(request,response)=>{
   if(hook&&method==='POST'){const payload=await readJson(request,256*1024);return json(response,202,await publicRuntime.workflows.receiveWebhook(hook[2],hook[3],payload));}
   const audienceChange=(method==='POST'&&['/api/auth/login','/api/auth/logout','/api/auth/logout-all','/api/auth/switch-user','/api/accounts/switch','/api/auth/mfa/finish'].includes(path))||
     (method==='PATCH'&&/^\/api\/team\/[^/]+$/.test(path));
-  const previousBinding=audienceChange?auth.sessionBinding(request):null;
+  const previousBinding=audienceChange?await auth.sessionBinding(request):null;
   if(await auth.handleRoute({path,method,request,response,readJson,json})){
    if(path==='/api/auth/setup'&&method==='POST'&&auth.status().initialized)clearPrivateBootstrap();
    if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response);
@@ -251,8 +257,8 @@ const server=createServer(async(request,response)=>{
   }
   const publicAsset=path==='/login'||path==='/login.js'||path==='/auth-webauthn.js'||path==='/login.css'||path==='/invite.js'||path==='/invite.css'||path==='/brand-system.css'||path==='/oauth-complete'||path==='/oauth-complete.js'||path==='/oauth-complete.css'||path.startsWith('/brand/');
   if(publicAsset&&method==='GET'&&Object.hasOwn(assets,path)){const[file,type]=assets[path];response.writeHead(200,{'Content-Type':type});return response.end(await readFile(new URL('./public/'+file,import.meta.url)));}
-  let user;try{user=auth.requireWorkspace(request);}catch(error){if(error.status===401&&path==='/'&&method==='GET'){response.writeHead(302,{Location:'/login'});return response.end();}throw error;}
-  const authority=trackWorkspaceRequest(request,response);
+  let user;try{user=await auth.requireWorkspace(request);}catch(error){if(error.status===401&&path==='/'&&method==='GET'){response.writeHead(302,{Location:'/login'});return response.end();}throw error;}
+  const authority=await trackWorkspaceRequest(request,response);
   const actor={userId:user.id,userName:user.name||user.email,senderKind:'human'};
   const runtime=getRuntime(user.workspaceId);
   const {crm,aiPlatform,mailer,pool,whatsapp,workflows,subscribers,sending,publishUpdate,deliveryFor,readyForSend,sendToLead,messagePayload,savedContent,checkedGraph,checkedAi,settingsPath,webhookDetails}=runtime;
@@ -261,9 +267,10 @@ const server=createServer(async(request,response)=>{
   const objectLead=/^\/api\/leads\/(\d+)(?:\/|$)/.exec(path);
   let postgresLead;
   const scopedLead = id => runtime.loadLead ? postgresLead : crm.get(id);
-  const currentMember=(input=request)=>{
+  const currentMember=async(input=request)=>{
     if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
-    const member=auth.requireWorkspace(input,user.workspaceId);
+    const member=await auth.requireWorkspace(input,user.workspaceId);
+    if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
     if(member.id!==user.id||member.permissionRevision!==user.permissionRevision){
       const error=new RequestError(403,'Seu acesso foi alterado. Atualize o painel e confira a operação.');
       error.code='permission_denied';
@@ -273,7 +280,7 @@ const server=createServer(async(request,response)=>{
   };
   const readWorkspaceJson=async(input,limit)=>{
     const payload=await readJson(input,limit);
-    const member=currentMember(input);
+    const member=await currentMember(input);
     if(objectLead)requireLeadAccess(member,scopedLead(Number(objectLead[1])));
     return payload;
   };
@@ -288,22 +295,22 @@ const server=createServer(async(request,response)=>{
       throw new RequestError(400, 'Informe uma chave de idempotência válida para o envio.');
     }
     if (data.upload && (typeof data.upload !== 'object' || Array.isArray(data.upload))) throw new RequestError(400, 'Informe um anexo válido.');
-    const member = currentMember();
-    const assertCurrent = () => requireLeadAccess(currentMember(), scopedLead(lead.id));
-    assertCurrent();
+    const member = await currentMember();
+    const assertCurrent = async () => requireLeadAccess(await currentMember(), scopedLead(lead.id));
+    await assertCurrent();
     let upload;
     try {
       if (data.upload) upload = await uploadedAttachment(data.upload, { deferAudio: true });
       const body = upload ? attachmentMessageBody(data.body ?? '', upload) : requiredText(data.body, 4000);
       if (!body.isWellFormed()) throw new RequestError(400, 'Informe um texto válido para o envio.');
-      assertCurrent();
+      await assertCurrent();
       const result = await runtime.durableManualSend({ commandId, actorId: member.id, leadId: String(crm.canonicalId(lead)),
         channelId: data.channelId, body, upload, dueAt, assertCurrent,
-        resolveDelivery: () => deliveryFor(assertCurrent(), { channelId: data.channelId }) });
-      assertCurrent();
+        resolveDelivery: async () => deliveryFor(await assertCurrent(), { channelId: data.channelId }) });
+      await assertCurrent();
       return result;
     } catch (error) {
-      assertCurrent();
+      await assertCurrent();
       if (error.code === 'SEND_COMMAND_CONFLICT') throw new RequestError(409, 'A chave já pertence a outro envio.');
       if (error.code === 'SEND_NOT_AUTHORIZED') throw new RequestError(403, 'O envio perdeu a autorização.');
       if (error.code === 'SEND_SCHEDULE_TIME') throw new RequestError(400, 'Escolha uma data e hora futuras.');
@@ -313,7 +320,7 @@ const server=createServer(async(request,response)=>{
   };
   if(path==='/api/contact-tools'&&method==='POST'){
     const {rows}=await readJson(request,2*1024*1024);
-    const member=currentMember();
+    const member=await currentMember();
     enforceRoutePermissions({user:member,path,method,params});
     if(!Array.isArray(rows)||!rows.length||rows.length>2000)throw new RequestError(400,'Selecione entre 1 e 2.000 contatos.');
     const assignee={id:member.id,name:member.name||member.email};
@@ -335,12 +342,12 @@ const server=createServer(async(request,response)=>{
     let chatBytes=0;
     if(chat) for(const lead of leads){
       const history=await crm.chatHistory(lead.id);
-      requireLeadAccess(currentMember(),crm.get(lead.id));
+      requireLeadAccess(await currentMember(),crm.get(lead.id));
       for(const message of history)chatBytes+=Buffer.byteLength(JSON.stringify(message));
       if(chatBytes>contactExportResponseLimit)throw new RequestError(422,'O histórico excede o limite de tamanho desta operação.');
       histories.set(lead.id,history);
     }
-    const member=currentMember();
+    const member=await currentMember();
     const accountIds=mail?runtime.emailService.listAccounts({includeArchived:true}).filter(account=>canReadMailbox(member,account)).map(account=>account.id):[];
     const rows=leads.map(({id})=>{
       const lead=requireLeadAccess(member,crm.get(id));
@@ -362,12 +369,12 @@ const server=createServer(async(request,response)=>{
   if(objectLead) {
     const id = Number(objectLead[1]);
     if (runtime.loadLead) {
-      postgresLead = await runtime.loadLead(id, { commercial: false, canRead: candidate => canAccessLead(currentMember(), candidate) });
-      requireLeadAccess(currentMember(), postgresLead);
+      postgresLead = await runtime.loadLead(id, { commercial: false, canRead: async candidate => canAccessLead(await currentMember(), candidate) });
+      requireLeadAccess(await currentMember(), postgresLead);
     } else requireLeadAccess(user, crm.get(id));
   }
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
-  if(await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
+  if(!demoWriter&&await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
   if(await handleAdsConversionRoutes({runtime,user,path,method,params,request,response,readJson:readWorkspaceJson}))return;
   if(await handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson:readWorkspaceJson}))return;
   if(path==='/api/mail/settings'){
@@ -519,10 +526,10 @@ const server=createServer(async(request,response)=>{
     });
     if (method === 'GET' && path === '/api/board') {
       if (runtime.readBoard) {
-        const member = currentMember();
+        const member = await currentMember();
         const board = await runtime.readBoard({ pipelineId: params.get('pipelineId'), canRead: lead => canAccessLead(member, lead),
           includeHistory: hasPermission(member, 'inbox.view'), checkAccess: currentMember });
-        const active = currentMember();
+        const active = await currentMember();
         return json(response, 200, { ...board, leads: board.leads.map(lead => visibleLead(active, lead)) }, historyPageResponseLimit);
       }
       const leads=crm.leads().filter(lead=>{try{requireLeadAccess(user,lead);return true;}catch{return false;}}).map(lead=>({...visibleLead(user,lead),optedOut:crm.optedOut(lead.id),channels:leadChannels(lead.id),nativeLabels:lead.channel==='whatsapp'?nativeForLead(lead.id):[]}));
@@ -686,8 +693,8 @@ const server=createServer(async(request,response)=>{
       const mediaId=Number(mediaMatch[2]);
       const canReadMedia = member => demoWriter ? hasPermission(member,'inbox.view') : canReadAttachment(member,crm,mediaId);
       if(!canReadMedia(user))throw new RequestError(404,'Anexo indisponível.');
-      const media = await crm.attachment(mediaId, {canReadLead:(id, authorityLead)=>{
-        const member=currentMember();
+      const media = await crm.attachment(mediaId, {canReadLead:async(id, authorityLead)=>{
+        const member=await currentMember();
         return canReadMedia(member)&&canAccessLead(member,runtime.loadLead ? authorityLead : crm.get(id));
       }});
       let allowed=false;
@@ -695,7 +702,7 @@ const server=createServer(async(request,response)=>{
         if (media && (mediaMatch[1] !== 'audio' || media.kind === 'audio')) {
           const lead = media.authorizedLeadId === undefined ? null : runtime.loadLead
             ? await runtime.loadLead(media.authorizedLeadId, { commercial: false }) : crm.get(media.authorizedLeadId);
-          const member=currentMember();
+          const member=await currentMember();
           allowed=canReadMedia(member) &&
             (media.authorizedLeadId===undefined||canAccessLead(member,lead));
         }
@@ -741,11 +748,11 @@ const server=createServer(async(request,response)=>{
     if (scheduleMatch) {
       const leadId = Number(scheduleMatch[1]);
       if (runtime.cancelDurableSchedule) {
-        const assertCurrent = () => requireLeadAccess(currentMember(), scopedLead(leadId));
+        const assertCurrent = async () => requireLeadAccess(await currentMember(), scopedLead(leadId));
         if (method === 'DELETE' && scheduleMatch[2]) {
-          assertCurrent();
+          await assertCurrent();
           const cancelled = await runtime.cancelDurableSchedule(leadId, scheduleMatch[2], assertCurrent);
-          assertCurrent();
+          await assertCurrent();
           if (!cancelled) throw new RequestError(409, 'O envio já começou ou foi cancelado.');
           publishUpdate();
           return json(response, 200, { cancelled: true });
@@ -756,7 +763,7 @@ const server=createServer(async(request,response)=>{
           if (typeof data.dueAt !== 'string' || !Number.isFinite(date.getTime())) {
             throw new RequestError(400, 'Escolha uma data e hora futuras.');
           }
-          const job = await acceptDurableSend(data, postgresLead ?? assertCurrent(), date.toISOString());
+          const job = await acceptDurableSend(data, await assertCurrent(), date.toISOString());
           publishUpdate();
           return json(response, 201, job);
         }
@@ -800,8 +807,8 @@ const server=createServer(async(request,response)=>{
         const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
         const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
         const refreshed = runtime.loadLead
-          ? await runtime.loadLead(lead.id, { canRead: candidate => canAccessLead(currentMember(), candidate) }) : crm.get(lead.id);
-        const member=currentMember();
+          ? await runtime.loadLead(lead.id, { canRead: async candidate => canAccessLead(await currentMember(), candidate) }) : crm.get(lead.id);
+        const member=await currentMember();
         const currentLead=requireLeadAccess(member,refreshed);
         const catalog=pool.listChannels({includeArchived:true});
         const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));

@@ -373,3 +373,11 @@ SELECT NOT EXISTS (
   \ir 045-inbox-media-refs.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (45, 'inbox-media-refs');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 46
+) AS apply_046 \gset
+\if :apply_046
+  \ir 046-auth-sessions.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (46, 'auth-sessions');
+\endif

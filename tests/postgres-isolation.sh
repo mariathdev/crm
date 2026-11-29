@@ -129,6 +129,7 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.manual_scheduled_sends') IS NULL
        AND to_regclass('crm.inbox_contact_authority') IS NULL
        AND to_regclass('crm.inbox_media_refs') IS NULL
+       AND to_regclass('crm.auth_sessions') IS NULL
        AND to_regclass('crm.ai_provider_configurations') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
@@ -139,7 +140,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 45 ]]
+[[ ${#applied_versions[@]} == 46 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -185,8 +186,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[42]}" == 43\|legacy-manual-schedule-links\|* ]]
 [[ "${applied_versions[43]}" == 44\|inbox-contact-authority\|* ]]
 [[ "${applied_versions[44]}" == 45\|inbox-media-refs\|* ]]
+[[ "${applied_versions[45]}" == 46\|auth-sessions\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 045 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 046 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -250,6 +252,6 @@ SQL
 
 PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_backup_password" \
   pg_dump --no-password --host=127.0.0.1 \
-  --username=crm_backup --dbname=crm_fixture --schema=crm --inserts \
+  --username=crm_backup --dbname=crm_fixture --schema=crm --exclude-table=crm.auth_sessions --inserts \
   | awk '/^INSERT INTO crm.workspace_records / { rows++ } END { exit rows != 5 }'
 printf 'Cópia lógica sintética exportou as duas empresas com o papel de leitura\n'
