@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — validou a migração 064 e a leitura cifrada do cadastro de caixas de e-mail.
+Last activity: 2026-11-29 — verificou a leitura de e-mail arquivado sem lead vinculado no escritor PostgreSQL e no destino restaurado.
 
 ## Próxima sessão
 
-O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. O cadastro de caixas preserva o escopo privado e compartilhado, com custódia cifrada de senhas e tokens isolada da leitura online. A próxima sessão deve abrir o histórico arquivado a partir do vínculo autenticado à caixa e verificar a carteira para mensagens vinculadas a contatos. Os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. As caixas e mensagens sem lead vinculado são lidas pelo arquivo cifrado, dentro do escopo autorizado. A próxima sessão deve persistir a evidência dos vínculos com contatos e verificar a carteira antes de exibir essas mensagens. Os anexos de e-mail, os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

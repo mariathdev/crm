@@ -104,7 +104,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    if(!accounts.length)unavailable();
    return respond({account:accounts[0]});
   }
-  return respond({accounts,canManage:false});
+  return respond({accounts,canManage:false,archiveOnly:true});
  }
  if(path==='/api/email/accounts'){
   if(method==='GET')return respond({accounts:email.listAccounts().filter(value=>canReadMailbox(user,value)).map(value=>safeMailbox(user,value)),canManage:hasPermission(user,'email.manage')&&hasPermission(user,'integrations.manage')});
@@ -117,6 +117,17 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!found[2]&&method==='GET')return respond({account:safeMailbox(user,mailbox(id))});
   if(!found[2]&&['PUT','PATCH'].includes(method))return respond({account:await email.updateAccount(id,await read(),actor)});
   if(!found[2]&&method==='DELETE')return respond(email.removeAccount(id));
+ }
+ const emailArchiveRoute=match(path,'/api/email/messages(?:/'+uuid+')?');
+ if(runtime.readArchivedEmail&&method==='GET'&&emailArchiveRoute){
+  const result=await runtime.readArchivedEmail({...query,id:emailArchiveRoute[1]??null},async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  if(!result)unavailable();
+  return respond(result);
  }
  if(path==='/api/email/messages'&&method==='GET'){
   const allowedAccounts=email.listAccounts({includeArchived:true}).filter(value=>canReadMailbox(user,value));

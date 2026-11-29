@@ -13,10 +13,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import pg from 'pg';
+import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { createAuth } from '../auth.js';
 import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
+import { createEmailService } from '../email-service.js';
+import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
+import { createEmailMessageRepository } from '../storage/email-messages.js';
+import { importLegacyMemberships } from '../storage/import-memberships.js';
+import { planLegacyEmail } from '../storage/legacy-email.js';
+import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
+import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
 import { createInboxContactDisplay } from '../storage/inbox-contact-display.js';
@@ -1638,6 +1646,15 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const inboundProof = await withoutLegacyAuth(() => exerciseNativeDemoInbox({ dataDirectory, pool, password, peer: provisioned.id }));
   const captureProof = await withoutLegacyAuth(() => exercisePostgresContactCapture({ dataDirectory, pool, password, peer: provisioned.id }));
   await withoutLegacyAuth(() => exerciseLargeContactExport({ dataDirectory, pool, password, repository, keyProvider, workspaceId: provisioned.id }));
+  const emailArchive = await prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, password });
+  const emailSource = join(emailArchive.sourceDirectory, 'email.sqlite');
+  renameSync(emailSource, emailSource + '.hold');
+  try {
+    await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+      const owner = await api('/api/auth/login', { email: ownerEmail, password });
+      await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
+    }, { demoWriter: true }));
+  } finally { renameSync(emailSource + '.hold', emailSource); }
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1651,12 +1668,67 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
-      mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft, inboundProof, captureProof });
+      mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
+      inboundProof, captureProof, emailArchive });
   }
 }
 
+async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, password }) {
+  const sourceDirectory = mkdtempSync(join(dataDirectory, 'archive-source-'));
+  const sourceAuth = createAuth({ directory: sourceDirectory, ownerEmail });
+  try {
+    const token = new URLSearchParams(new URL(sourceAuth.bootstrapUrl).hash.slice(1)).get('setup');
+    await sourceAuth.setup({ email: ownerEmail, password, token }, { headers: {}, socket: { remoteAddress: '127.0.0.1' } });
+  } finally { sourceAuth.close(); }
+  openCrm(join(sourceDirectory, 'inbox.sqlite')).close();
+  const address = 'caixa-arquivada-http@example.test';
+  const subject = 'E-mail sintético arquivado pelo PostgreSQL';
+  const text = 'Conteúdo confirmado com o arquivo SQLite indisponível.';
+  const raw = await new MailComposer({ from: 'origem-arquivo-http@example.test', to: address, subject, text }).compile().build();
+  const service = createEmailService({ directory: sourceDirectory, workspaceId: 'default', crm: {},
+    nativeAdapter: () => ({ async list() { return { items: [{ id: 'http-fixture-archive' }] }; }, async raw() { return raw; } }) });
+  let account, id;
+  try {
+    account = await service.createNativeAccount({ provider: 'microsoft', email: address, oauthAccountId: randomUUID() }, { id: 'owner' });
+    assert.equal((await service.syncAccount(account.id)).imported, 1);
+    [{ id }] = service.listMessages({ accountId: account.id, unmatched: true }).messages;
+  } finally { service.close(); }
+  const manifest = await inventoryLegacyCopy(sourceDirectory);
+  const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
+  const plan = await planLegacyEmail(sourceDirectory, manifest);
+  await importLegacyMemberships(pool, identity, 'default');
+  const selected = { workspaceId: 'default', ordinal: 1, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 };
+  const custody = readFileSync(join(sourceDirectory, 'email-vault.key'));
+  try {
+    const mailbox = await createEmailMailboxRepository({ pool, keyProvider }).importMailbox(sourceDirectory, manifest, selected,
+      { getLegacyEmailKey: () => custody });
+    assert.ok(mailbox.checkpoint);
+  } finally { custody.fill(0); }
+  assert.ok((await createEmailMessageRepository({ pool, keyProvider }).importMessage(sourceDirectory, manifest, selected)).checkpoint);
+  return { id, accountId: account.id, address, subject, text, sourceDirectory };
+}
+
+async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text }) {
+  const detail = await api('/api/email/accounts/' + accountId, undefined, cookie);
+  assert.equal(detail.status, 200, detail.body);
+  const { account } = JSON.parse(detail.body);
+  assert.equal(account.email, address);
+  assert.equal(account.syncEnabled, false);
+  assert.equal(account.oauthAccountId, undefined);
+  const query = new URLSearchParams({ accountId, direction: 'in' });
+  const list = await api('/api/email/messages?' + query, undefined, cookie);
+  assert.equal(list.status, 200, list.body);
+  const { messages } = JSON.parse(list.body);
+  assert.deepEqual(messages.map(message => [message.id, message.subject, message.text]), [[id, subject, undefined]]);
+  const result = await api('/api/email/messages/' + id + '?' + query, undefined, cookie);
+  assert.equal(result.status, 200, result.body);
+  const { message } = JSON.parse(result.body);
+  assert.equal(message.text.trim(), text);
+  assert.equal(message.folder, undefined);
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
-  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof }) {
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -1691,6 +1763,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(mfa.type, 'authenticate');
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
+      await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       const accounts = JSON.parse((await api('/api/accounts', undefined, signed.cookie, headers)).body).workspaces;
       assert.ok(accounts.some(workspace => workspace.id === provisioned.id && workspace.name === provisioned.name));
       const lead = await api('/api/leads/2', undefined, signed.cookie, headers);
@@ -2118,9 +2191,14 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   assert.equal((await api('/api/channel?channelId=numero-arquivado&pairing=1', undefined, owner.cookie)).status, 404);
   const mailboxes = await api('/api/email/accounts', undefined, owner.cookie);
   assert.equal(mailboxes.status, 200, mailboxes.body);
-  assert.deepEqual(JSON.parse(mailboxes.body), { accounts: [], canManage: false });
+  assert.deepEqual(JSON.parse(mailboxes.body), { accounts: [], canManage: false, archiveOnly: true });
   assert.equal((await api('/api/email/accounts', undefined, reader.cookie)).status, 403);
   assert.equal((await api('/api/email/accounts/' + randomUUID(), undefined, owner.cookie)).status, 404);
+  const emailHistory = await api('/api/email/messages', undefined, owner.cookie);
+  assert.equal(emailHistory.status, 200, emailHistory.body);
+  assert.deepEqual(JSON.parse(emailHistory.body), { messages: [], total: 0, hasMore: false, page: 1, limit: 40, archiveOnly: true });
+  assert.equal((await api('/api/email/messages', undefined, reader.cookie)).status, 403);
+  assert.equal((await api('/api/email/messages/' + randomUUID(), undefined, owner.cookie)).status, 404);
 }
 
 async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, password }) {

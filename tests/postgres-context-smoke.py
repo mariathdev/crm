@@ -134,11 +134,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
                     "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts",
                     "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses",
-                    "inbox_postgres_inbound", "send_attempts")
+                    "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
-                            "cadastro-postgres@example.test")
+                            "cadastro-postgres@example.test", "caixa-arquivada-http@example.test", "E-mail sintético arquivado pelo PostgreSQL")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -610,6 +610,14 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           EMAIL_IMPORT_RESTORE_READY, restore_email_import,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
 
+    def run_email_message_archive():
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
+                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-messages.test.js"],
+                          EMAIL_MESSAGE_RESTORE_READY, restore_email_messages,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
+                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
+
     def restore_native_email_grants():
         tables = ("import_batches", "imported_memberships", "oauth_installation_registrations", "oauth_workspace_registrations",
                   "oauth_grants", "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments")
@@ -983,8 +991,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         if email_mailbox_only:
             prepare_email_mailbox_archive()
             prepare_email_import_archive()
+            for database in ("crm_email_message_fixture", "crm_email_message_restore_fixture"):
+                run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
             run_email_mailbox_archive(build=True)
             run_email_import_archive()
+            run_email_message_archive()
             return
         for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture"):
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
@@ -1416,12 +1427,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           EMAIL_CURSOR_RESTORE_READY, restore_email_cursors,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
                                "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
-                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-messages.test.js"],
-                          EMAIL_MESSAGE_RESTORE_READY, restore_email_messages,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
-                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
+        run_email_message_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
                            "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-attachments.test.js"],
@@ -1491,6 +1497,7 @@ if __name__ == "__main__":
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--cutover-only", action="store_true", help="executa o ensaio de migração, restauro, escritor HTTP e fila de envios")
     profile.add_argument("--ai-action-run-only", action="store_true", help="executa o restauro do histórico de execuções de ações de IA")
-    profile.add_argument("--email-mailbox-only", action="store_true", help="executa o restauro de caixas de e-mail e do cadastro cifrado")
+    profile.add_argument("--email-archive-only", "--email-mailbox-only", dest="email_mailbox_only", action="store_true",
+                         help="executa o restauro de caixas, cadastro cifrado e histórico de e-mail")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only, email_mailbox_only=args.email_mailbox_only)

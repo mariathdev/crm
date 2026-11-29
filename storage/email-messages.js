@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
 import { normalizeEmail } from '../email-service.js';
+import { RequestError } from '../server-utils.js';
+import { requireCapability } from '../workspace-service-access.js';
+import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
@@ -83,12 +86,14 @@ function participantAddresses(json) {
   } catch { return null; }
 }
 
-function privateCoordinates(bytes, row, includeParticipants = false) {
-  let source;
+function parsePrivateMessage(bytes) {
   try {
     if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > legacyEmailMessageMaxBytes) throw mismatch();
-    source = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
   } catch { throw mismatch(); }
+}
+
+function privateCoordinates(source, row, includeParticipants = false) {
   const { id, accountId, authorId, leadId, uidValidity, reportedAttachmentCount } = source ?? {};
   if (typeof id !== 'string' || !uuid.test(id) || typeof accountId !== 'string' || !uuid.test(accountId)
     || (row.authorState === 'none' ? authorId !== null : !authorId || !isLegacyActorId(authorId))
@@ -117,16 +122,19 @@ async function verifyAuthor(tx, scope, identityBatchId, authorState, authorId) {
 const scopeFields = ({ workspaceId, sourceManifestSha256, emailPlanSha256, ordinal, batchId }) =>
   [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(emailPlanSha256, 'hex'), ordinal, batchId];
 
-async function snapshot(tx, scope) {
-  const { rows: [row] } = await tx.query(`SELECT m.identity_batch_id AS "identityBatchId", m.mailbox_ordinal AS "mailboxOrdinal",
+const messageColumns = `m.identity_batch_id AS "identityBatchId", m.mailbox_ordinal AS "mailboxOrdinal",
     m.mailbox_batch_id AS "mailboxBatchId", m.mailbox_connection_kind AS "mailboxConnectionKind", m.mailbox_key_id AS "mailboxKeyId",
     m.mailbox_envelope_version AS "mailboxEnvelopeVersion", pg_catalog.encode(m.mailbox_archive_sha256,'hex') AS "mailboxArchiveSha256",
     m.direction, m.delivery, m.content, m.sent_copy AS "sentCopy", m.origin, m.author_state AS "authorState", m.lead_state AS "leadState",
     m.reply_state AS "replyState", m.remote_state AS "remoteState", m.attachment_count AS "attachmentCount",
     m.attachment_state AS "attachmentState", m.delivery_paused AS "deliveryPaused", m.envelope_version AS version,
-    m.key_id AS "keyId", m.nonce, m.tag, m.ciphertext, b.recorded_at AS "recordedAt"
-    FROM crm.email_messages m JOIN crm.import_batches b ON b.workspace_id=m.workspace_id AND b.batch_id=m.batch_id
-      AND b.domain=m.domain AND b.manifest_sha256=m.email_plan_sha256 AND b.batch_number=m.ordinal AND b.transform_version=m.transform_version
+    m.key_id AS "keyId", m.nonce, m.tag`;
+const checkpointJoin = `FROM crm.email_messages m JOIN crm.import_batches b ON b.workspace_id=m.workspace_id AND b.batch_id=m.batch_id
+      AND b.domain=m.domain AND b.manifest_sha256=m.email_plan_sha256 AND b.batch_number=m.ordinal AND b.transform_version=m.transform_version`;
+
+async function snapshot(tx, scope) {
+  const { rows: [row] } = await tx.query(`SELECT ${messageColumns},m.ciphertext,b.recorded_at AS "recordedAt"
+    ${checkpointJoin}
     WHERE m.workspace_id=$1 AND m.source_manifest_sha256=$2 AND m.email_plan_sha256=$3 AND m.ordinal=$4
       AND m.batch_id=$5 AND b.record_count=1`, scopeFields(scope));
   return row ?? null;
@@ -150,8 +158,95 @@ async function useAuthenticatedMessage(scope, row, keyProvider, use, includePart
   const bytes = await withBatchRecordEncryption(keyProvider, encryption => encryption.openBytes(context(scope, row), row));
   try {
     if (row.deliveryPaused !== true) throw mismatch();
-    return await use(bytes, privateCoordinates(bytes, row, includeParticipants));
+    const source = parsePrivateMessage(bytes);
+    return await use(bytes, privateCoordinates(source, row, includeParticipants), source);
   } finally { bytes.fill(0); }
+}
+
+function archiveParticipants(value) {
+  if (value === null) return [];
+  let parsed;
+  try { parsed = JSON.parse(value); }
+  catch { throw mismatch(); }
+  if (!Array.isArray(parsed) || parsed.length > 100) throw mismatch();
+  return parsed.map(entry => {
+    const { address, name = '' } = entry ?? {};
+    if (typeof address !== 'string' || address.length > 254 || !normalizeEmail(address)
+      || typeof name !== 'string' || name.length > 1000) throw mismatch();
+    return { address, name };
+  });
+}
+
+const emailArchiveRows = 400;
+const emailArchiveBytes = 16 * 1024 * 1024;
+
+/** Serve only authenticated, unlinked history without opening any provider credentials. */
+export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArchiveBytes } = {}) {
+  const directory = createEmailMailboxDirectory(keyProvider);
+  return {
+    async readInTransaction(tx, workspaceId, member, { id = null, accountId = null, direction = '', search = '', page, limit, leadId } = {}) {
+      requireCapability(member, 'email.view');
+      if (leadId) throw Object.assign(new RequestError(409, 'A leitura de e-mails vinculados a contatos ainda está em migração.'),
+        { code: 'EMAIL_ARCHIVE_LINK_PENDING' });
+      if ((accountId && !uuid.test(accountId)) || (id && !uuid.test(id)) || !['', 'in', 'out'].includes(direction)) {
+        throw new RequestError(400, 'O filtro de e-mail é inválido.');
+      }
+      const mailboxes = await directory.listInTransaction(tx, workspaceId, member,
+        { accountId, includeArchived: true, archiveCoordinates: true });
+      if (accountId && !mailboxes.length) throw new RequestError(404, 'Caixa indisponível para este acesso.');
+      const allowed = new Map(mailboxes.map(mailbox => [mailbox.batchId, mailbox]));
+      const params = [workspaceId, [...allowed.keys()], direction, emailArchiveRows + 1, maximumBytes];
+      const { rows } = allowed.size ? await tx.query(`WITH selected AS MATERIALIZED (
+          SELECT m.batch_id, pg_catalog.octet_length(m.ciphertext) AS bytes ${checkpointJoin}
+          WHERE m.workspace_id=$1 AND m.mailbox_batch_id=ANY($2::uuid[]) AND ($3='' OR m.direction=$3)
+            AND m.lead_state='none' AND m.content='ready' AND b.record_count=1
+          ORDER BY m.batch_id LIMIT $4
+        ), budget AS (
+          SELECT batch_id,sum(bytes) OVER () AS total, count(*) OVER () AS items FROM selected
+        )
+        SELECT ${messageColumns},m.ordinal,m.batch_id AS "batchId",
+          pg_catalog.encode(m.source_manifest_sha256,'hex') AS "sourceManifestSha256",
+          pg_catalog.encode(m.email_plan_sha256,'hex') AS "emailPlanSha256",
+          CASE WHEN budget.total<=$5 AND budget.items<$4 THEN m.ciphertext END AS ciphertext
+        FROM budget JOIN crm.email_messages m ON m.workspace_id=$1 AND m.batch_id=budget.batch_id`, params) : { rows: [] };
+      if (rows.some(row => row.ciphertext === null)) {
+        throw Object.assign(new RequestError(409, 'O arquivo excede o limite da consulta. Restrinja o filtro à caixa e à direção.'),
+          { code: 'EMAIL_ARCHIVE_LIMIT' });
+      }
+      const messages = [];
+      const seen = new Set();
+      const needle = String(search).trim().slice(0, 100).toLowerCase();
+      for (const row of rows) {
+        const mailbox = allowed.get(row.mailboxBatchId);
+        const scope = emailMessagePosition({ workspaceId, ordinal: row.ordinal,
+          sourceManifestSha256: row.sourceManifestSha256, emailPlanSha256: row.emailPlanSha256 });
+        if (!mailbox || scope.batchId !== row.batchId || row.mailboxConnectionKind !== mailbox.connectionKind
+          || row.leadState !== 'none' || row.content !== 'ready') throw mismatch();
+        await useAuthenticatedMessage(scope, row, keyProvider, (_bytes, coordinates, source) => {
+          if (coordinates.accountId !== mailbox.id || !compatibleMailbox({ ...row, provider: coordinates.provider }, mailbox)
+            || seen.has(source.id)) throw mismatch();
+          seen.add(source.id);
+          if (id && source.id !== id) return;
+          const text = source.text ?? '';
+          if (needle && ![source.subject, text, source.fromJson, source.toJson].some(value => value?.toLowerCase().includes(needle))) return;
+          messages.push({ id: source.id, accountId: mailbox.id, leadId: null, direction: row.direction,
+            from: archiveParticipants(source.fromJson), to: archiveParticipants(source.toJson), cc: archiveParticipants(source.ccJson),
+            subject: source.subject ?? '', date: source.date, createdAt: source.createdAt, messageId: source.messageId,
+            inReplyTo: source.inReplyTo, status: row.delivery, importStatus: row.content, sentCopyStatus: row.sentCopy,
+            attachmentsCount: row.attachmentCount, textSnippet: text.slice(0, 220), actorUserId: source.authorId,
+            actorUserName: source.authorName, ...(id && { text, attachments: [] }) });
+        });
+      }
+      if (id) return messages.length ? { message: messages[0], archiveOnly: true } : null;
+      const pageSize = Math.max(1, Math.min(100, Math.floor(Number(limit) || 40)));
+      const pageNumber = Number.isSafeInteger(Number(page)) ? Math.max(1, Number(page)) : 1;
+      const start = Math.min(100000, (pageNumber - 1) * pageSize);
+      const time = value => Date.parse(value) || 0;
+      messages.sort((a, b) => time(b.date) - time(a.date) || time(b.createdAt) - time(a.createdAt) || a.id.localeCompare(b.id));
+      return { messages: messages.slice(start, start + pageSize), total: messages.length,
+        hasMore: start + pageSize < messages.length, page: pageNumber, limit: pageSize, archiveOnly: true };
+    }
+  };
 }
 
 async function verifyMessageParents(tx, scope, proof, row, authorId) {
@@ -193,7 +288,7 @@ export async function proveEmailMessage(pool, keyProvider, selection) {
 
 /** Offline history scoped to a verified mailbox. No message delivery is scheduled by this repository. */
 export function emailMessageSourceCoordinates(message) {
-  return privateCoordinates(message.bytes, message);
+  return privateCoordinates(parsePrivateMessage(message.bytes), message);
 }
 
 export function emailMessageSourceIssue(message, { accountId, provider }, mailbox) {

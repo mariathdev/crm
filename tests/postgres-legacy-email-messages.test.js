@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
-import { createEmailMessageRepository } from '../storage/email-messages.js';
+import { createArchivedEmailReader, createEmailMessageRepository } from '../storage/email-messages.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { planLegacyEmail, withLegacyEmailMessage } from '../storage/legacy-email.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
@@ -67,7 +67,7 @@ test('archives private mail history with exact mailbox proofs and restores it wi
     db.prepare("UPDATE email_messages SET sent_copy_status='pending' WHERE id=?").run(defaultMail.outgoing.id);
     db.prepare('UPDATE email_messages SET attachment_count=5 WHERE id=?').run(defaultMail.imapReceived.id);
     db.exec('DROP INDEX email_message_uid');
-    db.prepare(`INSERT INTO email_messages SELECT ?,account_id,lead_id,direction,from_json,to_json,cc_json,subject,text,date,
+    db.prepare(`INSERT INTO email_messages SELECT ?,account_id,NULL,direction,from_json,to_json,cc_json,subject,text,date,
       message_id,in_reply_to,folder,uidvalidity,uid,status,0,import_status,sent_copy_status,actor_user_id,actor_user_name,created_at
       FROM email_messages WHERE id=?`).run(duplicate, defaultMail.imapReceived.id);
     db.prepare(`INSERT INTO email_messages SELECT ?,account_id,lead_id,direction,from_json,to_json,cc_json,subject,?,date,
@@ -168,16 +168,49 @@ test('archives private mail history with exact mailbox proofs and restores it wi
     assert.deepEqual(results.map(result => [result.delivery, result.sentCopy, result.origin, result.authorState, result.leadState,
       result.replyState, result.content, result.remoteState, result.attachmentCount, result.attachmentState]), [
       ['received', 'none', 'imap', 'none', 'candidate', 'none', 'ready', 'ambiguous', 1, 'requires_review'],
-      ['accepted', 'pending', 'local', 'active', 'candidate', 'ambiguous', 'ready', 'not_applicable', 0, 'matched'],
+      ['accepted', 'pending', 'local', 'active', 'candidate', 'candidate', 'ready', 'not_applicable', 0, 'matched'],
       ['uncertain', 'none', 'local', 'inactive', 'candidate', 'none', 'ready', 'not_applicable', 0, 'matched'],
       ['accepted', 'stored', 'local', 'active', 'requires_review', 'none', 'ready', 'not_applicable', 0, 'matched'],
       ['received', 'none', 'native', 'none', 'candidate', 'none', 'ready', 'candidate', 1, 'matched'],
       ['received', 'none', 'imap', 'none', 'candidate', 'none', 'oversized', 'candidate', 0, 'matched'],
-      ['received', 'none', 'imap', 'none', 'candidate', 'none', 'ready', 'ambiguous', 0, 'matched']
+      ['received', 'none', 'imap', 'none', 'none', 'none', 'ready', 'ambiguous', 0, 'matched']
     ]);
     assert.ok(results.every(result => result.deliveryPaused));
     for (const value of privateValues) assert.ok(!JSON.stringify(results).includes(value));
     assert.deepEqual(await counts(), { messages: 7, checkpoints: 7 });
+  });
+
+  const readKeys = {
+    getActiveKey() { assert.fail('A consulta histórica solicitou uma chave ativa.'); },
+    getKey(scope) {
+      assert.ok(['email-mailbox-directory', 'email-message'].includes(scope.purpose));
+      return keyHistory.get(JSON.stringify([scope.workspaceId, scope.purpose, scope.keyId]));
+    }
+  };
+  const archivedReader = createArchivedEmailReader(readKeys);
+  const readArchived = (db, workspaceId, id, query, permissions = ['email.view'], reader = archivedReader) =>
+    withWorkspaceTransaction(db, workspaceId, tx => reader.readInTransaction(tx, workspaceId, { id, permissions }, query));
+
+  await t.test('opens unlinked mail only for the authorized mailbox and checks the cipher size before reading', async () => {
+    const list = await readArchived(pool, 'default', 'owner', { direction: 'in' });
+    assert.equal(list.archiveOnly, true);
+    assert.deepEqual(list.messages.map(message => message.id), [duplicate]);
+    assert.equal(list.messages[0].text, undefined);
+    assert.equal((await readArchived(pool, 'default', 'owner', { search: list.messages[0].subject })).total, 1);
+    assert.equal((await readArchived(pool, 'default', 'owner', { direction: 'out' })).total, 0);
+    const read = await readArchived(pool, 'default', 'owner', { id: duplicate });
+    assert.equal(read.message.id, duplicate);
+    assert.equal(read.message.leadId, null);
+    assert.equal(read.message.accountId, defaultMail.imap.id);
+    assert.ok(read.message.text);
+    assert.equal(read.message.uidValidity, undefined);
+    assert.equal(read.message.folder, undefined);
+    assert.equal(await readArchived(pool, 'default', 'owner', { id: defaultMail.imapReceived.id }), null);
+    assert.equal(await readArchived(pool, 'default', member.id, { id: duplicate }), null);
+    assert.equal(await readArchived(pool, peer, 'owner', { id: duplicate }), null);
+    await assert.rejects(readArchived(pool, 'default', 'owner', {}, ['leads.view']), { status: 403 });
+    await assert.rejects(readArchived(pool, 'default', 'owner', {}, ['email.view'], createArchivedEmailReader(readKeys, { maximumBytes: 0 })),
+      { status: 409, code: 'EMAIL_ARCHIVE_LIMIT' });
   });
 
   await t.test('isolates workspaces, authenticates delivery state and restores exact private bytes', async () => {
@@ -203,6 +236,7 @@ test('archives private mail history with exact mailbox proofs and restores it wi
     } finally { listener.release(); }
     const historical = { getKey, getActiveKey() { assert.fail('A leitura histórica requisitou uma chave para gravar.'); } };
     const recovered = repo(restored, historical);
+    assert.deepEqual(await readArchived(restored, 'default', 'owner'), await readArchived(pool, 'default', 'owner'));
     for (const [index, selection] of selections.entries()) {
       await withLegacyEmailMessage(directory, manifest, selection, async ({ message }) => {
         const borrowed = await recovered.withMessage(selection, reader => {

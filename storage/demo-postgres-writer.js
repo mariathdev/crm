@@ -13,6 +13,7 @@ import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
 import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSource, supportsContactAddress } from './inbox-contact-addresses.js';
 import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
+import { createArchivedEmailReader } from './email-messages.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -96,6 +97,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -141,6 +143,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const stageMoves = createInboxContactStageMoves({ pool: writerPool, keyProvider });
   const contactAddresses = createInboxContactAddresses(keyProvider);
   const emailDirectory = createEmailMailboxDirectory(keyProvider);
+  const archivedEmail = createArchivedEmailReader(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -305,7 +308,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'PATCH' && /^\/api\/leads\/\d+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
-      if (method === 'GET' && /^\/api\/email\/accounts(?:\/[a-f0-9-]{36})?$/.test(path)) return;
+      if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
@@ -496,7 +499,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
         listEmailDirectory(accountId, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
-            emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId }));
+            emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId, includeArchived: true }));
+        },
+        readArchivedEmail(query, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
+            archivedEmail.readInTransaction(tx, workspaceId, await requireViewer(tx), query));
         },
         readContactHistoryPage(id, before, maximumBytes, checkAccess) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
