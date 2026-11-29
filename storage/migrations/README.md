@@ -349,6 +349,14 @@ Use `reconcileLegacyAiActionHistory(directory, manifest, { workspaceId, custody,
 
 O AES-GCM legado autentica o envelope sob a chave da empresa. O manifesto fixa a cópia aceita. Uma definição atual pode ter sido atualizada depois da execução, e os registros antigos deixam a revisão executada indeterminada. Os estados `definition_revision_unrecorded` e `definition_updated_after_run` conservam essa distinção. Um resultado incerto ou interrompido permanece pausado. O relatório expõe ordinais, estados e códigos, incluindo a situação da custódia. A leitura privada empresta os bytes autenticados ao callback de recuperação durante seu uso e apaga o buffer quando ele termina. [Leitor](../legacy-ai-action-history.js) · [Ensaio](../../tests/legacy-ai-action-history.test.js)
 
+### Arquivo cifrado das execuções de ações de IA
+
+Depois da carga de identidades, execute `importLegacyAiActionRuns({ pool, auditPool, keyProvider, legacyCustody }, directory, manifest, { workspaceId })`. A migração 041 grava um registro cifrado e um checkpoint por execução admitida. Identificadores, resultados, datas e chaves de deduplicação ficam no envelope. Empresa, identidade importada, manifesto, plano, ordinal e estados históricos autenticam o destino. A evidência `workspace_only` registra o alcance do envelope legado e estados como `definition_missing` e `definition_revision_unrecorded` conservam a proveniência. Ações, workers e efeitos permanecem pausados, inclusive após o restauro.
+
+O relatório expõe os ordinais que ainda exigem revisão e os estados autenticados. Preserve a cópia aceita enquanto houver pendências, inclusive as confirmações de clientes. O envelope de uma execução pode conter um resultado histórico `confirmation_required`. As confirmações pendentes e seus argumentos ficam sob custódia no SQLite e exigem revisão própria.
+
+Inclua `crm.ai_action_run_history`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-action-run-history`. Use `withArchivedAiActionRun` com empresa, manifesto, `aiActionRunPlanSha256` retornado pela carga e ordinal para conferir os bytes no callback autorizado. Execute `python tests/postgres-context-smoke.py --ai-action-run-only` para provar interrupção, concorrência, isolamento e restauro. [Migração](041-ai-action-run-history.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-action-run-archive.test.js)
+
 ### Arquivo cifrado da configuração dos provedores de IA
 
 Depois da carga de identidades, execute `importLegacyAiProviders({ pool, auditPool, keyProvider, legacyCustody }, directory, manifest, { workspaceId })`. A custódia empresta um Buffer de 32 bytes por `getLegacyAiProviderKey({ workspaceId, sourceManifestSha256 })`, selecionado para a origem aprovada. A credencial conservada fica cifrada com o identificador do provedor. O destino vincula o envelope ao ordinal fixo do catálogo, à empresa, ao manifesto, à identidade e ao checkpoint.

@@ -1287,8 +1287,8 @@
         "Ensaiar retomada, duas empresas e restauro com chaves históricas."
       ],
       "priority": 99,
-      "passes": false,
-      "notes": "Plano 04-74. Depende da conciliação MIG-71 e do arquivo de definições MIG-69."
+      "passes": true,
+      "notes": "Plano 04-74 aceito com migração 041, retomada concorrente, isolamento, restauro em duas empresas com chaves históricas e revisão independente. Confirmações aguardam revisão sob custódia."
     },
     {
       "id": "MIG-73",

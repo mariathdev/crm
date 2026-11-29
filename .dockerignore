@@ -105,6 +105,7 @@
 !storage/legacy-ai-action-definitions.js
 !storage/legacy-ai-action-history.js
 !storage/ai-action-archive.js
+!storage/ai-action-run-archive.js
 !storage/legacy-ai-provider-config.js
 !storage/ai-provider-archive.js
 !storage/workflow-definitions.js
@@ -167,6 +168,7 @@
 !tests/legacy-oauth-fixture.js
 !tests/legacy-email-fixture.js
 !tests/legacy-workflow-fixture.js
+!tests/legacy-ai-action-history-fixture.js
 !tests/legacy-task-provenance-fixture.js
 !tests/legacy-meeting-fixture.js
 !tests/crm-16-integration-smoke.py

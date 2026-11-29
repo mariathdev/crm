@@ -15,6 +15,9 @@ const validId = value => typeof value === 'string' && legacyAiRecordId.test(valu
 const epoch = value => typeof value === 'bigint' && value >= 0n && value <= 8_640_000_000_000_000n;
 const sourceInvalid = () => Object.assign(new Error('O histórico das ações diverge da cópia aceita.'), { code: 'LEGACY_AI_ACTION_HISTORY_INVALID' });
 const supported = new Map([['run', 'ai_action_runs'], ['confirmation', 'ai_action_confirmations']]);
+const definitionStates = new Set(['definition_ambiguous', 'definition_missing', 'definition_time_unverified',
+  'definition_updated_after_run', 'definition_revision_unrecorded']);
+const runFields = ['kind', 'id', 'actionId', 'fingerprint', 'turnKey', 'turnScope', 'state', 'definition', 'createdAt', 'updatedAt', 'result'];
 const safeErrors = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH', 'LEGACY_AI_ACTION_HISTORY_INVALID']);
 
@@ -42,8 +45,7 @@ function runEvidence(row) {
   const state = isLegacyAiActionRunState(row.status) ? row.status : 'unknown';
   if (!validId(row.id) || row.matches !== 1n) codes.push('run_identity_unverified');
   if (!validId(row.action_id)) codes.push('definition_id_unverified');
-  if (!validDigest(row.fingerprint) || !validDigest(row.turn_scope) || row.key_matches !== 1n
-    || row.turn_key !== digest(row.fingerprint + ':' + row.turn_scope)) codes.push('run_deduplication_unverified');
+  if (row.key_matches !== 1n || !validTurnKey(row.fingerprint, row.turn_scope, row.turn_key)) codes.push('run_deduplication_unverified');
   if (row.fingerprint_ambiguous === 1n) codes.push('run_fingerprint_ambiguous');
   if (!epoch(row.created_at) || !epoch(row.updated_at) || row.created_at > row.updated_at) codes.push('run_time_unverified');
   if (state === 'unknown') codes.push('run_state_unrecognized');
@@ -67,7 +69,7 @@ function confirmationHistory(lookup, row) {
   for (const candidate of candidates) {
     seen = true;
     if (!['processing', 'uncertain', 'confirmation_required'].includes(candidate.status)
-      || !validDigest(candidate.turn_scope) || candidate.turn_key !== digest(row.fingerprint + ':' + candidate.turn_scope)
+      || !validTurnKey(row.fingerprint, candidate.turn_scope, candidate.turn_key)
       || !epoch(candidate.created_at) || !epoch(candidate.updated_at)
       || candidate.created_at > candidate.updated_at || candidate.created_at > issuedAt
       || (candidate.status === 'confirmation_required' && candidate.updated_at < issuedAt)) continue;
@@ -78,6 +80,7 @@ function confirmationHistory(lookup, row) {
 }
 
 function validPayload(kind, state, payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
   if (kind === 'run') {
     const resultState = state === 'processing' ? 'uncertain' : state;
     return payload.status === resultState && payload.ok === (state === 'succeeded');
@@ -86,6 +89,20 @@ function validPayload(kind, state, payload) {
   return fields.length <= 24 && fields.every(([name, value]) => /^[a-z][a-z0-9_]{0,63}$/.test(name)
     && !['constructor', 'prototype'].includes(name) && ((typeof value === 'string' && value.length > 0 && value.length <= 4000
       && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) || Number.isFinite(value) || typeof value === 'boolean'));
+}
+
+function validTurnKey(fingerprint, turnScope, turnKey) {
+  return validDigest(fingerprint) && validDigest(turnScope) && turnKey === digest(fingerprint + ':' + turnScope);
+}
+
+export function legacyAiActionRunArchiveMetadata(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+    || Object.keys(payload).length !== runFields.length || !runFields.every(key => Object.hasOwn(payload, key))) return null;
+  const { kind, id, actionId, fingerprint, turnKey, turnScope, state, definition, createdAt, updatedAt, result } = payload;
+  if (kind !== 'run' || !validId(id) || !validId(actionId) || !validTurnKey(fingerprint, turnScope, turnKey)
+    || ![createdAt, updatedAt].every(time => Number.isSafeInteger(time) && epoch(BigInt(time))) || createdAt > updatedAt
+    || !isLegacyAiActionRunState(state) || !definitionStates.has(definition) || !validPayload(kind, state, result)) return null;
+  return { state, definitionState: definition, envelopeBinding: 'workspace_only', ...paused };
 }
 
 function privateRecord(kind, row, state, definition, confirmation, payload) {

@@ -50,9 +50,10 @@ WHATSAPP_CATALOG_RESTORE_READY = "PostgreSQL: canais de WhatsApp prontos para ex
 AI_AGENT_ARCHIVE_RESTORE_READY = "PostgreSQL: agentes de IA prontos para exportação."
 AI_ACTION_ARCHIVE_RESTORE_READY = "PostgreSQL: definições de ações de IA prontas para exportação."
 AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores de IA prontas para exportação."
+AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA prontas para exportação."
 
 
-def verify(*, cutover_only=False):
+def verify(*, cutover_only=False, ai_action_run_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -776,6 +777,36 @@ def verify(*, cutover_only=False):
         print("PostgreSQL: cópia cifrada preservou duas credenciais, dois bloqueios e seus checkpoints.")
         run(*psql, "-d", "crm_ai_provider_archive_restore_fixture", "-c", "NOTIFY crm_test_ai_provider_archive_restore_complete")
 
+    def restore_ai_action_run_archive():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_ai_action_run_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.ai_action_run_history", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG71_CONTEUDO_PRIVADO", b"11111111-1111-4111-8111-111111111111", b"00000000-0000-4000-8000-000000000001",
+                   b"22222222-2222-4222-8222-222222222222", b"turnKey", b"invalidado")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.ai_action_run_history ") != 4 or dump.count(b"'execucoes-acoes-ia'") != 4
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia das execuções de ações diverge dos checkpoints ou expõe dados privados.")
+        run(*psql, "-d", "crm_ai_action_run_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada preservou quatro execuções de ações e seus checkpoints.")
+        run(*psql, "-d", "crm_ai_action_run_restore_fixture", "-c", "NOTIFY crm_test_ai_action_run_restore_complete")
+
+    def prepare_ai_action_run_archive():
+        for database in ("crm_ai_action_run_fixture", "crm_ai_action_run_restore_fixture"):
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
+                "-c", f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
+                "-c", f"GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
+
+    def run_ai_action_run_archive(*, build=False):
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []),
+                           "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-ai-action-run-archive.test.js"],
+                          AI_ACTION_RUN_ARCHIVE_RESTORE_READY, restore_ai_action_run_archive,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -881,6 +912,10 @@ def verify(*, cutover_only=False):
                 encoding="utf-8", capture_output=True)
         except subprocess.CalledProcessError:
             raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
+        if ai_action_run_only:
+            prepare_ai_action_run_archive()
+            run_ai_action_run_archive(build=True)
+            return
         for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture"):
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
                 "-c", f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
@@ -896,6 +931,7 @@ def verify(*, cutover_only=False):
             run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                 "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)
             return
+        prepare_ai_action_run_archive()
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_media_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_inbox_import_fixture TEMPLATE crm_fixture")
@@ -1382,11 +1418,15 @@ def verify(*, cutover_only=False):
                            "node", "--test", "--test-reporter=spec", "tests/postgres-ai-provider-archive.test.js"],
                           AI_PROVIDER_ARCHIVE_RESTORE_READY, restore_ai_provider_archive,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_ai_action_run_archive()
     finally:
         run("down", "--remove-orphans")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cutover-only", action="store_true", help="executa o ensaio de migração, restauro, escritor HTTP e fila de envios")
-    verify(cutover_only=parser.parse_args().cutover_only)
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--cutover-only", action="store_true", help="executa o ensaio de migração, restauro, escritor HTTP e fila de envios")
+    profile.add_argument("--ai-action-run-only", action="store_true", help="executa o restauro do histórico de execuções de ações de IA")
+    args = parser.parse_args()
+    verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only)

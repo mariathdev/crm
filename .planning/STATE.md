@@ -5,8 +5,8 @@ progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 92
-  completed_plans: 90
-  percent: 98
+  completed_plans: 91
+  percent: 99
 ---
 
 # Estado do projeto
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-74 · arquivo cifrado das execuções de ações de IA
+Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — aceitou a conciliação offline das execuções e confirmações de ações de IA em duas empresas.
+Last activity: 2026-11-29 — aceitou o restauro do arquivo cifrado das execuções de ações de IA em duas empresas.
 
 ## Próxima sessão
 
-O arquivo PostgreSQL das execuções reaproveita a conciliação aprovada. O ensaio integrado continua como critério de fechamento da fase. [Plano do arquivo](phases/04-migracao/04-74-PLAN.md) · [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O ensaio integrado continua como critério de fechamento da fase, com foco na transição das rotas e dos efeitos ativos. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

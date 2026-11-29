@@ -333,3 +333,11 @@ SELECT NOT EXISTS (
   \ir 040-ai-provider-configurations.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (40, 'ai-provider-configurations');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 41
+) AS apply_041 \gset
+\if :apply_041
+  \ir 041-ai-action-run-history.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (41, 'ai-action-run-history');
+\endif
