@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 46
-  completed_plans: 45
+  total_plans: 47
+  completed_plans: 46
   percent: 98
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-29 · carga cifrada de alertas
+Plan: 04-30 · conciliação da carga de operações
 
-Status: O restauro de páginas cifradas de tarefas foi conferido no PostgreSQL. A próxima fatia vincula alertas históricos às tarefas importadas, mantendo os efeitos pausados.
+Status: O restauro de páginas cifradas de alertas e tarefas foi conferido no PostgreSQL. A próxima fatia coordena a sequência de carga e audita vínculos, versões, leitura e checkpoints da instalação.
 
-Last activity: 2026-11-28 — MIG-26 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-28 — MIG-27 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Carga cifrada de tarefas](phases/04-migracao/04-28-SUMMARY.md) · [Carga cifrada de alertas](phases/04-migracao/04-29-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Carga cifrada de alertas](phases/04-migracao/04-29-SUMMARY.md) · [Conciliação da carga de operações](phases/04-migracao/04-30-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

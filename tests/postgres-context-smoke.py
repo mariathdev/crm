@@ -20,6 +20,7 @@ AD_CONFIGS_RESTORE_READY = "PostgreSQL: configurações de conversões prontas p
 AD_SALES_RESTORE_READY = "PostgreSQL: vendas de conversões prontas para exportação."
 AD_DELIVERIES_RESTORE_READY = "PostgreSQL: entregas de conversões prontas para exportação."
 OPERATION_TASKS_RESTORE_READY = "PostgreSQL: tarefas operacionais prontas para exportação."
+OPERATION_ALERTS_RESTORE_READY = "PostgreSQL: alertas operacionais prontos para exportação."
 
 
 def verify():
@@ -267,6 +268,25 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou cinco tarefas, dois vínculos de chave e cinco checkpoints de tarefas.")
         run(*psql, "-d", "crm_operation_tasks_restore_fixture", "-c", "NOTIFY crm_test_operation_tasks_restore_complete")
 
+    def restore_operation_alerts():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_operation_alerts_fixture",
+            "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.pipeline_catalog", "--table=crm.pipeline_catalog_stages",
+            "--table=crm.lead_pipeline_links", "--table=crm.imported_memberships", "--table=crm.import_batches",
+            "--table=crm.operation_task_import_keys", "--table=crm.operation_tasks", "--table=crm.operation_alerts", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG27_PRIVADO", b"mig27-tarefa-original", b"mig27-alerta-original", b"mig27-versao-futura",
+                   b"2026-11-28T18:12:00-03:00", b"2026-11-28T18:14:00-03:00")
+        if (dump.count(b"INSERT INTO crm.operation_alerts ") != 6
+                or dump.count(b"INSERT INTO crm.operation_tasks ") != 4
+                or dump.count(b"'alertas-operacionais'") != 4
+                or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia dos alertas diverge dos lotes ou contém conteúdo legível.")
+        run(*psql, "-d", "crm_operation_alerts_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou seis alertas, quatro tarefas e quatro checkpoints de alertas.")
+        run(*psql, "-d", "crm_operation_alerts_restore_fixture", "-c", "NOTIFY crm_test_operation_alerts_restore_complete")
+
     try:
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
         psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
@@ -299,6 +319,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_import_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_tasks_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_tasks_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_alerts_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_alerts_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -333,6 +355,9 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_operation_tasks_fixture, crm_operation_tasks_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_operation_tasks_fixture, crm_operation_tasks_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_operation_tasks_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_operation_alerts_fixture, crm_operation_alerts_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_operation_alerts_fixture, crm_operation_alerts_restore_fixture TO crm_runtime",
+            "-c", "GRANT CONNECT ON DATABASE crm_operation_alerts_fixture TO crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -462,6 +487,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-operation-tasks.test.js"],
                           OPERATION_TASKS_RESTORE_READY, restore_operation_tasks,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-operation-alerts.test.js"],
+                          OPERATION_ALERTS_RESTORE_READY, restore_operation_alerts,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")

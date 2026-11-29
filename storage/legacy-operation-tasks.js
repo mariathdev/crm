@@ -21,6 +21,10 @@ export function legacyOperationTaskPlanSha256(manifestSha256, batchSize) {
   return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.operation-tasks', formatVersion, manifestSha256, batchSize])).digest('hex');
 }
 
+export function legacyOperationAlertPlanSha256(tasksPlanSha256) {
+  return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.operation-alerts', formatVersion, tasksPlanSha256])).digest('hex');
+}
+
 function rows(database, sql) {
   const statement = database.prepare(sql);
   statement.setReadBigInts(true);
@@ -242,7 +246,17 @@ export async function verifyLegacyOperationTaskSource(directory, expectedInvento
   return { workspaceId, sourceManifestSha256 };
 }
 
-function privateTasks(database, batch, issues, batchSize) {
+function privatePayload(payload) {
+  try {
+    if (typeof payload !== 'string') throw new TypeError();
+    const content = JSON.parse(payload);
+    if (!content || typeof content !== 'object' || Array.isArray(content)) throw new TypeError();
+    return content;
+  } catch { throw invalid('O conteúdo privado de tarefas ou alertas é inválido.'); }
+}
+
+function privateTasks(database, batch, workspace, batchSize) {
+  const issues = new Map(workspace.diagnostics.filter(({ domain }) => domain === 'tasks').map(({ ordinal, code }) => [ordinal, code]));
   const columns = new Set(database.prepare('PRAGMA main.table_info(op_tasks)').all().map(row => row.name));
   const suggestion = columns.has('suggestion_key') ? 'suggestion_key' : 'NULL AS suggestion_key';
   const found = database.prepare(`SELECT id, payload, ${suggestion}, due_at, created_at, updated_at
@@ -251,12 +265,7 @@ function privateTasks(database, batch, issues, batchSize) {
   if (found.length !== batch.records.length) throw invalid('A página privada diverge do plano aceito de tarefas.');
   return found.map((row, index) => {
     const task = batch.records[index];
-    let content;
-    try {
-      if (typeof row.payload !== 'string') throw new TypeError();
-      content = JSON.parse(row.payload);
-    } catch { throw invalid('O conteúdo da tarefa legada é inválido.'); }
-    const { title, description = null, assigneeName = null } = content;
+    const { title, description = null, assigneeName = null } = privatePayload(row.payload);
     if (typeof title !== 'string' || !title.trim() || title.length > 200
       || (description !== null && (typeof description !== 'string' || description.length > 10000))
       || (assigneeName !== null && typeof assigneeName !== 'string')) {
@@ -268,24 +277,47 @@ function privateTasks(database, batch, issues, batchSize) {
   });
 }
 
-/** Authorize one task page from the accepted copy before selecting any private task content. */
-export async function readLegacyOperationTaskBatch(directory, expectedInventory, selection, { getLegacyKey } = {}) {
+function privateAlerts(database, batch, _workspace, batchSize) {
+  const found = database.prepare(`SELECT id, task_id, payload, created_at, read_at FROM main.op_alerts
+    ORDER BY created_at DESC, id COLLATE BINARY LIMIT ? OFFSET ?`).all(batchSize, (batch.batchNumber - 1) * batchSize);
+  if (found.length !== batch.records.length) throw invalid('A página privada diverge do plano aceito de alertas.');
+  return found.map((row, index) => {
+    const { message = null, dueAt: sourceDueAt = null } = privatePayload(row.payload);
+    if (message !== null && (typeof message !== 'string' || message.length > 10000)) throw invalid('O conteúdo do alerta legado é inválido.');
+    return { ...batch.records[index], id: row.id, taskId: row.task_id, message,
+      dueAt: sourceDueAt === null ? null : instant(sourceDueAt), sourceDueAt, sourceCreatedAt: row.created_at, sourceReadAt: row.read_at };
+  });
+}
+
+async function readPrivateOperationBatch(directory, expectedInventory, selection, { getLegacyKey } = {}, domain, project) {
   const { workspaceId, tasksPlanSha256, batchSize = 100, batchNumber } = selection ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
     || typeof tasksPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(tasksPlanSha256)) {
-    throw new TypeError('Informe a empresa e a página do plano aceito de tarefas.');
+    throw new TypeError('Informe a empresa e a página do plano aceito de operações.');
   }
   const manifest = structuredClone(expectedInventory);
   const plan = await planLegacyOperationTasks(directory, manifest, { batchSize });
   const workspace = plan.workspaces.find(item => item.workspaceId === workspaceId);
-  const batch = workspace?.tasks?.[batchNumber - 1];
+  const batch = workspace?.[domain]?.[batchNumber - 1];
   if (plan.planSha256 !== tasksPlanSha256 || !batch || workspace.origin !== 'custody_required') {
-    throw invalid('A página ou a origem da cópia de tarefas não consta no plano aceito.');
+    throw invalid('A página ou a origem da cópia de operações não consta no plano aceito.');
   }
   const { sourceManifestSha256 } = await verifyLegacyOperationTaskSource(directory, manifest, { workspaceId, getLegacyKey });
   const accepted = manifest.workspaces.find(item => item.id === workspaceId).databases
     .find(({ file }) => operationFile(file));
-  const issues = new Map(workspace.diagnostics.filter(({ domain }) => domain === 'tasks').map(({ ordinal, code }) => [ordinal, code]));
-  const tasks = await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => privateTasks(database, batch, issues, batchSize));
-  return { sourceManifestSha256, tasks };
+  const records = await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => project(database, batch, workspace, batchSize));
+  return { sourceManifestSha256, [domain]: records };
+}
+
+/** Authenticate the accepted copy before selecting one private task page. */
+export function readLegacyOperationTaskBatch(directory, expectedInventory, selection, custody) {
+  return readPrivateOperationBatch(directory, expectedInventory, selection, custody, 'tasks', privateTasks);
+}
+
+/** Authenticate the accepted copy before selecting one private alert page. */
+export async function readLegacyOperationAlertBatch(directory, expectedInventory, selection, custody) {
+  if (typeof selection?.tasksPlanSha256 !== 'string' || legacyOperationAlertPlanSha256(selection.tasksPlanSha256) !== selection.alertsPlanSha256) {
+    throw invalid('Informe o plano aceito de alertas da mesma cópia de operações.');
+  }
+  return readPrivateOperationBatch(directory, expectedInventory, { ...selection }, custody, 'alerts', privateAlerts);
 }

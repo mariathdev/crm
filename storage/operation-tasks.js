@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
-import { identityBatchId, isLegacyActorId } from './import-memberships.js';
+import { identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyOperationTaskPlanSha256, readLegacyOperationTaskBatch } from './legacy-operation-tasks.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
 
 const domain = 'tarefas-operacionais';
 const version = 1;
@@ -15,7 +15,7 @@ function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de tarefas.'), { code: 'IMPORT_OPERATION_TASKS_MISMATCH' });
 }
 
-function position({ workspaceId, sourceManifestSha256, tasksPlanSha256, batchSize = 100, batchNumber } = {}) {
+export function operationTaskPosition({ workspaceId, sourceManifestSha256, tasksPlanSha256, batchSize = 100, batchNumber } = {}) {
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100
     || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
     || [sourceManifestSha256, tasksPlanSha256].some(value => typeof value !== 'string' || !digestPattern.test(value))) {
@@ -58,13 +58,14 @@ function taskDueMillis(task) {
   } catch { throw mismatch(); }
 }
 
-function prepareTasks(tasks, scope, digest) {
+function prepareTasks(tasks, scope, digest, ordinals) {
   if (!Array.isArray(tasks) || !tasks.length || tasks.length > scope.batchSize) throw mismatch();
   const { workspaceId, sourceManifestSha256, batchSize, batchNumber } = scope;
+  const offset = (batchNumber - 1) * batchSize;
   const identityDigest = (type, value) => digest(['follow-leadz.crm.operation-task-identity', version, workspaceId, sourceManifestSha256, type, value]);
   return tasks.map((task, index) => {
-    const batchPosition = index + 1;
-    const ordinal = (batchNumber - 1) * batchSize + batchPosition;
+    const ordinal = ordinals ? ordinals[index] : offset + index + 1;
+    const batchPosition = ordinal - offset;
     if (task?.ordinal !== ordinal) throw mismatch();
     const { id, suggestionKey, ownerUserId, assigneeId, leadId, linkedLeadId, status, version: taskVersion, leadIssue } = task;
     const validLead = leadIssue === null
@@ -96,55 +97,44 @@ function pinForScope(pin, { identityBatchId, tasksPlanSha256 }) {
   return { ...pin, identityBatchId, tasksPlanSha256 };
 }
 
-function readRows(tx, { workspaceId, batchId, sourceManifestSha256, tasksPlanSha256, batchNumber, batchSize, identityBatchId }, pin) {
+const taskBatchFilter = `FROM crm.operation_tasks WHERE workspace_id=$1 AND batch_id=$2
+  AND source_manifest_sha256=$3 AND tasks_plan_sha256=$4 AND batch_number=$5 AND batch_size=$6
+  AND identity_batch_id=$7 AND identity_key_id=$8`;
+
+function taskBatchParameters({ workspaceId, batchId, sourceManifestSha256, tasksPlanSha256, batchNumber, batchSize, identityBatchId }, pin) {
+  return [workspaceId, batchId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(tasksPlanSha256, 'hex'), batchNumber, batchSize, identityBatchId, pin.id];
+}
+
+function readRows(tx, scope, pin, ordinals = null) {
   return tx.query(`SELECT task_ordinal::text AS ordinal, batch_position AS "batchPosition", pg_catalog.encode(task_id_digest,'hex') AS "idDigest",
     pg_catalog.encode(suggestion_digest,'hex') AS "suggestionDigest", owner_user_id AS "ownerUserId", assignee_user_id AS "assigneeId",
     contact_id::text AS "linkedLeadId", status, task_version::text AS "taskVersion", due_at_ms::text AS "dueMs", alerts_paused AS "alertsPaused",
     envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce,'hex') AS nonce, pg_catalog.encode(tag,'hex') AS tag,
-    pg_catalog.encode(ciphertext,'hex') AS ciphertext FROM crm.operation_tasks WHERE workspace_id=$1 AND batch_id=$2
-    AND source_manifest_sha256=$3 AND tasks_plan_sha256=$4 AND batch_number=$5 AND batch_size=$6
-    AND identity_batch_id=$7 AND identity_key_id=$8 ORDER BY batch_position`,
-  [workspaceId, batchId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(tasksPlanSha256, 'hex'), batchNumber, batchSize, identityBatchId, pin.id]);
+    pg_catalog.encode(ciphertext,'hex') AS ciphertext ${taskBatchFilter}
+    AND ($9::bigint[] IS NULL OR task_ordinal=ANY($9::bigint[])) ORDER BY batch_position`,
+  [...taskBatchParameters(scope, pin), ordinals]);
 }
 
-async function verifyActors(tx, { workspaceId, identityBatchId }, entries) {
-  const expected = new Map();
-  for (const { data: { ownerUserId, ownerActive, assigneeId, assigneeActive } } of entries) {
-    for (const [id, active] of [[ownerUserId, ownerActive], [assigneeId, assigneeActive]]) {
-      if (expected.has(id) && expected.get(id) !== active) throw mismatch();
-      expected.set(id, active);
-    }
-  }
-  const { rows } = await tx.query(`SELECT user_id AS id, active AND user_active AS active
-    FROM crm.imported_memberships WHERE workspace_id=$1 AND batch_id=$2 AND user_id=ANY($3::text[])`,
-  [workspaceId, identityBatchId, [...expected.keys()]]);
-  if (rows.length !== expected.size || rows.some(({ id, active }) => expected.get(id) !== active)) throw mismatch();
+function taskActors(entries) {
+  return entries.flatMap(({ data }) => [[data.ownerUserId, data.ownerActive], [data.assigneeId, data.assigneeActive]]);
 }
 
 async function sealRows(encryption, scope, pin, entries) {
   const sealed = [];
   for (const { row, data } of entries) {
-    const aad = context(scope, pin, row);
-    const envelope = await encryption.seal(aad, data);
-    if (!isDeepStrictEqual(await encryption.open(aad, envelope), data)) throw mismatch();
-    const { version, keyId, nonce, tag, ciphertext } = envelope;
-    sealed.push({ ...row, version, keyId, nonce: nonce.toString('hex'), tag: tag.toString('hex'), ciphertext: ciphertext.toString('hex') });
+    sealed.push({ ...row, ...await sealImportRecord(encryption, context(scope, pin, row), data) });
   }
   return sealed;
 }
 
 async function openRows(encryption, scope, pin, rows) {
   const tasks = [];
-  for (const row of rows) {
-    const { version, keyId, nonce, tag, ciphertext } = row;
-    tasks.push(await encryption.open(context(scope, pin, row), { version, keyId, nonce: Buffer.from(nonce, 'hex'),
-      tag: Buffer.from(tag, 'hex'), ciphertext: Buffer.from(ciphertext, 'hex') }));
-  }
+  for (const row of rows) tasks.push(await openImportRecord(encryption, context(scope, pin, row), row));
   return tasks;
 }
 
 async function writeRows(tx, scope, pin, entries, sealed) {
-  await verifyActors(tx, scope, entries);
+  if (!await matchesImportedActivity(tx, scope, taskActors(entries))) throw mismatch();
   const { workspaceId, identityBatchId, sourceManifestSha256, tasksPlanSha256, batchId, batchNumber, batchSize } = scope;
   const source = Buffer.from(sourceManifestSha256, 'hex');
   const plan = Buffer.from(tasksPlanSha256, 'hex');
@@ -179,35 +169,77 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
       ['follow-leadz.crm.operation-task-key-pin', version, workspaceId, sourceManifestSha256, tasksPlanSha256, identityBatchId], operation);
   }
 
-  async function readVerified(scope, { pin, digest }) {
+  async function readSnapshot(tx, scope, pin, ordinals) {
     const { workspaceId, batchId, tasksPlanSha256, batchNumber } = scope;
-    const rows = await withWorkspaceTransaction(pool, workspaceId, async tx => {
-      const { rows: [saved] } = await tx.query(`SELECT record_count FROM crm.import_batches
-        WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
-      [workspaceId, batchId, domain, Buffer.from(tasksPlanSha256, 'hex'), version, batchNumber]);
-      const { rows } = await readRows(tx, scope, pin);
-      if (!rows.length || saved?.record_count !== rows.length) throw mismatch();
-      return rows;
-    });
+    const { rows: [saved] } = await tx.query(`SELECT record_count FROM crm.import_batches
+      WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
+    [workspaceId, batchId, domain, Buffer.from(tasksPlanSha256, 'hex'), version, batchNumber]);
+    const { rows } = await readRows(tx, scope, pin, ordinals);
+    let count = rows.length;
+    if (ordinals) {
+      if (rows.length !== ordinals.length) throw mismatch();
+      const { rows: [total] } = await tx.query(`SELECT count(*)::int AS count ${taskBatchFilter}`, taskBatchParameters(scope, pin));
+      count = total.count;
+    }
+    if (!rows.length || saved?.record_count !== count) throw mismatch();
+    return rows;
+  }
+
+  async function authenticatedBatch(scope, { pin, digest }, ordinals) {
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readSnapshot(tx, scope, pin, ordinals));
     const tasks = await withBatchRecordEncryption(keyProvider, encryption => openRows(encryption, scope, pin, rows));
-    const entries = prepareTasks(tasks, scope, digest);
+    const entries = prepareTasks(tasks, scope, digest, ordinals);
     if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
-    await withWorkspaceTransaction(pool, workspaceId, async tx => {
-      if (!isDeepStrictEqual(await readPin(tx, scope), pinForScope(pin, scope))) throw mismatch();
-      await verifyActors(tx, scope, entries);
-    });
-    return tasks;
+    return { rows, tasks, scope, ordinals, actors: taskActors(entries) };
+  }
+
+  async function assertBatchesUnchanged(tx, scope, pin, batches) {
+    if (!isDeepStrictEqual(await readPin(tx, scope), pinForScope(pin, scope))
+      || !await matchesImportedActivity(tx, scope, batches.flatMap(batch => batch.actors))) throw mismatch();
+    for (const batch of batches) {
+      if (!isDeepStrictEqual(await readSnapshot(tx, batch.scope, pin, batch.ordinals), batch.rows)) throw mismatch();
+    }
+  }
+
+  async function readVerified(scope, identity) {
+    const batch = await authenticatedBatch(scope, identity);
+    await withWorkspaceTransaction(pool, scope.workspaceId, tx => assertBatchesUnchanged(tx, scope, identity.pin, [batch]));
+    return batch.tasks;
   }
 
   return {
     readBatch(selection) {
-      const scope = position(selection);
+      const scope = operationTaskPosition(selection);
       return withIdentity(scope, false, identity => readVerified(scope, identity));
+    },
+    async verifyTaskReferences(selection, ordinals) {
+      const scope = operationTaskPosition(selection);
+      const requested = new Set(ordinals);
+      if (!requested.size || requested.size > 100 || [...requested].some(ordinal => !Number.isSafeInteger(ordinal) || ordinal < 1)) throw mismatch();
+      const grouped = new Map();
+      for (const ordinal of [...requested].sort((first, second) => first - second)) {
+        const batchNumber = Math.ceil(ordinal / scope.batchSize);
+        if (!grouped.has(batchNumber)) grouped.set(batchNumber, []);
+        grouped.get(batchNumber).push(ordinal);
+      }
+      return withIdentity(scope, false, async identity => {
+        const batches = [];
+        const tasks = new Map();
+        for (const [batchNumber, ids] of grouped) {
+          const batch = await authenticatedBatch(operationTaskPosition({ ...scope, batchNumber }), identity, ids);
+          for (const { ordinal, id, status, version, assigneeId, dueAt } of batch.tasks) {
+            tasks.set(ordinal, { id, status, version, assigneeId, dueAt });
+          }
+          batches.push({ rows: batch.rows, actors: batch.actors, scope: batch.scope, ordinals: batch.ordinals });
+        }
+        if (tasks.size !== requested.size) throw mismatch();
+        return { tasks, assertUnchanged: tx => assertBatchesUnchanged(tx, scope, identity.pin, batches) };
+      });
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
       const { tasks, sourceManifestSha256 } = await readLegacyOperationTaskBatch(directory, inventory, chosen, custody);
-      const scope = position({ ...chosen, sourceManifestSha256 });
+      const scope = operationTaskPosition({ ...chosen, sourceManifestSha256 });
       return withIdentity(scope, true, async identity => {
         const entries = prepareTasks(tasks, scope, identity.digest);
         const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealRows(encryption, scope, identity.pin, entries));

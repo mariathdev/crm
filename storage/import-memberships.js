@@ -31,6 +31,18 @@ export async function hasImportedActors(tx, { workspaceId, identityBatchId, sour
   return checkpoint?.actors === actors.length;
 }
 
+export async function matchesImportedActivity(tx, { workspaceId, identityBatchId }, actors) {
+  const expected = new Map();
+  for (const [id, active] of actors) {
+    if (expected.has(id) && expected.get(id) !== active) return false;
+    expected.set(id, active);
+  }
+  const { rows } = await tx.query(`SELECT user_id AS id, active AND user_active AS active
+    FROM crm.imported_memberships WHERE workspace_id=$1 AND batch_id=$2 AND user_id=ANY($3::text[])`,
+  [workspaceId, identityBatchId, [...expected.keys()]]);
+  return rows.length === expected.size && rows.every(({ id, active }) => expected.get(id) === active);
+}
+
 function selectWorkspaceMemberships(snapshot, workspaceId) {
   const { manifestSha256, workspaceIds, users, memberships } = snapshot ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || typeof manifestSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(manifestSha256)

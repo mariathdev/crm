@@ -88,7 +88,8 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.ad_delivery_import_keys') IS NULL
        AND to_regclass('crm.ad_conversion_deliveries') IS NULL
        AND to_regclass('crm.operation_task_import_keys') IS NULL
-       AND to_regclass('crm.operation_tasks') IS NULL")"
+       AND to_regclass('crm.operation_tasks') IS NULL
+       AND to_regclass('crm.operation_alerts') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
 fi
@@ -98,7 +99,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 18 ]]
+[[ ${#applied_versions[@]} == 19 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -117,8 +118,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[15]}" == 16\|ad-conversion-sales\|* ]]
 [[ "${applied_versions[16]}" == 17\|ad-conversion-deliveries\|* ]]
 [[ "${applied_versions[17]}" == 18\|operation-tasks\|* ]]
+[[ "${applied_versions[18]}" == 19\|operation-alerts\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 018 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 019 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -140,9 +142,9 @@ BEGIN
                       'crm.ad_conversion_connections'::regclass, 'crm.ad_conversion_rules'::regclass,
                       'crm.ad_conversion_sales'::regclass, 'crm.ad_delivery_import_keys'::regclass,
                       'crm.ad_conversion_deliveries'::regclass, 'crm.operation_task_import_keys'::regclass,
-                      'crm.operation_tasks'::regclass)
+                      'crm.operation_tasks'::regclass, 'crm.operation_alerts'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 23 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 24 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

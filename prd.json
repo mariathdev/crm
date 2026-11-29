@@ -702,8 +702,21 @@
         "Verificar rollback, repetição concorrente e restauro com as chaves históricas de duas empresas."
       ],
       "priority": 54,
+      "passes": true,
+      "notes": "Plano 04-29 aprovado em revisão independente. Restaurou seis alertas e quatro checkpoints de duas empresas em PostgreSQL, com o conteúdo original e a pausa preservados."
+    },
+    {
+      "id": "MIG-28",
+      "title": "Coordenar a carga de operações e auditar o destino",
+      "description": "Retomar e conciliar a carga de tarefas e alertas cifrados com o auditor da mesma base e relatório por empresa.",
+      "acceptanceCriteria": [
+        "Verificar manifesto, origem autenticada, caixa comercial e papel de auditoria da mesma base antes de gravar.",
+        "Retomar tarefas e alertas após interrupção e rotação, reaproveitando a cópia conferida e mantendo os efeitos pausados.",
+        "Detectar registros, vínculos e checkpoints excedentes e relatar estado, leitura e conciliação sem conteúdo privado."
+      ],
+      "priority": 55,
       "passes": false,
-      "notes": "Plano 04-29. Depende do inventário aceito de tarefas e alertas e dos checkpoints de tarefas cifradas e identidade."
+      "notes": "Plano 04-30. Depende da caixa comercial e dos repositórios de tarefas e alertas autenticados."
     }
   ]
 }

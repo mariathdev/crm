@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 const version = 1;
 const algorithm = 'aes-256-gcm';
@@ -165,4 +166,17 @@ export async function withPinnedImportKey(keyProvider, keyScope, stored, coordin
     if (stored && stored.verificationTag !== verificationTag) throw keyUnavailable();
     return await operation({ pin: { id, verificationTag }, digest });
   } finally { key.fill(0); }
+}
+
+/** Encode an envelope for SQL bulk imports and verify the key can reopen it before persisting. */
+export async function sealImportRecord(encryption, context, value) {
+  const envelope = await encryption.seal(context, value);
+  if (!isDeepStrictEqual(await encryption.open(context, envelope), value)) throw invalidEnvelope();
+  const { version, keyId, nonce, tag, ciphertext } = envelope;
+  return { version, keyId, nonce: nonce.toString('hex'), tag: tag.toString('hex'), ciphertext: ciphertext.toString('hex') };
+}
+
+export function openImportRecord(encryption, context, { version, keyId, nonce, tag, ciphertext }) {
+  return encryption.open(context, { version, keyId, nonce: Buffer.from(nonce, 'hex'),
+    tag: Buffer.from(tag, 'hex'), ciphertext: Buffer.from(ciphertext, 'hex') });
 }
