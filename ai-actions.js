@@ -15,6 +15,7 @@ export class AiActionError extends Error {
 const fail = (status, message, code) => { throw new AiActionError(status, message, code); };
 const MASK = '••••••••';
 const MAX_RESULT_BYTES = 16384;
+export const aiActionConfirmationLifetimeMs = 15 * 60_000;
 const own = (object, key) => Object.hasOwn(object, key);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
@@ -371,7 +372,7 @@ export function createAiActions({ directory, workspaceId = 'default', transport,
     if (action.requireConfirmation) {
       const pending = db.prepare('SELECT * FROM ai_action_confirmations WHERE fingerprint=? AND expires_at>?').get(fingerprint, timestamp());
       if (!pending || pending.turn_id === context.turnId || !affirmative(context.confirmationText)) {
-        db.prepare('INSERT OR REPLACE INTO ai_action_confirmations VALUES(?,?,?,?)').run(fingerprint, context.turnId, timestamp() + 15 * 60000, encrypt(args));
+        db.prepare('INSERT OR REPLACE INTO ai_action_confirmations VALUES(?,?,?,?)').run(fingerprint, context.turnId, timestamp() + aiActionConfirmationLifetimeMs, encrypt(args));
         return saveRun(id, { ok: false, status: 'confirmation_required', confirmationPrompt: confirmationPrompt(action, args), message: 'Peça confirmação explícita ao cliente e aguarde uma nova mensagem antes de executar.' });
       }
       db.prepare('DELETE FROM ai_action_confirmations WHERE fingerprint=?').run(fingerprint);

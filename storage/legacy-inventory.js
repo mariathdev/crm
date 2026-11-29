@@ -369,3 +369,7 @@ export function inspectAcceptedLegacyAiActionSources(directory, workspaceId, { a
   return inspectAcceptedSources(directory, workspaceId, [[actionSource, actions], [operationsSource, operations]], inspect,
     { primary: null, recheckSources: true });
 }
+
+export function inspectAcceptedLegacyAiActionHistory(directory, workspaceId, actions, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[actionSource, actions]], inspect, { primary: actionSource, recheckSources: true });
+}

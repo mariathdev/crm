@@ -103,6 +103,7 @@
 !storage/legacy-ai-agent-config.js
 !storage/ai-agent-archive.js
 !storage/legacy-ai-action-definitions.js
+!storage/legacy-ai-action-history.js
 !storage/ai-action-archive.js
 !storage/legacy-ai-provider-config.js
 !storage/ai-provider-archive.js

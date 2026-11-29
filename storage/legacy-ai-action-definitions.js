@@ -62,7 +62,7 @@ function calendarEvidence(database, members) {
   };
 }
 
-function openConfiguration(encrypted, key, workspaceId) {
+export function openLegacyAiActionEnvelope(encrypted, key, workspaceId) {
   const frame = Buffer.from(encrypted, 'base64');
   let part, final, opened;
   try {
@@ -76,8 +76,8 @@ function openConfiguration(encrypted, key, workspaceId) {
   try {
     opened = Buffer.concat([part, final]);
     const config = JSON.parse(decoder.decode(opened));
-    return config && typeof config === 'object' && !Array.isArray(config) ? { config } : { code: 'action_configuration_requires_review' };
-  } catch { return { code: 'action_configuration_requires_review' }; }
+    return config && typeof config === 'object' && !Array.isArray(config) ? { value: config } : { code: 'action_payload_requires_review' };
+  } catch { return { code: 'action_payload_requires_review' }; }
   finally { opened?.fill(0); part.fill(0); final.fill(0); }
 }
 
@@ -127,9 +127,10 @@ async function withActionScan(directory, { selection, sources, count, members },
           const candidate = await custodyKey();
           if (!active) throw invalid();
           if (!candidate) { await emit({ ordinal, code: 'action_key_unavailable' }); continue; }
-          const opened = openConfiguration(row.encrypted, candidate, workspaceId);
-          if (!opened.config) { await emit({ ordinal, code: opened.code }); continue; }
-          const { config } = opened;
+          const opened = openLegacyAiActionEnvelope(row.encrypted, candidate, workspaceId);
+          if (!opened.value) { await emit({ ordinal, code: opened.code === 'action_authentication_failed'
+            ? opened.code : 'action_configuration_requires_review' }); continue; }
+          const { value: config } = opened;
           if (!validStoredAiActionDefinition(config) || config.name !== row.name) {
             await emit({ ordinal, code: 'action_configuration_requires_review' });
             continue;

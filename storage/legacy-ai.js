@@ -8,7 +8,7 @@ import { legacyUtcMillis } from './legacy-snapshot.js';
 import { readLegacyWorkflowAgentReferences } from './legacy-workflows.js';
 
 const responseStates = new Set(['pending', 'processing', 'interrupted']);
-const actionRunStates = new Set(['succeeded', 'failed', 'processing', 'uncertain', 'confirmation_required', 'cancelled']);
+export const isLegacyAiActionRunState = value => ['succeeded', 'failed', 'processing', 'uncertain', 'confirmation_required', 'cancelled'].includes(value);
 const maxRuntimeInteger = BigInt(Number.MAX_SAFE_INTEGER);
 export const maxAiActionArchiveBytes = 24 * 1024 * 1024;
 const maxAiActionEnvelopeText = 4 * Math.ceil((maxAiActionArchiveBytes + 28) / 3);
@@ -20,6 +20,7 @@ const paused = { generationPaused: true, actionsPaused: true, workersPaused: tru
 const sourceErrors = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH']);
 const privateText = (field, maximum, configurations) => configurations ? `CAST(${bounded(field, maximum)} AS BLOB)` : bounded(field, maximum);
+const boundedInteger = field => `CASE WHEN typeof(${field})='integer' THEN ${field} END`;
 
 function decodeFields(row, fields, decoder) {
   for (const key of fields) {
@@ -324,7 +325,7 @@ function actionHistory(database, actions) {
     ${bounded('r.status', 64)} AS status, r.created_at, r.updated_at, count(*) OVER(PARTITION BY r.id COLLATE BINARY) AS matches
     FROM ai_actions.ai_action_runs r ORDER BY r.id COLLATE BINARY`)) {
     const codes = [];
-    const state = actionRunStates.has(row.status) ? row.status : 'unknown';
+    const state = isLegacyAiActionRunState(row.status) ? row.status : 'unknown';
     const options = actions.byId.get(row.action_id) ?? [];
     if (!id(row.id) || row.matches !== 1n) codes.push('action_run_id_unverified');
     if (!epoch(row.created_at) || !epoch(row.updated_at) || row.created_at > row.updated_at) codes.push('action_run_time_unverified');
@@ -336,6 +337,67 @@ function actionHistory(database, actions) {
       ...(options.length === 1 && { actionOrdinal: options[0].ordinal }) });
   }
   return { source: 'present', rows, confirmations: candidates };
+}
+
+/** Stream bounded private action history in the same order as the accepted primary keys. */
+export function readLegacyAiActionHistoryRows(database, kind) {
+  const run = kind === 'run';
+  const name = run ? 'ai_action_runs' : 'ai_action_confirmations';
+  const fields = run ? ['id', 'action_id', 'fingerprint', 'turn_key', 'turn_scope', 'status', 'encrypted', 'created_at', 'updated_at']
+    : ['fingerprint', 'turn_id', 'expires_at', 'encrypted'];
+  if (!table(database, 'main', name, fields)) return null;
+  // The first 16 base64 characters are the 12-byte GCM nonce. All three tables share one encryption domain.
+  const nonces = ['ai_actions', 'ai_action_runs', 'ai_action_confirmations']
+    .filter(candidate => table(database, 'main', candidate, ['encrypted']))
+    .map(candidate => `SELECT substr(encrypted,1,16) AS nonce FROM main.${candidate}
+      WHERE typeof(encrypted)='text' AND length(encrypted)>=40`).join(' UNION ALL ');
+  const coordinate = run ? 'r.id' : 'r.fingerprint';
+  const encoding = database.prepare('PRAGMA main.encoding').get().encoding;
+  const unitSize = encoding.startsWith('UTF-16') ? 2 : 1;
+  const maximumEnvelope = unitSize * 4 * Math.ceil(((run ? 16 : 512) * 1024 + 28) / 3);
+  const text = (field, maximum = 144) => privateText(field, maximum, true);
+  const extra = run
+    ? `${text('r.id')} AS id, ${text('r.action_id')} AS action_id, ${text('r.turn_key')} AS turn_key,
+       ${text('r.turn_scope')} AS turn_scope, ${text('r.status', 64)} AS status,
+       ${boundedInteger('r.created_at')} AS created_at, ${boundedInteger('r.updated_at')} AS updated_at,
+       count(*) OVER(PARTITION BY r.turn_key COLLATE BINARY) AS key_matches,
+       r.fingerprint COLLATE BINARY IN (SELECT fingerprint FROM conflicts) AS fingerprint_ambiguous,`
+    : `${text('r.turn_id', 800)} AS turn_id, ${boundedInteger('r.expires_at')} AS expires_at,`;
+  const fingerprintConflicts = run ? `, conflicts AS (
+      SELECT fingerprint FROM main.ai_action_runs WHERE ${bounded('fingerprint', 128)} IS NOT NULL AND length(fingerprint)=64
+      GROUP BY fingerprint COLLATE BINARY HAVING count(DISTINCT COALESCE(${bounded('action_id', 144)},'' ) COLLATE BINARY)>1
+    )` : '';
+  return query(database, `WITH repeated AS (
+      SELECT nonce FROM (${nonces}) GROUP BY nonce COLLATE BINARY HAVING count(*)>1
+    )${fingerprintConflicts}
+    SELECT ${extra} ${text('r.fingerprint')} AS fingerprint,
+     ${bounded('r.encrypted', maximumEnvelope)} AS encrypted,
+     substr(r.encrypted,1,16) COLLATE BINARY IN (SELECT nonce FROM repeated) AS repeated_nonce,
+     count(*) OVER(PARTITION BY ${coordinate} COLLATE BINARY) AS matches
+     FROM main.${name} r ORDER BY ${coordinate} COLLATE BINARY`);
+}
+
+export function legacyAiActionDefinitionLookup(database) {
+  const lookup = table(database, 'main', 'ai_actions', ['id', 'created_at', 'updated_at'])
+    && database.prepare(`SELECT ${bounded('created_at', 160)} AS created_at, ${bounded('updated_at', 160)} AS updated_at
+      FROM main.ai_actions WHERE id COLLATE BINARY=? LIMIT 2`);
+  return value => lookup ? lookup.all(value) : [];
+}
+
+export function legacyAiActionConfirmationHistoryLookup(database) {
+  const fields = ['fingerprint', 'turn_key', 'turn_scope', 'status', 'created_at', 'updated_at'];
+  const lookup = table(database, 'main', 'ai_action_runs', fields)
+    && database.prepare(`SELECT ${bounded('turn_key', 144)} AS turn_key, ${bounded('turn_scope', 144)} AS turn_scope,
+      ${bounded('status', 64)} AS status, ${boundedInteger('created_at')} AS created_at, ${boundedInteger('updated_at')} AS updated_at
+      FROM main.ai_action_runs WHERE fingerprint COLLATE BINARY=?`);
+  if (lookup) lookup.setReadBigInts(true);
+  return fingerprint => lookup ? lookup.iterate(fingerprint) : null;
+}
+
+export function decodeLegacyAiActionHistoryRow(database, kind) {
+  const decoder = sourceDecoder(database, 'main');
+  const fields = kind === 'run' ? ['id', 'action_id', 'fingerprint', 'turn_key', 'turn_scope', 'status'] : ['fingerprint', 'turn_id'];
+  return row => decodeFields(row, fields, decoder);
 }
 
 function queueRoutes(database) {

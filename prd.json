@@ -1274,8 +1274,8 @@
         "Ensaiar duas empresas e publicar somente os ordinais, as contagens e os códigos de conciliação."
       ],
       "priority": 98,
-      "passes": false,
-      "notes": "Plano 04-73. Usa o inventário da MIG-66 e as definições autenticadas pela MIG-69."
+      "passes": true,
+      "notes": "Plano 04-73 aceito com dados sintéticos de duas empresas, 30 testes focados, 629 aprovações no Compose e revisão independente. Resultados e confirmações ficam pausados e a revisão histórica permanece indeterminada."
     },
     {
       "id": "MIG-72",
