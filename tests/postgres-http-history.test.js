@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,9 @@ import pg from 'pg';
 import { createAuth } from '../auth.js';
 import { openCrm } from '../crm.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { createDurableManualSend } from '../storage/durable-manual-send.js';
+import { createManualSendAuthorization } from '../storage/manual-send-worker.js';
+import { createSendIntentRepository } from '../storage/send-intents.js';
 import { withLegacyHistorySnapshot } from '../storage/legacy-history.js';
 import { importLegacyHistory } from '../storage/legacy-history-import.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from '../storage/message-attachments.js';
@@ -86,6 +89,24 @@ function asLeadMessage(message) {
   return row;
 }
 
+function recordDemoReply(repository, directory) {
+  return async ({ tx, workspaceId, message }) => {
+    try {
+      const createdAt = new Date().toISOString();
+      const saved = await repository.appendMessageInTransaction(tx, workspaceId, message.leadId, {
+        direction: 'out', body: message.body, externalId: message.providerReference, createdAt,
+        metadata: { sourceCreatedAt: createdAt, senderUserId: message.actorId, senderKind: 'human',
+          channelId: message.channelId, account: message.accountId }
+      });
+      if (existsSync(join(directory, 'fail-confirmation'))) throw new Error('Interrupção sintética da confirmação.');
+      return saved;
+    } catch (error) {
+      writeFileSync(join(directory, 'confirmation-error'), String(error.code ?? error.name));
+      throw error;
+    }
+  };
+}
+
 function asExportMessage(row) {
   return {
     id: row.id, data: row.created_at, direcao: row.direction, autor: row.sender_user_name,
@@ -128,6 +149,34 @@ if (childFixture) {
       const value = await attachments.get(workspaceId, { id: mapping.id, messageId: mapping.messageId });
       return value && { kind: mapping.kind, name: value.name, mime: value.mime, bytes: value.bytes };
     };
+    if (configuration.durable) {
+      const offline = () => existsSync(join(configuration.directory, 'destination-offline'));
+      const delivery = runtime.deliveryFor;
+      runtime.deliveryFor = (...args) => {
+        if (offline()) throw Object.assign(new Error('Destino indisponível na prova.'), { status: 409 });
+        return delivery(...args);
+      };
+      const authorize = createManualSendAuthorization({
+        findActor: ({ actorId }) => runtime.team().find(actor => actor.id === actorId),
+        async findLead({ tx, leadId }) {
+          const { rowCount } = await tx.query('SELECT 1 FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId, leadId]);
+          return rowCount ? runtime.crm.get(Number(leadId)) : null;
+        },
+        findDestination({ leadId }) {
+          return { channelId: 'demo', accountId: 'demo', ready: !offline() && runtime.crm.get(Number(leadId))?.channel === 'demo' };
+        },
+        isSuppressed: ({ leadId }) => runtime.crm.optedOut(Number(leadId))
+      });
+      runtime.durableManualSend = createDurableManualSend({
+        workspaceId, pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory), authorize,
+        recordConfirmation: recordDemoReply(repository, configuration.directory),
+        send({ jobId, leadId, channelId, accountId }) {
+          const receipt = { accepted: true, leadId, channelId, accountId, providerReference: 'demo-' + randomUUID() };
+          appendFileSync(join(configuration.directory, 'demo-transport.jsonl'), JSON.stringify({ jobId, workspaceId, receipt }) + '\n');
+          return receipt;
+        }
+      });
+    }
     return runtime;
   };
 
@@ -182,6 +231,10 @@ if (childFixture) {
               channelId: 'demo', createdAt: timestamp, userId: 'owner', userName: 'Dono sintético', senderKind: 'human'
             });
           }
+          const demo = crm.receive({ channel: 'demo', address: 'durable-demo', name: label, body: 'Entrada sintética',
+            externalId: 'entrada-demo', createdAt: timestamp, suppressAutomation: true });
+          assert.equal(demo.id, 2);
+          crm.assignLead(demo.id, { id: 'owner', name: 'Dono sintético' });
         } finally { crm.close(); }
         const source = { filename, workspaceId: workspace.id, contactId };
         const manifest = await withLegacyHistorySnapshot(source, snapshot => snapshot.listMessages().messages
@@ -195,6 +248,7 @@ if (childFixture) {
           assert.equal(await attachments.countForContact(workspace.id, contactId), 0);
         }
         assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
+        await importLegacyHistory({ repository, attachments }, { ...source, contactId: 2 });
         if (index === 0) {
           assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
           await repository.addMessage(workspace.id, contactId, {
@@ -266,11 +320,90 @@ if (childFixture) {
           assert.equal(count.rows[0].messages, 85);
         });
       }
+      await exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces });
     } finally {
       await pool.end();
       rmSync(directory, { recursive: true, force: true });
     }
   });
+}
+
+async function exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces }) {
+  const directory = configuration.directory;
+  const calls = () => readFileSync(join(directory, 'demo-transport.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const commandId = randomUUID(), failFlag = join(directory, 'fail-confirmation');
+  const key = { 'Idempotency-Key': commandId };
+  const first = { body: 'Nova resposta da primeira empresa' }, second = { body: 'Nova resposta da segunda empresa' };
+  await withServer(dataDirectory, { ...configuration, durable: true }, async api => {
+    const restricted = await api('/api/auth/login', { email: readerEmail, password });
+    assert.ok([403, 404].includes((await api('/api/leads/2', first, restricted.cookie, key)).status));
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    assert.equal((await api('/api/leads/2', first, owner.cookie)).status, 400);
+    const sameCommand = await Promise.all([1, 2].map(() => api('/api/leads/2', first, owner.cookie, key)));
+    const response = sameCommand.find(item => item.status === 201) ?? sameCommand[0];
+    const diagnostic = join(directory, 'confirmation-error');
+    assert.equal(response.status, 201, existsSync(diagnostic) ? readFileSync(diagnostic, 'utf8') : response.body);
+    for (const repeated of sameCommand) assert.ok(repeated.status === 409 || repeated.body === response.body);
+    assert.equal((await api('/api/leads/2', first, owner.cookie, key)).body, response.body);
+    assert.equal((await api('/api/leads/2', second, owner.cookie, key)).status, 409);
+    const offline = join(directory, 'destination-offline');
+    writeFileSync(offline, '');
+    try {
+      assert.equal((await api('/api/leads/2', first, owner.cookie, key)).body, response.body);
+      assert.equal((await api('/api/leads/2', first, owner.cookie, { 'Idempotency-Key': randomUUID() })).status, 409);
+    } finally { rmSync(offline); }
+    assert.equal(calls().length, 1);
+    assert.ok(JSON.parse((await api('/api/leads/2', undefined, owner.cookie)).body).messages.some(row => row.body === first.body));
+
+    const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+    assert.equal(switched.status, 200);
+    writeFileSync(failFlag, '');
+    assert.equal((await api('/api/leads/2', second, switched.cookie, key)).status, 502);
+    assert.equal((await api('/api/leads/2', second, switched.cookie, key)).status, 502);
+  });
+  rmSync(failFlag);
+  // Reopen the actual server after the failure to verify the persisted attempt cannot re-send.
+  await withServer(dataDirectory, { ...configuration, durable: true }, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+    assert.equal((await api('/api/leads/2', second, switched.cookie, key)).status, 502);
+  });
+  const sent = calls();
+  assert.deepEqual(sent.map(row => row.workspaceId), workspaces.map(({ id }) => id));
+  assert.equal(await repository.countMessages(workspaces[1].id, 2), 1);
+  const [late] = sent.slice(1);
+  const { rows: [attempt] } = await withWorkspaceTransaction(pool, late.workspaceId, tx => tx.query(
+    'SELECT id AS "attemptId",lease_id AS "leaseId" FROM crm.send_attempts WHERE workspace_id=$1 AND intent_id=$2',
+    [late.workspaceId, late.jobId]));
+  const intents = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, directory),
+    recordConfirmation: recordDemoReply(repository, directory) });
+  assert.equal(await intents.confirmReceipt(late.workspaceId, { ...attempt, jobId: late.jobId }, late.receipt), true);
+  for (const [index, workspace] of workspaces.entries()) {
+    const { messages } = await repository.page(workspace.id, 2);
+    const outbound = messages.filter(message => message.direction === 'out');
+    assert.equal(outbound.length, 1);
+    assert.equal(outbound[0].body, [first, second][index].body);
+    const legacy = openCrm(join(workspace.directory, 'inbox.sqlite'), { externalAutomations: true });
+    try {
+      assert.equal(legacy.messages(2).length, 1);
+      const [message] = outbound;
+      const { channelId, account, senderUserId, senderKind } = message.metadata;
+      // The PostgreSQL writer is stopped before merging the exact confirmed receipt into the fallback copy.
+      for (let retry = 0; retry < 2; retry += 1) legacy.recordOutbound(2, message.externalId, message.body, false, null, account,
+        { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt });
+      const local = legacy.messages(2).filter(row => row.direction === 'out');
+      assert.deepEqual(local.map(row => [row.body, row.raw_external_id, row.sender_user_id]),
+        [[message.body, message.externalId, senderUserId]]);
+    }
+    finally { legacy.close(); }
+  }
+  await withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    assert.ok(JSON.parse((await api('/api/leads/2', undefined, owner.cookie)).body).messages.some(row => row.body === first.body));
+    const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+    assert.ok(JSON.parse((await api('/api/leads/2', undefined, switched.cookie)).body).messages.some(row => row.body === second.body));
+  });
+  assert.equal(calls().length, 2);
 }
 
 function cookieHeader(values) {

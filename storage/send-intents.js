@@ -120,15 +120,34 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       return { jobId: original.id, availableAt, replayed: true };
     },
 
-    async reserveNext(workspaceId, { leaseMs = 30_000 } = {}) {
+    /** The HTTP caller has revalidated access to the lead before matching a previous command. */
+    async findManualReplay(workspaceId, { commandId, actorId, leadId, channelId, body }) {
+      if (!isUuid(commandId)) throw new TypeError('Informe uma chave de comando válida.');
+      const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
+        SELECT id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
+        FROM crm.send_intents WHERE workspace_id=$1 AND kind='manual-message' AND command_id=$2
+      `, [workspaceId, commandId]));
+      if (!row) return null;
+      const original = describeIntent(row);
+      const payload = await encryption.open(encryptionContext(workspaceId, original), envelopeFrom(row));
+      if (!payload.historyRequired || payload.actorId !== actorId || payload.leadId !== leadId
+        || payload.body !== body || (channelId && payload.channelId !== channelId)) {
+        throw Object.assign(new Error('A chave do comando já está vinculada a outro envio.'), { code: 'SEND_COMMAND_CONFLICT' });
+      }
+      return { jobId: original.id };
+    },
+
+    async reserveNext(workspaceId, { leaseMs = 30_000, jobId = null } = {}) {
       if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 15 * 60_000) {
         throw new TypeError('Informe um prazo de reserva entre 1 ms e 15 minutos.');
       }
+      if (jobId !== null && !isUuid(jobId)) throw new TypeError('Informe uma intenção válida para a reserva.');
       const leaseId = randomUUID();
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         WITH next_intent AS (
           SELECT id FROM crm.send_intents
           WHERE workspace_id = $1 AND available_at <= pg_catalog.statement_timestamp()
+            AND ($4::uuid IS NULL OR id = $4)
             AND state IN ('pending', 'reserved')
             AND (state = 'pending' OR lease_expires_at <= pg_catalog.statement_timestamp())
           ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -139,7 +158,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         FROM next_intent
         WHERE job.workspace_id = $1 AND job.id = next_intent.id
         RETURNING job.id, job.kind, job.command_id, job.available_at, job.lease_expires_at
-      `, [workspaceId, leaseId, leaseMs]));
+      `, [workspaceId, leaseId, leaseMs, jobId]));
       if (!row) return null;
 
       const intent = describeIntent(row);
@@ -235,6 +254,22 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         WHERE job.workspace_id = $1 AND job.id = $2 AND job.lease_id = $3 AND attempt.id = $4
       `, [workspaceId, jobId, leaseId, attemptId]));
       return row?.state ?? null;
+    },
+
+    /** Called only after a successful scoped enqueue or replay authorizes this exact intent. */
+    async result(workspaceId, jobId) {
+      if (!isUuid(jobId)) throw new TypeError('Informe uma intenção válida.');
+      const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
+        SELECT job.state, job.lease_id, a.id AS attempt_id,
+          a.receipt_version, a.receipt_key_id, a.receipt_nonce, a.receipt_tag, a.receipt_ciphertext
+        FROM crm.send_intents job LEFT JOIN crm.send_attempts a ON a.workspace_id = job.workspace_id
+          AND a.intent_id = job.id AND a.lease_id = job.lease_id
+        WHERE job.workspace_id = $1 AND job.id = $2
+      `, [workspaceId, jobId]));
+      if (row?.state !== 'confirmed') return row ? { state: row.state } : null;
+      const identity = { jobId, attemptId: row.attempt_id, leaseId: row.lease_id };
+      const receipt = await encryption.open(receiptContext(workspaceId, identity), receiptEnvelope(row));
+      return { state: row.state, externalId: receipt.providerReference };
     },
 
     async confirmReceipt(workspaceId, identity, receipt) {

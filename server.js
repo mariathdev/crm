@@ -705,10 +705,42 @@ const server=createServer(async(request,response)=>{
       }
       if (method === 'POST') {
         const data = await readWorkspaceJson(request, messageLimit);
-        const delivery=deliveryFor(lead,{channelId:data.channelId});
+        if (runtime.durableManualSend && data.channelId !== undefined && typeof data.channelId !== 'string') {
+          throw new RequestError(400,'Informe um canal válido para o envio.');
+        }
         if (sending.has(lead.id)) throw new RequestError(409, 'Já há uma resposta em processamento.');
         sending.add(lead.id);
         try {
+          if (runtime.durableManualSend) {
+            if (data.upload || data.quickId !== undefined || data.usedDraft === true) {
+              throw new RequestError(409,'O envio durável desta empresa aceita mensagens de texto sem anexo ou baixa de rascunho.');
+            }
+            const commandId=request.headers['idempotency-key'];
+            if (typeof commandId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(commandId)) {
+              throw new RequestError(400,'Informe uma chave de idempotência válida para o envio.');
+            }
+            const body=requiredText(data.body,4000);
+            if (!body.isWellFormed()) throw new RequestError(400,'Informe um texto válido para o envio.');
+            const member=currentMember();
+            requireLeadAccess(member,crm.get(lead.id));
+            const assertCurrent=()=>requireLeadAccess(currentMember(),crm.get(lead.id));
+            const result=await runtime.durableManualSend({ commandId, actorId:member.id, leadId:String(crm.canonicalId(lead)),
+              channelId:data.channelId, body, assertCurrent, resolveDelivery:()=>deliveryFor(assertCurrent(),{channelId:data.channelId}) }).catch(error => {
+              assertCurrent();
+              if (error.code==='SEND_COMMAND_CONFLICT') throw new RequestError(409,'A chave já pertence a outro envio.');
+              if (error.code==='SEND_NOT_AUTHORIZED') throw new RequestError(403,'O envio perdeu a autorização.');
+              throw error;
+            });
+            assertCurrent();
+            if (result.state==='confirmed') {
+              publishUpdate();
+              return json(response,201,{ externalId:result.externalId });
+            }
+            if (result.state==='blocked') throw new RequestError(403,'O envio perdeu a autorização.');
+            if (result.state==='uncertain') throw new RequestError(502,'Envio sem confirmação. Confira a conversa antes de tentar novamente.');
+            throw new RequestError(409,'Já há uma resposta em processamento para esta chave.');
+          }
+          const delivery=deliveryFor(lead,{channelId:data.channelId});
           const payload = await messagePayload(data);
           const account=delivery.account;
           const externalId = await sendToLead(lead,{...payload,channelId:delivery.channelId,account}).catch(() => {

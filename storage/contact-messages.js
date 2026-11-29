@@ -351,6 +351,19 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       return insertMessage(tx, context, envelope);
     },
 
+    /** Use only after legacy import is frozen and all live PostgreSQL writers use this allocator. */
+    async appendMessageInTransaction(tx, workspaceId, contactId, message) {
+      if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe um identificador de empresa válido para a transação.');
+      await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('crm.messages:' || $1, 0))", [workspaceId]);
+      const { rows: [row] } = await tx.query(`
+        SELECT m.id::text FROM crm.messages m WHERE m.workspace_id=$1 AND m.id>0 ORDER BY m.id DESC LIMIT 1
+      `, [workspaceId]);
+      const id = BigInt(row?.id ?? 0) + 1n;
+      if (id > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('O identificador da mensagem excede o limite da aplicação.');
+      const { context, envelope } = await sealedMessage(workspaceId, contactId, { ...message, id: id.toString() });
+      return insertMessage(tx, context, envelope);
+    },
+
     async applyMessageImportBatch(workspaceId, { batch, contactSource, contact, messages }) {
       if (!isPostgresWorkspaceId(workspaceId) || !Array.isArray(messages) || messages.length < 1 || messages.length > historyPageSize
         || batch?.domain !== 'mensagens' || batch.expectedCount !== messages.length

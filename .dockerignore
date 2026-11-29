@@ -138,6 +138,7 @@
 !storage/message-attachments.js
 !storage/send-intents.js
 !storage/manual-send-worker.js
+!storage/durable-manual-send.js
 !storage/import-batches.js
 !storage/import-memberships.js
 !public/

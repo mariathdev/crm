@@ -365,6 +365,10 @@ O produtor e o executor do caminho PostgreSQL usam `createSendIntentRepository` 
 
 O teste usa o repositório de mensagens do PostgreSQL e um recibo sintético controlado. A ativação da rota depende da autorização atual pelo destino, do controle sobre a mudança de escritor e de um caminho autorizado para recuperar evidência de entrega. A reversão deve preservar mensagens já confirmadas no PostgreSQL. [Ensaio](../../tests/postgres-send-reconciliation.test.js)
 
+O ensaio HTTP conecta a rota real de resposta do lead à porta `createDurableManualSend` em duas empresas sintéticas. O cliente envia `Idempotency-Key` com UUID e conserva a chave ao repetir o mesmo texto. A repetição vincula empresa, ator, lead, texto e canal solicitado. Uma tentativa confirmada devolve o recibo original mesmo com o destino offline. Uma tentativa incerta fica em conciliação. Após parar o escritor PostgreSQL, o ensaio aplica ao SQLite as mensagens confirmadas com seus recibos e reabre o servidor para verificar a exibição. [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+O escopo demonstrado é texto com transporte de demonstração. Para ampliar a ativação, integre a porta no runtime, preserve a chave nas tentativas da interface e coordene a autorização vigente, os anexos e os demais escritores. O alocador de ID usa bloqueio transacional por empresa e números compatíveis com a interface. A transição precisa congelar a importação legada e garantir esse alocador para todos os escritores de mensagens no PostgreSQL.
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
