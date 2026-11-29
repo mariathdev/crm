@@ -123,6 +123,25 @@ def verify(*, cutover_only=False, ai_action_run_only=False):
         run(*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
 
+    def restore_runtime_writer():
+        excluded = ("schema_migrations", "auth_sessions", "auth_login_attempts", "auth_webauthn_challenges", "auth_owner_recovery")
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_http_fixture",
+            "--data-only", "--inserts", "--schema=crm", *(f"--exclude-table=crm.{table}" for table in excluded),
+            stdout=subprocess.PIPE,
+        ).stdout
+        retained = ("auth_identity", "auth_webauthn_credentials", "inbox_schedule_history", "pipeline_stage_history",
+                    "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts", "send_attempts")
+        synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
+                            "atual@contato.example.test", "%PDF-confirmado-empresa-1")
+        if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
+                or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
+                or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
+            raise RuntimeError("A cópia do escritor contém dados legíveis ou diverge do inventário de restauração.")
+        run(*psql, "-d", "crm_http_recovered_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
+
     def restore_imported_media():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -927,9 +946,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False):
                           "PostgreSQL: cópia conjunta do ensaio pronta para exportação.", restore_cutover,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture",
-            "-c", "CREATE DATABASE crm_webauthn_import_fixture TEMPLATE crm_fixture")
-        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
-            "node", "--test", "tests/postgres-http-history.test.js", env=environment)
+            "-c", "CREATE DATABASE crm_webauthn_import_fixture TEMPLATE crm_fixture",
+            "-c", "CREATE DATABASE crm_http_recovered_fixture TEMPLATE crm_fixture")
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_RUNTIME_RESTORE=1",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-http-history.test.js"],
+                          "PostgreSQL: escritor pronto para cópia lógica integral.", restore_runtime_writer, env=environment)
         if cutover_only:
             run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                 "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)

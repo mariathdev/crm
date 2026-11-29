@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
@@ -228,7 +228,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
   });
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 90000
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 120000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
@@ -1520,12 +1520,70 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     renameSync(defaultInbox + '.hold', defaultInbox);
   }
   const origin = 'https://crm.example.test';
-  await withoutLegacyAuth(() => exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
+  const activeFactor = await withoutLegacyAuth(() =>
+    exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true, mfaOrigin: 'https://other.example.test' }), bootFailure);
   const blockedReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres', origin);
   assert.equal(blockedReturn.code, 1);
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
+  if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
+    await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, ...activeFactor,
+      mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft });
+  }
+}
+
+async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft }) {
+  const database = 'crm_http_recovered_fixture';
+  const recovered = fixturePool(5432, database);
+  const directory = join(dataDirectory, 'restored-writer');
+  mkdirSync(directory, { mode: 0o700 });
+  const { objectDirectory: sourceObjects, ...configuration } = JSON.parse(writerConfiguration);
+  const objectDirectory = join(directory, 'objects');
+  cpSync(sourceObjects, objectDirectory, { recursive: true, force: false, errorOnExist: true });
+  chmodSync(objectDirectory, 0o700);
+  chmodSync(join(objectDirectory, 'outgoing'), 0o700);
+  writeFileSync(join(directory, 'postgres-demo-writer.json'), JSON.stringify({ ...configuration, database, objectDirectory }),
+    { mode: 0o600, flag: 'wx' });
+  const summarize = db => Promise.all(workspaces.map(({ id }) => withWorkspaceTransaction(db, id, async tx =>
+    (await tx.query('SELECT state,count(*)::integer AS total FROM crm.send_intents GROUP BY state ORDER BY state')).rows)));
+  const expected = await summarize(pool);
+  const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
+  try {
+    console.log('PostgreSQL: escritor pronto para cópia lógica integral.');
+    await until(() => withWorkspaceTransaction(recovered, 'default', async tx =>
+      (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts')).rowCount === 1), 30000);
+    assert.deepEqual(await summarize(recovered), expected);
+    await withServer(directory, null, async api => {
+      assert.equal((await api('/api/auth/me', undefined, sourceCookie, headers)).status, 401);
+      const pending = await api('/api/auth/login', { email: ownerEmail, password }, undefined, headers);
+      assert.equal(pending.status, 202, pending.body);
+      const { mfa } = JSON.parse(pending.body);
+      assert.equal(mfa.type, 'authenticate');
+      const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
+      assert.equal(signed.status, 200, signed.body);
+      const lead = await api('/api/leads/2', undefined, signed.cookie, headers);
+      assert.equal(lead.status, 200, lead.body);
+      const { lead: contact, schedules, messages } = JSON.parse(lead.body);
+      assert.equal(contact.name, 'Contato renomeado no PostgreSQL');
+      assert.equal(contact.email, null);
+      assert.deepEqual(contact.labels, ['Cliente A', 'Cliente B']);
+      assert.equal(contact.draft, null);
+      assert.equal(messages.filter(message => message.body === draft).length, 1);
+      assert.ok(schedules.some(row => row.id === pastScheduleId && row.historical && row.status === 'sent'));
+      assert.deepEqual(contact.pipelineStages.map(([, name]) => name), ['Espera', 'Qualificação revisada no PostgreSQL']);
+      const media = await api('/api/media/' + mediaId, undefined, signed.cookie, headers);
+      assert.equal(media.status, 200, media.body);
+      assert.deepEqual(media.bytes, mediaBytes);
+      const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, signed.cookie, headers);
+      assert.equal(switched.status, 200, switched.body);
+      const peer = await api('/api/leads/2', undefined, switched.cookie, headers);
+      assert.equal(peer.status, 200, peer.body);
+      assert.notEqual(JSON.parse(peer.body).lead.name, contact.name);
+      assert.deepEqual(await summarize(recovered), expected);
+    }, { demoWriter: true, mfaOrigin: origin, showStartupError: true });
+  } finally { await recovered.end(); }
 }
 
 async function exerciseDraftConfirmation({ dataDirectory, password, pool, draft }) {
@@ -1681,7 +1739,7 @@ async function exercisePostgresWebAuthn({ dataDirectory, pool, password, origin,
     [hash, row.id, row.expires_at, row.envelope_version, row.key_id, row.nonce, row.tag, row.ciphertext]));
   }
   const options = { demoWriter: true, mfaOrigin: origin };
-  let provenCookie;
+  let provenCookie, sourceCookie;
   await withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/login', { email: ownerEmail, password })).status, 403);
     const passwordOnly = await api('/api/auth/me', undefined, passwordOnlyCookie, headers);
@@ -1735,6 +1793,7 @@ async function exercisePostgresWebAuthn({ dataDirectory, pool, password, origin,
     const next = await login(api);
     const counted = await finish(api, JSON.parse(next.body).mfa, next.cookie, { counter: 1 });
     assert.equal(counted.status, 200, counted.body);
+    sourceCookie = counted.cookie;
     const stale = await login(api);
     assert.equal((await finish(api, JSON.parse(stale.body).mfa, stale.cookie, { counter: 1 })).status, 400);
     await assert.rejects(withPostgresTransaction(pool, async tx => {
@@ -1745,6 +1804,7 @@ async function exercisePostgresWebAuthn({ dataDirectory, pool, password, origin,
     assert.equal((await login(api)).status, 429);
     assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
   }, options);
+  return { device, sourceCookie };
 }
 
 function demoEnvironment() {
@@ -1849,7 +1909,8 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
-async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin, failDraftConfirmation = false } = {}) {
+async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin,
+  failDraftConfirmation = false, showStartupError = false } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -1863,7 +1924,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
       ...mfaEnvironment(mfaOrigin),
       ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },
-    stdio: 'ignore'
+    stdio: ['ignore', 'ignore', showStartupError ? 'inherit' : 'ignore']
   });
   const done = once(child, 'exit');
   async function api(path, input, cookies, headers = {}, method = input === undefined ? 'GET' : 'POST') {

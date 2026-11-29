@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — validou a confirmação de envio com consumo atômico de rascunho e retomada da mesma chave no navegador.
+Last activity: 2026-11-29 — restaurou o escritor em outro banco PostgreSQL e reabriu a aplicação sem arquivos SQLite.
 
 ## Próxima sessão
 
-O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. Ele usa PostgreSQL para acesso, inbox, mídia, agendamentos, edição de etapas, etiquetas, perfil e envio com consumo de rascunho. A próxima sessão deve restaurar esse estado operacional em um PostgreSQL separado e verificar autenticação, mídia, histórico e ausência de efeitos repetidos. Os demais fluxos de atendimento, contas conectadas, convites, criação e roteamento de funis, filas e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. A próxima sessão deve portar a criação de empresas com catálogo inicial na mesma transação. Os demais fluxos de atendimento, contas conectadas, convites, criação e roteamento de funis, filas e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
