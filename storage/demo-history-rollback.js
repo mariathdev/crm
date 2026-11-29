@@ -8,17 +8,17 @@ import { targetAttachmentId } from './legacy-history.js';
 import { legacyDemoScheduleReaders } from './demo-legacy-schedules.js';
 import { describeSendMedia, sameSendMedia } from './send-media.js';
 import { maximumAttachmentBytes } from './message-attachments.js';
+import { legacyMediaCollisionFloor } from './inbox-media-refs.js';
 
 const receiptPrefix = 'demo-';
 export const demoProviderReference = id => receiptPrefix + id;
 const pending = () => Object.assign(new Error('Existem envios sem conciliação no escritor PostgreSQL.'), { code: 'DEMO_ROLLBACK_PENDING' });
 const mismatch = () => Object.assign(new Error('O histórico local diverge dos envios confirmados.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
 
-const demoMediaOffset = 2 ** 52;
 export function demoMediaId(messageId) {
   const id = Number(messageId);
-  if (!Number.isSafeInteger(id) || id < 1 || id >= demoMediaOffset) throw mismatch();
-  return String(demoMediaOffset + id);
+  if (!Number.isSafeInteger(id) || id < 1 || id >= legacyMediaCollisionFloor) throw mismatch();
+  return String(legacyMediaCollisionFloor + id);
 }
 
 function matches(row, message) {

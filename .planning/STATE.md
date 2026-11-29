@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — migrou a apresentação dos contatos e verificou quadro, detalhe e visibilidade de rascunhos.
+Last activity: 2026-11-29 — migrou a reserva de IDs de mídia e comprovou conciliação única em caso de colisão.
 
 ## Próxima sessão
 
-O escritor de demonstração inicia com `auth.sqlite` indisponível e usa PostgreSQL para identidade, vínculos, auditoria, login, gestão de chaves, recuperação do titular, edição de etapas e apresentação dos contatos. O Linux usa uma trava de arquivo do sistema. A próxima sessão deve transferir a verificação de ocupação dos IDs de mídia para o PostgreSQL. Histórico de agendamentos legados, escrita do atendimento, contas conectadas, convites, criação e roteamento de funis, demais filas e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração inicia com `auth.sqlite` indisponível e usa PostgreSQL para identidade, vínculos, auditoria, login, gestão de chaves, recuperação do titular, edição de etapas, apresentação dos contatos e reserva de IDs de mídia. O Linux usa uma trava de arquivo do sistema. A próxima sessão deve migrar a leitura do histórico de agendamentos e retirar a abertura SQLite do runtime da caixa de entrada. Escrita do atendimento, contas conectadas, convites, criação e roteamento de funis, demais filas e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

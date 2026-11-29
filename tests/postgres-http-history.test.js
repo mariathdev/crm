@@ -740,11 +740,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   };
   const protectedDraft = 'Rascunho sintético protegido do lead';
   const protectedLabel = 'Acompanhamento sintético';
+  const historicalMediaId = Number.MAX_SAFE_INTEGER - 50_000;
   editDefault(db => {
     db.prepare('INSERT INTO opt_out(lead_id) VALUES(3)').run();
     db.prepare('UPDATE leads SET draft=? WHERE id=2').run(protectedDraft);
     db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('acompanhamento sintetico', protectedLabel);
     db.prepare('UPDATE leads SET handoff=1 WHERE id=3').run();
+    db.prepare('INSERT INTO audio_clips (id,bytes) VALUES (?,?)').run(historicalMediaId, Buffer.from('Reserva sintética'));
   });
   const authoritySource = sourceDigests();
   for (const [imported, replayed] of [[4, 0], [0, 4]]) {
@@ -760,11 +762,32 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.ok(!stored.rows[0].ciphertext.includes(protectedLabel));
   });
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
+  renameSync(defaultInbox, defaultInbox + '.hold');
+  try {
+    const missing = await runConfiguredRollback(dataDirectory, '--index-demo-inbox-media');
+    assert.equal(missing.code, 1);
+    assert.ok(missing.stderr.includes('INBOX_MEDIA_INVENTORY_MISMATCH'));
+  } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   for (const [indexed, replayed] of [[6, 0], [0, 6]]) {
     const report = await runConfiguredRollback(dataDirectory, '--index-demo-inbox-media');
     assert.equal(report.code, 0, report.stderr);
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, indexed, replayed, unindexed: 0 });
     assert.deepEqual(sourceDigests(), authoritySource);
+  }
+  for (const [index, workspace] of workspaces.entries()) {
+    await withWorkspaceTransaction(pool, workspace.id, async tx => {
+      const { rows } = await tx.query('SELECT media_id FROM crm.inbox_legacy_media_ids');
+      assert.deepEqual(rows.map(row => row.media_id), index === 0 ? [String(historicalMediaId)] : []);
+    });
+  }
+  editDefault(db => db.prepare('INSERT INTO audio_clips (id,bytes) VALUES (?,?)')
+    .run(historicalMediaId + 1, Buffer.from('Reserva divergente')));
+  try {
+    const drift = await runConfiguredRollback(dataDirectory, '--index-demo-inbox-media');
+    assert.equal(drift.code, 1);
+    assert.ok(drift.stderr.includes('IMPORT_BATCH_CONFLICT'));
+  } finally {
+    editDefault(db => db.prepare('DELETE FROM audio_clips WHERE id=?').run(historicalMediaId + 1));
   }
   const accounts = createAuth({ directory: dataDirectory, ownerEmail });
   try {
@@ -1336,6 +1359,31 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(blockedPipelineReturn.code, 1);
   assert.ok(blockedPipelineReturn.stderr.includes('DEMO_PIPELINE_RETURN_UNAVAILABLE'));
   assert.deepEqual(sourceDigests(), sourceBeforeStageEdit);
+  const collidingMessage = historicalMediaId - 2 ** 52;
+  await repository.addMessage('default', 2, { id: collidingMessage - 1, direction: 'in',
+    externalId: randomUUID(), body: 'Histórico sintético anterior à colisão', createdAt: new Date().toISOString() });
+  renameSync(defaultInbox, defaultInbox + '.hold');
+  try {
+    await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+      const owner = await api('/api/auth/login', { email: ownerEmail, password });
+      assert.equal(owner.status, 200, owner.body);
+      const commandId = randomUUID();
+      const input = { ...payloads[0], body: 'Envio sintético com ID de mídia ocupado' };
+      for (const attempt of [1, 2]) {
+        const response = await api('/api/leads/2', input, owner.cookie, { 'Idempotency-Key': commandId });
+        assert.equal(response.status, 502, response.body);
+      }
+      await withWorkspaceTransaction(pool, 'default', async tx => {
+        const { rows } = await tx.query(`SELECT intent.state,count(attempt.id)::integer AS attempts
+          FROM crm.send_intents intent LEFT JOIN crm.send_attempts attempt
+          ON attempt.workspace_id=intent.workspace_id AND attempt.intent_id=intent.id
+          WHERE intent.command_id=$1 GROUP BY intent.state`, [commandId]);
+        assert.deepEqual(rows, [{ state: 'uncertain', attempts: 1 }]);
+        assert.equal((await tx.query('SELECT 1 FROM crm.messages WHERE id=$1', [collidingMessage])).rowCount, 0);
+        assert.equal((await tx.query('SELECT 1 FROM crm.inbox_media_refs WHERE media_id=$1', [historicalMediaId])).rowCount, 0);
+      });
+    }, { demoWriter: true }));
+  } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   const origin = 'https://crm.example.test';
   await withoutLegacyAuth(() => exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);

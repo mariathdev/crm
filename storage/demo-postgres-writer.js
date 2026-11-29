@@ -8,7 +8,7 @@ import { RequestError } from '../server-utils.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
-import { createInboxMediaRefs } from './inbox-media-refs.js';
+import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
 import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
@@ -160,9 +160,24 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     applyReturnIdentity: plan => applyDemoLegacyIdentityReturn(directory, ownerEmail, plan),
     purgeExpiredAuthState: () => authPool.query('SELECT crm.purge_expired_auth_state(), crm.purge_expired_webauthn_challenges()'),
     resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
-    indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
+    async indexInboxMedia(workspaceId, workspaceDirectory) {
+      const filename = join(workspaceDirectory, 'inbox.sqlite');
+      let ids;
+      if (existsSync(filename)) {
+        const source = new DatabaseSync(filename, { readOnly: true });
+        try {
+          ids = source.prepare(`WITH limits(floor, ceiling) AS (VALUES (?,?))
+            SELECT id FROM audio_clips, limits WHERE id>floor AND id<=ceiling
+            UNION SELECT id FROM attachment_details, limits WHERE id>floor AND id<=ceiling ORDER BY id`)
+            .all(legacyMediaCollisionFloor, Number.MAX_SAFE_INTEGER).map(row => row.id);
+        } finally { source.close(); }
+      }
+      await mediaRefs.importLegacyReservations(workspaceId, ids);
+      return mediaRefs.indexExisting(workspaceId);
+    },
     async prepareWorkspace(workspaceId) {
       await mediaRefs.assertIndexed(workspaceId);
+      if (attachments) await mediaRefs.assertLegacyReservations(workspaceId);
       await display.assertImported(workspaceId);
       const baseline = await catalogs.readOperationalCatalog(workspaceId);
       operationalCatalogs.set(workspaceId, baseline);
@@ -200,7 +215,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const schedules = source?.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
         FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
         WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
-      const occupiedMedia = source?.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true } = {}) {
         const numericId = Number(id);
         if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
@@ -305,7 +319,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const metadata = { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' };
               if (media) {
                 const mediaId = demoMediaId(messageId);
-                if (occupiedMedia?.get(Number(mediaId), Number(mediaId))) throw new Error('Identificador de anexo ocupado na origem.');
                 const id = targetAttachmentId(workspaceId, messageId, mediaId);
                 attachment = { id, messageId, mediaId, name: media.name, mime: media.mime, bytes };
                 Object.assign(metadata, { legacyAttachmentId: mediaId, attachmentId: id, attachmentKind: media.kind,
@@ -315,7 +328,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             });
             if (!saved) throw new Error('O histórico confirmado não foi gravado.');
             if (attachment) {
-              if (await mediaRefs.hasInTransaction(tx, workspaceId, attachment.mediaId)) throw new Error('Identificador de anexo ocupado no destino.');
+              if (await mediaRefs.legacyIdReserved(tx, workspaceId, attachment.mediaId)
+                || await mediaRefs.hasInTransaction(tx, workspaceId, attachment.mediaId)) {
+                throw new Error('Identificador de anexo ocupado.');
+              }
               await attachments.createInTransaction(tx, workspaceId, attachment);
               await mediaRefs.bindInTransaction(tx, workspaceId, attachment);
             }

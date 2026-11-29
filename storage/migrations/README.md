@@ -427,6 +427,12 @@ Com o CRM parado, execute `--import-demo-inbox-authority` novamente sobre a cóp
 
 Inclua `crm.inbox_contact_display` e a chave `inbox-contact-display` no backup. A carga recusa registros acima de 4 MiB com `INBOX_DISPLAY_LIMIT`.
 
+### 054 · Reserva de identificadores de mídia
+
+Com o CRM parado, repita `node server.js --index-demo-inbox-media` sobre a cópia aceita. O comando inventaria em cada empresa os IDs do SQLite que podem colidir com o intervalo reservado às novas confirmações PostgreSQL. O banco valida quantidade e hash do inventário antes de habilitar confirmações com mídia. Um diretório ausente sem contatos pode iniciar vazio. Um diretório ausente com contatos exige o checkpoint da carga.
+
+Inclua `crm.inbox_legacy_media_ids` e seu checkpoint em `crm.import_batches` no backup. Se houver colisão na confirmação, a transação preserva o envio em conciliação com a tentativa já registrada.
+
 A migração 050 permite consultar, cadastrar e revogar chaves pela Central de Contas do ensaio. O cadastro de reserva exige senha, sessão autenticada e uma prova nova de uma chave ativa antes de abrir o desafio de registro. A revogação exige senha e uma prova nova e conserva pelo menos uma chave ativa. A confirmação grava uma revogação permanente e a auditoria. Todas as sessões e os desafios anteriores do titular deixam de autorizar no PostgreSQL. A gestão de identidades conectadas e a recuperação de acesso continuam em migração. [Revogação WebAuthn](050-auth-webauthn-revocation.sql)
 
 A intenção mantém os metadados e o SHA-256 no envelope SQL. Os bytes da intenção ocupam o subdiretório privado `outgoing` do volume, cifrados com autenticação por empresa, intenção e descritor. A chave de repetição do áudio compara o arquivo recebido, preservando a versão preparada na primeira tentativa. O objeto confirmado fica no volume principal e a referência é gravada com a mensagem e o recibo. No ensaio, a cópia cifrada em `outgoing` é mantida inclusive após a confirmação. A coleta segura de cópias confirmadas e órfãs exige comprovar o objeto definitivo e conservar operações incertas antes da promoção.

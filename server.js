@@ -78,8 +78,8 @@ if(demoOperations) {
     else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
     else if (indexDemoMedia) {
       report = { workspaces: workspaces.length, indexed: 0, replayed: 0, unindexed: 0 };
-      for (const { id } of workspaces) {
-        const counts = await demoWriter.indexInboxMedia(id);
+      for (const { id, directory: workspaceDirectory } of workspaces) {
+        const counts = await demoWriter.indexInboxMedia(id, workspaceDirectory);
         report.indexed += counts.indexed;
         report.replayed += counts.replayed;
         report.unindexed += counts.unindexed;

@@ -1,10 +1,23 @@
+import { createHash } from 'node:crypto';
 import { openMessage } from './contact-messages.js';
+import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { targetAttachmentId } from './legacy-history.js';
 import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
 const pageSize = 80;
 const mismatch = () => Object.assign(new Error('A referência de mídia diverge da mensagem autenticada.'), { code: 'INBOX_MEDIA_REF_MISMATCH' });
+const reservationDomain = 'inbox-midias-legadas';
+const reservationId = workspaceId => deterministicImportBatchId([reservationDomain, workspaceId, 1]);
+const reservationMismatch = () => Object.assign(new Error('Confira o inventário de mídia legada antes de iniciar o CRM.'),
+  { code: 'INBOX_MEDIA_INVENTORY_MISMATCH' });
+export const legacyMediaCollisionFloor = 2 ** 52;
+
+function reservationManifest(ids) {
+  const digest = createHash('sha256');
+  for (const id of ids) digest.update(id + '\n');
+  return digest.digest('hex');
+}
 
 function publicId(value) {
   const id = postgresRecordId(value);
@@ -13,6 +26,20 @@ function publicId(value) {
 }
 
 export function createInboxMediaRefs({ pool, keyProvider }) {
+  async function verifyReservations(tx, workspaceId, batchId) {
+    const { rows: [batch] } = await tx.query(`SELECT record_count,encode(manifest_sha256,'hex') AS digest
+      FROM crm.import_batches WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND batch_number=1 AND transform_version=1`,
+    [workspaceId, batchId, reservationDomain]);
+    const { rows } = await tx.query(`SELECT media_id::text AS id,batch_id::text FROM crm.inbox_legacy_media_ids
+      WHERE workspace_id=$1 ORDER BY media_id`, [workspaceId]);
+    if (!batch && !rows.length) {
+      const contacts = await tx.query('SELECT 1 FROM crm.contacts WHERE workspace_id=$1 LIMIT 1', [workspaceId]);
+      if (!contacts.rowCount) return;
+    }
+    if (!batch || batch.record_count !== rows.length || rows.some(row => row.batch_id !== batchId)
+      || reservationManifest(rows.map(row => row.id)) !== batch.digest) throw reservationMismatch();
+  }
+
   async function bindInTransaction(tx, workspaceId, { id, messageId, mediaId }) {
     if (targetAttachmentId(workspaceId, messageId, mediaId) !== id) throw mismatch();
     const result = await tx.query(`INSERT INTO crm.inbox_media_refs(workspace_id,attachment_id,media_id)
@@ -28,6 +55,30 @@ export function createInboxMediaRefs({ pool, keyProvider }) {
 
   return {
     bindInTransaction,
+    assertLegacyReservations(workspaceId) {
+      return withWorkspaceTransaction(pool, workspaceId, tx => verifyReservations(tx, workspaceId, reservationId(workspaceId)));
+    },
+    async importLegacyReservations(workspaceId, sourceIds) {
+      const batchId = reservationId(workspaceId);
+      const ids = sourceIds?.map(publicId);
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        if (!ids) return verifyReservations(tx, workspaceId, batchId);
+        const values = ids;
+        const batch = { batchId, domain: reservationDomain, batchNumber: 1, transformVersion: 1,
+          manifestSha256: reservationManifest(values), expectedCount: values.length };
+        await applyImportBatchInTransaction(tx, workspaceId, batch, async () => {
+          const { rowCount } = await tx.query(`INSERT INTO crm.inbox_legacy_media_ids (workspace_id,media_id,batch_id)
+            SELECT $1,id,$2 FROM pg_catalog.unnest($3::bigint[]) AS id`, [workspaceId, batchId, values]);
+          return rowCount;
+        });
+        await verifyReservations(tx, workspaceId, batchId);
+      });
+    },
+    async legacyIdReserved(tx, workspaceId, id) {
+      const { rowCount } = await tx.query('SELECT 1 FROM crm.inbox_legacy_media_ids WHERE workspace_id=$1 AND media_id=$2',
+        [workspaceId, publicId(id)]);
+      return rowCount === 1;
+    },
     async hasInTransaction(tx, workspaceId, mediaId) {
       const { rowCount } = await tx.query('SELECT 1 FROM crm.inbox_media_refs WHERE workspace_id=$1 AND media_id=$2 LIMIT 1',
         [workspaceId, publicId(mediaId)]);
