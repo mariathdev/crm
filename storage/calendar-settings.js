@@ -49,12 +49,12 @@ function validatedDates(data) {
   } catch { return false; }
 }
 
-function prepareCalendars(calendars, { batchSize, batchNumber }) {
+function prepareCalendars(calendars, { batchSize, batchNumber }, ordinals) {
   if (!Array.isArray(calendars) || !calendars.length || calendars.length > batchSize) throw mismatch();
   const offset = (batchNumber - 1) * batchSize;
   return calendars.map((data, index) => {
-    const batchPosition = index + 1;
-    const ordinal = offset + batchPosition;
+    const ordinal = ordinals ? ordinals[index] : offset + index + 1;
+    const batchPosition = ordinal - offset;
     if (data?.ordinal !== ordinal) throw mismatch();
     const { id, ownerUserId, ownerActive, shared, active, provider, syncEnabled, writable, oauth, config } = data;
     const oauthState = oauth ?? null;
@@ -80,14 +80,18 @@ async function checkAcceptedSource(tx, scope) {
   if (!source) throw mismatch();
 }
 
-function readRows(tx, scope) {
+const calendarPageFilter = `FROM crm.calendar_settings WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3
+  AND batch_size=$4 AND identity_batch_id=$5 AND batch_id=$6 AND batch_number=$7`;
+
+const pageParameters = scope => [...rootParameters(scope), scope.batchId, scope.batchNumber];
+
+function readRows(tx, scope, ordinals = null) {
   return tx.query(`SELECT calendar_ordinal::text AS ordinal, batch_position AS "batchPosition", owner_user_id AS "ownerUserId",
     shared, original_active AS active, provider, original_sync_enabled AS "syncEnabled", original_writable AS writable, oauth_state AS "oauthState",
     sync_paused AS "syncPaused", envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce,'hex') AS nonce,
     pg_catalog.encode(tag,'hex') AS tag, pg_catalog.encode(ciphertext,'hex') AS ciphertext
-    FROM crm.calendar_settings WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3
-      AND batch_size=$4 AND identity_batch_id=$5 AND batch_id=$6 AND batch_number=$7 ORDER BY batch_position`,
-  [...rootParameters(scope), scope.batchId, scope.batchNumber]);
+    ${calendarPageFilter} AND ($8::bigint[] IS NULL OR calendar_ordinal=ANY($8::bigint[])) ORDER BY batch_position`,
+  [...pageParameters(scope), ordinals]);
 }
 
 async function checkOwners(tx, scope, entries) {
@@ -126,33 +130,67 @@ async function openCalendars(encryption, scope, rows) {
 
 /** Offline persistence and authorized recovery for immutable imported calendar settings. */
 export function createCalendarSettingsRepository({ pool, keyProvider }) {
-  async function snapshot(tx, scope) {
+  async function snapshot(tx, scope, ordinals) {
     const { workspaceId, batchId, calendarPlanSha256, batchNumber } = scope;
     const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
       WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
     [workspaceId, batchId, domain, Buffer.from(calendarPlanSha256, 'hex'), version, batchNumber]);
-    const { rows } = await readRows(tx, scope);
-    if (!rows.length || checkpoint?.record_count !== rows.length) throw mismatch();
+    const { rows } = await readRows(tx, scope, ordinals);
+    let count = rows.length;
+    if (ordinals) {
+      if (rows.length !== ordinals.length) throw mismatch();
+      const { rows: [total] } = await tx.query(`SELECT count(*)::int AS count ${calendarPageFilter}`, pageParameters(scope));
+      count = total.count;
+    }
+    if (!rows.length || checkpoint?.record_count !== count) throw mismatch();
     return rows;
   }
 
+  async function authenticatedPage(scope, ordinals) {
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope, ordinals));
+    const data = await withBatchRecordEncryption(keyProvider, encryption => openCalendars(encryption, scope, rows));
+    if (!isDeepStrictEqual(rows.map(coordinates), prepareCalendars(data, scope, ordinals).map(({ row }) => row))) throw mismatch();
+    return { rows, data, scope, ordinals };
+  }
+
+  async function assertPagesUnchanged(tx, scope, pages) {
+    await checkAcceptedSource(tx, scope);
+    if (!await matchesImportedActivity(tx, scope, pages.flatMap(page => page.owners))) throw mismatch();
+    for (const page of pages) {
+      if (!isDeepStrictEqual(await snapshot(tx, page.scope, page.ordinals), page.rows)) throw mismatch();
+    }
+  }
+
   async function readVerified(scope) {
-    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
-    const calendars = await withBatchRecordEncryption(keyProvider, encryption => openCalendars(encryption, scope, rows));
-    const entries = prepareCalendars(calendars, scope);
-    if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
-    await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
-      await checkAcceptedSource(tx, scope);
-      await checkOwners(tx, scope, entries);
-      if (!isDeepStrictEqual(await snapshot(tx, scope), rows)) throw mismatch();
-    });
-    return calendars;
+    const page = await authenticatedPage(scope);
+    const owners = page.data.map(({ ownerUserId, ownerActive }) => [ownerUserId, ownerActive]);
+    await withWorkspaceTransaction(pool, scope.workspaceId, tx => assertPagesUnchanged(tx, scope, [{ ...page, owners }]));
+    return page.data;
   }
 
   return {
     async readBatch(selection) {
       const calendars = await readVerified(calendarSettingsPosition(selection));
       return calendars.map(calendar => ({ ...calendar, syncPaused: true }));
+    },
+    async verifyCalendarReferences(selection, ordinals) {
+      const scope = calendarSettingsPosition(selection);
+      const requested = new Set(ordinals);
+      if (!requested.size || requested.size > 100 || [...requested].some(ordinal => !Number.isSafeInteger(ordinal) || ordinal < 1)) throw mismatch();
+      const grouped = new Map();
+      for (const ordinal of [...requested].sort((first, second) => first - second)) {
+        const batchNumber = Math.ceil(ordinal / scope.batchSize);
+        if (!grouped.has(batchNumber)) grouped.set(batchNumber, []);
+        grouped.get(batchNumber).push(ordinal);
+      }
+      const calendars = new Map();
+      const pages = [];
+      for (const [batchNumber, ids] of grouped) {
+        const { data, ...page } = await authenticatedPage(calendarSettingsPosition({ ...scope, batchNumber }), ids);
+        for (const { ordinal, id } of data) calendars.set(ordinal, id);
+        pages.push({ ...page, owners: data.map(({ ownerUserId, ownerActive }) => [ownerUserId, ownerActive]) });
+      }
+      return { calendars, assertUnchanged: tx => assertPagesUnchanged(tx, scope, pages) };
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };

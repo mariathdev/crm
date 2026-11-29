@@ -754,8 +754,21 @@
         "Conferir unicidade, rollback, repetição concorrente, rotação e restauro em duas empresas."
       ],
       "priority": 58,
+      "passes": true,
+      "notes": "Plano 04-33 aprovado em revisão independente. Restaurou onze compromissos de duas empresas e manteve a deduplicação e os vínculos históricos pendentes."
+    },
+    {
+      "id": "MIG-32",
+      "title": "Impedir que alterações de tarefa validem um lead reaproveitado",
+      "description": "Aplicar à carga de tarefas a verificação de proveniência dos compromissos e recusar retomadas cujo vínculo dependa de uma edição sem prova de associação.",
+      "acceptanceCriteria": [
+        "Reproduzir mesclagem, reaproveitamento de ID e edição sem alteração explícita do vínculo.",
+        "Conservar em cifra referências sem evidência suficiente de criação anterior e manter o vínculo pendente.",
+        "Verificar a retomada dos lotes anteriores e documentar a correção em ensaio isolado."
+      ],
+      "priority": 59,
       "passes": false,
-      "notes": "Plano 04-33. Depende dos checkpoints da agenda cifrada, da identidade e da caixa comercial da mesma raiz."
+      "notes": "Plano 04-34. Prioridade de segurança identificada na revisão dos compromissos. A homologação continua sintética."
     }
   ]
 }

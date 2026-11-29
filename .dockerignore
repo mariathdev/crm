@@ -82,6 +82,7 @@
 !storage/legacy-operations-source.js
 !storage/legacy-calendars.js
 !storage/calendar-settings.js
+!storage/calendar-events.js
 !storage/operation-tasks.js
 !storage/operation-alerts.js
 !storage/legacy-operation-import.js

@@ -90,8 +90,9 @@ test('conserva referência histórica de lead ausente ou reaproveitado e recusa 
   const { directory, manifest, peerDirectory, member, root } = await fixture(t);
   edit(directory, 'inbox.sqlite', database => database.prepare('UPDATE leads SET created_at=?').run(at(9)));
   edit(directory, 'operations.sqlite', database => database.prepare('UPDATE op_events SET lead_id=42 WHERE id=?').run(root.confirmed.id));
-  edit(directory, 'operations.sqlite', database => database.prepare("UPDATE op_events SET payload=json_set(payload,'$.syncStatus','synced'), external_id=? WHERE id=?")
-    .run('  \t\u00a0', sameEvent));
+  edit(directory, 'operations.sqlite', database => database.prepare("UPDATE op_events SET payload=json_set(payload,'$.syncStatus','synced'), external_id=?, updated_at=? WHERE id=?")
+    .run('  \t\u00a0', at(11), sameEvent));
+  edit(peerDirectory, 'inbox.sqlite', database => database.prepare('UPDATE leads SET created_at=NULL').run());
   await assert.rejects(() => planLegacyCalendars(directory, manifest), { code: 'LEGACY_INVENTORY_MISMATCH' });
   const plan = await planLegacyCalendars(directory, await inventoryLegacyCopy(directory));
   const workspace = plan.workspaces.find(item => item.workspaceId === 'default');
@@ -103,6 +104,9 @@ test('conserva referência histórica de lead ausente ou reaproveitado e recusa 
   assert.ok(workspace.diagnostics.some(item => item.code === 'synced_event_without_external_reference'));
   assert.equal(records(workspace.events)[0].syncStatus, 'synced');
   assert.equal(records(workspace.events)[0].recovery, 'requires_reconciliation');
+  const peerProjection = plan.workspaces.find(item => item.workspaceId !== 'default' && item.status === 'ready');
+  assert.equal(records(peerProjection.events)[0].linkedLeadId, null);
+  assert.ok(peerProjection.diagnostics.some(item => item.code === 'event_lead_creation_unknown'));
   edit(peerDirectory, 'operations.sqlite', database => database.prepare('UPDATE op_events SET owner_user_id=?').run(member.id));
   await assert.rejects(async () => planLegacyCalendars(directory, await inventoryLegacyCopy(directory)), invalid);
   edit(peerDirectory, 'operations.sqlite', database => {

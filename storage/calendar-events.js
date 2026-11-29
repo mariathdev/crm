@@ -1,0 +1,225 @@
+import { isDeepStrictEqual } from 'node:util';
+import { calendarSettingsPosition, createCalendarSettingsRepository } from './calendar-settings.js';
+import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
+import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
+import { calendarEventLeadIssues, legacyCalendarEventRecovery, legacyCalendarEventsPlanSha256,
+  readLegacyPrivateCalendarEventBatch } from './legacy-calendars.js';
+import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+import { withWorkspaceTransaction } from './postgres.js';
+import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+
+const domain = 'compromissos-agenda';
+const version = 1;
+const identityPurpose = 'calendar-event-identity';
+
+function mismatch() {
+  return Object.assign(new Error('O destino diverge da página aceita de compromissos de agenda.'), { code: 'IMPORT_CALENDAR_EVENTS_MISMATCH' });
+}
+
+export function calendarEventsPosition(selection) {
+  const scope = calendarSettingsPosition(selection);
+  const { eventsPlanSha256 } = selection;
+  if (legacyCalendarEventsPlanSha256(scope.calendarPlanSha256) !== eventsPlanSha256) throw mismatch();
+  const batchId = deterministicImportBatchId(['follow-leadz.crm.calendar-event-batch', version, scope.workspaceId, eventsPlanSha256, scope.batchNumber]);
+  return { ...scope, eventsPlanSha256, batchId };
+}
+
+export function calendarEventsCheckpoint(scope, expectedCount) {
+  return { batchId: scope.batchId, domain, manifestSha256: scope.eventsPlanSha256, batchNumber: scope.batchNumber,
+    transformVersion: version, expectedCount };
+}
+
+function coordinates({ ordinal, batchPosition, calendarOrdinal, ownerUserId, linkedLeadId, idDigest, requestDigest, externalDigest,
+  startMs, endMs, status, syncStatus, source, recovery, syncPaused }) {
+  return { ordinal, batchPosition, calendarOrdinal, ownerUserId, linkedLeadId, idDigest, requestDigest, externalDigest,
+    startMs, endMs, status, syncStatus, source, recovery, syncPaused };
+}
+
+function context({ workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId, batchId, batchNumber, batchSize }, pin, row) {
+  return { workspaceId, purpose: 'calendar-event',
+    recordId: JSON.stringify([sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId, batchId, batchNumber, batchSize, pin.id,
+      ...Object.values(coordinates(row))]) };
+}
+
+function validId(value) {
+  return typeof value === 'string' && value.length > 0 && value.isWellFormed();
+}
+
+function originKind({ externalId, payload }) {
+  if (typeof payload.icsUid === 'string' && externalId === 'ics:' + payload.icsUid) return 'ics';
+  return externalId?.trim() && !externalId.includes('\0') ? 'external' : 'local';
+}
+
+function interval(data) {
+  try {
+    const start = legacyUtcMillis(data.sourceStart);
+    const end = legacyUtcMillis(data.sourceEnd);
+    if (end <= start || end - start > 31 * 86400000
+      || new Date(start).toISOString() !== data.start || new Date(end).toISOString() !== data.end
+      || new Date(legacyUtcMillis(data.sourceCreatedAt)).toISOString() !== data.createdAt
+      || new Date(legacyUtcMillis(data.sourceUpdatedAt)).toISOString() !== data.updatedAt) throw mismatch();
+    if (data.leadId !== null && (typeof data.leadId !== 'string' || legacyId(data.leadId) !== data.leadId)) throw mismatch();
+    return { startMs: String(start), endMs: String(end) };
+  } catch { throw mismatch(); }
+}
+
+function prepareEvents(events, scope, references, digest) {
+  if (!Array.isArray(events) || !events.length || events.length > scope.batchSize) throw mismatch();
+  const { workspaceId, sourceManifestSha256, batchSize, batchNumber } = scope;
+  const identityDigest = (type, ...values) => digest(['follow-leadz.crm.calendar-event-identity', version, workspaceId, sourceManifestSha256, type, ...values]);
+  return events.map((data, index) => {
+    const batchPosition = index + 1;
+    const ordinal = (batchNumber - 1) * batchSize + batchPosition;
+    if (data?.ordinal !== ordinal) throw mismatch();
+    const { id, calendarId, calendarOrdinal, ownerUserId, leadId, linkedLeadId, leadIssue, payload, requestId, externalId, status, syncStatus, source } = data;
+    const validLead = leadIssue === null ? linkedLeadId === leadId
+      : leadId !== null && linkedLeadId === null && calendarEventLeadIssues.includes(leadIssue);
+    if (!validLead || !validId(id) || id.includes('\0') || !validId(calendarId) || references.get(calendarOrdinal) !== calendarId
+      || !ownerUserId || !isLegacyActorId(ownerUserId) || typeof data.ownerActive !== 'boolean'
+      || (requestId !== null && !validId(requestId)) || (externalId !== null && !validId(externalId)) || data.hasRequest !== (requestId !== null)
+      || !['scheduled', 'tentative', 'cancelled'].includes(status)
+      || (syncStatus !== null && !['local', 'synced', 'pending', 'uncertain', 'failed'].includes(syncStatus))
+      || !payload || typeof payload !== 'object' || Array.isArray(payload) || (payload.syncStatus ?? null) !== syncStatus
+      || (payload.timezone ?? null) !== data.timezone || originKind(data) !== source) throw mismatch();
+    const recovery = legacyCalendarEventRecovery(syncStatus, source);
+    if (recovery !== data.recovery) throw mismatch();
+    const row = { ordinal: String(ordinal), batchPosition, calendarOrdinal: String(calendarOrdinal), ownerUserId, linkedLeadId,
+      idDigest: identityDigest('id', id), requestDigest: requestId === null ? null : identityDigest('request', requestId),
+      externalDigest: externalId === null ? null : identityDigest('external', calendarOrdinal, externalId),
+      ...interval(data), status, syncStatus, source, recovery, syncPaused: true };
+    return { row, data };
+  });
+}
+
+function rootParameters({ workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, batchSize, identityBatchId }) {
+  return [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(calendarPlanSha256, 'hex'), Buffer.from(eventsPlanSha256, 'hex'), batchSize, identityBatchId];
+}
+
+function pinForScope(pin, { calendarPlanSha256, eventsPlanSha256, batchSize, identityBatchId }) {
+  return { ...pin, calendarPlanSha256, eventsPlanSha256, batchSize, identityBatchId };
+}
+
+function readPin(tx, scope) {
+  return tx.query(`SELECT identity_key_id AS id, pg_catalog.encode(verification_tag,'hex') AS "verificationTag",
+    pg_catalog.encode(calendar_plan_sha256,'hex') AS "calendarPlanSha256", pg_catalog.encode(events_plan_sha256,'hex') AS "eventsPlanSha256",
+    batch_size AS "batchSize", identity_batch_id::text AS "identityBatchId"
+    FROM crm.calendar_event_import_keys WHERE workspace_id=$1 AND source_manifest_sha256=$2`, rootParameters(scope).slice(0, 2))
+    .then(({ rows: [pin] }) => pin ?? null);
+}
+
+function readRows(tx, scope, pin) {
+  return tx.query(`SELECT event_ordinal::text AS ordinal, batch_position AS "batchPosition", calendar_ordinal::text AS "calendarOrdinal",
+    owner_user_id AS "ownerUserId", contact_id::text AS "linkedLeadId", pg_catalog.encode(event_id_digest,'hex') AS "idDigest",
+    pg_catalog.encode(request_digest,'hex') AS "requestDigest", pg_catalog.encode(external_digest,'hex') AS "externalDigest",
+    start_at_ms::text AS "startMs", end_at_ms::text AS "endMs", original_status AS status, original_sync_status AS "syncStatus",
+    origin_kind AS source, recovery, sync_paused AS "syncPaused", envelope_version AS version, key_id AS "keyId",
+    pg_catalog.encode(nonce,'hex') AS nonce, pg_catalog.encode(tag,'hex') AS tag, pg_catalog.encode(ciphertext,'hex') AS ciphertext
+    FROM crm.calendar_events WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3 AND events_plan_sha256=$4
+      AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7 AND batch_id=$8 AND batch_number=$9 ORDER BY batch_position`,
+  [...rootParameters(scope), pin.id, scope.batchId, scope.batchNumber]);
+}
+
+async function checkParents(tx, scope, references, entries) {
+  await references.assertUnchanged(tx);
+  if (!await matchesImportedActivity(tx, scope, entries.map(({ data }) => [data.ownerUserId, data.ownerActive]))) throw mismatch();
+}
+
+async function writeEvents(tx, scope, pin, references, entries, sealed) {
+  await checkParents(tx, scope, references, entries);
+  const parameters = [...rootParameters(scope), pin.id];
+  await tx.query(`INSERT INTO crm.calendar_event_import_keys (workspace_id, source_manifest_sha256, calendar_plan_sha256, events_plan_sha256,
+    batch_size, identity_batch_id, identity_key_id, verification_tag) VALUES ($1,$2,$3,$4,$5,$6,$7,pg_catalog.decode($8,'hex'))
+    ON CONFLICT (workspace_id, source_manifest_sha256) DO NOTHING`, [...parameters, pin.verificationTag]);
+  if (!isDeepStrictEqual(await readPin(tx, scope), pinForScope(pin, scope))) throw mismatch();
+  const { rowCount } = await tx.query(`INSERT INTO crm.calendar_events (workspace_id, source_manifest_sha256, calendar_plan_sha256, events_plan_sha256,
+    batch_size, identity_batch_id, identity_key_id, batch_id, batch_number, batch_position, event_ordinal, calendar_ordinal, owner_user_id, contact_id,
+    event_id_digest, request_digest, external_digest, start_at_ms, end_at_ms, original_status, original_sync_status, origin_kind, sync_paused,
+    envelope_version, key_id, nonce, tag, ciphertext)
+    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,"batchPosition",ordinal,"calendarOrdinal","ownerUserId","linkedLeadId",pg_catalog.decode("idDigest",'hex'),
+      pg_catalog.decode("requestDigest",'hex'),pg_catalog.decode("externalDigest",'hex'),"startMs","endMs",status,"syncStatus",source,"syncPaused",version,
+      "keyId",pg_catalog.decode(nonce,'hex'),pg_catalog.decode(tag,'hex'),pg_catalog.decode(ciphertext,'hex')
+    FROM pg_catalog.jsonb_to_recordset($10::jsonb) AS data("batchPosition" integer, ordinal bigint, "calendarOrdinal" bigint, "ownerUserId" text,
+      "linkedLeadId" bigint, "idDigest" text, "requestDigest" text, "externalDigest" text, "startMs" bigint, "endMs" bigint, status text,
+      "syncStatus" text, source text, "syncPaused" boolean, version smallint, "keyId" text, nonce text, tag text, ciphertext text)`,
+  [...parameters, scope.batchId, scope.batchNumber, JSON.stringify(sealed)]);
+  if (!isDeepStrictEqual((await readRows(tx, scope, pin)).rows, sealed)) throw mismatch();
+  return rowCount;
+}
+
+async function sealEvents(encryption, scope, pin, entries) {
+  const sealed = [];
+  for (const { row, data } of entries) sealed.push({ ...row, ...await sealImportRecord(encryption, context(scope, pin, row), data) });
+  return sealed;
+}
+
+async function openEvents(encryption, scope, pin, rows) {
+  const events = [];
+  for (const row of rows) events.push(await openImportRecord(encryption, context(scope, pin, row), row));
+  return events;
+}
+
+/** Offline persistence for appointments, with immutable paused synchronization. */
+export function createCalendarEventRepository({ pool, keyProvider }) {
+  const calendars = createCalendarSettingsRepository({ pool, keyProvider });
+  const referencesFor = (scope, events) => calendars.verifyCalendarReferences(scope, events.map(event => event.calendarOrdinal));
+
+  async function withIdentity(scope, allowNew, operation) {
+    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+    if (stored ? !isDeepStrictEqual(stored, pinForScope({ id: stored.id, verificationTag: stored.verificationTag }, scope)) : !allowNew) throw mismatch();
+    const { workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId } = scope;
+    return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
+      ['follow-leadz.crm.calendar-event-key-pin', version, workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId], operation);
+  }
+
+  async function snapshot(tx, scope, pin) {
+    const { workspaceId, batchId, eventsPlanSha256, batchNumber } = scope;
+    const { rows: [saved] } = await tx.query(`SELECT record_count FROM crm.import_batches
+      WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
+    [workspaceId, batchId, domain, Buffer.from(eventsPlanSha256, 'hex'), version, batchNumber]);
+    const { rows } = await readRows(tx, scope, pin);
+    if (!rows.length || saved?.record_count !== rows.length) throw mismatch();
+    return rows;
+  }
+
+  async function readVerified(scope, { pin, digest }) {
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope, pin));
+    const events = await withBatchRecordEncryption(keyProvider, encryption => openEvents(encryption, scope, pin, rows));
+    const references = await referencesFor(scope, events);
+    const entries = prepareEvents(events, scope, references.calendars, digest);
+    if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
+    await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
+      await checkParents(tx, scope, references, entries);
+      if (!isDeepStrictEqual(await readPin(tx, scope), pinForScope(pin, scope))
+        || !isDeepStrictEqual(await snapshot(tx, scope, pin), rows)) throw mismatch();
+    });
+    return events;
+  }
+
+  return {
+    async readBatch(selection) {
+      const scope = calendarEventsPosition(selection);
+      const events = await withIdentity(scope, false, identity => readVerified(scope, identity));
+      return events.map(event => ({ ...event, syncPaused: true }));
+    },
+    async importBatch(directory, inventory, selection, custody) {
+      const chosen = { ...selection };
+      const { sourceManifestSha256, events } = await readLegacyPrivateCalendarEventBatch(directory, inventory, chosen, custody);
+      const scope = calendarEventsPosition({ ...chosen, sourceManifestSha256 });
+      const references = await referencesFor(scope, events);
+      return withIdentity(scope, true, async identity => {
+        const entries = prepareEvents(events, scope, references.calendars, identity.digest);
+        const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealEvents(encryption, scope, identity.pin, entries));
+        let saved;
+        try {
+          saved = await applyImportBatch(pool, scope.workspaceId, calendarEventsCheckpoint(scope, entries.length),
+            tx => writeEvents(tx, scope, identity.pin, references, entries, sealed));
+        } catch (error) {
+          if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+          throw error;
+        }
+        if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), events)) throw mismatch();
+        return saved;
+      });
+    }
+  };
+}
