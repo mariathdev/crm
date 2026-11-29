@@ -134,11 +134,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
                     "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts",
                     "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses",
-                    "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages")
+                    "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages",
+                    "email_attachments", "email_attachment_directory")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
-                            "cadastro-postgres@example.test", "caixa-arquivada-http@example.test", "E-mail sintético arquivado pelo PostgreSQL")
+                            "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
+                            "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -565,7 +567,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_attachment_fixture",
             "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
             "--table=crm.email_mailboxes", "--table=crm.email_mailbox_directory", "--table=crm.email_messages",
-            "--table=crm.email_attachments", stdout=subprocess.PIPE,
+            "--table=crm.email_attachments", "--table=crm.email_attachment_directory", stdout=subprocess.PIPE,
         ).stdout
         markers = (b"MIG47_PRIVADO", b"MIG51_ARQUIVO_PRIVADO", b"MIG51_BYTES_PRIVADOS", b"application/octet-stream",
                    b"mig47-client@example.test", b"mig47-message@example.test")
@@ -573,12 +575,21 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         if (dump.count(b"INSERT INTO crm.email_mailboxes ") != 2
                 or dump.count(b"INSERT INTO crm.email_messages ") != 3
                 or dump.count(b"INSERT INTO crm.email_attachments ") != 4
+                or dump.count(b"INSERT INTO crm.email_attachment_directory ") != 4
                 or dump.count(b"'anexos-email'") != 4
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
             raise RuntimeError("A cópia dos anexos diverge dos checkpoints ou contém metadados ou conteúdo legíveis.")
         run(*psql, "-d", "crm_email_attachment_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada confirmou quatro anexos, três mensagens, duas caixas e seus checkpoints.")
         run(*psql, "-d", "crm_email_attachment_restore_fixture", "-c", "NOTIFY crm_test_email_attachment_restore_complete")
+
+    def run_email_attachment_archive():
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
+                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-attachments.test.js"],
+                          EMAIL_ATTACHMENT_RESTORE_READY, restore_email_attachments,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
+                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
 
     def restore_email_import():
         tables = ("import_batches", "imported_memberships", "email_mailboxes", "email_cursors", "email_messages", "email_attachments")
@@ -620,7 +631,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def restore_native_email_grants():
         tables = ("import_batches", "imported_memberships", "oauth_installation_registrations", "oauth_workspace_registrations",
-                  "oauth_grants", "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments")
+                  "oauth_grants", "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments",
+                  "email_attachment_directory")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_native_email_grant_fixture",
@@ -639,7 +651,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
     def restore_email_leads():
         tables = ("import_batches", "imported_memberships", "contacts", "contact_identifiers", "messages", "message_attachments",
                   "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments",
-                  "email_contact_authority")
+                  "email_attachment_directory", "email_contact_authority")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_lead_fixture",
@@ -664,7 +676,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def restore_email_replies():
         tables = ("import_batches", "imported_memberships", "contacts", "contact_identifiers", "messages", "message_attachments",
-                  "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments")
+                  "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments",
+                  "email_attachment_directory")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_reply_fixture",
@@ -682,7 +695,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def restore_email_remote():
         tables = ("import_batches", "imported_memberships", "contacts", "contact_identifiers", "oauth_installation_registrations", "oauth_workspace_registrations",
-                  "oauth_grants", "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments")
+                  "oauth_grants", "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments",
+                  "email_attachment_directory")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_remote_fixture",
@@ -701,7 +715,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def restore_email_delivery():
         tables = ("import_batches", "imported_memberships", "email_mailboxes", "email_mailbox_directory", "email_cursors",
-                  "email_messages", "email_attachments")
+                  "email_messages", "email_attachments", "email_attachment_directory")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_delivery_fixture",
@@ -1000,11 +1014,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             prepare_email_mailbox_archive()
             prepare_email_import_archive()
             for database in ("crm_email_message_fixture", "crm_email_message_restore_fixture",
+                             "crm_email_attachment_fixture", "crm_email_attachment_restore_fixture",
                              "crm_email_lead_fixture", "crm_email_lead_restore_fixture"):
                 run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
             run_email_mailbox_archive(build=True)
             run_email_import_archive()
             run_email_message_archive()
+            run_email_attachment_archive()
             run_email_lead_archive()
             return
         for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture"):
@@ -1438,12 +1454,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
                                "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
         run_email_message_archive()
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
-                           "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-attachments.test.js"],
-                          EMAIL_ATTACHMENT_RESTORE_READY, restore_email_attachments,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
-                               "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
+        run_email_attachment_archive()
         run_email_import_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
                            "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",

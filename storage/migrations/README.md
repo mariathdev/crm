@@ -221,7 +221,9 @@ Inclua `crm.email_mailboxes`, `crm.email_mailbox_directory`, `crm.email_cursors`
 
 O escritor de homologação lê mensagens prontas nas caixas autorizadas. Para ler mensagens vinculadas, execute `importLegacyEmailContactAuthority` de `storage/legacy-email-leads.js` sobre o mesmo manifesto e tamanho de lote dos contatos. A operação preenche a migração 065 somente para vínculos corroborados. A leitura verifica a carteira antes de carregar os corpos e confere o contato, o checkpoint e a mensagem. Inclua `crm.email_contact_authority` no backup quando houver vínculos migrados.
 
-A carga e o escritor precisam de chaves compatíveis para `email-mailbox-directory`, `email-contact-authority` e `email-message`. A consulta admite até 400 mensagens e 16 MiB de envelopes por recorte. A descoberta examina até 3.200 vínculos cifrados sem carregar o corpo. A API retorna `EMAIL_ARCHIVE_LIMIT` quando o filtro excede o orçamento. Restrinja a uma caixa, direção ou contato. Envio e anexos continuam pendentes. Execute `python tests/postgres-context-smoke.py --email-archive-only` para verificar a carga e a restauração do arquivo.
+A carga e o escritor precisam de chaves compatíveis para `email-mailbox-directory`, `email-contact-authority` e `email-message`. A consulta admite até 400 mensagens e 16 MiB de envelopes por recorte. A descoberta examina até 3.200 vínculos cifrados sem carregar o corpo. A API retorna `EMAIL_ARCHIVE_LIMIT` quando o filtro excede o orçamento. Restrinja a uma caixa, direção ou contato. Os envios permanecem pausados.
+
+Inclua `crm.email_attachment_directory` na cópia operativa. A migração 066 reconstitui o cadastro quando a carga é repetida a partir do manifesto aceito. Preserve as chaves históricas de `email-attachment-directory`, `email-attachment-index` e `email-attachment`. A leitura exige todas as partes registradas e autenticadas para a mesma mensagem. A API devolve o anexo somente como download. Execute `python tests/postgres-context-smoke.py --email-archive-only` para verificar a carga e a restauração do arquivo.
 
 ## Conciliação das concessões de caixas nativas
 

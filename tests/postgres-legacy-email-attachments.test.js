@@ -5,9 +5,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
-import { createEmailAttachmentRepository } from '../storage/email-attachments.js';
+import { createArchivedEmailAttachments, createEmailAttachmentRepository } from '../storage/email-attachments.js';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
-import { createEmailMessageRepository } from '../storage/email-messages.js';
+import { createArchivedEmailReader, createEmailMessageRepository } from '../storage/email-messages.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { legacyEmailAttachmentMaxBytes, planLegacyEmail, withLegacyEmailAttachment } from '../storage/legacy-email.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
@@ -40,14 +40,15 @@ test('archives original email attachments under exact message proofs and restore
   const restored = connect('crm_email_attachment_restore_fixture');
   t.after(() => Promise.all([pool, audit, platform, restored].map(db => db.end())));
   const source = await legacyEmailFixture(t, { attachOutgoing: true });
-  const { directory, peerDirectory, peer, defaultMail, peerMail } = source;
+  const { directory, peerDirectory, peer, member, defaultMail, peerMail } = source;
   const legacyKeys = new Map([['default', directory], [peer, peerDirectory]].map(([id, path]) =>
     [id, readFileSync(join(path, 'email-vault.key'))]));
   const keyHistory = new Map();
   t.after(() => { for (const key of [...legacyKeys.values(), ...keyHistory.values()]) key.fill(0); });
   const getKey = async ({ workspaceId, purpose, keyId }) => {
     assert.ok(['default', peer].includes(workspaceId));
-    assert.ok(['email-mailbox', 'email-mailbox-directory', 'email-message', 'email-attachment'].includes(purpose));
+    assert.ok(['email-mailbox', 'email-mailbox-directory', 'email-message', 'email-attachment',
+      'email-attachment-directory', 'email-attachment-index'].includes(purpose));
     await pool.query('SELECT 1');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
     if (!keyHistory.has(coordinate)) keyHistory.set(coordinate, randomBytes(32));
@@ -67,6 +68,7 @@ test('archives original email attachments under exact message proofs and restore
   const bytesMarker = 'MIG51_BYTES_PRIVADOS';
   const largeName = `${folderMarker} limite.dat`;
   edit(directory, filename, db => {
+    db.prepare('UPDATE email_messages SET lead_id=NULL WHERE id=?').run(defaultMail.outgoing.id);
     const insert = db.prepare('INSERT INTO email_attachments VALUES(?,?,?,?,?,?)');
     const large = Buffer.alloc(legacyEmailAttachmentMaxBytes, 41);
     try {
@@ -124,6 +126,20 @@ test('archives original email attachments under exact message proofs and restore
     assert.deepEqual(await counts(), { files: 0, checkpoints: 0 });
   });
 
+  const readKeys = {
+    getActiveKey() { assert.fail('A consulta requisitou chave ativa de escrita.'); },
+    getKey(scope) {
+      assert.notEqual(scope.purpose, 'email-mailbox');
+      return keyHistory.get(JSON.stringify([scope.workspaceId, scope.purpose, scope.keyId]));
+    }
+  };
+  const archiveMessages = createArchivedEmailReader(readKeys), archiveAttachments = createArchivedEmailAttachments(readKeys);
+  const download = (db, workspaceId, actorId, id) => withWorkspaceTransaction(db, workspaceId, tx =>
+    archiveAttachments.downloadInTransaction(tx, workspaceId, id, async (batchId, messageId) =>
+      (await archiveMessages.readInTransaction(tx, workspaceId, { id: actorId, permissions: ['email.view'] }, { id: messageId },
+        undefined, { messageBatchId: batchId,
+          loadAttachments: (parent, parentId) => archiveAttachments.listInTransaction(tx, workspaceId, parent, parentId) }))?.message));
+
   await t.test('rejects a substituted message hash or attachment position and rolls back interrupted writes', async () => {
     for (const [index, value, expectedCode] of [[13, '00'.repeat(32), '23503'], [14, 4, '23514']]) {
       const substituted = intercept(pool, async (client, sql, args) => {
@@ -176,6 +192,26 @@ test('archives original email attachments under exact message proofs and restore
     assert.deepEqual(await counts(), { files: 4, checkpoints: 4 });
   });
 
+  await t.test('reads only complete parts after mailbox authorization, using both historical lookup keys', async () => {
+    const denied = intercept(pool, (client, sql, args) => {
+      assert.ok(!sql.includes('a.ciphertext, b.recorded_at'), 'Um ator sem acesso solicitou os bytes do anexo.');
+      return client.query(sql, args);
+    });
+    assert.equal(await download(denied, 'default', member.id, outgoingId), null);
+    assert.equal(await download(denied, peer, 'owner', outgoingId), null);
+    assert.equal(await download(denied, 'default', 'owner', incomingId), null);
+    const olderKeys = Array.from({ length: 8 }, (_, index) => ({ id: `archive-key-${index}` }));
+    for (const { id } of olderKeys) keyHistory.set(JSON.stringify(['default', 'email-attachment-index', id]), randomBytes(32));
+    const rotated = intercept(pool, (client, sql, args) => {
+      if (sql.includes('SELECT DISTINCT lookup_key_id') && args[1] === '') return { rows: olderKeys };
+      return client.query(sql, args);
+    });
+    const file = await download(rotated, 'default', 'owner', outgoingId);
+    assert.match(file.name, /saída/);
+    assert.equal(file.bytes.toString(), marker + ' saída');
+    file.bytes.fill(0);
+  });
+
   await t.test('authenticates both levels, isolates companies and restores original files with historical keys', async () => {
     assert.deepEqual((await pool.query('SELECT ordinal FROM crm.email_attachments')).rows, []);
     await assert.rejects(platform.query('SELECT ordinal FROM crm.email_attachments'), { code: '42501' });
@@ -202,6 +238,9 @@ test('archives original email attachments under exact message proofs and restore
     } finally { listener.release(); }
     const historical = { getKey, getActiveKey() { assert.fail('A leitura histórica requisitou chave para gravar.'); } };
     const recovered = repo(restored, historical);
+    const online = await download(restored, 'default', 'owner', outgoingId);
+    assert.equal(online.bytes.toString(), marker + ' saída');
+    online.bytes.fill(0);
     for (const [index, selection] of selections.entries()) {
       await withLegacyEmailAttachment(directory, manifest, selection, async ({ attachment }) => {
         const borrowed = await recovered.withAttachment(selection, file => {

@@ -184,7 +184,7 @@ const emailArchiveBytes = 16 * 1024 * 1024;
 const archiveLimit = () => Object.assign(new RequestError(409, 'O arquivo excede o limite da consulta. Restrinja o filtro à caixa e à direção.'),
   { code: 'EMAIL_ARCHIVE_LIMIT' });
 
-async function authorizedArchiveLinks(tx, workspaceId, mailboxIds, { direction, selectedLead, canReadLead, authority }) {
+async function authorizedArchiveLinks(tx, workspaceId, mailboxIds, { direction, selectedLead, canReadLead, authority, messageBatchId }) {
   const visible = new Map();
   const permitted = new Map();
   let after = null, scanned = 0;
@@ -195,7 +195,8 @@ async function authorizedArchiveLinks(tx, workspaceId, mailboxIds, { direction, 
         ON proof.workspace_id=m.workspace_id AND proof.message_batch_id=m.batch_id
       WHERE m.workspace_id=$1 AND m.mailbox_batch_id=ANY($2::uuid[]) AND ($3='' OR m.direction=$3)
         AND ($4::uuid IS NULL OR m.batch_id>$4) AND m.lead_state='candidate' AND m.content='ready' AND b.record_count=1
-      ORDER BY m.batch_id LIMIT 80`, [workspaceId, mailboxIds, direction, after]);
+        AND ($5::uuid IS NULL OR m.batch_id=$5)
+      ORDER BY m.batch_id LIMIT 80`, [workspaceId, mailboxIds, direction, after, messageBatchId]);
     scanned += rows.length;
     if (scanned > emailArchiveLinkScan) throw archiveLimit();
     for (const { id, ...envelope } of rows) {
@@ -219,7 +220,8 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
   const authority = createEmailContactAuthority(keyProvider);
   return {
     async readInTransaction(tx, workspaceId, member,
-      { id = null, accountId = null, direction = '', search = '', page, limit, leadId, unmatched } = {}, canReadLead) {
+      { id = null, accountId = null, direction = '', search = '', page, limit, leadId, unmatched } = {},
+      canReadLead, { messageBatchId = null, loadAttachments } = {}) {
       requireCapability(member, 'email.view');
       if ((accountId && !uuid.test(accountId)) || (id && !uuid.test(id)) || !['', 'in', 'out'].includes(direction)) {
         throw new RequestError(400, 'O filtro de e-mail é inválido.');
@@ -237,12 +239,14 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
       const allowed = new Map(mailboxes.map(mailbox => [mailbox.batchId, mailbox]));
       const mailboxIds = [...allowed.keys()];
       const visibleLinks = includeLinked && allowed.size ? await authorizedArchiveLinks(tx, workspaceId, mailboxIds,
-        { direction, selectedLead, canReadLead, authority }) : new Map();
-      const params = [workspaceId, mailboxIds, direction, emailArchiveRows + 1, maximumBytes, [...visibleLinks.keys()], !selectedLead];
+        { direction, selectedLead, canReadLead, authority, messageBatchId }) : new Map();
+      const params = [workspaceId, mailboxIds, direction, emailArchiveRows + 1, maximumBytes,
+        [...visibleLinks.keys()], !selectedLead, messageBatchId];
       const { rows } = allowed.size ? await tx.query(`WITH selected AS MATERIALIZED (
           SELECT m.batch_id, pg_catalog.octet_length(m.ciphertext) AS bytes ${checkpointJoin}
           WHERE m.workspace_id=$1 AND m.mailbox_batch_id=ANY($2::uuid[]) AND ($3='' OR m.direction=$3)
             AND ((m.lead_state='none' AND $7::boolean) OR (m.lead_state='candidate' AND m.batch_id=ANY($6::uuid[])))
+            AND ($8::uuid IS NULL OR m.batch_id=$8)
             AND m.content='ready' AND b.record_count=1
           ORDER BY m.batch_id LIMIT $4
         ), budget AS (
@@ -266,7 +270,7 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
         const link = visibleLinks.get(scope.batchId);
         if (row.leadState === 'candidate' && (!link || !isDeepStrictEqual(link.proof, archiveEnvelopeProof(row)))) throw mismatch();
         const provenLead = link?.leadId ?? null;
-        await useAuthenticatedMessage(scope, row, keyProvider, (_bytes, coordinates, source) => {
+        await useAuthenticatedMessage(scope, row, keyProvider, async (_bytes, coordinates, source) => {
           if (coordinates.accountId !== mailbox.id || !compatibleMailbox({ ...row, provider: coordinates.provider }, mailbox)
             || seen.has(source.id) || coordinates.leadId !== provenLead) throw mismatch();
           seen.add(source.id);
@@ -274,12 +278,13 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
           const text = source.text ?? '';
           if (needle && ![source.subject, text, source.fromJson, source.toJson].some(value => value?.toLowerCase().includes(needle))) return;
           const visibleLead = provenLead !== null && Number.isSafeInteger(Number(provenLead)) ? Number(provenLead) : provenLead;
+          const parts = id && loadAttachments ? await loadAttachments(row, source.id) : { files: [], pending: row.attachmentCount > 0 };
           messages.push({ id: source.id, accountId: mailbox.id, leadId: visibleLead, direction: row.direction, archived: true,
             from: archiveParticipants(source.fromJson), to: archiveParticipants(source.toJson), cc: archiveParticipants(source.ccJson),
             subject: source.subject ?? '', date: source.date, createdAt: source.createdAt, messageId: source.messageId,
             inReplyTo: source.inReplyTo, status: row.delivery, importStatus: row.content, sentCopyStatus: row.sentCopy,
             attachmentsCount: row.attachmentCount, textSnippet: text.slice(0, 220), actorUserId: source.authorId,
-            actorUserName: source.authorName, ...(id && { text, attachments: [] }) });
+            actorUserName: source.authorName, ...(id && { text, attachments: parts.files, attachmentsPending: parts.pending }) });
         });
       }
       if (id) return messages.length ? { message: messages[0], archiveOnly: true } : null;

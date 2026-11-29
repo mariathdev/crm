@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { createEmailAttachmentDirectory, emailAttachmentDescription } from './email-attachment-directory.js';
 import { proveEmailMessage } from './email-messages.js';
 import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
@@ -18,7 +19,8 @@ const failureMessages = new Map([
   ['RECORD_ENVELOPE_INVALID', 'O envelope do anexo de e-mail falhou na autenticação.'],
   ['IMPORT_BATCH_CONFLICT', 'O checkpoint diverge do anexo de e-mail aceito.'],
   ['IMPORT_BATCH_COUNT', 'A quantidade gravada diverge do checkpoint do anexo de e-mail.'],
-  ['42501', 'O papel PostgreSQL informado não tem acesso ao arquivo de anexos de e-mail.']
+  ['42501', 'O papel PostgreSQL informado não tem acesso ao arquivo de anexos de e-mail.'],
+  ['EMAIL_ATTACHMENT_DIRECTORY_INVALID', 'O cadastro cifrado do anexo diverge do arquivo de e-mail.']
 ]);
 
 function mismatch() {
@@ -150,31 +152,46 @@ async function useAuthenticatedAttachment(scope, row, keyProvider, use) {
 
 /** Offline attachments are bound to the authenticated message and retain their original bytes. */
 export function createEmailAttachmentRepository({ pool, keyProvider } = {}) {
+  const directory = createEmailAttachmentDirectory(keyProvider);
   const proofFor = (scope, messageOrdinal) => proveEmailMessage(pool, keyProvider, { ...scope, ordinal: messageOrdinal });
   const transact = (scope, operation) => withWorkspaceTransaction(pool, scope.workspaceId, operation);
   const read = scope => transact(scope, tx => snapshot(tx, scope));
 
-  function assertIntact(scope, stored, proof) {
-    return transact(scope, async tx => {
-      await proof.assertUnchanged(tx);
-      if (!isDeepStrictEqual(await snapshot(tx, scope), stored)) throw mismatch();
-    });
+  async function assertIntactInTransaction(tx, scope, stored, proof) {
+    await proof.assertUnchanged(tx);
+    if (!isDeepStrictEqual(await snapshot(tx, scope), stored)) throw mismatch();
   }
 
-  async function replay(scope, stored, row, plaintext, proof) {
+  async function replay(scope, stored, row, plaintext, proof, description, existingOnly) {
+    const { workspaceId, batchId } = scope;
+    const readDirectory = () => transact(scope, tx => directory.readInTransaction(tx, workspaceId, batchId));
     return useAuthenticatedAttachment(scope, stored, keyProvider, async (_file, bytes) => {
       if (!isDeepStrictEqual(metadata(stored), metadata(row)) || !bytes.equals(plaintext)) throw mismatch();
-      await assertIntact(scope, stored, proof);
+      const previous = await readDirectory();
+      if (previous) await directory.verify(workspaceId, previous, description);
+      const proposed = !previous && !existingOnly ? await directory.seal(workspaceId, { batchId, ...row }, description) : null;
+      const inserted = await transact(scope, async tx => {
+        await assertIntactInTransaction(tx, scope, stored, proof);
+        if (proposed) return directory.recordInTransaction(tx, workspaceId, proposed);
+        if (!isDeepStrictEqual(await directory.readInTransaction(tx, workspaceId, batchId), previous)) throw mismatch();
+        return false;
+      });
+      if (proposed && !inserted) {
+        const winner = await readDirectory();
+        if (!winner) throw mismatch();
+        await directory.verify(workspaceId, winner, description);
+      }
       return { ...emailAttachmentCheckpoint(scope), recordedAt: stored.recordedAt.toISOString(), replayed: true };
     });
   }
 
   async function save(scope, attachment, proof, existingOnly) {
     const row = coordinates(attachment, proof);
+    const description = emailAttachmentDescription(attachment);
     const plaintext = encode(attachment);
     try {
       const existing = await read(scope);
-      if (existing) return await replay(scope, existing, row, plaintext, proof);
+      if (existing) return await replay(scope, existing, row, plaintext, proof, description, existingOnly);
       if (existingOnly) throw mismatch();
       const aad = context(scope, row);
       const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
@@ -184,13 +201,17 @@ export function createEmailAttachmentRepository({ pool, keyProvider } = {}) {
         finally { opened.fill(0); }
         return sealed;
       });
+      const directoryEnvelope = await directory.seal(scope.workspaceId, { batchId: scope.batchId, ...row }, description);
       const { checkpoint, stored } = await transact(scope, async tx => {
         await proof.assertUnchanged(tx);
-        const checkpoint = await applyImportBatchInTransaction(tx, scope.workspaceId, emailAttachmentCheckpoint(scope),
-          tx => writeAttachment(tx, scope, { ...row, ...envelope }));
+        const checkpoint = await applyImportBatchInTransaction(tx, scope.workspaceId, emailAttachmentCheckpoint(scope), async tx => {
+          const count = await writeAttachment(tx, scope, { ...row, ...envelope });
+          if (!await directory.recordInTransaction(tx, scope.workspaceId, directoryEnvelope)) throw mismatch();
+          return count;
+        });
         return { checkpoint, stored: checkpoint.replayed ? await snapshot(tx, scope) : null };
       });
-      return checkpoint.replayed ? await replay(scope, stored, row, plaintext, proof) : checkpoint;
+      return checkpoint.replayed ? await replay(scope, stored, row, plaintext, proof, description, existingOnly) : checkpoint;
     } finally { plaintext.fill(0); }
   }
 
@@ -230,10 +251,40 @@ export function createEmailAttachmentRepository({ pool, keyProvider } = {}) {
           const { partNumber, messageAttachmentCount: expectedCount } = row;
           if (!proof || proof.messageId !== file.messageId
             || !isDeepStrictEqual(metadata(row), coordinates({ partNumber, expectedCount }, proof))) throw mismatch();
-          await assertIntact(scope, row, proof);
+          await transact(scope, tx => assertIntactInTransaction(tx, scope, row, proof));
           return use({ workspaceId: scope.workspaceId, ordinal: scope.ordinal, messageOrdinal: row.messageOrdinal, partNumber,
             expectedCount, deliveryPaused: true, publicationPaused: true, ...file });
         });
+      });
+    }
+  };
+}
+
+/** The caller must authenticate the parent and authorize access before the attachment envelope is read. */
+export function createArchivedEmailAttachments(keyProvider) {
+  const directory = createEmailAttachmentDirectory(keyProvider);
+  return {
+    async listInTransaction(tx, workspaceId, parent, messageId) {
+      if (!parent.attachmentCount) return { files: [], pending: false };
+      if (parent.attachmentState !== 'matched' || parent.attachmentCount > 100) return { files: [], pending: true };
+      const parts = await directory.forMessage(tx, workspaceId, parent.batchId, messageId, parent.attachmentCount);
+      return { files: (parts ?? []).map(({ id, name, mime, size }) => ({ id, name, mime, size })), pending: !parts };
+    },
+    async downloadInTransaction(tx, workspaceId, id, authorizeParent) {
+      const result = await directory.findById(tx, workspaceId, id);
+      if (!result || result.row.attachmentState !== 'matched') return null;
+      const { row, file } = result;
+      const parent = await authorizeParent(row.messageBatchId, file.messageId);
+      if (!parent || parent.id !== file.messageId || !parent.attachments.some(part => part.id === id)) return null;
+      const { ordinal, sourceManifestSha256, emailPlanSha256 } = row;
+      const scope = emailAttachmentPosition({ workspaceId, ordinal, sourceManifestSha256, emailPlanSha256 });
+      if (scope.batchId !== row.batchId) throw mismatch();
+      const envelope = await snapshot(tx, scope);
+      if (!envelope || envelope.messageBatchId !== row.messageBatchId || envelope.partNumber !== row.partNumber
+        || envelope.messageAttachmentState !== row.attachmentState || envelope.messageAttachmentCount !== row.expectedCount) throw mismatch();
+      return useAuthenticatedAttachment(scope, envelope, keyProvider, attachment => {
+        if (!isDeepStrictEqual(emailAttachmentDescription(attachment), file)) throw mismatch();
+        return { name: attachment.name, mime: attachment.mime, bytes: Buffer.from(attachment.bytes) };
       });
     }
   };

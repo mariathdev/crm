@@ -159,6 +159,28 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!found[2]&&method==='GET')return respond({message:value});
  }
  found=match(path,'/api/email/attachments/'+uuid);
+ if(found&&method==='GET'&&runtime.readArchivedEmailAttachment){
+  const accessVersion=runtime.leadAccessVersion();
+  const file=await runtime.readArchivedEmailAttachment(found[1],async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  if(!file)unavailable();
+  let sent=false;
+  const clear=()=>file.bytes.fill(0);
+  try{
+   await currentMember();
+   runtime.assertLeadAccessVersion(accessVersion);
+   if(response.destroyed||response.writableEnded)return true;
+   response.setHeader('Cache-Control','no-store');
+   response.once('finish',clear);
+   response.once('close',clear);
+   writeDownload(response,file);
+   sent=true;
+   return true;
+  }finally{if(!sent)clear();}
+ }
  if(found&&method==='GET'){const file=email.attachment(found[1]);mailbox(file.accountId);if(file.leadId)lead(file.leadId);writeDownload(response,file);return true;}
 
  if(path==='/api/tasks'){

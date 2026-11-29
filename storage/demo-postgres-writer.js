@@ -14,6 +14,7 @@ import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSo
 import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader } from './email-messages.js';
+import { createArchivedEmailAttachments } from './email-attachments.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -99,6 +100,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -145,6 +147,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const contactAddresses = createInboxContactAddresses(keyProvider);
   const emailDirectory = createEmailMailboxDirectory(keyProvider);
   const archivedEmail = createArchivedEmailReader(keyProvider);
+  const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -310,6 +313,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
+      if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
@@ -488,6 +492,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
       });
       const subscribers = new Set();
+      function readEmailArchive(tx, member, query, messageBatchId) {
+        const canReadLead = async id => {
+          const access = await authority.getInTransaction(tx, workspaceId, id);
+          return Boolean(access && canAccessLead(member, { assigned_user_id: access.assignedUserId }));
+        };
+        return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadLead, { messageBatchId,
+          loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
+      }
       let ticking = false, pendingUpdate;
       function publishUpdate() {
         if (pendingUpdate || !subscribers.size) return;
@@ -503,14 +515,21 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId, includeArchived: true }));
         },
         readArchivedEmail(query, requireViewer) {
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-            const member = await requireViewer(tx);
-            const canReadLead = async id => {
-              const access = await authority.getInTransaction(tx, workspaceId, id);
-              return Boolean(access && canAccessLead(member, { assigned_user_id: access.assignedUserId }));
-            };
-            return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadLead);
-          });
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => readEmailArchive(tx, await requireViewer(tx), query));
+        },
+        async readArchivedEmailAttachment(id, requireViewer) {
+          let file;
+          try {
+            return await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+              const member = await requireViewer(tx);
+              file = await archivedEmailAttachments.downloadInTransaction(tx, workspaceId, id, async (batchId, messageId) =>
+                (await readEmailArchive(tx, member, { id: messageId }, batchId))?.message);
+              return file;
+            });
+          } catch (error) {
+            file?.bytes.fill(0);
+            throw error;
+          }
         },
         readContactHistoryPage(id, before, maximumBytes, checkAccess) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {

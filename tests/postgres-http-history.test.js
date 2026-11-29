@@ -21,6 +21,7 @@ import { openCrm } from '../crm.js';
 import { createEmailService } from '../email-service.js';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
 import { createEmailMessageRepository } from '../storage/email-messages.js';
+import { createEmailAttachmentRepository } from '../storage/email-attachments.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { planLegacyEmail } from '../storage/legacy-email.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
@@ -1684,14 +1685,17 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const address = 'caixa-arquivada-http@example.test';
   const subject = 'E-mail sintético arquivado pelo PostgreSQL';
   const text = 'Conteúdo confirmado com o arquivo SQLite indisponível.';
-  const raw = await new MailComposer({ from: 'origem-arquivo-http@example.test', to: address, subject, text }).compile().build();
+  const filename = 'Exemplo de anexo.txt', fileText = 'Anexo sintético restaurado pelo PostgreSQL.';
+  const raw = await new MailComposer({ from: 'origem-arquivo-http@example.test', to: address, subject, text,
+    attachments: [{ filename, content: fileText, contentType: 'text/plain' }] }).compile().build();
   const service = createEmailService({ directory: sourceDirectory, workspaceId: 'default', crm: {},
     nativeAdapter: () => ({ async list() { return { items: [{ id: 'http-fixture-archive' }] }; }, async raw() { return raw; } }) });
-  let account, id;
+  let account, id, attachmentId;
   try {
     account = await service.createNativeAccount({ provider: 'microsoft', email: address, oauthAccountId: randomUUID() }, { id: 'owner' });
     assert.equal((await service.syncAccount(account.id)).imported, 1);
     [{ id }] = service.listMessages({ accountId: account.id, unmatched: true }).messages;
+    [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
   const manifest = await inventoryLegacyCopy(sourceDirectory);
   const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
@@ -1705,10 +1709,11 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     assert.ok(mailbox.checkpoint);
   } finally { custody.fill(0); }
   assert.ok((await createEmailMessageRepository({ pool, keyProvider }).importMessage(sourceDirectory, manifest, selected)).checkpoint);
-  return { id, accountId: account.id, address, subject, text, sourceDirectory };
+  assert.ok((await createEmailAttachmentRepository({ pool, keyProvider }).importAttachment(sourceDirectory, manifest, selected)).checkpoint);
+  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText };
 }
 
-async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text }) {
+async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText }) {
   const detail = await api('/api/email/accounts/' + accountId, undefined, cookie);
   assert.equal(detail.status, 200, detail.body);
   const { account } = JSON.parse(detail.body);
@@ -1725,6 +1730,12 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
   const { message } = JSON.parse(result.body);
   assert.equal(message.text.trim(), text);
   assert.equal(message.folder, undefined);
+  assert.equal(message.attachmentsPending, false);
+  assert.deepEqual(message.attachments.map(file => [file.id, file.name]), [[attachmentId, filename]]);
+  const download = await api('/api/email/attachments/' + attachmentId, undefined, cookie);
+  assert.equal(download.status, 200, download.body);
+  assert.equal(download.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(download.bytes.toString('utf8'), fileText);
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,

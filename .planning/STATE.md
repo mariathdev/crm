@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou vínculos cifrados de e-mail com contatos e a leitura do arquivo na prévia PostgreSQL.
+Last activity: 2026-11-29 — confirmou o download de anexos históricos pelo PostgreSQL e pelo destino restaurado.
 
 ## Próxima sessão
 
-O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. A migração 065 autentica vínculos corroborados de e-mail e verifica a carteira antes de carregar o corpo. A próxima ação é disponibilizar anexos históricos somente na mesma caixa e conversa autorizadas, com autenticação dos bytes e orçamento independente. Os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. A migração 066 disponibiliza anexos completos e autenticados somente nas conversas autorizadas. A próxima ação é integrar o histórico operacional de tarefas ao escritor PostgreSQL, preservando responsável, proprietário e acesso ao contato. Os transportes de e-mail, os demais provedores, os fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
