@@ -120,6 +120,14 @@ O destino guarda a decisão histórica de compartilhamento, os vínculos verific
 
 Inclua `crm.company_profiles`, `crm.import_batches` e `crm.imported_memberships` no mesmo backup. Use `readProfile` com a mesma seleção e o chaveiro com acesso às chaves históricas para conferir o restauro. O método de recuperação devolve conteúdo privado e é destinado ao processo autorizado de migração. A retomada compara o envelope existente com a mesma origem. [Migração](025-company-profiles.sql) · [Repositório](../company-profiles.js)
 
+## Carga e restauro cifrado dos materiais
+
+Execute `createCompanyMaterialRepository({ pool, keyProvider }).importMaterial` com o manifesto aceito, a custódia de operações e a seleção usada para os perfis, acrescida do `ordinal` do arquivo. A carga reabre a cópia autenticada, confirma os metadados e recalcula o SHA-256 sobre os bytes dos materiais aptos. Arquivo divergente retorna diagnóstico por ordinal e fica sob custódia da origem. Documento válido pode ser importado quando a empresa não tem perfil. O checkpoint exige a identidade migrada da mesma raiz.
+
+O repositório guarda nome, hash, identificador, datas, extração e bytes em envelope autenticado. O limite de conteúdo é 8 MiB por arquivo. O PostgreSQL guarda o envelope em `bytea` para confirmar material e checkpoint na mesma transação. Um logotipo com vínculo ambíguo pode ser arquivado como `unresolved_logo` quando seus bytes são verificáveis. A publicação para agentes permanece pausada.
+
+Inclua `crm.company_materials`, `crm.import_batches` e `crm.imported_memberships` no mesmo backup. Use `readMaterial` com a mesma seleção e as chaves históricas para conferir os bytes, o SHA-256 e a extração. A recuperação é restrita ao processo autorizado. O chamador é responsável por liberar o buffer recuperado depois de usá-lo. [Migração](026-company-materials.sql) · [Repositório](../company-materials.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

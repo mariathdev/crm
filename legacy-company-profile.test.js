@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import { copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { legacyCompanyProfilePlanSha256, planLegacyCompanyProfile, readLegacyPrivateCompanyProfile } from './storage/legacy-company-profile.js';
+import { legacyCompanyMaterialMaxBytes, legacyCompanyProfilePlanSha256, planLegacyCompanyProfile, readLegacyPrivateCompanyMaterial,
+  readLegacyPrivateCompanyProfile } from './storage/legacy-company-profile.js';
 import { inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at } from './tests/legacy-calendar-fixture.js';
-import { companyProfileFixture as fixture, document, documentId, marker, operationEdit, operationsFile, png, selectedId,
+import { companyProfileFixture as fixture, document, documentId, marker, operationEdit, operationsFile, png, selectedId, selectMaterial,
   selectProfile, website } from './tests/legacy-company-profile-fixture.js';
 
 async function plan(directory) {
@@ -239,4 +240,81 @@ test('private read retains pending profile evidence byte for byte with exposure 
   const empty = await plan(directory);
   assert.deepEqual(await readLegacyPrivateCompanyProfile(directory, empty.manifest, selectProfile(peer, empty.report)),
     { status: 'absent', profile: null });
+});
+
+test('private material read binds one ordinal to custody and preserves text, logos and content independently of a profile', async t => {
+  const { directory, peerDirectory, peer, absent, unprovisioned, keys, custody, prior, imageDocument } = await fixture(t);
+  const text = 'Revisão interna\0com emoji 😀';
+  const name = 'Nome privado 😀.txt';
+  const originalAt = '2026-11-28T22:01:00-03:00';
+  profile(peerDirectory, 'UPDATE op_company_files SET name = ?, extracted = ?, created_at = ? WHERE id = ?', name, text, originalAt, documentId);
+  operationEdit(peerDirectory, db => db.exec('DELETE FROM op_company'));
+  const { manifest, report } = await plan(directory);
+  const read = (workspaceId, ordinal, authorization = custody) =>
+    readLegacyPrivateCompanyMaterial(directory, manifest, selectMaterial(workspaceId, report, ordinal), authorization);
+  const getLegacyKey = t.mock.fn(custody.getLegacyKey);
+  const root = await read('default', 3, { getLegacyKey });
+  assert.equal(root.material.id, documentId);
+  assert.deepEqual(root.material.bytes, document);
+  assert.equal(root.material.hash, createHash('sha256').update(document).digest('hex'));
+  assert.equal(root.material.extracted, document.toString());
+  assert.deepEqual(getLegacyKey.mock.calls[0].arguments, [{ workspaceId: 'default', sourceManifestSha256: report.manifestSha256 }]);
+  const other = await read(peer, 1);
+  assert.equal(other.material.id, documentId);
+  assert.deepEqual([other.material.role, other.material.name, other.material.extracted, other.material.sourceCreatedAt, other.material.createdAt],
+    ['document', name, text, originalAt, at(1, 1)]);
+  const [retained, original, image] = await Promise.all([1, 4, 2].map(ordinal => read('default', ordinal)));
+  assert.deepEqual([retained.material.role, retained.material.id], ['retained_logo', prior.id]);
+  assert.deepEqual([image.material.role, image.material.id, image.material.extracted], ['document', imageDocument.id, '']);
+  assert.deepEqual([original.material.role, original.material.id, original.material.bytes], ['selected_logo', selectedId, png]);
+  assert.deepEqual(await read(peer, 2), { ordinal: 2, material: null, status: 'requires_review',
+    diagnostics: [{ code: 'file_logo_without_profile', domain: 'files', ordinal: 2 }] });
+  for (const [workspaceId, status] of [[absent, 'absent'], [unprovisioned, 'unprovisioned']]) {
+    const missing = await read(workspaceId, 1, { getLegacyKey });
+    assert.deepEqual(missing, { status, ordinal: 1, diagnostics: [], material: null });
+  }
+  await assert.rejects(read('default', 3, { getLegacyKey: () => keys.get(peer) }), { code: 'LEGACY_COMPANY_PROFILE_INVALID' });
+  await assert.rejects(read('default', 9), { code: 'LEGACY_COMPANY_PROFILE_INVALID' });
+  await assert.rejects(read('default', 0), TypeError);
+  assert.equal(getLegacyKey.mock.callCount(), 1);
+  assertPrivate(report, [name, text, prior.id, imageDocument.id]);
+  copyFileSync(join(peerDirectory, operationsFile), join(directory, operationsFile));
+  await assert.rejects(read('default', 3), { code: 'LEGACY_INVENTORY_MISMATCH' });
+});
+
+test('private material read checks the actual digest and enforces the file size boundary', async t => {
+  const { directory, peerDirectory, peer, custody, imageDocument } = await fixture(t);
+  const privateDigest = createHash('sha256').update('MIG41_DIVERGENCIA_PRIVADA').digest('hex');
+  profile(directory, 'UPDATE op_company_files SET hash = ? WHERE id = ?', privateDigest, selectedId);
+  const allowed = Buffer.alloc(legacyCompanyMaterialMaxBytes, 61);
+  allowed.set([0xff, 0xd8, 0xff]);
+  profile(directory, 'UPDATE op_company_files SET size=?, bytes=?, hash=? WHERE id=?', allowed.length, allowed,
+    createHash('sha256').update(allowed).digest('hex'), imageDocument.id);
+  operationEdit(peerDirectory, db => db.prepare('UPDATE op_company_files SET size=?, bytes=zeroblob(?) WHERE id=?')
+    .run(legacyCompanyMaterialMaxBytes + 1, legacyCompanyMaterialMaxBytes + 1, documentId));
+  const { manifest, report } = await plan(directory);
+  const read = (workspaceId, ordinal) => readLegacyPrivateCompanyMaterial(directory, manifest, selectMaterial(workspaceId, report, ordinal), custody);
+  const checked = await read('default', 2);
+  assert.equal(checked.status, 'ready');
+  assert.equal(checked.material.extracted, '');
+  assert.ok(checked.material.bytes.equals(allowed));
+  const changed = await read('default', 4);
+  assert.deepEqual(changed, { status: 'requires_review', ordinal: 4, material: null,
+    diagnostics: [{ code: 'file_hash_mismatch', domain: 'files', ordinal: 4 }] });
+  const outside = await read(peer, 1);
+  assert.deepEqual(outside, { status: 'requires_review', ordinal: 1, material: null,
+    diagnostics: [{ code: 'file_size_outside_runtime', domain: 'files', ordinal: 1 }] });
+  assertPrivate([changed, outside], [privateDigest]);
+  checked.material.bytes.fill(0);
+});
+
+test('private material read archives an ambiguous logo without making it a verified selection', async t => {
+  const { directory, custody } = await fixture(t);
+  const ambiguous = String.raw`{"logoId":"mig39-private-selected-id","logo\u0049d":"unknown"}`;
+  profile(directory, 'UPDATE op_company SET payload = ?', ambiguous);
+  const { manifest, report } = await plan(directory);
+  const result = await readLegacyPrivateCompanyMaterial(directory, manifest, selectMaterial('default', report, 4), custody);
+  assert.equal(result.status, 'ready');
+  assert.equal(result.material.role, 'unresolved_logo');
+  assert.deepEqual(result.material.bytes, png);
 });

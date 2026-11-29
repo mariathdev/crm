@@ -884,8 +884,21 @@
         "Ensaiar isolamento, falha transacional, retomada, rotação e restauro."
       ],
       "priority": 68,
+      "passes": true,
+      "notes": "Plano 04-43 aprovado em revisão independente. Restaurou cinco materiais e cinco checkpoints em duas empresas, incluindo arquivo de 8 MiB e documento sem perfil. Pendências ficaram sob custódia da origem."
+    },
+    {
+      "id": "MIG-42",
+      "title": "Coordenar a carga de perfis e materiais e conciliar logotipos",
+      "description": "Retomar a carga com custódia fixada e consolidar o vínculo verificado do logotipo do perfil na mesma empresa e raiz.",
+      "acceptanceCriteria": [
+        "Reutilizar a cópia autenticada e verificar envelopes e checkpoints existentes antes de gravar.",
+        "Registrar o vínculo do logotipo somente se identificador, ordinal e raiz correspondem à referência original.",
+        "Conciliar totais, ausências e pendências com publicação pausada após falha e restauro."
+      ],
+      "priority": 69,
       "passes": false,
-      "notes": "Plano 04-43. Os registros que exigem revisão ficam sob custódia da origem."
+      "notes": "Plano 04-44. A etapa atua no destino isolado e mantém a exposição a agentes pausada."
     }
   ]
 }

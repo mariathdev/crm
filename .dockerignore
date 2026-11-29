@@ -83,6 +83,7 @@
 !storage/legacy-calendars.js
 !storage/legacy-company-profile.js
 !storage/company-profiles.js
+!storage/company-materials.js
 !storage/legacy-calendar-import.js
 !storage/legacy-meeting-transcripts.js
 !storage/legacy-meeting-import.js

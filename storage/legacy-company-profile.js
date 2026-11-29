@@ -5,8 +5,9 @@ import { hasOperationTable, isOperationsFile, legacyTextFitsSql, legacyTrimChara
 import { legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
-const maxFileBytes = 8 * 1024 * 1024;
+export const legacyCompanyMaterialMaxBytes = 8 * 1024 * 1024;
 const maxExtractedUnits = 200000;
+const maxFiles = 20;
 const maxProfileBytes = 1024 * 1024;
 const maxSourceTimestampBytes = 1024;
 const documentMimes = new Set(['text/plain', 'text/csv', 'application/json', 'application/pdf', 'image/png', 'image/jpeg',
@@ -74,7 +75,8 @@ function readFiles(database, hasFiles, diagnose) {
     const declaredBytes = byteCount(row.size);
     const storedBytes = byteCount(row.stored_size);
     if (row.storage_type !== 'blob') note('file_storage_invalid');
-    if (declaredBytes === null || declaredBytes < 1 || declaredBytes > maxFileBytes || (storedBytes !== null && storedBytes > maxFileBytes)) {
+    if (declaredBytes === null || declaredBytes < 1 || declaredBytes > legacyCompanyMaterialMaxBytes
+      || (storedBytes !== null && storedBytes > legacyCompanyMaterialMaxBytes)) {
       note('file_size_outside_runtime');
     }
     if (storedBytes !== null && declaredBytes !== storedBytes) note('file_size_mismatch');
@@ -169,7 +171,7 @@ function projectWorkspace(database, accepted, members) {
   const tables = new Set(counts.keys());
   const hasProfile = hasOperationTable(database, tables, 'op_company', invalid);
   const hasFiles = hasOperationTable(database, tables, 'op_company_files', invalid);
-  if (!hasProfile && !hasFiles) return { projection: { status: 'absent' }, authorId: null };
+  if (!hasProfile && !hasFiles) return { projection: { status: 'absent' }, authorId: null, ids: new Map() };
   const diagnostics = [];
   const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
   const { files, ids } = readFiles(database, hasFiles, diagnose);
@@ -181,12 +183,12 @@ function projectWorkspace(database, accepted, members) {
       file.recovery = 'requires_review';
     }
   }
-  if (files.length > 20) diagnostics.push({ code: 'files_exceed_runtime_limit', domain: 'files' });
+  if (files.length > maxFiles) diagnostics.push({ code: 'files_exceed_runtime_limit', domain: 'files' });
   const totals = { profiles: Number(profile !== null), files: files.length, logos: files.filter(file => file.kind === 'logo').length,
     documents: files.filter(file => file.kind === 'document').length };
   if ((counts.get('op_company') ?? '0') !== String(totals.profiles) || (counts.get('op_company_files') ?? '0') !== String(totals.files)) throw invalid();
   const origin = operationsVaultMarker(database, tables, invalid) ? 'custody_required' : 'marker_absent';
-  return { projection: { status: 'ready', origin, totals, profile, files, diagnostics }, authorId };
+  return { projection: { status: 'ready', origin, totals, profile, files, diagnostics }, authorId, ids };
 }
 
 export function legacyCompanyProfilePlanSha256(sourceManifestSha256) {
@@ -229,8 +231,7 @@ function privateSource(database) {
   return { encoding, payload: encode(row.payload_bytes, row.payload_type), updatedAt: encode(row.updated_bytes, row.updated_type) };
 }
 
-/** Read a single workspace profile, preserving malformed legacy data only after checking custody. */
-export async function readLegacyPrivateCompanyProfile(directory, acceptedInventory, selection, { getLegacyKey } = {}) {
+async function inspectPrivateCompanySource(directory, acceptedInventory, selection, table, getLegacyKey, read) {
   const { workspaceId, sourceManifestSha256, companyProfilePlanSha256 } = selection ?? {};
   if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe a empresa do perfil legado.');
   const manifest = structuredClone(acceptedInventory);
@@ -239,27 +240,84 @@ export async function readLegacyPrivateCompanyProfile(directory, acceptedInvento
   if (!workspace || sourceManifestSha256 !== manifestSha256
     || companyProfilePlanSha256 !== legacyCompanyProfilePlanSha256(manifestSha256)) throw invalid();
   const scope = { workspaceId, sourceManifestSha256: manifestSha256 };
-  const absent = { status: 'absent', profile: null };
-  if (!workspace.provisioned) return { status: 'unprovisioned', profile: null };
+  if (!workspace.provisioned) return { status: 'unprovisioned' };
   const accepted = workspace.databases.find(({ file }) => isOperationsFile(file));
-  if (accepted?.status !== 'present') return absent;
+  if (accepted?.status !== 'present') return { status: 'absent' };
   return inspectAcceptedLegacyOperations(directory, workspaceId, accepted, async database => {
     let marker;
     try {
       const tables = new Set(accepted.tables.map(({ name }) => name));
-      if (!hasOperationTable(database, tables, 'op_company', invalid)) return absent;
-      const count = accepted.tables.find(({ name }) => name === 'op_company').rows;
-      if (count === '0') return absent;
-      if (count !== '1') throw invalid();
+      if (!hasOperationTable(database, tables, table, invalid)) return { status: 'absent' };
+      const count = accepted.tables.find(({ name }) => name === table).rows;
+      if (count === '0') return { status: 'absent' };
+      if (table === 'op_company' && count !== '1') throw invalid();
       marker = operationsVaultMarker(database, tables, invalid, { includeValue: true });
     } catch { throw invalid(); }
     return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, () => {
-      try {
-        const { projection, authorId } = projectWorkspace(database, accepted, members.get(workspaceId));
-        const diagnostics = projection.diagnostics.filter(({ domain }) => domain === 'profile');
-        const status = diagnostics.length ? 'requires_review' : 'ready';
-        return { status, profile: { ...projection.profile, authorId, diagnostics, source: privateSource(database) } };
-      } catch { throw invalid(); }
+      try { return read(database, projectWorkspace(database, accepted, members.get(workspaceId))); }
+      catch { throw invalid(); }
     });
   });
+}
+
+/** Read a single workspace profile, preserving malformed legacy data only after checking custody. */
+export async function readLegacyPrivateCompanyProfile(directory, inventory, selection, { getLegacyKey } = {}) {
+  const result = await inspectPrivateCompanySource(directory, inventory, selection, 'op_company', getLegacyKey,
+    (database, { projection, authorId }) => {
+      const diagnostics = projection.diagnostics.filter(({ domain }) => domain === 'profile');
+      const status = diagnostics.length ? 'requires_review' : 'ready';
+      return { status, profile: { ...projection.profile, authorId, diagnostics, source: privateSource(database) } };
+    });
+  return { profile: null, ...result };
+}
+
+function readMaterial(database, { projection, ids }, ordinal) {
+  const file = projection.files[ordinal - 1];
+  if (!file) throw invalid();
+  const diagnostics = projection.diagnostics.filter(issue => issue.domain === 'files' && issue.ordinal === ordinal);
+  const note = code => diagnostics.push({ code, domain: 'files', ordinal });
+  if (ordinal > maxFiles) note('file_ordinal_outside_runtime');
+  const pending = { status: 'requires_review', diagnostics };
+  if (diagnostics.length) return pending;
+
+  const id = [...ids.keys()][ordinal - 1];
+  const row = database.prepare(`SELECT bytes, CAST(name AS BLOB) AS name, CAST(extracted AS BLOB) AS extracted,
+    hash, created_at FROM main.op_company_files WHERE id COLLATE BINARY = ?`).get(id);
+  if (!(row?.bytes instanceof Uint8Array) || row.bytes.length !== file.declaredBytes) throw invalid();
+  const bytes = Buffer.from(row.bytes.buffer, row.bytes.byteOffset, row.bytes.byteLength);
+  let transferred = false;
+  try {
+    if (createHash('sha256').update(bytes).digest('hex') !== row.hash) {
+      note('file_hash_mismatch');
+      return pending;
+    }
+    let name, extracted;
+    try {
+      const { encoding } = database.prepare('PRAGMA main.encoding').get();
+      const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
+      name = decoder.decode(row.name);
+      extracted = decoder.decode(row.extracted);
+    } catch {
+      note('file_text_encoding_invalid');
+      return pending;
+    }
+    const role = file.kind === 'logo' && projection.profile?.logo === 'requires_review' ? 'unresolved_logo' : file.role;
+    transferred = true;
+    return { status: 'ready', diagnostics: [], material: { ordinal, id, name, mime: file.mime, kind: file.kind,
+      role, size: file.declaredBytes, hash: row.hash, createdAt: file.createdAt, sourceCreatedAt: row.created_at, extracted, bytes } };
+  } finally {
+    row.name?.fill(0);
+    row.extracted?.fill(0);
+    if (!transferred) bytes.fill(0);
+  }
+}
+
+/** Verify one material and its digest under custody. The authorized caller owns the returned byte buffer. */
+export async function readLegacyPrivateCompanyMaterial(directory, inventory, selection, { getLegacyKey } = {}) {
+  const chosen = { ...selection };
+  const { ordinal } = chosen;
+  if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647) throw new TypeError('Informe o ordinal do material legado.');
+  const result = await inspectPrivateCompanySource(directory, inventory, chosen, 'op_company_files', getLegacyKey,
+    (database, projection) => readMaterial(database, projection, ordinal));
+  return { ordinal, material: null, diagnostics: [], ...result };
 }

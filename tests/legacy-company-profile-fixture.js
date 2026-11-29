@@ -90,4 +90,7 @@ const selectProfile = (workspaceId, report) => ({
   workspaceId, sourceManifestSha256: report.manifestSha256, companyProfilePlanSha256: report.planSha256
 });
 
-export { companyProfileFixture, document, documentId, marker, operationEdit, operationsFile, png, selectedId, selectProfile, website };
+const selectMaterial = (workspaceId, report, ordinal) => ({ ...selectProfile(workspaceId, report), ordinal });
+
+export { companyProfileFixture, document, documentId, marker, operationEdit, operationsFile, png, selectedId, selectMaterial,
+  selectProfile, website };
