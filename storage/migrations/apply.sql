@@ -461,3 +461,11 @@ SELECT NOT EXISTS (
   \ir 056-inbox-contact-label-history.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (56, 'inbox-contact-label-history');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 57
+) AS apply_057 \gset
+\if :apply_057
+  \ir 057-inbox-contact-profile-history.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (57, 'inbox-contact-profile-history');
+\endif

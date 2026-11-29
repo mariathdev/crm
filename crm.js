@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, initialPipeline, routingContext } from './pipeline-routing.js';
 import { adClickKeys, trafficKeys } from './lead-tools.js';
+import { checkedContactProfile, InvalidContactIdentifier } from './contact-normalization.js';
 
 const quotePattern = /\b(pre[cç]o|valor|or[cç]amento)\b/i;
 const humanPattern = /\b(atendente|humano|consultor)\b/i;
@@ -440,13 +441,12 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
   }
   function moveLeadPipeline(id,pipelineId,stageId,metadata={}){return transaction(()=>changedPipeline(id,pipelineId,stageId,metadata,true));}
   function updateLead(id,input={},metadata={}) {
-    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['name','email'].includes(key)))pipelineError('Altere somente nome ou e-mail do contato.');
     const lead=get.get(id);if(!lead)pipelineError('Contato não encontrado.',404);
-    const name=input.name===undefined?lead.name:typeof input.name==='string'?input.name.trim():'';
-    if(!name||name.length>100)pipelineError('Informe um nome de até 100 caracteres.');
-    const email=input.email===undefined?lead.email:input.email===null?'':typeof input.email==='string'?input.email.trim().toLowerCase():'';
-    if(input.email!==undefined&&input.email!==null&&typeof input.email!=='string'||email&&(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254))pipelineError('Informe um e-mail válido.');
-    return transaction(()=>{db.prepare('UPDATE leads SET name=?,email=? WHERE id=?').run(name,email||null,id);if(name!==lead.name||email!==lead.email)addEvent(id,'contact',metadata,{details:{fields:Object.keys(input)}});return leadView(get.get(id));});
+    let profile;
+    try { profile=checkedContactProfile(input,lead); }
+    catch(error) { if(error instanceof InvalidContactIdentifier)pipelineError(error.message);throw error; }
+    const {name,email}=profile;
+    return transaction(()=>{db.prepare('UPDATE leads SET name=?,email=? WHERE id=?').run(name,email,id);if(name!==lead.name||email!==lead.email)addEvent(id,'contact',metadata,{details:{fields:Object.keys(input)}});return leadView(get.get(id));});
   }
   function moveLead(id,stage,metadata={}) {
     const lead=get.get(id); if(!lead)return {changes:0};

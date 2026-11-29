@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { checkedContactProfile } from '../contact-normalization.js';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { archiveEnvelopeProof, createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
 import { contactIdentifiers, createContactLookup, normalizeContactIdentifier } from './contact-identifiers.js';
@@ -31,6 +32,23 @@ function envelopeFrom(row, prefix) {
 
 function openContact(encryption, workspaceId, contactId, row) {
   return encryption.open({ workspaceId, purpose: 'contact', recordId: contactId }, envelopeFrom(row, 'contact'));
+}
+
+const liveProfileColumns = `profile.revision AS profile_revision, profile.envelope_version AS profile_version,
+  profile.key_id AS profile_key_id, profile.nonce AS profile_nonce, profile.tag AS profile_tag, profile.ciphertext AS profile_ciphertext`;
+const liveProfileJoin = `LEFT JOIN LATERAL (
+  SELECT revision,envelope_version,key_id,nonce,tag,ciphertext FROM crm.inbox_contact_profile_history
+    WHERE workspace_id=c.workspace_id AND contact_id=c.id ORDER BY revision DESC LIMIT 1
+) profile ON true`;
+const profileContext = (workspaceId, contactId, revision) => ({
+  workspaceId, purpose: 'inbox-contact-profile-history', recordId: JSON.stringify([contactId, String(revision)])
+});
+
+async function openLiveContact(encryption, workspaceId, contactId, row) {
+  const frozen = await openContact(encryption, workspaceId, contactId, row);
+  if (!row.profile_revision) return frozen;
+  const { after } = await encryption.open(profileContext(workspaceId, contactId, row.profile_revision), envelopeFrom(row, 'profile'));
+  return { ...frozen, ...checkedContactProfile(after, frozen) };
 }
 
 async function indexContact(tx, workspaceId, contactId, entries) {
@@ -233,18 +251,52 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     });
   }
 
+  async function contactRow(tx, workspaceId, id, lock) {
+    const { rows: [row] } = await tx.query(`SELECT c.envelope_version AS contact_version, c.key_id AS contact_key_id,
+        c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns}
+      FROM crm.contacts c ${liveProfileJoin} WHERE c.workspace_id=$1 AND c.id=$2
+      ${lock ? 'FOR SHARE OF c' : ''}`, [workspaceId, id]);
+    return row;
+  }
+
   async function readContactInTransaction(tx, workspaceId, id, { lock = false } = {}) {
     const contactId = postgresRecordId(id);
-    const { rows: [row] } = await tx.query(`SELECT envelope_version AS contact_version, key_id AS contact_key_id,
-        nonce AS contact_nonce, tag AS contact_tag, ciphertext AS contact_ciphertext
-      FROM crm.contacts WHERE workspace_id=$1 AND id=$2 ${lock ? 'FOR SHARE' : ''}`, [workspaceId, contactId]);
+    const row = await contactRow(tx, workspaceId, contactId, lock);
     if (!row) return null;
-    const { name, channel, address, email } = await openContact(encryption, workspaceId, contactId, row);
+    const { name, channel, address, email } = await openLiveContact(encryption, workspaceId, contactId, row);
     return { id: contactId, name, channel, address, email };
   }
 
   return {
     readContactInTransaction,
+    async updateInboxProfileInTransaction(tx, workspaceId, id, input, actorId) {
+      const contactId = postgresRecordId(id);
+      await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
+      // Read the profile again after the row lock so concurrent writers see the latest committed revision.
+      const row = await contactRow(tx, workspaceId, contactId);
+      if (!row) return null;
+      const before = await openLiveContact(encryption, workspaceId, contactId, row);
+      const profile = checkedContactProfile(input, before);
+      if (profile.name === before.name && profile.email === before.email) return before;
+      const current = { ...before, ...profile };
+      const revision = Number(row.profile_revision ?? 0) + 1;
+      const audit = await encryption.seal(profileContext(workspaceId, contactId, revision),
+        { actorId, at: Date.now(), before: { name: before.name, email: before.email }, after: profile });
+      await tx.query(`INSERT INTO crm.inbox_contact_profile_history
+        (workspace_id,contact_id,revision,envelope_version,key_id,nonce,tag,ciphertext)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, contactId, revision, ...envelopeValues(audit)]);
+      const identifiers = await requireLookup().toWrite(workspaceId, contactIdentifiers(current).filter(entry => entry.kind === 'email'));
+      await tx.query('DELETE FROM crm.inbox_contact_email_index WHERE workspace_id=$1 AND contact_id=$2', [workspaceId, contactId]);
+      for (const { keyId, digest } of identifiers) {
+        await tx.query(`INSERT INTO crm.inbox_contact_email_index (workspace_id,contact_id,revision,key_id,digest)
+          VALUES ($1,$2,$3,$4,$5)`, [workspaceId, contactId, revision, keyId, digest]);
+      }
+      return { id: contactId, ...current };
+    },
+    hasInboxProfileChanges(workspaceId) {
+      return withWorkspaceTransaction(pool, workspaceId, async tx =>
+        (await tx.query('SELECT 1 FROM crm.inbox_contact_profile_history WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0);
+    },
     async latestMessageInTransaction(tx, workspaceId, id, { includeHistory }) {
       const contactId = postgresRecordId(id);
       const envelope = includeHistory ? `,direction,envelope_version AS message_version,
@@ -319,9 +371,17 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       if (scopedIds?.length === 0) return { contactIds: [], nextCursor: null };
       const entries = await index.toSearch(workspaceId, { kind, value: normalized });
       const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
-        WITH candidates AS (
+        WITH active_identifiers AS (
+          SELECT workspace_id,contact_id,kind,key_id,digest FROM crm.contact_identifiers original
+            WHERE kind <> 'email' OR NOT EXISTS (SELECT 1 FROM crm.inbox_contact_profile_history change
+              WHERE change.workspace_id=original.workspace_id AND change.contact_id=original.contact_id)
+          UNION ALL
+          SELECT workspace_id,contact_id,'email',key_id,digest FROM crm.inbox_contact_email_index current
+            WHERE revision=(SELECT max(revision) FROM crm.inbox_contact_profile_history change
+              WHERE change.workspace_id=current.workspace_id AND change.contact_id=current.contact_id)
+        ), candidates AS (
           SELECT DISTINCT lookup.contact_id
-            FROM crm.contact_identifiers lookup
+            FROM active_identifiers lookup
             JOIN ROWS FROM (pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::bytea[])) AS entry(key_id, digest)
               ON entry.key_id = lookup.key_id AND entry.digest = lookup.digest
            WHERE lookup.workspace_id = $1 AND lookup.kind = $2
@@ -330,14 +390,14 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
            ORDER BY lookup.contact_id LIMIT ${contactLookupPageSize + 1}
         )
         SELECT c.id, c.envelope_version AS contact_version, c.key_id AS contact_key_id,
-               c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext
-          FROM candidates JOIN crm.contacts c ON c.workspace_id = $1 AND c.id = candidates.contact_id
+               c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns}
+          FROM candidates JOIN crm.contacts c ON c.workspace_id = $1 AND c.id = candidates.contact_id ${liveProfileJoin}
          ORDER BY c.id
       `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]));
       return withBatchRecordEncryption(keyProvider, async pageEncryption => {
         const contactIds = [];
         for (const row of rows.slice(0, contactLookupPageSize)) {
-          const contact = await openContact(pageEncryption, workspaceId, row.id, row);
+          const contact = await openLiveContact(pageEncryption, workspaceId, row.id, row);
           if (!contactIdentifiers(contact).some(item => item.kind === kind && item.value === normalized)) {
             throw Object.assign(new Error('O índice de contato diverge do registro cifrado.'), { code: 'CONTACT_LOOKUP_INVALID' });
           }
@@ -496,14 +556,15 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
                c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext,
                m.envelope_version AS message_version, m.key_id AS message_key_id,
                m.nonce AS message_nonce, m.tag AS message_tag, m.ciphertext AS message_ciphertext,
-               m.direction, m.created_at
+               m.direction, m.created_at, ${liveProfileColumns}
           FROM crm.contacts c
           JOIN crm.messages m ON m.workspace_id = c.workspace_id AND m.contact_id = c.id
+          ${liveProfileJoin}
          WHERE c.workspace_id = $1 AND c.id = $2 AND m.id = $3
       `, [workspaceId, contactId, messageId]));
       if (!row) return null;
 
-      const { channel, name, address, email } = await openContact(encryption, workspaceId, contactId, row);
+      const { channel, name, address, email } = await openLiveContact(encryption, workspaceId, contactId, row);
       return {
         contact: { id: contactId, channel, name, address, email },
         message: await openMessage(encryption, workspaceId, contactId, messageId, row)

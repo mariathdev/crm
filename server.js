@@ -856,13 +856,20 @@ const server=createServer(async(request,response)=>{
       if (method === 'PATCH') {
         const data = await readWorkspaceJson(request);
         if (Object.keys(data).filter(key=>key!=='channelId').length !== 1) throw new RequestError(400, 'Altere um campo por vez.');
-        if (runtime.editLocalLabel) {
-          if (!['add', 'remove'].includes(data.label?.action)) throw new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
-          const value = requiredText(data.label.value, 32);
-          if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');
-          const result = await runtime.editLocalLabel(lead.id, { action: data.label.action, value }, async tx => {
+        if (runtime.editContact) {
+          let change, capability;
+          if (data.profile !== undefined) {
+            change = { profile: data.profile };
+            capability = 'leads.edit';
+          } else if (['add', 'remove'].includes(data.label?.action)) {
+            const value = requiredText(data.label.value, 32);
+            if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');
+            change = { label: { action: data.label.action, value } };
+            capability = 'tags.manage';
+          } else throw new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
+          const result = await runtime.editContact(lead.id, change, async tx => {
             const editor = await currentMember(request, tx);
-            if (!hasPermission(editor, 'tags.manage')) throw new RequestError(403, 'Esta ação não está liberada para o seu usuário.');
+            if (!hasPermission(editor, capability)) throw new RequestError(403, 'Esta ação não está liberada para o seu usuário.');
             return editor;
           }, canAccessLead);
           publishUpdate();

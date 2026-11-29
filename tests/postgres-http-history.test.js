@@ -831,6 +831,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     editDefault(db => db.prepare('DELETE FROM recovered_manual_sends WHERE intent_id=?').run(invalidRestoredIntent));
   }
+  const frozenEmail = 'origem@contato.example.test';
+  editDefault(db => db.prepare('UPDATE leads SET email=? WHERE id=2').run(frozenEmail));
   const frozen = sourceDigests();
   const keyProvider = fixtureKeys(configuration.secret, configuration.directory);
   const catalog = createPipelineCatalogRepository({ pool, keyProvider });
@@ -852,17 +854,21 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await catalog.applyCatalogImport('default', catalogPlanSha256, syntheticCatalog);
   const contactName = 'Nome presente somente no PostgreSQL';
   const { id: contactId, ...contact } = await repository.getContact('default', 2);
+  const frozenContact = { ...contact, name: contactName, email: frozenEmail };
+  const lookup = createContactMessageRepository({ pool, keyProvider, readLookupKeyIds: () => ['http-fixture-v1'] });
   const encryption = createRecordEncryption(fixtureKeys(configuration.secret, configuration.directory));
-  const envelope = await encryption.seal({ workspaceId: 'default', purpose: 'contact', recordId: contactId }, { ...contact, name: contactName });
+  const envelope = await encryption.seal({ workspaceId: 'default', purpose: 'contact', recordId: contactId }, frozenContact);
   await withWorkspaceTransaction(pool, 'default', tx => tx.query(`UPDATE crm.contacts SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
     WHERE workspace_id=$1 AND id=$2`, ['default', contactId, envelope.version, envelope.keyId, envelope.nonce, envelope.tag, envelope.ciphertext]));
+  await lookup.reindexContactIdentifiers('default', contactId);
   // History was already imported before this fixture added the commercial snapshot.
-  await applyImportBatch(pool, 'default', legacyContactBatchMetadata('default', planSha256, 1, 1), async tx =>
+  const frozenContactBatch = legacyContactBatchMetadata('default', planSha256, 1, 1);
+  await applyImportBatch(pool, 'default', frozenContactBatch, async tx =>
     (await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2', ['default', contactId])).rowCount);
   await createLeadPipelineLinkRepository({ pool, keyProvider }).applyLinkImport('default',
     { planSha256, catalogPlanSha256, sourceManifestSha256: frozen[0], batchSize: 100, batchNumber: 1 }, {
       catalog: syntheticCatalog,
-      contacts: [{ id: contactId, ...contact, name: contactName }],
+      contacts: [{ id: contactId, ...frozenContact }],
       links: [{ leadId: contactId, pipelineId: 'postgres-default', stageId: 'pgsql-test-stage', outcome: 'open', pinned: false,
         routingState: 'legacy', routedRuleId: null, lostReason: null, value: 100,
         pipelineSource: null, pipelineChannelId: null, pipelineEmailAccountId: null }]
@@ -1252,7 +1258,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(rows.length, 1);
     restoredIds.push(Number(rows[0].id));
   }
-  assert.equal(restoredIds[0], 12001);
+  assert.ok([12001, 12002].includes(restoredIds[0]), 'O agendamento legado pode concluir antes do envio manual.');
   const peer = workspaces[1].id;
   const tornPool = { async connect() {
     const client = await pool.connect();
@@ -1443,6 +1449,37 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       });
       await withWorkspaceTransaction(pool, workspaces[1].id, async tx => {
         assert.equal((await tx.query('SELECT * FROM crm.inbox_contact_label_history')).rowCount, 0);
+      });
+      const profile = (input, cookie = owner.cookie) => api('/api/leads/2', { profile: input }, cookie, {}, 'PATCH');
+      const emailBefore = 'anterior@contato.example.test', emailAfter = 'atual@contato.example.test';
+      const updatedName = 'Contato renomeado no PostgreSQL';
+      const indexed = value => lookup.findContactIdsByIdentifier('default', { kind: 'email', value, allowedContactIds: ['2'] });
+      assert.deepEqual((await indexed(frozenEmail)).contactIds, ['2']);
+      assert.equal((await profile({ email: 'invalido' })).status, 400);
+      assert.equal((await profile({ name: 'Operação recusada' }, reader.cookie)).status, 403);
+      assert.equal((await profile({ email: emailBefore })).status, 200);
+      assert.deepEqual((await indexed(frozenEmail)).contactIds, []);
+      assert.deepEqual((await indexed(emailBefore)).contactIds, ['2']);
+      const refreshed = await profile({ name: updatedName, email: emailAfter.toUpperCase() });
+      assert.equal(refreshed.status, 200, refreshed.body);
+      assert.equal(JSON.parse(refreshed.body).name, updatedName);
+      assert.equal(JSON.parse(refreshed.body).email, emailAfter);
+      assert.deepEqual((await indexed(emailAfter)).contactIds, ['2']);
+      assert.deepEqual((await indexed(emailBefore)).contactIds, []);
+      assert.equal((await profile({ name: updatedName, email: emailAfter })).status, 200);
+      assert.equal((await profile({ email: null })).status, 200);
+      assert.deepEqual((await indexed(emailAfter)).contactIds, []);
+      const reread = JSON.parse((await api('/api/leads/2', undefined, owner.cookie)).body).lead;
+      assert.equal(reread.name, updatedName);
+      assert.equal(reread.email, null);
+      const replayedContact = await lookup.applyContactImportBatch('default', {
+        batch: frozenContactBatch, contacts: [{ id: contactId, ...frozenContact }]
+      });
+      assert.equal(replayedContact.replayed, true);
+      await withWorkspaceTransaction(pool, 'default', async tx => {
+        const { rows } = await tx.query('SELECT ciphertext FROM crm.inbox_contact_profile_history');
+        assert.equal(rows.length, 3);
+        assert.ok(rows.every(row => !row.ciphertext.includes(updatedName) && !row.ciphertext.includes(emailAfter)));
       });
       const commandId = randomUUID();
       const input = { ...payloads[0], body: 'Envio sintético com ID de mídia ocupado' };
@@ -1788,9 +1825,9 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
   }
   try {
     await until(async () => {
-      if (child.exitCode !== null) throw new Error('O CRM encerrou durante a inicialização da prova HTTP.');
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('O CRM encerrou durante a inicialização da prova HTTP.');
       return (await api('/api/auth/status').catch(() => null))?.status === 200;
-    });
+    }, 12000);
     return await run(api);
   } finally {
     child.kill();

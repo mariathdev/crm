@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { RequestError } from '../server-utils.js';
+import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
@@ -123,7 +124,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
   const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail });
-  const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
+  const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -157,6 +158,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         if (await display.hasLabelRevisions(id)) {
           throw Object.assign(new Error('As alterações de etiquetas exigem conciliação antes do retorno.'), { code: 'DEMO_LABEL_RETURN_UNAVAILABLE' });
+        }
+        if (await repository.hasInboxProfileChanges(id)) {
+          throw Object.assign(new Error('As alterações do perfil do contato exigem conciliação antes do retorno.'), { code: 'DEMO_CONTACT_RETURN_UNAVAILABLE' });
         }
       }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
@@ -384,13 +388,23 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let ticking = false;
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
-        async editLocalLabel(id, input, requireEditor, canRead) {
+        async editContact(id, { profile, label }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
-            const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate), lock: true });
+            const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
-            const labels = await display.editLabels(tx, workspaceId, id, editor.id, input);
-            return { lead: { ...lead, labels }, editor };
+            if (label) {
+              const labels = await display.editLabels(tx, workspaceId, id, editor.id, label);
+              return { lead: { ...lead, labels }, editor };
+            }
+            try {
+              const contact = await repository.updateInboxProfileInTransaction(tx, workspaceId, id, profile, editor.id);
+              if (!contact) throw new RequestError(404, 'Lead indisponível para este acesso.');
+              return { lead: { ...lead, name: contact.name, email: contact.email }, editor };
+            } catch (error) {
+              if (error instanceof InvalidContactIdentifier) throw new RequestError(400, error.message);
+              throw error;
+            }
           });
         },
         async savePipelineStages(pipelineId, input, requireEditor, { existingIdsOnly = false } = {}) {
