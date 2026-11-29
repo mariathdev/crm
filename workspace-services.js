@@ -66,7 +66,23 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   return respond({pipeline});
  }
 
- if(path==='/api/workspace-context'&&method==='GET')return respond({members:runtime.team().filter(value=>value.active!==false).map(({id,name})=>({id,name})),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(({id,name,email,pipeline_id,stage})=>({id,name,email,pipeline_id,stage})),pipelines:pipelines()});
+ if(path==='/api/workspace-context'&&method==='GET'){
+  const members=async()=>(await runtime.team()).filter(value=>value.active!==false).map(({id,name})=>({id,name}));
+  const leadOption=({id,name,email,pipeline_id,stage})=>({id,name,email,pipeline_id,stage});
+  if(runtime.readArchivedTasks){
+   const accessVersion=runtime.leadAccessVersion();
+   const viewer=await currentMember();
+   const checkAccess=async()=>{
+    await currentMember();
+    runtime.assertLeadAccessVersion(accessVersion);
+   };
+   const board=await runtime.readBoard({canRead:value=>canAccessLead(viewer,value),includeHistory:false,includeActivity:false,checkAccess});
+   const team=await members();
+   await checkAccess();
+   return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true});
+  }
+  return respond({members:await members(),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(leadOption),pipelines:pipelines()});
+ }
  if(path==='/api/pipelines'){
   if(method==='GET')return respond({pipelines:pipelines(),defaultPipelineId:crm.defaultPipelineId()});
   if(method==='POST'){const value=crm.createPipeline(await read());runtime.publishUpdate();return respond({pipeline:safePipeline(value)},201);}
@@ -183,6 +199,23 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  if(found&&method==='GET'){const file=email.attachment(found[1]);mailbox(file.accountId);if(file.leadId)lead(file.leadId);writeDownload(response,file);return true;}
 
+ const taskArchiveRoute=match(path,'/api/tasks(?:/'+uuid+')?');
+ if(runtime.readArchivedTasks&&method==='GET'&&taskArchiveRoute){
+  const accessVersion=runtime.leadAccessVersion();
+  const id=taskArchiveRoute[1]??null;
+  const tasks=await runtime.readArchivedTasks(id?{id}:query,async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  runtime.assertLeadAccessVersion(accessVersion);
+  if(id){
+   if(!tasks.length)unavailable();
+   return respond({task:tasks[0],archiveOnly:true});
+  }
+  return respond({tasks,archiveOnly:true});
+ }
  if(path==='/api/tasks'){
   if(method==='GET'){if(query.leadId)lead(query.leadId);const values=ops.tasks(query,actor).filter(value=>canReadTask(user,value)&&linked(value));return respond({tasks:values});}
   if(method==='POST'){const input=await read();if(input.leadId)lead(input.leadId);if(!hasPermission(user,'tasks.manage')&&input.assigneeId&&input.assigneeId!==user.id)throw new RequestError(403,'Seu acesso permite criar tarefas para você.');return respond({task:ops.createTask(input,actor)},201);}

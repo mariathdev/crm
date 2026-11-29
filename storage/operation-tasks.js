@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
+import { hasPermission } from '../permissions.js';
+import { RequestError } from '../server-utils.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyOperationTaskPlanSha256, operationTaskLeadIssues, readLegacyOperationTaskBatch, readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
-import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
+import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
 
 const domain = 'tarefas-operacionais';
@@ -11,6 +13,8 @@ const version = 1;
 const digestPattern = /^[0-9a-f]{64}$/;
 const identityPurpose = 'operation-task-identity';
 const reportedTaskLeadOrdinals = new WeakMap();
+const archiveLimit = () => Object.assign(new RequestError(409, 'O histórico de tarefas excede o limite da consulta. Restrinja o filtro.'),
+  { code: 'OPERATION_TASK_ARCHIVE_LIMIT' });
 
 function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de tarefas.'), { code: 'IMPORT_OPERATION_TASKS_MISMATCH' });
@@ -78,11 +82,24 @@ function taskDueMillis(task) {
   } catch { throw mismatch(); }
 }
 
+function taskDto(task, now) {
+  const { id, title, description, priority, dueAt, createdAt, updatedAt, completedAt, assigneeId, assigneeName,
+    ownerUserId, linkedLeadId, status, version, suggestionKey, alertMinutes, open } = task;
+  const publicId = value => value !== null && Number.isSafeInteger(Number(value)) ? Number(value) : value;
+  return { id, title, archived: true, description: description ?? '', priority: priority ?? 'normal', dueAt, createdAt, updatedAt, completedAt,
+    assigneeId, assigneeName: assigneeName ?? '', ownerUserId, createdBy: ownerUserId, leadId: publicId(linkedLeadId),
+    status, version: publicId(version), suggestionKey, alertMinutes, isOverdue: open && Date.parse(dueAt) < now };
+}
+
+function taskIdentityDigest(digest, { workspaceId, sourceManifestSha256 }, type, value) {
+  return digest(['follow-leadz.crm.operation-task-identity', version, workspaceId, sourceManifestSha256, type, value]);
+}
+
 function prepareTasks(tasks, scope, digest, ordinals) {
   if (!Array.isArray(tasks) || !tasks.length || tasks.length > scope.batchSize) throw mismatch();
-  const { workspaceId, sourceManifestSha256, batchSize, batchNumber } = scope;
+  const { batchSize, batchNumber } = scope;
   const offset = (batchNumber - 1) * batchSize;
-  const identityDigest = (type, value) => digest(['follow-leadz.crm.operation-task-identity', version, workspaceId, sourceManifestSha256, type, value]);
+  const identityDigest = (type, value) => taskIdentityDigest(digest, scope, type, value);
   return tasks.map((task, index) => {
     const ordinal = ordinals ? ordinals[index] : offset + index + 1;
     const batchPosition = ordinal - offset;
@@ -181,12 +198,15 @@ async function writeRows(tx, scope, pin, entries, sealed) {
 
 /** Offline repository for authenticated, paused task imports and recovery with authorized keys. */
 export function createOperationTaskRepository({ pool, keyProvider }) {
-  async function withIdentity(scope, allowNew, operation) {
-    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+  function withAcceptedIdentity(scope, stored, allowNew, operation) {
     const { workspaceId, identityBatchId, sourceManifestSha256, tasksPlanSha256 } = scope;
     if ((!stored && !allowNew) || (stored && (stored.identityBatchId !== identityBatchId || stored.tasksPlanSha256 !== tasksPlanSha256))) throw mismatch();
     return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
       ['follow-leadz.crm.operation-task-key-pin', version, workspaceId, sourceManifestSha256, tasksPlanSha256, identityBatchId], operation);
+  }
+  async function withIdentity(scope, allowNew, operation) {
+    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+    return withAcceptedIdentity(scope, stored, allowNew, operation);
   }
 
   async function readSnapshot(tx, scope, pin, ordinals) {
@@ -249,7 +269,83 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
     });
   }
 
+  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead) {
+    const { id = null, assigneeId = '', status = 'all', search = '' } = input;
+    let leadId = null;
+    if (input.leadId) {
+      try { leadId = postgresRecordId(input.leadId); }
+      catch { throw new RequestError(400, 'O filtro de contato é inválido.'); }
+      if (!await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível para este acesso.');
+    }
+    const { rows: sources } = await tx.query(`SELECT pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256",
+      pg_catalog.encode(tasks_plan_sha256,'hex') AS "tasksPlanSha256" FROM crm.operation_task_import_keys
+      WHERE workspace_id=$1 ORDER BY source_manifest_sha256 LIMIT 2`, [workspaceId]);
+    if (!sources.length) return [];
+    if (sources.length > 1) throw new RequestError(409, 'Há mais de um arquivo de tarefas para esta empresa. Concilie a origem.');
+
+    const root = { workspaceId, ...sources[0], identityBatchId: identityBatchId(workspaceId, sources[0].sourceManifestSha256) };
+    const stored = await readPin(tx, root);
+    const team = input.mine !== '1' && (hasPermission(member, 'tasks.view_team') || hasPermission(member, 'tasks.manage'));
+    const at = Date.now();
+    const from = input.from ? Date.parse(input.from) : null;
+    const until = input.until ? Date.parse(input.until) : null;
+    if ((from !== null && !Number.isSafeInteger(from)) || (until !== null && !Number.isSafeInteger(until))
+      || (from !== null && until !== null && from >= until)) throw new RequestError(400, 'O período de tarefas é inválido.');
+    const needle = search.trim().slice(0, 100).toLocaleLowerCase('pt-BR');
+    return withAcceptedIdentity(root, stored, false, async ({ pin, digest }) => {
+      const idDigest = id ? Buffer.from(taskIdentityDigest(digest, root, 'task', id), 'hex') : null;
+      const { rows } = await tx.query(`SELECT t.task_ordinal::text AS ordinal,t.batch_number AS "batchNumber",
+        t.batch_size AS "batchSize",t.contact_id::text AS "contactId",pg_catalog.octet_length(t.ciphertext) AS bytes
+        FROM crm.operation_tasks t
+        WHERE t.workspace_id=$1 AND t.source_manifest_sha256=pg_catalog.decode($2,'hex')
+          AND ($3::boolean OR t.owner_user_id=$4 OR t.assignee_user_id=$4)
+          AND ($5::bytea IS NULL OR t.task_id_digest=$5) AND ($6='' OR t.assignee_user_id=$6)
+          AND ($7::bigint IS NULL OR t.contact_id=$7)
+          AND ($8='all' OR t.status=$8 OR ($8='active' AND t.status IN ('open','in_progress'))
+            OR ($8='overdue' AND t.status IN ('open','in_progress') AND t.due_at_ms<$9))
+          AND ($10::bigint IS NULL OR t.due_at_ms>=$10) AND ($11::bigint IS NULL OR t.due_at_ms<$11)
+        ORDER BY t.task_ordinal LIMIT 3201`,
+      [workspaceId, root.sourceManifestSha256, team, member.id, idDigest, assigneeId, leadId, status, at, from, until]);
+      if (rows.length > 3200) throw archiveLimit();
+      const batches = new Map(), leadAccess = new Map();
+      let budget = 8 * 1024 * 1024;
+      for (const row of rows) {
+        if (row.contactId) {
+          if (!leadAccess.has(row.contactId)) leadAccess.set(row.contactId, await canReadLead(row.contactId));
+          if (!leadAccess.get(row.contactId)) continue;
+        }
+        budget -= row.bytes;
+        if (budget < 0) throw archiveLimit();
+        if (!batches.has(row.batchNumber)) batches.set(row.batchNumber, { batchSize: row.batchSize, ordinals: [] });
+        const batch = batches.get(row.batchNumber);
+        if (batch.batchSize !== row.batchSize) throw mismatch();
+        batch.ordinals.push(Number(row.ordinal));
+      }
+      const tasks = await withBatchRecordEncryption(keyProvider, async encryption => {
+        const accepted = [];
+        for (const [batchNumber, { batchSize, ordinals }] of batches) {
+          const scope = operationTaskPosition({ ...root, batchNumber, batchSize });
+          const sealed = await readSnapshot(tx, scope, pin, ordinals);
+          const values = await openRows(encryption, scope, pin, sealed);
+          const entries = prepareTasks(values, scope, digest, ordinals);
+          if (!isDeepStrictEqual(sealed.map(coordinates), entries.map(({ row }) => row))
+            || !await matchesImportedActivity(tx, scope, taskActors(entries))) throw mismatch();
+          for (const task of values) {
+            if (id && task.id !== id) throw mismatch();
+            if (task.leadIssue || (!team && member.id !== task.ownerUserId && member.id !== task.assigneeId)) continue;
+            if (task.linkedLeadId && !leadAccess.get(task.linkedLeadId)) continue;
+            const dto = taskDto(task, at);
+            if (!needle || `${dto.title} ${dto.description} ${dto.assigneeName}`.toLocaleLowerCase('pt-BR').includes(needle)) accepted.push(dto);
+          }
+        }
+        return accepted;
+      });
+      return tasks.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(0, 1000);
+    });
+  }
+
   return {
+    readArchivedInTransaction,
     readBatch(selection) {
       const scope = operationTaskPosition(selection);
       return withIdentity(scope, false, identity => readVerified(scope, identity));

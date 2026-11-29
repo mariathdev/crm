@@ -19,6 +19,9 @@ import { createAuth } from '../auth.js';
 import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createEmailService } from '../email-service.js';
+import { createOperations } from '../operations.js';
+import { createOperationTaskRepository } from '../storage/operation-tasks.js';
+import { planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
 import { createEmailMessageRepository } from '../storage/email-messages.js';
 import { createEmailAttachmentRepository } from '../storage/email-attachments.js';
@@ -1649,13 +1652,21 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await withoutLegacyAuth(() => exerciseLargeContactExport({ dataDirectory, pool, password, repository, keyProvider, workspaceId: provisioned.id }));
   const emailArchive = await prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, password });
   const emailSource = join(emailArchive.sourceDirectory, 'email.sqlite');
+  const tasksSource = join(emailArchive.sourceDirectory, 'operations.sqlite');
   renameSync(emailSource, emailSource + '.hold');
   try {
+    renameSync(tasksSource, tasksSource + '.hold');
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
+      await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
+      const denied = await api('/api/auth/login', { email: readerEmail, password });
+      assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
     }, { demoWriter: true }));
-  } finally { renameSync(emailSource + '.hold', emailSource); }
+  } finally {
+    renameSync(emailSource + '.hold', emailSource);
+    if (existsSync(tasksSource + '.hold')) renameSync(tasksSource + '.hold', tasksSource);
+  }
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1697,6 +1708,13 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     [{ id }] = service.listMessages({ accountId: account.id, unmatched: true }).messages;
     [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
+  const archiveOwner = { id: 'owner', name: 'Responsável do ensaio', permissions: ['tasks.manage'] };
+  const operations = createOperations({ directory: sourceDirectory, team: [archiveOwner] });
+  let task;
+  try {
+    task = operations.createTask({ title: 'Retorno comercial arquivado', description: 'Tarefa sintética migrada com o e-mail.',
+      dueAt: '2027-02-01T17:00:00.000Z' }, archiveOwner);
+  } finally { operations.close(); }
   const manifest = await inventoryLegacyCopy(sourceDirectory);
   const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
   const plan = await planLegacyEmail(sourceDirectory, manifest);
@@ -1710,7 +1728,32 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   } finally { custody.fill(0); }
   assert.ok((await createEmailMessageRepository({ pool, keyProvider }).importMessage(sourceDirectory, manifest, selected)).checkpoint);
   assert.ok((await createEmailAttachmentRepository({ pool, keyProvider }).importAttachment(sourceDirectory, manifest, selected)).checkpoint);
-  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText };
+  const taskPlan = await planLegacyOperationTasks(sourceDirectory, manifest);
+  const taskCustody = readFileSync(join(sourceDirectory, 'operations-vault.key'));
+  try {
+    const checkpoint = await createOperationTaskRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, {
+      workspaceId: 'default', sourceManifestSha256: taskPlan.manifestSha256, tasksPlanSha256: taskPlan.planSha256, batchNumber: 1
+    }, { getLegacyKey: () => taskCustody });
+    assert.equal(checkpoint.expectedCount, 1);
+  } finally { taskCustody.fill(0); }
+  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task };
+}
+
+async function verifyHttpTaskArchive(api, cookie, expected) {
+  const context = await api('/api/workspace-context', undefined, cookie);
+  assert.equal(context.status, 200, context.body);
+  assert.equal(JSON.parse(context.body).taskArchive, true);
+  const list = await api('/api/tasks?status=open', undefined, cookie);
+  assert.equal(list.status, 200, list.body);
+  const payload = JSON.parse(list.body);
+  assert.equal(payload.archiveOnly, true);
+  assert.deepEqual(payload.tasks.map(task => [task.id, task.title, task.status]), [[expected.id, expected.title, 'open']]);
+  const detail = await api('/api/tasks/' + expected.id, undefined, cookie);
+  assert.equal(detail.status, 200, detail.body);
+  assert.equal(JSON.parse(detail.body).task.description, expected.description);
+  const filtered = await api('/api/tasks?' + new URLSearchParams({ id: expected.id, mine: '1', status: 'active' }), undefined, cookie);
+  assert.equal(filtered.status, 200, filtered.body);
+  assert.equal(JSON.parse(filtered.body).tasks[0].id, expected.id);
 }
 
 async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText }) {
@@ -1775,6 +1818,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
+      await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
       const accounts = JSON.parse((await api('/api/accounts', undefined, signed.cookie, headers)).body).workspaces;
       assert.ok(accounts.some(workspace => workspace.id === provisioned.id && workspace.name === provisioned.name));
       const lead = await api('/api/leads/2', undefined, signed.cookie, headers);

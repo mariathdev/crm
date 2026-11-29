@@ -15,6 +15,7 @@ import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader } from './email-messages.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
+import { createOperationTaskRepository } from './operation-tasks.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -37,7 +38,7 @@ import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnP
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions',
-  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools']);
+  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools', '/api/workspace-context']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
@@ -148,6 +149,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const emailDirectory = createEmailMailboxDirectory(keyProvider);
   const archivedEmail = createArchivedEmailReader(keyProvider);
   const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
+  const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -314,6 +316,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
+      if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
@@ -492,12 +495,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
       });
       const subscribers = new Set();
-      function readEmailArchive(tx, member, query, messageBatchId) {
-        const canReadLead = async id => {
+      function canReadArchivedLead(tx, member) {
+        return async id => {
           const access = await authority.getInTransaction(tx, workspaceId, id);
           return Boolean(access && canAccessLead(member, { assigned_user_id: access.assignedUserId }));
         };
-        return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadLead, { messageBatchId,
+      }
+      function readEmailArchive(tx, member, query, messageBatchId) {
+        return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
           loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
       }
       let ticking = false, pendingUpdate;
@@ -513,6 +518,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         listEmailDirectory(accountId, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
             emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId, includeArchived: true }));
+        },
+        readArchivedTasks(query, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            return archivedTasks.readArchivedInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member));
+          });
         },
         readArchivedEmail(query, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => readEmailArchive(tx, await requireViewer(tx), query));

@@ -126,6 +126,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, see
     allWorkspaces: identity.allWorkspaces,
     workspaceDirectory: identity.workspaceDirectory,
     workspaceUser: identity.workspaceUser,
+    team: identity.team,
     requireWorkspace,
     sessionBinding: tokenHashFor,
     async handleRoute({ path, method, request, response, readJson, json, onOwnerRecovered }) {

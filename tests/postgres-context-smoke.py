@@ -53,7 +53,7 @@ AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores d
 AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA prontas para exportação."
 
 
-def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False):
+def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -135,12 +135,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts",
                     "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses",
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages",
-                    "email_attachments", "email_attachment_directory")
+                    "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
                             "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
-                            "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.")
+                            "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.",
+                            "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -357,6 +358,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run(*psql, "-d", "crm_operation_tasks_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada confirmou cinco tarefas, dois vínculos de chave e cinco checkpoints de tarefas.")
         run(*psql, "-d", "crm_operation_tasks_restore_fixture", "-c", "NOTIFY crm_test_operation_tasks_restore_complete")
+
+    def run_operation_task_archive(*, build=False):
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []),
+                           "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-operation-tasks.test.js"],
+                          OPERATION_TASKS_RESTORE_READY, restore_operation_tasks,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
 
     def restore_operation_alerts():
         dump = run(
@@ -1010,6 +1018,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             prepare_ai_action_run_archive()
             run_ai_action_run_archive(build=True)
             return
+        if task_archive_only:
+            for database in ("crm_operation_tasks_fixture", "crm_operation_tasks_restore_fixture"):
+                run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            run_operation_task_archive(build=True)
+            return
         if email_mailbox_only:
             prepare_email_mailbox_archive()
             prepare_email_import_archive()
@@ -1380,10 +1393,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-legacy-ad-conversion-import.test.js", env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-operation-tasks.test.js"],
-                          OPERATION_TASKS_RESTORE_READY, restore_operation_tasks,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_operation_task_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-operation-alerts.test.js"],
                           OPERATION_ALERTS_RESTORE_READY, restore_operation_alerts,
@@ -1517,5 +1527,7 @@ if __name__ == "__main__":
     profile.add_argument("--ai-action-run-only", action="store_true", help="executa o restauro do histórico de execuções de ações de IA")
     profile.add_argument("--email-archive-only", "--email-mailbox-only", dest="email_mailbox_only", action="store_true",
                          help="executa o restauro de caixas, cadastro cifrado e histórico de e-mail")
+    profile.add_argument("--task-archive-only", action="store_true", help="executa a carga e o restauro de tarefas arquivadas")
     args = parser.parse_args()
-    verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only, email_mailbox_only=args.email_mailbox_only)
+    verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
+           email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only)

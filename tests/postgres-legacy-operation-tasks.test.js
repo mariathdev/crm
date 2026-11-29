@@ -202,6 +202,8 @@ test('carga cifrada e restauro PostgreSQL das tarefas em duas empresas', {
   const { directory, inventory, positions, plan, custody, peer, member } = await fixture(t);
   const keyProvider = destinationKeys();
   const repository = (db = pool) => createOperationTaskRepository({ pool: db, keyProvider });
+  const archived = (db, workspaceId, actor, query = {}, permitsLead = false) => withWorkspaceTransaction(db, workspaceId, tx =>
+    repository(db).readArchivedInTransaction(tx, workspaceId, actor, query, async id => permitsLead && id === '1'));
   const importPage = (position = positions[0], db = pool) => repository(db).importBatch(directory, inventory, position, custody);
   const checkpoints = [];
   const destinationCounts = async () => (await auditPool.query(`SELECT
@@ -280,6 +282,23 @@ test('carga cifrada e restauro PostgreSQL das tarefas em duas empresas', {
     assert.equal(plan.workspaces.find(workspace => workspace.workspaceId === 'default').totals.alerts, 0);
   });
 
+  await t.test('consulta tarefas pelo responsável e pela carteira e preserva a identidade cifrada', async () => {
+    const listed = await archived(pool, 'default', owner, {}, true);
+    assert.deepEqual(listed.map(task => [task.leadId, task.status, task.archived]), [[1, 'open', true], [null, 'done', true]]);
+    assert.equal(listed[0].id, sameTaskId);
+    assert.equal(listed[0].sourceDueAt, undefined);
+    assert.deepEqual((await archived(pool, 'default', { ...member, permissions: ['tasks.view'] })).map(task => task.id), [listed[1].id]);
+    assert.deepEqual((await archived(pool, 'default', owner, { id: sameTaskId })).map(task => task.id), []);
+    assert.deepEqual(await archived(pool, 'default', owner, { id: sameTaskId }, true), [listed[0]]);
+    await assert.rejects(archived(pool, 'default', owner, { leadId: '1' }), { status: 404 });
+    assert.equal((await archived(pool, 'default', owner, { search: marker, status: 'done' }, true)).length, 1);
+    assert.deepEqual((await archived(pool, 'default', owner, { mine: '1', status: 'active',
+      from: at(8), until: at(15) }, true)).map(task => task.id), [sameTaskId]);
+    await assert.rejects(archived(pool, 'default', owner, { from: at(15), until: at(8) }, true), { status: 400 });
+    assert.deepEqual((await archived(pool, peer, owner, {}, true)).map(task => task.id), [sameTaskId]);
+    assert.deepEqual(await archived(pool, peer, { ...member, permissions: ['tasks.view'] }), []);
+  });
+
   await t.test('restaura cinco tarefas cifradas e compara todos os campos e checkpoints com a fonte', async () => {
     const listener = await restored.connect();
     try {
@@ -288,6 +307,7 @@ test('carga cifrada e restauro PostgreSQL das tarefas em duas empresas', {
       console.log('PostgreSQL: tarefas operacionais prontas para exportação.');
       await ready;
     } finally { listener.release(); }
+    assert.deepEqual(await archived(restored, 'default', owner, {}, true), await archived(pool, 'default', owner, {}, true));
     for (const [index, position] of positions.entries()) {
       const { tasks } = await readLegacyOperationTaskBatch(directory, inventory, position, custody);
       assert.deepEqual(await repository(restored).readBatch(position), tasks);
