@@ -111,13 +111,15 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
 
   return {
     status: identity.status,
+    prepareRecovery: mfa?.prepareRecovery,
+    recoveryExpiry: mfa?.recoveryExpiry,
     getWorkspace: identity.getWorkspace,
     allWorkspaces: identity.allWorkspaces,
     workspaceDirectory: identity.workspaceDirectory,
     workspaceUser: identity.workspaceUser,
     requireWorkspace,
     sessionBinding: tokenHashFor,
-    async handleRoute({ path, method, request, response, readJson, json }) {
+    async handleRoute({ path, method, request, response, readJson, json, onOwnerRecovered }) {
       try {
         if (method === 'GET' && path === '/api/auth/status') json(response, 200, identity.status());
         else if (method === 'GET' && path === '/api/auth/me') json(response, 200, { user: (await requireContext(request)).user });
@@ -125,7 +127,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
           const { user, expiresAt, proof } = await requireContext(request);
           const mfaAvailable = Boolean(mfa && await mfa.hasProof(user.id, proof));
           await requireWorkspace(request, user.workspaceId);
-          json(response, 200, { currentUserId: user.id, canConnect: false, mfaAvailable,
+          json(response, 200, { currentUserId: user.id, canConnect: false, canSwitch: false, mfaAvailable,
             accounts: [{ id: user.id, email: user.email, name: user.name, workspaceId: user.workspaceId,
               workspaceName: user.workspace.name, expiresAt, active: true }] });
         } else if (method === 'GET' && path === '/api/accounts') {
@@ -161,7 +163,12 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
             } });
           json(response, 200, result);
         }
-        else if (method === 'POST' && (path === '/api/auth/login' || path === '/api/accounts/switch')) {
+        else if (method === 'POST' && path === '/api/auth/setup' && mfa) {
+          mfa.requireHttps(request, true);
+          const result = await mfa.startRecovery(await readJson(request, 8192), request, tokenHashFor(request));
+          response.setHeader('Set-Cookie', result.cookie);
+          json(response, 202, { mfa: result.mfa });
+        } else if (method === 'POST' && (path === '/api/auth/login' || path === '/api/accounts/switch')) {
           const data = await readJson(request, 8192);
           const result = path === '/api/auth/login' ? await login(data, request) : await switchWorkspace(data.workspaceId, request);
           response.setHeader('Set-Cookie', result.cookie);
@@ -195,7 +202,8 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
             json(response, 202, { mfa: result.mfa });
           } else {
             response.setHeader('Set-Cookie', [...(result.cookie ? [result.cookie] : []), mfa.clearCookie(request)]);
-            const { cookie, ...payload } = result;
+            const { cookie, ownerRecovered, ...payload } = result;
+            if (ownerRecovered) onOwnerRecovered();
             json(response, 200, payload);
           }
         } else if (method === 'POST' && path === '/api/auth/logout') {

@@ -413,3 +413,11 @@ SELECT NOT EXISTS (
   \ir 050-auth-webauthn-revocation.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (50, 'auth-webauthn-revocation');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 51
+) AS apply_051 \gset
+\if :apply_051
+  \ir 051-auth-owner-recovery.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (51, 'auth-owner-recovery');
+\endif

@@ -169,7 +169,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     },
     enforce(path, method, publicPage) {
       if (mfaOrigin && method === 'GET' && path === '/api/auth/mfa/credentials') return;
-      if (mfaOrigin && method === 'POST' && ['/api/auth/mfa/finish', '/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) return;
+      if (mfaOrigin && method === 'POST' && ['/api/auth/setup', '/api/auth/mfa/finish', '/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) return;
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;

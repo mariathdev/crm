@@ -72,13 +72,14 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
   async function openUser(row) {
     if (!row) return null;
     const user = await encryption.open(identityContext(row.id, row.login_digest), row);
-    if (user.id !== row.id || await authIndex('auth-email-index', user.email) !== row.login_digest) throw mismatch();
+    if (user.id !== row.id || String(user.passwordRevision ?? 1) !== row.password_revision
+      || await authIndex('auth-email-index', user.email) !== row.login_digest) throw mismatch();
     return user;
   }
 
   async function readUser(tx, id) {
     await scope(tx, 'crm.auth_actor', id);
-    const { rows: [row] } = await tx.query(`SELECT id,login_digest,${envelopeColumns} FROM crm.auth_identity WHERE id=$1`, [id]);
+    const { rows: [row] } = await tx.query(`SELECT id,login_digest,password_revision,${envelopeColumns} FROM crm.auth_identity WHERE id=$1`, [id]);
     return openUser(row);
   }
 
@@ -233,7 +234,7 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
       const result = await withPostgresTransaction(pool, async tx => {
         const attempt = await guardAttempts(tx, request, 'login', email);
         await scope(tx, 'crm.auth_login', loginDigest);
-        const { rows: [row] } = await tx.query(`SELECT id,login_digest,${envelopeColumns} FROM crm.auth_identity WHERE login_digest=$1`, [loginDigest]);
+        const { rows: [row] } = await tx.query(`SELECT id,login_digest,password_revision,${envelopeColumns} FROM crm.auth_identity WHERE login_digest=$1`, [loginDigest]);
         const profile = await openUser(row);
         const password = data?.password;
         const validPassword = typeof password === 'string' && password.length <= 256
@@ -261,6 +262,18 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
 
     return {
       status: () => ({ initialized: true, setupRequired: false }),
+      async recoverOwner(tx, { tokenHash, salt, verifier }) {
+        const profile = await readUser(tx, 'owner');
+        const loginDigest = await authIndex('auth-email-index', profile.email);
+        const passwordRevision = (profile.passwordRevision ?? 1) + 1;
+        const record = await encryption.seal(identityContext(profile.id, loginDigest),
+          { ...profile, passwordRevision, salt, passwordHash: verifier });
+        await scope(tx, 'crm.auth_recovery_hash', tokenHash);
+        const changed = await tx.query(`UPDATE crm.auth_identity SET password_revision=$1,
+          envelope_version=$2,key_id=$3,nonce=$4,tag=$5,ciphertext=$6 WHERE id='owner'`, [passwordRevision, ...envelopeFields(record)]);
+        if (changed.rowCount !== 1) throw new Error('A autorização de recuperação deixou de estar disponível.');
+        return browserIdentityInTransaction(tx, defaultWorkspace, profile.id);
+      },
       getWorkspace: id => workspaceById.get(id),
       allWorkspaces: () => workspaces,
       workspaceDirectory(id) {

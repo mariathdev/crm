@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — confirmou cadastro de chave WebAuthn de reserva e revogação no PostgreSQL.
+Last activity: 2026-11-29 — confirmou recuperação do titular com WebAuthn, consumo do link e troca da senha no PostgreSQL.
 
 ## Próxima sessão
 
-O escritor de demonstração inicia com auth.sqlite indisponível e usa PostgreSQL para identidade, vínculos, auditoria, login e gestão de chaves WebAuthn. A próxima sessão deve migrar a recuperação de acesso com nova prova WebAuthn e invalidação das sessões anteriores. Contas conectadas, convites, edição de funis e demais filas continuam em migração. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração inicia com `auth.sqlite` indisponível e usa PostgreSQL para identidade, vínculos, auditoria, login, gestão de chaves e recuperação do titular. A próxima sessão deve ligar a edição de funis ao catálogo cifrado e preservar a prova da carga inicial. Contas conectadas, convites, demais filas e o corte do ambiente da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

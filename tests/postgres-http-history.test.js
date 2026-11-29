@@ -493,9 +493,10 @@ async function exerciseImportedWebAuthn() {
     assert.equal(actual.createdAt, original.created_at);
     assert.ok(actual.lastUsedAt >= original.last_used_at);
 
+    let managed;
     renameSync(source, source + '.hold');
     try {
-      await exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie: switchedCookie });
+      managed = await exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie: switchedCookie });
     } finally { renameSync(source + '.hold', source); }
     assert.equal(digest(), acceptedSource);
     const modifiedDestination = await importKeys();
@@ -510,6 +511,10 @@ async function exerciseImportedWebAuthn() {
     const stripped = await importKeys();
     assert.equal(stripped.code, 1);
     assert.ok(stripped.stderr.includes('DEMO_WEBAUTHN_IMPORT_MISMATCH'));
+    renameSync(source, source + '.hold');
+    try {
+      await exerciseWebAuthnRecovery({ dataDirectory, pool, origin, password, ...managed });
+    } finally { renameSync(source + '.hold', source); }
   } finally {
     await pool.end();
     rmSync(directory, { recursive: true, force: true });
@@ -527,7 +532,7 @@ async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, passwor
     return post(api, 'mfa/finish', { id: challenge.id, credential: authenticate(challenge, { counter }) }, pending.cookie);
   };
   const login = api => post(api, 'login', { email: ownerEmail, password });
-  let reserveReference;
+  let reserveReference, activeCookie;
   await withServer(dataDirectory, null, async api => {
     const connected = await api('/api/auth/connected', undefined, signedCookie, headers);
     assert.equal(connected.status, 200, connected.body);
@@ -576,6 +581,7 @@ async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, passwor
     assert.equal((await finish(api, await login(api), device, 10)).status, 400);
     const renewed = await finish(api, await login(api), reserve, 3);
     assert.equal(renewed.status, 200, renewed.body);
+    activeCookie = renewed.cookie;
     assert.deepEqual(JSON.parse((await keys(api, renewed.cookie)).body).credentials.map(key => key.id), [reserveReference]);
     assert.equal((await post(api, 'mfa/revoke', { id: reserveReference, password }, renewed.cookie)).status, 409);
     await assert.rejects(withPostgresTransaction(pool, async tx => {
@@ -583,6 +589,80 @@ async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, passwor
       await tx.query('UPDATE crm.auth_webauthn_credentials SET revoked_at=NULL WHERE credential_hash=$1', [hashAuthToken(original.id)]);
     }), { code: '23514' });
     assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
+  }, options);
+  return { reserve, activeCookie };
+}
+
+async function exerciseWebAuthnRecovery({ dataDirectory, pool, origin, password, reserve, activeCookie }) {
+  const delivery = join(dataDirectory, 'setup-private', 'first-access.txt');
+  const options = { demoWriter: true, mfaOrigin: origin };
+  const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
+  const nextPassword = randomBytes(24).toString('base64url');
+  const setup = (api, token, extraHeaders = headers) => api('/api/auth/setup', { email: ownerEmail, password: nextPassword, token }, undefined, extraHeaders);
+  const login = (api, value) => api('/api/auth/login', { email: ownerEmail, password: value }, undefined, headers);
+  const finish = (api, pending, counter, verified) => {
+    const challenge = JSON.parse(pending.body).mfa;
+    assert.equal(challenge.type, 'authenticate');
+    return api('/api/auth/mfa/finish', { id: challenge.id, credential: reserve(challenge, { counter, verified }) }, pending.cookie, headers);
+  };
+  async function prepare() {
+    const command = await runConfiguredRollback(dataDirectory, '--confirm', origin, new URL('../auth-reset.mjs', import.meta.url));
+    assert.equal(command.code, 0, command.stderr);
+    assert.deepEqual(JSON.parse(command.stdout), { recoveryPrepared: true });
+    const url = new URL(readFileSync(delivery, 'utf8').trim());
+    assert.equal(url.origin, origin);
+    const token = new URLSearchParams(url.hash.slice(1)).get('recovery');
+    assert.ok(/^[a-zA-Z0-9_-]{43}$/.test(token));
+    return token;
+  }
+  const first = await prepare();
+  let stale;
+  await withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/api/auth/me', undefined, activeCookie, headers)).status, 200);
+    stale = await setup(api, first);
+    assert.equal(stale.status, 202, stale.body);
+    const busy = await runConfiguredRollback(dataDirectory, '--confirm', origin, new URL('../auth-reset.mjs', import.meta.url));
+    assert.equal(busy.code, 1);
+    assert.ok(existsSync(delivery));
+  }, options);
+  const current = await prepare();
+  let recoveredCookie;
+  await withServer(dataDirectory, null, async api => {
+    assert.ok(existsSync(delivery));
+    assert.equal((await setup(api, current, { ...headers, Origin: 'https://other.example.test' })).status, 403);
+    assert.equal((await setup(api, first)).status, 400);
+    assert.equal((await finish(api, stale, 4)).status, 400);
+    assert.equal((await login(api, nextPassword)).status, 401);
+    const pending = await setup(api, current);
+    assert.equal(pending.status, 202, pending.body);
+    assert.equal((await finish(api, pending, 4, false)).status, 400);
+    assert.ok(existsSync(delivery));
+    const previousLogin = await login(api, password);
+    assert.equal(previousLogin.status, 202, previousLogin.body);
+    const fresh = await setup(api, current);
+    assert.equal(fresh.status, 202, fresh.body);
+    const recovered = await finish(api, fresh, 4);
+    assert.equal(recovered.status, 200, recovered.body);
+    assert.equal(JSON.parse(recovered.body).user.id, 'owner');
+    recoveredCookie = recovered.cookie;
+    assert.equal(existsSync(delivery), false);
+    assert.equal((await api('/api/auth/me', undefined, activeCookie, headers)).status, 401);
+    assert.equal((await finish(api, previousLogin, 5)).status, 400);
+    assert.equal((await finish(api, fresh, 5)).status, 400);
+    assert.equal((await setup(api, current)).status, 400);
+    assert.equal((await login(api, password)).status, 401);
+    assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
+  }, options);
+  await withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/api/auth/me', undefined, recoveredCookie, headers)).status, 200);
+    const pending = await login(api, nextPassword);
+    assert.equal(pending.status, 202, pending.body);
+    assert.equal((await finish(api, pending, 5)).status, 200);
+    await withPostgresTransaction(pool, async tx => {
+      await tx.query("SELECT pg_catalog.set_config('crm.auth_actor', 'owner', true)");
+      assert.equal((await tx.query('SELECT password_revision FROM crm.auth_identity')).rows[0].password_revision, '2');
+      assert.equal((await tx.query("UPDATE crm.auth_identity SET password_revision=3 WHERE id='owner'")).rowCount, 0);
+    });
   }, options);
 }
 
@@ -1359,8 +1439,8 @@ function mfaEnvironment(origin) {
   return origin ? { CRM_PUBLIC_ORIGIN: origin, CRM_REQUIRE_PRIVILEGED_MFA: '1' } : {};
 }
 
-async function runConfiguredRollback(directory, operation = '--revert-demo-postgres', origin) {
-  const child = spawn(process.execPath, [fileURLToPath(serverModule), operation], {
+async function runConfiguredRollback(directory, operation = '--revert-demo-postgres', origin, script = serverModule) {
+  const child = spawn(process.execPath, [fileURLToPath(script), operation], {
     env: { PATH: process.env.PATH, DATA_DIR: directory, WHATSAPP_ENABLED: '0', ...demoEnvironment(), ...mfaEnvironment(origin) },
     stdio: ['ignore', 'pipe', 'pipe']
   });

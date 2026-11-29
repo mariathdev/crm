@@ -3,16 +3,22 @@ import { mountMfaPrompt, workspaceLoginUrl } from './auth-webauthn.js';
 const byId = id => document.getElementById(id);
 const targetWorkspace = new URLSearchParams(location.search).get('workspace');
 const returnToLogin = workspaceLoginUrl(targetWorkspace);
-let setupToken = new URLSearchParams(location.hash.slice(1)).get('setup') ?? '';
+function accessLink() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const recovery = params.get('recovery');
+  return { token: recovery || params.get('setup') || '', recovery: Boolean(recovery) };
+}
+let link = accessLink();
 if (location.hash) history.replaceState(null, '', returnToLogin);
-let initialized = true;
+let setupMode = false;
 let submitting = false;
 window.addEventListener('hashchange', () => {
-  const incoming = new URLSearchParams(location.hash.slice(1)).get('setup');
-  if (!incoming) return;
+  const incoming = accessLink();
+  if (!incoming.token) return;
   history.replaceState(null, '', returnToLogin);
   if (submitting) return;
-  setupToken = incoming;
+  link = incoming;
+  byId('connected-identities').hidden = true;
   loadStatus();
 });
 
@@ -38,12 +44,14 @@ async function loadStatus() {
   showError('access-error');
   try {
     const status = await api('status');
-    initialized = status.initialized;
-    const setupMode = !initialized && Boolean(setupToken);
-    byId('access-title').textContent = setupMode ? 'Seu primeiro acesso.' : !initialized ? 'Vamos começar?' : 'Bem-vindo de volta.';
+    const initialized = status.initialized;
+    setupMode = Boolean(link.token) && initialized === link.recovery;
+    byId('access-title').textContent = setupMode ? (link.recovery ? 'Recupere seu acesso.' : 'Seu primeiro acesso.')
+      : !initialized ? 'Vamos começar?' : 'Bem-vindo de volta.';
     byId('access-kicker').textContent = setupMode ? 'UMA SENHA SÓ SUA' : 'SEU ESPAÇO DE TRABALHO';
     byId('access-description').textContent = setupMode
-      ? 'Informe o e-mail definido pelo responsável pela instalação e crie sua senha.'
+      ? link.recovery ? 'Informe o e-mail do titular, defina uma nova senha e confirme com sua chave de acesso.'
+        : 'Informe o e-mail definido pelo responsável pela instalação e crie sua senha.'
       : !initialized ? 'Defina o acesso do responsável por esta instalação.'
         : returnToLogin === '/login' ? 'Entre para continuar de onde sua última conversa parou.' : 'Entre para acessar a conta de trabalho selecionada.';
     byId('confirm-password-row').hidden = !setupMode;
@@ -56,8 +64,8 @@ async function loadStatus() {
     byId('submit-label').textContent = setupMode ? 'Criar senha e entrar' : 'Entrar no CRM';
     byId('access-form').hidden = !initialized && !setupMode;
     byId('first-access-note').hidden = initialized || setupMode;
-    byId('recovery-help').hidden = !initialized;
-    if (initialized) setupToken = '';
+    byId('recovery-help').hidden = !initialized || setupMode;
+    if (!setupMode) link = { token: '', recovery: false };
     if (!byId('access-form').hidden) {
       const email = byId('access-email');
       (setupMode || !email.value ? email : byId('access-password')).focus();
@@ -84,7 +92,7 @@ byId('access-form').onsubmit = async event => {
   showError('access-message');
   byId('other-workspace').hidden = true;
   const password = byId('access-password').value;
-  if (!initialized && password !== byId('confirm-password').value) {
+  if (setupMode && password !== byId('confirm-password').value) {
     showError('access-message', 'As senhas não coincidem. Confira os dois campos.');
     byId('confirm-password').focus();
     return;
@@ -92,14 +100,14 @@ byId('access-form').onsubmit = async event => {
   submitting = true;
   byId('access-submit').disabled = true;
   const label = byId('submit-label').textContent;
-  byId('submit-label').textContent = initialized ? 'Entrando…' : 'Preparando seu acesso…';
+  byId('submit-label').textContent = setupMode ? 'Preparando seu acesso…' : 'Entrando…';
   try {
-    const result = await api(initialized ? 'login' : 'setup', {
+    const result = await api(setupMode ? 'setup' : 'login', {
       email: byId('access-email').value, password,
-      ...(initialized && returnToLogin !== '/login' && { workspaceId: targetWorkspace }),
-      ...(!initialized && { token: setupToken })
+      ...(!setupMode && returnToLogin !== '/login' && { workspaceId: targetWorkspace }),
+      ...(setupMode && { token: link.token })
     });
-    setupToken = '';
+    link = { token: '', recovery: false };
     byId('access-password').value = '';
     byId('confirm-password').value = '';
     if (result.mfa) {
@@ -125,11 +133,11 @@ byId('access-form').onsubmit = async event => {
 loadStatus();
 
 async function showConnectedIdentities(){
- if(returnToLogin!=='/login')return;
+ if(returnToLogin!=='/login'||link.token)return;
  const section=byId('connected-identities');
  try{
   const result=await api('connected');
-  if(submitting)return;
+  if(submitting||link.token||result.canSwitch===false)return;
   const accounts=result.accounts||[];if(!accounts.length){section.hidden=true;return;}
   section.replaceChildren();const title=document.createElement('p');title.textContent='Continuar com uma conta conectada';section.append(title);
   for(const user of accounts){const button=document.createElement('button');button.type='button';const name=document.createElement('strong'),email=document.createElement('small');name.textContent=user.name||user.email;email.textContent=user.email+(user.workspaceName?' · '+user.workspaceName:'');button.append(name,email);button.onclick=async()=>{

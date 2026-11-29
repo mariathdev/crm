@@ -48,7 +48,8 @@ const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
 const importDemoSchedules = process.argv.includes('--import-demo-schedules');
 const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority');
 const indexDemoMedia = process.argv.includes('--index-demo-inbox-media');
-const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia].filter(Boolean).length;
+const prepareDemoRecovery = process.argv.includes('--prepare-demo-auth-recovery');
+const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery].filter(Boolean).length;
 if(demoOperations) {
   if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const opened = new Map();
@@ -60,7 +61,13 @@ if(demoOperations) {
       return opened.get(workspaceId);
     };
     let report;
-    if (importDemoIdentity) report = await demoWriter.importAuthIdentity();
+    if (prepareDemoRecovery) {
+      if (!identity.prepareRecovery) throw new Error('A recuperação PostgreSQL exige WebAuthn ativo.');
+      const delivery = createPrivateBootstrapDelivery(directory);
+      delivery.write(await identity.prepareRecovery());
+      report = { recoveryPrepared: true };
+    }
+    else if (importDemoIdentity) report = await demoWriter.importAuthIdentity();
     else if (revertDemo) {
       const identityReturn = await demoWriter.planReturnIdentity();
       report = await demoWriter.restoreHistory(workspaces);
@@ -88,7 +95,7 @@ if(demoOperations) {
     }
     console.log(JSON.stringify(report));
   } catch(error) {
-    console.error(error.code || (revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_IMPORT_FAILED'));
+    console.error(error.code || (prepareDemoRecovery ? 'DEMO_AUTH_RECOVERY_FAILED' : revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_IMPORT_FAILED'));
     process.exitCode=1;
   } finally {
     for (const runtime of opened.values()) runtime.closeSource();
@@ -113,7 +120,11 @@ function clearPrivateBootstrap(){
 if(privateBootstrap&&firstAccess){
   privateBootstrap.write(firstAccess);
   setTimeout(clearPrivateBootstrap,30*60*1000).unref();
-}else clearPrivateBootstrap();
+}else{
+  const recoveryExpiry = await auth.recoveryExpiry?.();
+  if (recoveryExpiry) setTimeout(clearPrivateBootstrap, Math.max(0, recoveryExpiry - Date.now())).unref();
+  else clearPrivateBootstrap();
+}
 const platformOAuthApps=demoWriter?null:createPlatformOAuthApps({directory:resolve(directory,'platform-oauth'),legacyDirectory:directory});
 const runtimes=new Map();
 const workspaceRequests=new Map();
@@ -149,6 +160,12 @@ function closeStaleAccess(previousBinding, response) {
   for (const runtime of runtimes.values()) for (const stream of runtime.subscribers) {
     if ((changed && previousBinding && stream.crmSessionBinding === previousBinding) || !stream.crmSessionCurrent()) stream.end();
   }
+}
+function onOwnerRecovered() {
+  clearPrivateBootstrap();
+  for (const requests of workspaceRequests.values()) for (const state of requests) state.active = false;
+  workspaceRequests.clear();
+  for (const runtime of runtimes.values()) for (const stream of runtime.subscribers) stream.end();
 }
 const captureLimits=new Map();
 function acceptCapture(request,workspaceId){const key=workspaceId+':'+request.socket.remoteAddress,now=Date.now();const row=captureLimits.get(key);if(row&&now-row.start<60000&&row.count>=120)throw new RequestError(429,'Muitos eventos recebidos. Aguarde um minuto.');if(!row||now-row.start>=60000)captureLimits.set(key,{start:now,count:1});else row.count++;if(captureLimits.size>1000)for(const [entry,value]of captureLimits)if(now-value.start>60000)captureLimits.delete(entry);}
@@ -254,8 +271,8 @@ const server=createServer(async(request,response)=>{
   const audienceChange=(method==='POST'&&['/api/auth/login','/api/auth/logout','/api/auth/logout-all','/api/auth/switch-user','/api/accounts/switch','/api/auth/mfa/finish'].includes(path))||
     (method==='PATCH'&&/^\/api\/team\/[^/]+$/.test(path));
   const previousBinding=audienceChange?await auth.sessionBinding(request):null;
-  if(await auth.handleRoute({path,method,request,response,readJson,json})){
-   if(path==='/api/auth/setup'&&method==='POST'&&auth.status().initialized)clearPrivateBootstrap();
+  if(await auth.handleRoute({path,method,request,response,readJson,json,onOwnerRecovered})){
+   if(!demoWriter&&path==='/api/auth/setup'&&method==='POST'&&auth.status().initialized)clearPrivateBootstrap();
    if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response);
    return;
   }
