@@ -209,6 +209,16 @@ A carga autentica a mensagem e a caixa, confere a contagem esperada e verifica n
 
 Inclua `crm.email_attachments`, `crm.email_messages`, `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` no backup. Use `withAttachment(selection, callback)` com as chaves históricas para verificar o vínculo e os bytes recuperados. [Migração](033-email-attachments.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-attachments.test.js)
 
+## Carga coordenada e restauro do e-mail
+
+Use `importLegacyEmail({ pool, auditPool, keyProvider, legacyCustody }, directory, manifest)` em uma base isolada de migração, com as gravações de ensaio de e-mail concentradas na carga coordenada. Conclua a carga de identidade da mesma raiz nas empresas elegíveis. O pool de escrita usa `crm_runtime` e o de auditoria usa `crm_backup`. A sessão reservada confirma os papéis, verifica se os pools apontam para a mesma base e serializa as execuções concorrentes do coordenador.
+
+A pré-validação compara os registros e checkpoints existentes com a origem e autentica os envelopes com as chaves históricas. Ela confere a titularidade, a autoria e a disponibilidade das chaves ativas para os lotes novos. A carga reabre a cópia verificada por empresa e confirma cada registro e checkpoint na mesma transação. As caixas vêm antes dos cursores e mensagens. Os anexos vêm depois das mensagens. A retomada revalida os checkpoints concluídos antes de gravar os lotes restantes.
+
+Os totais distinguem registros na origem, registros arquivados e checkpoints confirmados. O relatório usa ordinais para pendências e para diferenças entre anexos declarados, observados na cópia e arquivados. Uma empresa sem chave legada fica pendente junto com seus registros dependentes. Se já houver um arquivo no destino que a execução não consegue autenticar, a verificação falha antes de novos lotes. O relatório preserva sinais de autoria, vínculo, entrega incerta e concessão nativa para as etapas de conciliação. Sincronização, envio, ativação, entrega e publicação seguem pausados.
+
+Inclua `crm.email_mailboxes`, `crm.email_cursors`, `crm.email_messages`, `crm.email_attachments`, `crm.import_batches` e `crm.imported_memberships` no backup. Reaplique o esquema na base isolada de restauro e execute a carga com o manifesto, a custódia da origem e as chaves históricas correspondentes. Compare os totais, pendências e lacunas com o relatório original e confirme que todos os checkpoints foram reaproveitados. [Coordenador](../legacy-email-import.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-import.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

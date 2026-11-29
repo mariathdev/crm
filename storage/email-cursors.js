@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
+import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
-import { legacyEmailCursorMaxBytes, legacyEmailScope, withLegacyEmailCursor } from './legacy-email.js';
+import { legacyEmailCursorMaxBytes, legacyEmailScope, withLegacyEmailCursor, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
@@ -29,6 +30,8 @@ async function archiveOperation(operation) {
     try { code = error?.code; }
     catch { /* Database and custody ports can carry private details. */ }
     if (['IMPORT_EMAIL_CURSOR_MISMATCH', 'IMPORT_EMAIL_MAILBOX_MISMATCH', '23503', '23505', '23514'].includes(code)) throw mismatch();
+    const auditError = emailImportAuditError(code);
+    if (auditError) throw auditError;
     const message = failureMessages.get(code);
     if (message) throw Object.assign(new Error(message), { code });
     throw Object.assign(new Error('Não foi possível acessar o arquivo cifrado de cursores de e-mail.'), {
@@ -147,6 +150,13 @@ async function useAuthenticatedCursor(scope, row, keyProvider, use) {
 }
 
 /** Offline cursor archive. The writing transaction checks the exact authenticated mailbox. */
+export function emailCursorSourceIssue(cursor, { mailboxId, connectionKind, provider }) {
+  const { accountId, nextCursor } = cursorContents(cursor.bytes, cursor);
+  if (accountId !== mailboxId) throw mismatch();
+  if (connectionKind !== (cursor.kind === 'native' ? 'native' : 'imap_smtp')) return 'cursor_mailbox_kind_mismatch';
+  return validProviderCursor(provider, nextCursor) ? null : 'cursor_provider_value_invalid';
+}
+
 export function createEmailCursorRepository({ pool, keyProvider } = {}) {
   const proofFor = (scope, mailboxOrdinal) => proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: mailboxOrdinal });
   const transact = (scope, operation) => withWorkspaceTransaction(pool, scope.workspaceId, operation);
@@ -168,10 +178,11 @@ export function createEmailCursorRepository({ pool, keyProvider } = {}) {
     });
   }
 
-  async function save(scope, cursor, proof) {
+  async function save(scope, cursor, proof, existingOnly) {
     const row = coordinates(cursor, proof);
     const existing = await read(scope);
     if (existing) return replay(scope, existing, row, cursor, proof);
+    if (existingOnly) throw mismatch();
     const aad = context(scope, row);
     const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
       const sealed = await encryption.sealBytes(aad, cursor.bytes);
@@ -190,28 +201,30 @@ export function createEmailCursorRepository({ pool, keyProvider } = {}) {
     return checkpoint;
   }
 
+  function archive(scope, { status, ordinal, diagnostics, cursor }, existingOnly) {
+    const report = { status, ordinal, diagnostics, checkpoint: null, synchronizationPaused: true };
+    if (!cursor) return report;
+    return archiveOperation(async () => {
+      const pending = (state, code) => ({ ...report, status: state,
+        diagnostics: [...diagnostics, { code, domain: 'cursors', ordinal }] });
+      const proof = await proofFor(scope, cursor.mailboxOrdinal);
+      if (!proof) return pending('awaiting_mailbox_archive', 'cursor_mailbox_archive_missing');
+      const issue = emailCursorSourceIssue(cursor, proof);
+      if (issue) return pending('requires_review', issue);
+      const checkpoint = await save(scope, cursor, proof, existingOnly);
+      const { kind, backfill, mailboxOrdinal } = cursor;
+      return { ...report, checkpoint, kind, backfill, mailboxOrdinal, mailboxLifecycle: proof.lifecycle, mailboxOwnerState: proof.ownerState };
+    });
+  }
+
   return {
     async importCursor(directory, inventory, selection) {
       const scope = emailCursorPosition(selection);
-      return withLegacyEmailCursor(directory, inventory, scope, ({ status, ordinal, diagnostics, cursor }) => {
-        const report = { status, ordinal, diagnostics, checkpoint: null, synchronizationPaused: true };
-        if (!cursor) return report;
-        return archiveOperation(async () => {
-          const pending = (state, code) => ({ ...report, status: state,
-            diagnostics: [...diagnostics, { code, domain: 'cursors', ordinal }] });
-          const proof = await proofFor(scope, cursor.mailboxOrdinal);
-          if (!proof) return pending('awaiting_mailbox_archive', 'cursor_mailbox_archive_missing');
-          const { accountId, nextCursor } = cursorContents(cursor.bytes, cursor);
-          if (accountId !== proof.mailboxId) throw mismatch();
-          if (proof.connectionKind !== (cursor.kind === 'native' ? 'native' : 'imap_smtp')) {
-            return pending('requires_review', 'cursor_mailbox_kind_mismatch');
-          }
-          if (!validProviderCursor(proof.provider, nextCursor)) return pending('requires_review', 'cursor_provider_value_invalid');
-          const checkpoint = await save(scope, cursor, proof);
-          const { kind, backfill, mailboxOrdinal } = cursor;
-          return { ...report, checkpoint, kind, backfill, mailboxOrdinal, mailboxLifecycle: proof.lifecycle, mailboxOwnerState: proof.ownerState };
-        });
-      });
+      return withLegacyEmailCursor(directory, inventory, scope, result => archive(scope, result, false));
+    },
+    async importPrepared(token, selection, { existingOnly = false } = {}) {
+      const scope = emailCursorPosition(selection);
+      return withPreparedLegacyEmail(token, 'cursor', scope, result => archive(scope, result, existingOnly));
     },
     async withCursor(selection, use) {
       const scope = emailCursorPosition(selection);

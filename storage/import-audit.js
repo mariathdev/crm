@@ -22,23 +22,28 @@ export async function readImportAudit(pool, auditPool, workspaceId, projection, 
   return audit;
 }
 
-function auditFailure(code) {
-  return Object.assign(new Error('As conexões da carga OAuth devem compartilhar a base auditada.'), { code });
+const holdWriterGate = 'SELECT pg_catalog.pg_advisory_xact_lock($1::integer, $2::integer)';
+const emailWriterFailures = new Map([
+  ['EMAIL_IMPORT_WRITER_REQUIRED', 'A carga de e-mail exige o papel crm_runtime.'],
+  ['EMAIL_IMPORT_AUDIT_DESTINATION_MISMATCH', 'A escrita de e-mail deve usar a base auditada.'],
+  ['EMAIL_IMPORT_AUDIT_SESSION_LOST', 'A sessão de auditoria da carga de e-mail foi perdida.']
+]);
+
+export function emailImportAuditError(code) {
+  const message = emailWriterFailures.get(code);
+  return message ? Object.assign(new Error(message), { code }) : null;
 }
 
-const oauthWriterGate = [0x464c4352, 47];
-const holdWriterGate = 'SELECT pg_catalog.pg_advisory_xact_lock($1::integer, $2::integer)';
-
-function bindWriter(pool, role, lock, active) {
+function bindWriter(pool, role, lock, active, writerGate, auditFailure) {
   async function attest(client) {
-    if (!active()) throw auditFailure('OAUTH_IMPORT_AUDIT_SESSION_LOST');
+    if (!active()) throw auditFailure('AUDIT_SESSION_LOST');
     const { rows: [proof] } = await client.query(`
       SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = current_user AND rolname = $1
         AND NOT rolbypassrls AND NOT rolsuper) AS writer,
         NOT pg_catalog.pg_try_advisory_xact_lock($2::bigint) AS same_database
     `, [role, lock]);
-    if (!proof?.writer) throw auditFailure('OAUTH_IMPORT_WRITER_REQUIRED');
-    if (!proof.same_database) throw auditFailure('OAUTH_IMPORT_AUDIT_DESTINATION_MISMATCH');
+    if (!proof?.writer) throw auditFailure('WRITER_REQUIRED');
+    if (!proof.same_database) throw auditFailure('AUDIT_DESTINATION_MISMATCH');
   }
   return {
     async connect() {
@@ -51,7 +56,7 @@ function bindWriter(pool, role, lock, active) {
             // The repository transaction keeps the gate until commit or rollback.
             if (sql === 'BEGIN') {
               const result = await client.query(sql);
-              await client.query(holdWriterGate, oauthWriterGate);
+              await client.query(holdWriterGate, writerGate);
               await attest(client);
               return result;
             }
@@ -69,9 +74,22 @@ function bindWriter(pool, role, lock, active) {
 
 /** One session serializes coordinators and proves the database of each writer transaction. */
 export async function withOAuthImportAudit({ pool, auditPool, platformPool }, run) {
+  return withSerializedAudit(auditPool, [
+    ['platformPool', platformPool, 'crm_oauth_archive'], ['pool', pool, 'crm_runtime']
+  ], 46, 'OAUTH', run);
+}
+
+export async function withEmailImportAudit({ pool, auditPool }, run) {
+  return withSerializedAudit(auditPool, [['pool', pool, 'crm_runtime']], 52, 'EMAIL', run);
+}
+
+async function withSerializedAudit(auditPool, writers, coordinate, domain, run) {
+  const auditFailure = suffix => Object.assign(new Error('As conexões da carga devem compartilhar a base auditada.'),
+    { code: `${domain}_IMPORT_${suffix}` });
   const auditor = await auditPool.connect();
   const lock = randomBytes(8).readBigInt64BE().toString();
-  const coordinator = [0x464c4352, 46];
+  const coordinator = [0x464c4352, coordinate];
+  const writerGate = [0x464c4352, coordinate + 1];
   let serialized = false, locked = false, discard;
   const connectionLost = () => { discard = true; };
   const active = () => locked && !discard;
@@ -81,21 +99,23 @@ export async function withOAuthImportAudit({ pool, auditPool, platformPool }, ru
       SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = current_user
         AND rolname = 'crm_backup' AND rolbypassrls AND NOT rolsuper) AS backup
     `);
-    if (!proof?.backup) throw auditFailure('OAUTH_IMPORT_AUDIT_REQUIRED');
+    if (!proof?.backup) throw auditFailure('AUDIT_REQUIRED');
     await auditor.query('SELECT pg_catalog.pg_advisory_lock($1::integer, $2::integer)', coordinator);
     serialized = true;
     // A previous auditor may have disconnected while its writer was still finishing.
-    await auditor.query(holdWriterGate, oauthWriterGate);
+    await auditor.query(holdWriterGate, writerGate);
     const { rows: [reservation] } = await auditor.query('SELECT pg_catalog.pg_try_advisory_lock($1::bigint) AS locked', [lock]);
-    if (reservation?.locked !== true) throw auditFailure('OAUTH_IMPORT_AUDIT_DESTINATION_MISMATCH');
+    if (reservation?.locked !== true) throw auditFailure('AUDIT_DESTINATION_MISMATCH');
     locked = true;
-    const bound = { pool: bindWriter(pool, 'crm_runtime', lock, active),
-      platformPool: bindWriter(platformPool, 'crm_oauth_archive', lock, active) };
-    for (const writer of [bound.platformPool, bound.pool]) {
+    const bound = Object.fromEntries(writers.map(([name, pool, role]) => [name, bindWriter(pool, role, lock, active, writerGate, auditFailure)]));
+    for (const writer of Object.values(bound)) {
       const client = await writer.connect();
       client.release();
     }
-    return await run({ ...bound, audit: projection => auditor.query(`SELECT (${projection}) AS workspaces`) });
+    return await run({ ...bound, audit(projection, values) {
+      if (!active()) throw auditFailure('AUDIT_SESSION_LOST');
+      return auditor.query(`SELECT (${projection}) AS workspaces`, values);
+    } });
   } finally {
     if (!discard && (locked || serialized)) {
       try {

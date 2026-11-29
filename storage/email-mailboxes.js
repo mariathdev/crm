@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyEmailConfigurationMaxBytes, legacyEmailMailboxScope, withLegacyEmailMailbox } from './legacy-email.js';
+import { legacyEmailConfigurationMaxBytes, legacyEmailMailboxScope, withLegacyEmailMailbox, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
@@ -31,6 +32,8 @@ async function archiveOperation(operation) {
     try { code = error?.code; }
     catch { /* Errors from custody and database ports can contain private details. */ }
     if (['IMPORT_EMAIL_MAILBOX_MISMATCH', '23503', '23505', '23514'].includes(code)) throw mismatch();
+    const auditError = emailImportAuditError(code);
+    if (auditError) throw auditError;
     const message = failureMessages.get(code);
     if (message) throw Object.assign(new Error(message), { code });
     throw Object.assign(new Error('Não foi possível acessar o arquivo cifrado de caixas de e-mail.'), {
@@ -188,7 +191,7 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
       ownerId => transact(tx => verifyMailboxSnapshot(tx, scope, row, ownerId)), use);
   }
 
-  async function save(scope, mailbox, row) {
+  async function save(scope, mailbox, row, existingOnly) {
     const plaintext = encode(mailbox);
     const checkpoint = emailMailboxCheckpoint(scope);
     const match = (stored, _recovered, bytes, recordedAt) => {
@@ -198,6 +201,7 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
     try {
       const existing = await readAuthenticated(scope, match, true);
       if (existing) return existing;
+      if (existingOnly) throw mismatch();
       const aad = context(scope, row);
       const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
         const sealed = await encryption.sealBytes(aad, plaintext);
@@ -212,20 +216,26 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
     } finally { plaintext.fill(0); }
   }
 
+  function archive(scope, { status, ordinal, diagnostics, mailbox }, existingOnly) {
+    if (!mailbox) return { status, ordinal, diagnostics, checkpoint: null };
+    return archiveOperation(async () => {
+      const row = metadata({ ...mailbox, synchronizationPaused: true, sendPaused: true, nativeActivationPaused: true });
+      if (row.nativeGrant === 'awaiting_verification') {
+        diagnostics = [...diagnostics, { code: 'account_native_grant_unverified', domain: 'accounts', ordinal }];
+      }
+      const checkpoint = await save(scope, mailbox, row, existingOnly);
+      return { status: diagnostics.length ? 'requires_review' : 'ready', ordinal, diagnostics, checkpoint, ...row };
+    });
+  }
+
   return {
     async importMailbox(directory, inventory, selection, custody) {
       const scope = emailMailboxPosition(selection);
-      return withLegacyEmailMailbox(directory, inventory, scope, custody, ({ status, ordinal, diagnostics, mailbox }) => {
-        if (!mailbox) return { status, ordinal, diagnostics, checkpoint: null };
-        return archiveOperation(async () => {
-          const row = metadata({ ...mailbox, synchronizationPaused: true, sendPaused: true, nativeActivationPaused: true });
-          if (row.nativeGrant === 'awaiting_verification') {
-            diagnostics = [...diagnostics, { code: 'account_native_grant_unverified', domain: 'accounts', ordinal }];
-          }
-          const checkpoint = await save(scope, mailbox, row);
-          return { status: diagnostics.length ? 'requires_review' : 'ready', ordinal, diagnostics, checkpoint, ...row };
-        });
-      });
+      return withLegacyEmailMailbox(directory, inventory, scope, custody, result => archive(scope, result, false));
+    },
+    async importPrepared(token, selection, { existingOnly = false } = {}) {
+      const scope = emailMailboxPosition(selection);
+      return withPreparedLegacyEmail(token, 'mailbox', scope, result => archive(scope, result, existingOnly));
     },
     async withMailbox(selection, use) {
       const scope = emailMailboxPosition(selection);

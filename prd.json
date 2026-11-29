@@ -1027,8 +1027,21 @@
         "Ensaiar origem incompleta, checkpoint excedente, retomada concorrente e restauro com todos os efeitos pausados."
       ],
       "priority": 79,
+      "passes": true,
+      "notes": "Plano 04-54 aprovado em revisão independente. Restaurou três caixas, quatro cursores, cinco mensagens e três anexos com quinze checkpoints, pendências por empresa e efeitos pausados."
+    },
+    {
+      "id": "MIG-53",
+      "title": "Comprovar a concessão OAuth de caixas nativas arquivadas",
+      "description": "Conciliar a referência privada, o provedor, o titular e o estado da concessão sob a mesma raiz e empresa.",
+      "acceptanceCriteria": [
+        "Autenticar a caixa e a concessão arquivadas, conferindo referência privada, escopo, titularidade, disponibilidade e unicidade.",
+        "Relatar concessões disponíveis, removidas, pendentes, ambíguas ou divergentes por coordenada técnica.",
+        "Ensaiar chave histórica, prova substituída e isolamento, preservando a pausa dos efeitos."
+      ],
+      "priority": 80,
       "passes": false,
-      "notes": "Plano 04-54. Preserva as pendências de titularidade, concessão nativa e vínculos históricos para conciliação posterior."
+      "notes": "Plano 04-55. Depende da carga coordenada de OAuth e da carga coordenada de e-mail."
     }
   ]
 }

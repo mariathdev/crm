@@ -73,6 +73,22 @@ function scan(database, { count }, sql, inspect) {
   if (String(ordinal) !== count) throw invalid();
 }
 
+function selectOrdinal(database, domain, schema, sql, ordinal, cache) {
+  if (!cache) {
+    const statement = database.prepare(sql + ' LIMIT 1 OFFSET ?');
+    statement.setReadBigInts(true);
+    return statement.get(ordinal - 1);
+  }
+  if (!cache.has(domain)) {
+    const statement = database.prepare(sql);
+    statement.setReadBigInts(true);
+    const rows = statement.all();
+    if (String(rows.length) !== schema.count) throw invalid();
+    cache.set(domain, rows);
+  }
+  return cache.get(domain)[ordinal - 1];
+}
+
 function classifyActor(id, members) {
   if (!id || !isLegacyActorId(id)) return 'invalid';
   if (!members.has(id)) return 'outside_scope';
@@ -279,7 +295,8 @@ function messageQuery(schema, attachments) {
     ? `LEFT JOIN (SELECT message_id COLLATE BINARY AS message_id, count(*) AS total FROM main.email_attachments GROUP BY 1) f
       ON f.message_id COLLATE BINARY=m.id` : '';
   return `WITH ${accountIndex}${replyRecorded ? `, ${replyIndex}` : ''}
-    SELECT ${uuid('m.id')} AS valid_id, a.ordinal AS account_ordinal, a.owner AS mailbox_owner,
+    SELECT ${uuid('m.id')} AS valid_id, CASE WHEN ${uuid('m.id')} THEN m.id END AS lookup_id,
+      a.ordinal AS account_ordinal, a.owner AS mailbox_owner,
       ${named('m.direction', ['in', 'out'])} AS direction,
       ${named('m.status', deliveryStates.slice(0, -1))} AS delivery, ${content} AS content, ${sentCopy} AS sent_copy,
       ${origin} AS origin, ${replyRecorded ? selectReply : "'unrecorded'"} AS reply, (${coordinateConflict}) AS coordinate_conflict,
@@ -454,14 +471,11 @@ const sourceFields = [
   ['last_sync_at', 'lastSyncAt', 40], ['last_error', 'lastError', 4096]
 ];
 
-function selectedMailbox(database, accepted, members, ordinal) {
-  const schema = mailboxTable(database, new Map(accepted.tables.map(({ name, rows }) => [name, rows])));
+function selectedMailbox(database, accepted, members, ordinal, _leads, prepared) {
+  const schema = prepared?.schemas.mailbox ?? mailboxTable(database, new Map(accepted.tables.map(({ name, rows }) => [name, rows])));
   if (!schema) throw invalid();
-  const position = ordinal - 1;
-  const selection = database.prepare(`SELECT ${accountFields(schema.columns)}
-    FROM main.email_accounts ORDER BY id COLLATE BINARY LIMIT 1 OFFSET ?`);
-  selection.setReadBigInts(true);
-  const row = selection.get(position);
+  const row = selectOrdinal(database, 'mailbox', schema, `SELECT ${accountFields(schema.columns)},
+    CASE WHEN ${uuid('id')} THEN id END AS lookup_id FROM main.email_accounts ORDER BY id COLLATE BINARY`, ordinal, prepared?.rows);
   if (!row && schema.count === '0') return { status: 'absent', diagnostics: [] };
   if (!row) throw invalid();
   const diagnostics = [];
@@ -482,7 +496,7 @@ function selectedMailbox(database, accepted, members, ordinal) {
       AND (other.encrypted COLLATE BINARY=m.encrypted OR
         (other.email COLLATE BINARY=m.email AND other.name COLLATE BINARY=m.name AND other.shared=m.shared
           AND other.active=m.active))) AS competing_binding
-    FROM main.email_accounts m ORDER BY m.id COLLATE BINARY LIMIT 1 OFFSET ?`).get(position);
+    FROM main.email_accounts m WHERE m.id COLLATE BINARY=?`).get(row.lookup_id);
   const { id, encrypted, name, email, createdAt, updatedAt, verifiedAt, lastSyncAt, lastError } = selected;
   if (!mailboxId.test(id) || !name || !email || selected.source_valid !== 1
     || [createdAt, updatedAt, verifiedAt, lastSyncAt].some(time => time !== null && !datesShaped(time))
@@ -547,25 +561,30 @@ function mailboxConfiguration(plaintext, selected) {
   if (config.native === true) {
     if (!knownFields(config, nativeConfigFields) || !['google', 'microsoft'].includes(config.provider)
       || (active ? !configText(config.oauthAccountId, 2048) : config.oauthAccountId !== null)) return null;
-    return { connectionKind: 'native', nativeGrant: active ? 'awaiting_verification' : 'removed' };
+    return { connectionKind: 'native', provider: config.provider, nativeGrant: active ? 'awaiting_verification' : 'removed' };
   }
   if (!knownFields(config, customConfigFields) || (config.native !== undefined && config.native !== false)) return null;
   const state = active ? 'credential' : 'empty';
   if ([config.imap, config.smtp].some(protocol => classifyProtocol(protocol) !== state)) return null;
-  return { connectionKind: 'imap_smtp', nativeGrant: 'none' };
+  return { connectionKind: 'imap_smtp', provider: null, nativeGrant: 'none' };
 }
 
 /** Give authorized migration code one borrowed mailbox configuration buffer. */
 export async function withLegacyEmailMailbox(directory, inventory, selection, custody, use) {
   const scope = legacyEmailMailboxScope(selection);
   if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da configuração legada.');
-  const { workspaceId, sourceManifestSha256, ordinal } = scope;
   const selected = await readEmailSelection(directory, copyManifest(inventory), scope, selectedMailbox);
+  return useSelectedMailbox(scope, selected, custody, use);
+}
+
+async function useSelectedMailbox(scope, selected, custody, use, active = () => true) {
+  const { workspaceId, sourceManifestSha256, ordinal } = scope;
   const { status, diagnostics, evidence } = selected;
   if (!evidence) return use({ status, ordinal, diagnostics, mailbox: null });
   let provided;
   try { provided = await custody?.getLegacyEmailKey?.({ workspaceId, sourceManifestSha256 }); }
   catch { /* The opaque custody port can contain private details. */ }
+  if (!active()) throw invalid();
   if (!Buffer.isBuffer(provided) || provided.length !== 32) {
     return use({ status: 'awaiting_custody', ordinal, diagnostics: [...diagnostics,
       { code: 'account_key_unavailable', domain: 'accounts', ordinal }], mailbox: null });
@@ -588,17 +607,15 @@ export async function withLegacyEmailMailbox(directory, inventory, selection, cu
   } finally { bytes.fill(0); }
 }
 
-function selectedCursor(database, accepted, members, ordinal) {
+function selectedCursor(database, accepted, members, ordinal, _leads, prepared) {
   const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
-  if (!mailboxTable(database, counts)) throw invalid();
-  const schema = cursorTable(database, counts);
+  if (!prepared && !mailboxTable(database, counts)) throw invalid();
+  const schema = prepared ? prepared.schemas.cursor : cursorTable(database, counts);
   if (!schema || schema.count === '0') return { status: 'absent', diagnostics: [] };
-  const order = ordinal - 1;
-  const select = database.prepare(`WITH ${accountIndex} SELECT ${cursorFields}, a.owner
+  const row = selectOrdinal(database, 'cursor', schema, `WITH ${accountIndex} SELECT ${cursorFields}, a.owner, a.id AS lookup_id,
+    CASE WHEN ${boundedText('c.folder', 16384)} THEN CAST(c.folder AS BLOB) END AS lookup_folder
     FROM main.email_cursors c LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=c.account_id
-    ORDER BY ${cursorOrder} LIMIT 1 OFFSET ?`);
-  select.setReadBigInts(true);
-  const row = select.get(order);
+    ORDER BY ${cursorOrder}`, ordinal, prepared?.rows);
   if (!row) throw invalid();
   const { kind, disposition, backfill } = cursorEvidence(row);
   const diagnostics = [];
@@ -612,7 +629,7 @@ function selectedCursor(database, accepted, members, ordinal) {
   }
   const payload = database.prepare(`SELECT CAST(c.account_id AS BLOB) AS id, CAST(c.folder AS BLOB) AS folder,
     CAST(c.uidvalidity AS BLOB) AS validity, c.last_uid AS lastUid, c.backfill_before AS backfillBefore
-    FROM main.email_cursors c ORDER BY ${cursorOrder} LIMIT 1 OFFSET ?`).get(order);
+    FROM main.email_cursors c WHERE c.account_id COLLATE BINARY=? AND CAST(c.folder AS BLOB)=?`).get(row.lookup_id, row.lookup_folder);
   const { id, folder, validity, lastUid, backfillBefore } = payload;
   try {
     const { encoding } = database.prepare('PRAGMA main.encoding').get();
@@ -661,7 +678,7 @@ const privateMessageFields = [
   ['uidvalidity', 'uidValidity', 8040], ['actor_user_id', 'authorId', 144], ['actor_user_name', 'authorName', 4096]
 ];
 
-function messagePayload(database, { columns }, order, lead) {
+function messagePayload(database, { columns }, id, lead) {
   const strings = privateMessageFields.filter(([column]) => columns.has(column));
   const acceptable = ([column, , limit]) =>
     `(${column} IS NULL OR (typeof(${column})='text' AND length(CAST(${column} AS BLOB))<=${limit}))`;
@@ -669,9 +686,9 @@ function messagePayload(database, { columns }, order, lead) {
   const declared = columns.has('attachment_count') ? 'attachment_count' : 'NULL';
   const uid = columns.has('uid') ? 'uid' : 'NULL';
   const statement = database.prepare(`SELECT ${valuesSql.join(',')}, (${strings.map(acceptable).join(' AND ')}) AS text_shaped,
-    ${uid} AS uid, ${declared} AS declared FROM main.email_messages ORDER BY id COLLATE BINARY LIMIT 1 OFFSET ?`);
+    ${uid} AS uid, ${declared} AS declared FROM main.email_messages WHERE id COLLATE BINARY=?`);
   statement.setReadBigInts(true);
-  const { text_shaped: textShaped, uid: remoteUid, declared: declaredCount, ...buffers } = statement.get(order);
+  const { text_shaped: textShaped, uid: remoteUid, declared: declaredCount, ...buffers } = statement.get(id);
   try {
     if (textShaped !== 1n || (declaredCount !== null && (typeof declaredCount !== 'bigint' || declaredCount < 0n || declaredCount > 2147483647n))) {
       throw invalid();
@@ -688,14 +705,13 @@ function messagePayload(database, { columns }, order, lead) {
   }
 }
 
-function selectedMessage(database, accepted, members, ordinal, leads) {
+function selectedMessage(database, accepted, members, ordinal, leads, prepared) {
   const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
-  if (!mailboxTable(database, counts)) throw invalid();
-  const schema = messageTable(database, counts);
+  if (!prepared && !mailboxTable(database, counts)) throw invalid();
+  const schema = prepared ? prepared.schemas.message : messageTable(database, counts);
   if (!schema || schema.count === '0') return { status: 'absent', diagnostics: [] };
-  const select = database.prepare(messageQuery(schema, attachmentTable(database, counts)) + ' LIMIT 1 OFFSET ?');
-  select.setReadBigInts(true);
-  const row = select.get(ordinal - 1);
+  const attachments = prepared ? prepared.schemas.attachment : attachmentTable(database, counts);
+  const row = selectOrdinal(database, 'message', schema, messageQuery(schema, attachments), ordinal, prepared?.rows);
   if (!row) throw invalid();
   const diagnostics = [];
   const note = code => diagnostics.push({ code, domain: 'messages', ordinal });
@@ -712,7 +728,7 @@ function selectedMessage(database, accepted, members, ordinal, leads) {
     || ['invalid', 'outside_scope'].includes(author) || lead === 'invalid') return pending;
   try {
     if (row.attachment_count > 2147483647n) throw invalid();
-    const payload = messagePayload(database, schema, ordinal - 1, row.lead);
+    const payload = messagePayload(database, schema, row.lookup_id, row.lead);
     // Keep historical coordinates for reconciliation without claiming unique provider identity.
     let remoteState = 'not_applicable';
     if (origin === 'imap' || origin === 'native') {
@@ -763,10 +779,10 @@ export function validLegacyEmailAttachmentMetadata(name, mime) {
   return text(name, 180) && !/[/\\]/.test(name) && text(mime, 120);
 }
 
-function attachmentPayload(database, order) {
+function attachmentPayload(database, lookupId) {
   const selected = database.prepare(`SELECT CAST(a.id AS BLOB) AS id, CAST(a.message_id AS BLOB) AS messageId,
     CAST(a.name AS BLOB) AS name, CAST(a.mime AS BLOB) AS mime, a.bytes
-    FROM main.email_attachments a ORDER BY a.id COLLATE BINARY LIMIT 1 OFFSET ?`).get(order);
+    FROM main.email_attachments a WHERE a.id COLLATE BINARY=?`).get(lookupId);
   try {
     const { encoding } = database.prepare('PRAGMA main.encoding').get();
     const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
@@ -782,13 +798,12 @@ function attachmentPayload(database, order) {
   }
 }
 
-function selectedAttachment(database, accepted, members, ordinal) {
+function selectedAttachment(database, accepted, members, ordinal, _leads, prepared) {
   const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
-  if (!mailboxTable(database, counts)) throw invalid();
-  const schema = attachmentTable(database, counts);
+  if (!prepared && !mailboxTable(database, counts)) throw invalid();
+  const schema = prepared ? prepared.schemas.attachment : attachmentTable(database, counts);
   if (!schema || schema.count === '0') return { status: 'absent', diagnostics: [] };
-  const messages = messageTable(database, counts);
-  const order = ordinal - 1;
+  const messages = prepared ? prepared.schemas.message : messageTable(database, counts);
   const historicalOrder = attachmentOrder(database, schema);
   const author = messages?.columns.has('actor_user_id') ? boundedActor('m.actor_user_id') : 'NULL';
   const hasAuthor = messages?.columns.has('actor_user_id') ? 'm.actor_user_id IS NOT NULL' : '0';
@@ -796,15 +811,14 @@ function selectedAttachment(database, accepted, members, ordinal) {
       SELECT m.id, ${uuid('m.id')} AS valid, row_number() OVER(ORDER BY m.id COLLATE BINARY) AS ordinal,
         box.ordinal AS mailbox_ordinal, box.owner AS mailbox_owner, ${author} AS author, (${hasAuthor}) AS has_author
       FROM main.email_messages m LEFT JOIN accounts box ON box.valid=1 AND box.id COLLATE BINARY=m.account_id
-    ) SELECT ${attachmentFields}, (m.ordinal IS NOT NULL) AS linked, m.ordinal AS message_ordinal,
+    ) SELECT ${attachmentFields}, CASE WHEN ${uuid('a.id')} THEN a.id END AS lookup_id,
+      (m.ordinal IS NOT NULL) AS linked, m.ordinal AS message_ordinal,
       m.mailbox_ordinal, m.mailbox_owner, m.author, m.has_author,
       row_number() OVER (PARTITION BY a.message_id COLLATE BINARY ORDER BY ${historicalOrder.expression}) AS part_number,
       count(*) OVER (PARTITION BY a.message_id COLLATE BINARY) AS expected_count, ${historicalOrder.confirmed} AS recorded_order
     FROM main.email_attachments a LEFT JOIN messages m ON m.valid=1 AND m.id COLLATE BINARY=a.message_id`
     : `SELECT ${attachmentFields}, 0 AS linked FROM main.email_attachments a`;
-  const statement = database.prepare(source + ' ORDER BY a.id COLLATE BINARY LIMIT 1 OFFSET ?');
-  statement.setReadBigInts(true);
-  const row = statement.get(order);
+  const row = selectOrdinal(database, 'attachment', schema, source + ' ORDER BY a.id COLLATE BINARY', ordinal, prepared?.rows);
   if (!row) throw invalid();
   const diagnostics = [];
   const note = code => diagnostics.push({ code, domain: 'attachments', ordinal });
@@ -825,7 +839,7 @@ function selectedAttachment(database, accepted, members, ordinal) {
     return pending;
   }
   let payload;
-  try { payload = attachmentPayload(database, order); }
+  try { payload = attachmentPayload(database, row.lookup_id); }
   catch {
     note('attachment_metadata_invalid');
     return pending;
@@ -845,4 +859,122 @@ export async function withLegacyEmailAttachment(directory, inventory, selection,
   const bytes = attachment?.bytes;
   try { return await use({ status, ordinal, diagnostics, attachment: attachment ?? null }); }
   finally { bytes?.fill(0); }
+}
+
+const emailReaders = {
+  mailbox: [mailboxTable, selectedMailbox, 'email_accounts'],
+  cursor: [cursorTable, selectedCursor, 'email_cursors'],
+  message: [messageTable, selectedMessage, 'email_messages'],
+  attachment: [attachmentTable, selectedAttachment, 'email_attachments']
+};
+const preparedEmailVaults = new WeakMap();
+
+/** Read an accepted record under its live, workspace-scoped source lease. */
+export async function withPreparedLegacyEmail(token, kind, selection, use) {
+  const scope = legacyEmailScope(selection);
+  const vault = preparedEmailVaults.get(token);
+  if (!vault?.active() || vault.busy || !Object.hasOwn(emailReaders, kind) || typeof use !== 'function'
+    || vault.workspaceId !== scope.workspaceId || vault.manifestSha256 !== scope.sourceManifestSha256
+    || scope.ordinal > vault.totals[kind]) throw invalid();
+  vault.busy = true;
+  try {
+    let selected;
+    try {
+      const [, select] = emailReaders[kind];
+      selected = select(vault.database, vault.accepted, vault.members, scope.ordinal, vault.leads, vault.prepared);
+    } catch { throw invalid(); }
+    const guarded = result => {
+      const bytes = result[kind]?.bytes;
+      vault.clear = () => bytes?.fill(0);
+      if (!vault.active()) throw invalid();
+      return use(result);
+    };
+    if (kind === 'mailbox') return await useSelectedMailbox(scope, selected, vault.custody, guarded, vault.active);
+    const { status, diagnostics } = selected;
+    return await guarded({ status, diagnostics, ordinal: scope.ordinal, [kind]: selected[kind] ?? null });
+  } finally {
+    vault.clear?.();
+    vault.clear = null;
+    vault.busy = false;
+  }
+}
+
+/** Prepare a coordinated scan with one immutable SQLite copy per workspace and pass. */
+export async function prepareLegacyEmailImport(directory, inventory) {
+  const manifest = copyManifest(inventory);
+  let reconciled;
+  try { reconciled = await reconcileLegacyOperationScope(directory, manifest, invalid); }
+  catch (error) { throw readFailure(error); }
+  const { manifestSha256, members, leads } = reconciled;
+  const sources = new Map(manifest.workspaces.map(workspace => {
+    const workspaceId = workspace.id;
+    const accepted = acceptedVault(workspace);
+    const status = accepted?.status === 'present' ? 'ready' : workspace.provisioned ? 'absent' : 'unprovisioned';
+    const counts = new Map(accepted?.tables?.map(({ name, rows }) => [name, rows]));
+    const totals = Object.fromEntries(Object.entries(emailReaders).map(([kind, [, , name]]) => {
+      const count = Number(counts.get(name) ?? 0);
+      if (!Number.isInteger(count) || count < 0 || count > 2_147_483_647) throw invalid();
+      return [kind, count];
+    }));
+    return [workspaceId, { workspaceId, status, totals, accepted, counts }];
+  }));
+  const workspaces = [...sources.values()].map(({ workspaceId, status, totals }) => ({ workspaceId, status, totals: { ...totals } }));
+  return {
+    plan: { manifestSha256, emailPlanSha256: legacyEmailPlanSha256(manifestSha256), workspaces },
+    async authorize(custody, run) {
+      const keys = new Map();
+      let active = true, opened = false, current;
+      async function open(workspaceId, use) {
+        const source = sources.get(workspaceId);
+        if (!active || opened || source?.status !== 'ready' || typeof use !== 'function') throw invalid();
+        const { accepted, counts, totals } = source;
+        let callbackFailed = false, callbackError;
+        opened = true;
+        try {
+          return await inspectAcceptedLegacyEmail(directory, workspaceId, accepted, async database => {
+            if (!active) throw invalid();
+            const schemas = Object.fromEntries(Object.entries(emailReaders).map(([kind, [schema]]) => [kind, schema(database, counts)]));
+            if (!schemas.mailbox) throw invalid();
+            const token = Object.freeze({});
+            let alive = true;
+            const vaultActive = () => active && alive;
+            const vault = { workspaceId, manifestSha256, database, accepted, totals,
+              members: members.get(workspaceId), leads: leads.get(workspaceId), prepared: { schemas, rows: new Map() },
+              active: vaultActive, busy: false, clear: null, custody: {
+                async getLegacyEmailKey(coordinate) {
+                  if (!vaultActive()) return null;
+                  if (!keys.has(workspaceId)) {
+                    let key;
+                    try { key = await custody?.getLegacyEmailKey?.(coordinate); }
+                    catch { /* Custody details stay outside the report. */ }
+                    if (!vaultActive()) return null;
+                    keys.set(workspaceId, Buffer.isBuffer(key) && key.length === 32 ? Buffer.from(key) : null);
+                  }
+                  return keys.get(workspaceId);
+                }
+              } };
+            current = vault;
+            preparedEmailVaults.set(token, vault);
+            try { return await use(token); }
+            catch (error) { callbackFailed = true; callbackError = error; throw error; }
+            finally {
+              alive = false;
+              vault.clear?.();
+              for (const row of vault.prepared.rows.get('cursor') ?? []) row.lookup_folder?.fill(0);
+              preparedEmailVaults.delete(token);
+              current = null;
+            }
+          });
+        } catch (error) { throw callbackFailed && error === callbackError ? error : readFailure(error); }
+        finally { opened = false; }
+      }
+      try { return await run(open); }
+      finally {
+        active = false;
+        current?.clear?.();
+        for (const key of keys.values()) key?.fill(0);
+        keys.clear();
+      }
+    }
+  };
 }

@@ -91,6 +91,7 @@
 !storage/oauth-grants.js
 !storage/legacy-oauth-import.js
 !storage/legacy-email.js
+!storage/legacy-email-import.js
 !storage/email-mailboxes.js
 !storage/email-cursors.js
 !storage/email-messages.js

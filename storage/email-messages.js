@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
+import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyEmailMessageMaxBytes, legacyEmailScope, withLegacyEmailMessage } from './legacy-email.js';
+import { legacyEmailMessageMaxBytes, legacyEmailScope, withLegacyEmailMessage, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
@@ -30,6 +31,8 @@ async function archiveOperation(operation) {
     try { code = error?.code; }
     catch { /* Dependency failures can contain private data. */ }
     if (['IMPORT_EMAIL_MESSAGE_MISMATCH', 'IMPORT_EMAIL_MAILBOX_MISMATCH', '23503', '23505', '23514'].includes(code)) throw mismatch();
+    const auditError = emailImportAuditError(code);
+    if (auditError) throw auditError;
     const message = failureMessages.get(code);
     if (message) throw Object.assign(new Error(message), { code });
     throw Object.assign(new Error('Não foi possível acessar o histórico cifrado de e-mail.'), {
@@ -85,7 +88,7 @@ function privateCoordinates(bytes, row) {
     || (row.attachmentState === 'unrecorded' && reportedAttachmentCount !== null)) throw mismatch();
   const provider = row.origin === 'native' && typeof uidValidity === 'string' ? /^(google|microsoft):.+/s.exec(uidValidity)?.[1] : null;
   if (row.origin === 'native' && !provider) throw mismatch();
-  return { messageId: id, accountId, authorId, provider };
+  return { messageId: id, accountId, authorId, provider, reportedAttachmentCount };
 }
 
 function compatibleMailbox(message, { connectionKind, provider }) {
@@ -178,6 +181,15 @@ export async function proveEmailMessage(pool, keyProvider, selection) {
 }
 
 /** Offline history scoped to a verified mailbox. No message delivery is scheduled by this repository. */
+export function emailMessageSourceCoordinates(message) {
+  return privateCoordinates(message.bytes, message);
+}
+
+export function emailMessageSourceIssue(message, { accountId, provider }, mailbox) {
+  if (accountId !== mailbox.mailboxId) throw mismatch();
+  return compatibleMailbox({ ...message, provider }, mailbox) ? null : 'message_mailbox_origin_mismatch';
+}
+
 export function createEmailMessageRepository({ pool, keyProvider } = {}) {
   const proofFor = (scope, mailboxOrdinal) => proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: mailboxOrdinal });
   const transact = (scope, operation) => withWorkspaceTransaction(pool, scope.workspaceId, operation);
@@ -191,10 +203,11 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
     });
   }
 
-  async function save(scope, message, proof, authorId) {
+  async function save(scope, message, proof, authorId, existingOnly) {
     const row = coordinates(message, proof);
     const existing = await read(scope);
     if (existing) return replay(scope, existing, row, message, proof);
+    if (existingOnly) throw mismatch();
     const aad = context(scope, row);
     const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
       const sealed = await encryption.sealBytes(aad, message.bytes);
@@ -213,23 +226,29 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
     return checkpoint;
   }
 
+  function archive(scope, { status, ordinal, diagnostics, message }, existingOnly) {
+    const report = { status, ordinal, diagnostics, checkpoint: null, deliveryPaused: true };
+    if (!message) return report;
+    return archiveOperation(async () => {
+      const pending = (status, code) => ({ ...report, status, diagnostics: [...diagnostics, { code, domain: 'messages', ordinal }] });
+      const proof = await proofFor(scope, message.mailboxOrdinal);
+      if (!proof) return pending('awaiting_mailbox_archive', 'message_mailbox_archive_missing');
+      const coordinates = emailMessageSourceCoordinates(message);
+      const issue = emailMessageSourceIssue(message, coordinates, proof);
+      if (issue) return pending('requires_review', issue);
+      const checkpoint = await save(scope, message, proof, coordinates.authorId, existingOnly);
+      return { ...report, ...state({ ...message, deliveryPaused: true }), checkpoint, mailboxOrdinal: proof.ordinal };
+    });
+  }
+
   return {
     async importMessage(directory, inventory, selection) {
       const scope = emailMessagePosition(selection);
-      return withLegacyEmailMessage(directory, inventory, scope, ({ status, ordinal, diagnostics, message }) => {
-        const report = { status, ordinal, diagnostics, checkpoint: null, deliveryPaused: true };
-        if (!message) return report;
-        return archiveOperation(async () => {
-          const pending = (status, code) => ({ ...report, status, diagnostics: [...diagnostics, { code, domain: 'messages', ordinal }] });
-          const proof = await proofFor(scope, message.mailboxOrdinal);
-          if (!proof) return pending('awaiting_mailbox_archive', 'message_mailbox_archive_missing');
-          const { accountId, authorId, provider } = privateCoordinates(message.bytes, message);
-          if (accountId !== proof.mailboxId) throw mismatch();
-          if (!compatibleMailbox({ ...message, provider }, proof)) return pending('requires_review', 'message_mailbox_origin_mismatch');
-          const checkpoint = await save(scope, message, proof, authorId);
-          return { ...report, ...state({ ...message, deliveryPaused: true }), checkpoint, mailboxOrdinal: proof.ordinal };
-        });
-      });
+      return withLegacyEmailMessage(directory, inventory, scope, result => archive(scope, result, false));
+    },
+    async importPrepared(token, selection, { existingOnly = false } = {}) {
+      const scope = emailMessagePosition(selection);
+      return withPreparedLegacyEmail(token, 'message', scope, result => archive(scope, result, existingOnly));
     },
     async withMessage(selection, use) {
       const scope = emailMessagePosition(selection);

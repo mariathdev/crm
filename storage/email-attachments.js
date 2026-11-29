@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { proveEmailMessage } from './email-messages.js';
+import { emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { legacyEmailAttachmentMaxBytes, legacyEmailScope, validLegacyEmailAttachmentMetadata,
-  withLegacyEmailAttachment } from './legacy-email.js';
+  withLegacyEmailAttachment, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
@@ -33,6 +34,8 @@ async function archiveOperation(operation) {
     catch { /* Dependency failures can contain private details. */ }
     if (['IMPORT_EMAIL_ATTACHMENT_MISMATCH', 'IMPORT_EMAIL_MESSAGE_MISMATCH', 'IMPORT_EMAIL_MAILBOX_MISMATCH',
       '23503', '23505', '23514'].includes(code)) throw mismatch();
+    const auditError = emailImportAuditError(code);
+    if (auditError) throw auditError;
     const message = failureMessages.get(code);
     if (message) throw Object.assign(new Error(message), { code });
     throw Object.assign(new Error('Não foi possível acessar o arquivo cifrado de anexos de e-mail.'), {
@@ -166,12 +169,13 @@ export function createEmailAttachmentRepository({ pool, keyProvider } = {}) {
     });
   }
 
-  async function save(scope, attachment, proof) {
+  async function save(scope, attachment, proof, existingOnly) {
     const row = coordinates(attachment, proof);
     const plaintext = encode(attachment);
     try {
       const existing = await read(scope);
       if (existing) return await replay(scope, existing, row, plaintext, proof);
+      if (existingOnly) throw mismatch();
       const aad = context(scope, row);
       const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
         const sealed = await encryption.sealBytes(aad, plaintext);
@@ -190,25 +194,31 @@ export function createEmailAttachmentRepository({ pool, keyProvider } = {}) {
     } finally { plaintext.fill(0); }
   }
 
+  function archive(scope, { status, ordinal, diagnostics, attachment }, existingOnly) {
+    const report = { status, ordinal, diagnostics, checkpoint: null, deliveryPaused: true, publicationPaused: true };
+    if (!attachment) return report;
+    return archiveOperation(async () => {
+      const { messageOrdinal, partNumber, expectedCount, partOrder, messageId } = attachment;
+      const proof = await proofFor(scope, messageOrdinal);
+      const issue = code => [...diagnostics, { code, domain: 'attachments', ordinal }];
+      if (!proof) return { ...report, status: 'awaiting_message_archive', diagnostics: issue('attachment_message_archive_missing') };
+      if (proof.messageId !== messageId) throw mismatch();
+      const checkpoint = await save(scope, attachment, proof, existingOnly);
+      const needsReview = proof.attachmentState === 'requires_review';
+      return { ...report, status: needsReview ? 'requires_review' : status,
+        diagnostics: needsReview ? issue('attachment_message_count_requires_review') : diagnostics,
+        checkpoint, messageOrdinal, partNumber, expectedCount, partOrder };
+    });
+  }
+
   return {
     async importAttachment(directory, inventory, selection) {
       const scope = emailAttachmentPosition(selection);
-      return withLegacyEmailAttachment(directory, inventory, scope, ({ status, ordinal, diagnostics, attachment }) => {
-        const report = { status, ordinal, diagnostics, checkpoint: null, deliveryPaused: true, publicationPaused: true };
-        if (!attachment) return report;
-        return archiveOperation(async () => {
-          const { messageOrdinal, partNumber, expectedCount, partOrder, messageId } = attachment;
-          const proof = await proofFor(scope, messageOrdinal);
-          const issue = code => [...diagnostics, { code, domain: 'attachments', ordinal }];
-          if (!proof) return { ...report, status: 'awaiting_message_archive', diagnostics: issue('attachment_message_archive_missing') };
-          if (proof.messageId !== messageId) throw mismatch();
-          const checkpoint = await save(scope, attachment, proof);
-          const needsReview = proof.attachmentState === 'requires_review';
-          return { ...report, status: needsReview ? 'requires_review' : status,
-            diagnostics: needsReview ? issue('attachment_message_count_requires_review') : diagnostics,
-            checkpoint, messageOrdinal, partNumber, expectedCount, partOrder };
-        });
-      });
+      return withLegacyEmailAttachment(directory, inventory, scope, result => archive(scope, result, false));
+    },
+    async importPrepared(token, selection, { existingOnly = false } = {}) {
+      const scope = emailAttachmentPosition(selection);
+      return withPreparedLegacyEmail(token, 'attachment', scope, result => archive(scope, result, existingOnly));
     },
     async withAttachment(selection, use) {
       const scope = emailAttachmentPosition(selection);
