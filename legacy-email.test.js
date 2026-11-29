@@ -4,11 +4,11 @@ import { copyFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { sealEmailConfiguration } from './email-vault.js';
-import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailMailbox } from './storage/legacy-email.js';
+import { legacyEmailPlanSha256, planLegacyEmail, withLegacyEmailCursor, withLegacyEmailMailbox } from './storage/legacy-email.js';
 import { inspectAcceptedLegacyEmail, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
 
-import { clientAddress, cursor, filename, folder, legacyEmailFixture as fixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
+import { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture as fixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
   sharedAddress } from './tests/legacy-email-fixture.js';
 
 const view = (plan, workspaceId = 'default') => plan.workspaces.find(item => item.workspaceId === workspaceId);
@@ -290,4 +290,71 @@ test('mailbox custody declines a foreign owner, a same-company binding collision
   const badConfiguration = await inspect('default', mailboxOrdinal(directory, defaultMail.imap.id), () => key);
   assert.deepEqual([badConfiguration.status, badConfiguration.mailbox, badConfiguration.diagnostics[0].code],
     ['requires_review', null, 'account_configuration_invalid']);
+});
+
+test('reads private cursor values from the accepted mailbox and leaves orphaned or malformed evidence pending', async t => {
+  const source = await fixture(t, { finishBackfill: true, sentFolder: '$native' });
+  const { directory, peerDirectory, defaultMail, peerMail, peer, absent, member } = source;
+  const orphan = randomUUID();
+  const unknownFolder = `${marker}-unknown`;
+  const malformedFolder = `${marker}-malformed`;
+  edit(directory, filename, db => {
+    db.prepare('INSERT INTO email_cursors VALUES(?,?,?,?,?)').run(defaultMail.imap.id, unknownFolder, 'unknown', 520321, 12);
+    db.prepare('INSERT INTO email_cursors VALUES(?,?,?,?,?)').run(defaultMail.imap.id, malformedFolder, '0', 0, 0);
+    db.prepare('INSERT INTO email_cursors VALUES(?,?,?,?,?)').run(orphan, folder, '10', 0, 0);
+  });
+  for (const path of [directory, peerDirectory]) renameSync(join(path, 'email-vault.key'), join(path, 'custodia-sintetica.key'));
+  const manifest = await inventoryLegacyCopy(directory);
+  const plan = await planLegacyEmail(directory, manifest);
+  const select = (workspaceId, path, id, selectedFolder) => ({ workspaceId, ordinal: cursorOrdinal(path, id, selectedFolder),
+    sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 });
+  const cases = [
+    ['default', directory, defaultMail.imap.id, '$native', 'imap', 'caught_up', '3471703518', 0],
+    ['default', directory, defaultMail.native.id, '$native', 'native', 'caught_up', '{"initialized":true}', 0],
+    ['default', directory, defaultMail.imap.id, unknownFolder, 'imap', 'requires_review', 'unknown', 520321],
+    [peer, peerDirectory, peerMail.native.id, '$native', 'native', 'pending', JSON.stringify({ nextCursor: cursor, initialized: true }), 0]
+  ];
+  for (const [id, path, accountId, selectedFolder, kind, backfill, uidValidity, lastUid] of cases) {
+    const selection = select(id, path, accountId, selectedFolder);
+    const borrowed = await withLegacyEmailCursor(directory, manifest, selection, ({ cursor: item, diagnostics }) => {
+      assert.ok(item);
+      assert.deepEqual([item.mailboxOrdinal, item.kind, item.backfill], [mailboxOrdinal(path, accountId), kind, backfill]);
+      assert.deepEqual(JSON.parse(item.bytes.toString()), { accountId, folder: selectedFolder, uidValidity, lastUid,
+        backfillBefore: backfill === 'requires_review' ? 12 : 0 });
+      if (backfill === 'requires_review') assert.equal(diagnostics[0].code, 'cursor_uidvalidity_unknown');
+      const bytes = item.bytes;
+      item.bytes = Buffer.alloc(0);
+      return bytes;
+    });
+    assert.ok(borrowed.every(byte => byte === 0));
+  }
+  const outcomes = [];
+  for (const [accountId, selectedFolder, code] of [[orphan, folder, 'cursor_account_unresolved'],
+    [defaultMail.imap.id, malformedFolder, 'cursor_shape_invalid']]) {
+    const selection = select('default', directory, accountId, selectedFolder);
+    const result = await withLegacyEmailCursor(directory, manifest, selection, entry => entry);
+    assert.deepEqual([result.status, result.cursor, result.diagnostics[0].code], ['requires_review', null, code]);
+    outcomes.push(result);
+  }
+  const missing = { workspaceId: absent, ordinal: 1, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 };
+  assert.equal((await withLegacyEmailCursor(directory, manifest, missing, item => item)).status, 'absent');
+  assertPrivate(outcomes, source, [orphan, unknownFolder, malformedFolder]);
+  edit(directory, filename, db => db.prepare("UPDATE email_cursors SET uidvalidity=? WHERE account_id=? AND folder='$native'")
+    .run('{"nextCursor":"","initialized":true}', defaultMail.native.id));
+  edit(peerDirectory, filename, db => db.prepare('UPDATE email_accounts SET owner_user_id=? WHERE id=?').run(member.id, peerMail.native.id));
+  const edited = await inventoryLegacyCopy(directory);
+  const editedPlan = await planLegacyEmail(directory, edited);
+  const readEdited = (id, path, accountId) => withLegacyEmailCursor(directory, edited, {
+    workspaceId: id, ordinal: cursorOrdinal(path, accountId, '$native'), sourceManifestSha256: editedPlan.manifestSha256,
+    emailPlanSha256: editedPlan.planSha256
+  }, item => {
+    if (!item.cursor) return item;
+    return { backfill: item.cursor.backfill, value: JSON.parse(item.cursor.bytes.toString()).uidValidity };
+  });
+  assert.deepEqual(await readEdited('default', directory, defaultMail.native.id),
+    { backfill: 'caught_up', value: '{"nextCursor":"","initialized":true}' });
+  const foreign = await readEdited(peer, peerDirectory, peerMail.native.id);
+  assert.deepEqual([foreign.status, foreign.cursor, foreign.diagnostics[0].code],
+    ['requires_review', null, 'cursor_mailbox_owner_outside_scope']);
+  assertPrivate(foreign, source);
 });

@@ -92,6 +92,7 @@
 !storage/legacy-oauth-import.js
 !storage/legacy-email.js
 !storage/email-mailboxes.js
+!storage/email-cursors.js
 !storage/legacy-calendar-import.js
 !storage/legacy-meeting-transcripts.js
 !storage/legacy-meeting-import.js

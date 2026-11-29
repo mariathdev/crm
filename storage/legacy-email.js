@@ -19,6 +19,7 @@ const replyStates = ['none', 'candidate', 'unresolved', 'ambiguous', 'unrecorded
 const attachmentMaxBytes = 10 * 1024 * 1024;
 const envelopeMaxChars = 256 * 1024;
 export const legacyEmailConfigurationMaxBytes = 192 * 1024;
+export const legacyEmailCursorMaxBytes = 2 * 1024 * 1024;
 const digest = /^[0-9a-f]{64}$/;
 const mailboxId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sourceFailures = new Set([
@@ -132,17 +133,16 @@ function readAccounts(database, schema, members, diagnose) {
 }
 
 const accountIndex = `accounts AS MATERIALIZED (
-  SELECT id, ${uuid('id')} AS valid, row_number() OVER(ORDER BY id COLLATE BINARY) AS ordinal
+  SELECT id, ${uuid('id')} AS valid, ${boundedActor('owner_user_id')} AS owner,
+    row_number() OVER(ORDER BY id COLLATE BINARY) AS ordinal
   FROM main.email_accounts
 )`;
 const ordinalAccount = (row, accounts) => row.account_ordinal === null ? null : accounts[Number(row.account_ordinal) - 1];
 
-function readCursors(database, schema, accounts, diagnose) {
-  if (!schema) return [];
-  const cursors = [];
-  const numbers = "typeof(last_uid)='integer' AND last_uid BETWEEN 0 AND 4294967295 AND typeof(backfill_before)='integer' AND backfill_before BETWEEN 0 AND 9007199254740991";
-  scan(database, schema, `WITH ${accountIndex}
-    SELECT a.ordinal AS account_ordinal,
+const cursorTable = (database, counts) => table(database, counts, 'email_cursors', 'account_id COLLATE BINARY, folder COLLATE BINARY',
+  ['account_id', 'folder', 'uidvalidity', 'last_uid', 'backfill_before']);
+const cursorOrder = 'c.account_id COLLATE BINARY, c.folder COLLATE BINARY';
+const cursorFields = `a.ordinal AS account_ordinal,
       CASE WHEN ${boundedText('c.folder', 16384)} AND
           ((${knownValidity('c.uidvalidity')}) OR c.uidvalidity COLLATE BINARY='unknown') THEN 'imap'
         WHEN c.folder COLLATE BINARY='$native' THEN 'native'
@@ -150,29 +150,45 @@ function readCursors(database, schema, accounts, diagnose) {
       CASE WHEN c.folder COLLATE BINARY='$native' AND ${boundedText('c.uidvalidity', 256 * 1024)} AND json_valid(c.uidvalidity)
         THEN CASE WHEN json_type(c.uidvalidity)='object' AND json_type(c.uidvalidity,'$.initialized')='true'
           AND ${withoutDuplicateKeys('c.uidvalidity', ['initialized', 'nextCursor'])}
-          THEN CASE WHEN COALESCE(json_type(c.uidvalidity,'$.nextCursor'),'null')='null' THEN 'caught_up'
+          THEN CASE WHEN COALESCE(json_type(c.uidvalidity,'$.nextCursor'),'null')='null'
+              OR json_extract(c.uidvalidity,'$.nextCursor') COLLATE BINARY='' THEN 'caught_up'
             WHEN json_type(c.uidvalidity,'$.nextCursor')='text' AND ${boundedText("json_extract(c.uidvalidity,'$.nextCursor')", 256 * 1024)}
               THEN 'pending' ELSE 'unknown' END
           ELSE 'unknown' END
         ELSE 'unknown' END AS native_backfill,
       (${knownValidity('c.uidvalidity')}) AS validity_known,
       (c.uidvalidity COLLATE BINARY='unknown') AS validity_missing,
-      (${numbers}) AS numeric_valid, (c.last_uid=0 AND c.backfill_before=0) AS native_counters,
-      (c.backfill_before>0) AS imap_pending
-    FROM main.email_cursors c LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=c.account_id
-    ORDER BY c.account_id COLLATE BINARY, c.folder COLLATE BINARY`, (row, ordinal) => {
-    const { kind } = row;
+      (typeof(c.last_uid)='integer' AND c.last_uid BETWEEN 0 AND 4294967295 AND
+        typeof(c.backfill_before)='integer' AND c.backfill_before BETWEEN 0 AND 9007199254740991) AS numeric_valid,
+      (c.last_uid=0 AND c.backfill_before=0) AS native_counters, (c.backfill_before>0) AS imap_pending`;
+
+function cursorEvidence(row) {
+  const { kind } = row;
+  let disposition = 'invalid';
+  if (kind === 'native' && row.native_backfill !== 'unknown' && row.numeric_valid === 1n && row.native_counters === 1n
+    || kind === 'imap' && row.validity_known === 1n && row.numeric_valid === 1n) disposition = 'known';
+  else if (kind === 'imap' && row.validity_missing === 1n && row.numeric_valid === 1n) disposition = 'uidvalidity_unknown';
+  const backfill = disposition !== 'known' ? 'requires_review' : kind === 'native' ? row.native_backfill
+    : row.imap_pending === 1n ? 'pending' : 'caught_up';
+  return { kind, disposition, backfill };
+}
+
+function cursorIssues(row, disposition, ordinal, diagnose) {
+  if (row.account_ordinal === null) diagnose('cursor_account_unresolved', 'cursors', ordinal);
+  if (disposition !== 'known') diagnose(disposition === 'uidvalidity_unknown' ? 'cursor_uidvalidity_unknown' : 'cursor_shape_invalid',
+    'cursors', ordinal);
+}
+
+function readCursors(database, schema, accounts, diagnose) {
+  if (!schema) return [];
+  const cursors = [];
+  scan(database, schema, `WITH ${accountIndex} SELECT ${cursorFields}
+    FROM main.email_cursors c LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=c.account_id ORDER BY ${cursorOrder}`, (row, ordinal) => {
+    const { kind, disposition, backfill } = cursorEvidence(row);
     const account = ordinalAccount(row, accounts);
-    if (!account) diagnose('cursor_account_unresolved', 'cursors', ordinal);
-    else account.cursorCounts[kind] += 1;
-    const shape = kind === 'native' && row.native_backfill !== 'unknown' && row.numeric_valid === 1n && row.native_counters === 1n
-      || kind === 'imap' && row.validity_known === 1n && row.numeric_valid === 1n ? 'shaped' : 'requires_review';
-    if (shape === 'requires_review') {
-      const unknown = kind === 'imap' && row.validity_missing === 1n && row.numeric_valid === 1n;
-      diagnose(unknown ? 'cursor_uidvalidity_unknown' : 'cursor_shape_invalid', 'cursors', ordinal);
-    }
-    const backfill = shape === 'requires_review' ? 'requires_review' : kind === 'native' ? row.native_backfill
-      : row.imap_pending === 1n ? 'pending' : 'caught_up';
+    if (account) account.cursorCounts[kind] += 1;
+    cursorIssues(row, disposition, ordinal, diagnose);
+    const shape = disposition === 'known' ? 'shaped' : 'requires_review';
     cursors.push({ ordinal, accountOrdinal: account?.ordinal ?? null, kind, shape, backfill });
   });
   for (const account of accounts) {
@@ -364,8 +380,7 @@ function project(database, accepted, members, leads) {
   const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
   const accountsTable = mailboxTable(database, counts);
   if (!accountsTable) throw invalid();
-  const cursorsTable = table(database, counts, 'email_cursors', 'account_id COLLATE BINARY, folder COLLATE BINARY',
-    ['account_id', 'folder', 'uidvalidity', 'last_uid', 'backfill_before']);
+  const cursorsTable = cursorTable(database, counts);
   const messagesTable = table(database, counts, 'email_messages', 'id COLLATE BINARY',
     ['id', 'account_id', 'lead_id', 'direction', 'status', 'from_json', 'to_json', 'cc_json', 'subject', 'text', 'date', 'created_at']);
   const attachmentsTable = table(database, counts, 'email_attachments', 'id COLLATE BINARY', ['id', 'message_id', 'name', 'mime', 'size', 'bytes']);
@@ -417,15 +432,17 @@ export async function planLegacyEmail(directory, acceptedInventory) {
   } catch (error) { throw readFailure(error); }
 }
 
-export function legacyEmailMailboxScope(selection) {
+export function legacyEmailScope(selection) {
   const { workspaceId, sourceManifestSha256, emailPlanSha256, ordinal } = selection ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647
     || typeof sourceManifestSha256 !== 'string' || !digest.test(sourceManifestSha256)
     || emailPlanSha256 !== legacyEmailPlanSha256(sourceManifestSha256)) {
-    throw new TypeError('Informe a empresa, o plano aceito e o ordinal da caixa de e-mail.');
+    throw new TypeError('Informe a empresa, o plano aceito e o ordinal do registro de e-mail.');
   }
   return { workspaceId, sourceManifestSha256, emailPlanSha256, ordinal };
 }
+
+export const legacyEmailMailboxScope = legacyEmailScope;
 
 const sourceFields = [
   ['created_at', 'createdAt', 40], ['updated_at', 'updatedAt', 40], ['verified_at', 'verifiedAt', 40],
@@ -477,7 +494,7 @@ function selectedMailbox(database, accepted, members, ordinal) {
     source: { createdAt, updatedAt, verifiedAt, lastSyncAt, lastError } };
 }
 
-async function readMailboxSelection(directory, manifest, scope) {
+async function readEmailSelection(directory, manifest, scope, select) {
   const { workspaceId, sourceManifestSha256, ordinal } = scope;
   try {
     const { manifestSha256, members } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads: false });
@@ -486,7 +503,7 @@ async function readMailboxSelection(directory, manifest, scope) {
     const accepted = acceptedVault(workspace);
     if (accepted?.status !== 'present') return { status: 'absent', diagnostics: [] };
     return await inspectAcceptedLegacyEmail(directory, workspaceId, accepted, database => {
-      try { return selectedMailbox(database, accepted, members.get(workspaceId), ordinal); }
+      try { return select(database, accepted, members.get(workspaceId), ordinal); }
       catch { throw invalid(); }
     });
   } catch (error) { throw readFailure(error); }
@@ -538,7 +555,7 @@ export async function withLegacyEmailMailbox(directory, inventory, selection, cu
   const scope = legacyEmailMailboxScope(selection);
   if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado da configuração legada.');
   const { workspaceId, sourceManifestSha256, ordinal } = scope;
-  const selected = await readMailboxSelection(directory, copyManifest(inventory), scope);
+  const selected = await readEmailSelection(directory, copyManifest(inventory), scope, selectedMailbox);
   const { status, diagnostics, evidence } = selected;
   if (!evidence) return use({ status, ordinal, diagnostics, mailbox: null });
   let provided;
@@ -564,4 +581,69 @@ export async function withLegacyEmailMailbox(directory, inventory, selection, cu
       mailbox: { id: selected.id, ownerId: selected.ownerId, source: selected.source, visibility, lifecycle, verification, ownerState: owner,
         ...config, bytes } });
   } finally { bytes.fill(0); }
+}
+
+function selectedCursor(database, accepted, members, ordinal) {
+  const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
+  if (!mailboxTable(database, counts)) throw invalid();
+  const schema = cursorTable(database, counts);
+  if (!schema || schema.count === '0') return { status: 'absent', diagnostics: [] };
+  const order = ordinal - 1;
+  const select = database.prepare(`WITH ${accountIndex} SELECT ${cursorFields}, a.owner
+    FROM main.email_cursors c LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=c.account_id
+    ORDER BY ${cursorOrder} LIMIT 1 OFFSET ?`);
+  select.setReadBigInts(true);
+  const row = select.get(order);
+  if (!row) throw invalid();
+  const { kind, disposition, backfill } = cursorEvidence(row);
+  const diagnostics = [];
+  cursorIssues(row, disposition, ordinal, (code, domain, position) => diagnostics.push({ code, domain, ordinal: position }));
+  const pending = { status: 'requires_review', diagnostics };
+  if (row.account_ordinal === null || disposition === 'invalid') return pending;
+  const owner = classifyActor(row.owner, members);
+  if (!['active', 'inactive'].includes(owner)) {
+    diagnostics.push({ code: `cursor_mailbox_owner_${owner}`, domain: 'cursors', ordinal });
+    return pending;
+  }
+  const payload = database.prepare(`SELECT CAST(c.account_id AS BLOB) AS id, CAST(c.folder AS BLOB) AS folder,
+    CAST(c.uidvalidity AS BLOB) AS validity, c.last_uid AS lastUid, c.backfill_before AS backfillBefore
+    FROM main.email_cursors c ORDER BY ${cursorOrder} LIMIT 1 OFFSET ?`).get(order);
+  const { id, folder, validity, lastUid, backfillBefore } = payload;
+  try {
+    const { encoding } = database.prepare('PRAGMA main.encoding').get();
+    const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
+    const accountId = decoder.decode(id);
+    if (!mailboxId.test(accountId)) throw invalid();
+    const values = { accountId, folder: decoder.decode(folder), uidValidity: decoder.decode(validity), lastUid, backfillBefore };
+    if (kind === 'native') {
+      const { nextCursor } = JSON.parse(values.uidValidity);
+      if (typeof nextCursor === 'string' && !nextCursor.isWellFormed()) throw invalid();
+    }
+    const bytes = Buffer.from(JSON.stringify(values));
+    if (bytes.length > legacyEmailCursorMaxBytes) {
+      bytes.fill(0);
+      throw invalid();
+    }
+    return { status: diagnostics.length ? 'requires_review' : 'ready', diagnostics, cursor: {
+      mailboxOrdinal: Number(row.account_ordinal), kind, backfill, bytes
+    } };
+  } catch {
+    diagnostics.push({ code: 'cursor_payload_invalid', domain: 'cursors', ordinal });
+    return pending;
+  } finally {
+    id.fill(0);
+    folder.fill(0);
+    validity.fill(0);
+  }
+}
+
+/** Borrow the exact resume coordinates of one cursor from the accepted mailbox database. */
+export async function withLegacyEmailCursor(directory, inventory, selection, use) {
+  const scope = legacyEmailScope(selection);
+  if (typeof use !== 'function') throw new TypeError('Informe o consumidor autorizado do cursor legado.');
+  const { ordinal } = scope;
+  const { status, diagnostics, cursor } = await readEmailSelection(directory, copyManifest(inventory), scope, selectedCursor);
+  const bytes = cursor?.bytes;
+  try { return await use({ status, ordinal, diagnostics, cursor: cursor ?? null }); }
+  finally { bytes?.fill(0); }
 }

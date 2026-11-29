@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
@@ -116,6 +117,45 @@ async function verifyOwner(tx, scope, ownerId, ownerState) {
     || !await matchesImportedActivity(tx, scope, [[ownerId, ownerState === 'active']])) throw mismatch();
 }
 
+async function useAuthenticatedMailbox(scope, row, keyProvider, verify, use) {
+  const plaintext = await withBatchRecordEncryption(keyProvider, encryption => encryption.openBytes(context(scope, row), row));
+  try {
+    if (row.synchronizationPaused !== true || row.sendPaused !== true || row.nativeActivationPaused !== true) throw mismatch();
+    const recovered = decode(plaintext);
+    await verify(recovered.ownerId, row.ownerState);
+    return await use(metadata(row), recovered, plaintext, row.recordedAt);
+  } finally { plaintext.fill(0); }
+}
+
+/** Authenticate outside the writer transaction and bind subsequent writes to the same archive and identity. */
+export async function proveEmailMailbox(pool, keyProvider, selection) {
+  const scope = emailMailboxPosition(selection);
+  const transact = operation => withWorkspaceTransaction(pool, scope.workspaceId, operation);
+  const row = await transact(tx => snapshot(tx, scope));
+  if (!row) return null;
+  const assertUnchanged = (tx, ownerId) => verifyMailboxSnapshot(tx, scope, row, ownerId);
+  return useAuthenticatedMailbox(scope, row, keyProvider, ownerId => transact(tx => assertUnchanged(tx, ownerId)),
+    ({ connectionKind, lifecycle, ownerState }, mailbox) => {
+    let provider = null;
+    if (connectionKind === 'native') {
+      try { provider = JSON.parse(mailbox.bytes.toString('utf8')).provider; }
+      catch { throw mismatch(); }
+      if (!['google', 'microsoft'].includes(provider)) throw mismatch();
+    }
+    const fields = [row.visibility, row.lifecycle, row.verification, row.ownerState, row.nativeGrant].join('|') + '|';
+    const archiveSha256 = createHash('sha256').update(fields).update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex');
+    const { ownerId } = mailbox;
+    return { mailboxId: mailbox.id, connectionKind, lifecycle, ownerState, provider, archiveSha256,
+      ordinal: scope.ordinal, batchId: scope.batchId, keyId: row.keyId, envelopeVersion: row.version,
+      assertUnchanged: tx => assertUnchanged(tx, ownerId) };
+  });
+}
+
+async function verifyMailboxSnapshot(tx, scope, row, ownerId) {
+  if (!isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
+  await verifyOwner(tx, scope, ownerId, row.ownerState);
+}
+
 async function writeMailbox(tx, scope, ownerId, sealed) {
   await verifyOwner(tx, scope, ownerId, sealed.ownerState);
   const { version: envelopeVersion, keyId, nonce, tag, ciphertext } = sealed;
@@ -138,16 +178,8 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
     const row = await transact(tx => snapshot(tx, scope));
     if (!row && allowMissing) return null;
     if (!row) throw mismatch();
-    const plaintext = await withBatchRecordEncryption(keyProvider, encryption => encryption.openBytes(context(scope, row), row));
-    try {
-      if (row.synchronizationPaused !== true || row.sendPaused !== true || row.nativeActivationPaused !== true) throw mismatch();
-      const recovered = decode(plaintext);
-      await transact(async tx => {
-        if (!isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
-        await verifyOwner(tx, scope, recovered.ownerId, row.ownerState);
-      });
-      return await use(metadata(row), recovered, plaintext, row.recordedAt);
-    } finally { plaintext.fill(0); }
+    return useAuthenticatedMailbox(scope, row, keyProvider,
+      ownerId => transact(tx => verifyMailboxSnapshot(tx, scope, row, ownerId)), use);
   }
 
   async function save(scope, mailbox, row) {

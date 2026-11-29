@@ -988,8 +988,21 @@
         "Ensaiar prova divergente, isolamento, rollback, concorrência, chaves históricas e restauro com efeitos pausados."
       ],
       "priority": 76,
+      "passes": true,
+      "notes": "Plano 04-51 aprovado em revisão independente. Restaurou cinco cursores e quatro caixas com vínculos autenticados, chaves históricas, pendências explícitas e sincronização pausada."
+    },
+    {
+      "id": "MIG-50",
+      "title": "Preservar o histórico cifrado das mensagens e seu vínculo com a caixa",
+      "description": "Arquivar mensagens de e-mail com a prova da caixa autenticada, conteúdo e referências cifrados e disposição histórica preservada.",
+      "acceptanceCriteria": [
+        "Conferir a caixa e o ordinal do manifesto, aplicando o escopo da empresa à autoria e aos vínculos históricos.",
+        "Cifrar o conteúdo privado e preservar mensagens recebidas, envios aceitos, cópias pendentes e tentativas incertas.",
+        "Ensaiar isolamento, vínculos ambíguos, interrupção, concorrência e restauro de mensagens e checkpoints."
+      ],
+      "priority": 77,
       "passes": false,
-      "notes": "Plano 04-51. Retomada do provedor depende da conciliação do histórico e da prontidão da caixa."
+      "notes": "Plano 04-52. A carga de anexos seguirá a prova da mensagem e seu ordinal."
     }
   ]
 }

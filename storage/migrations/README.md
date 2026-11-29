@@ -185,6 +185,14 @@ O cofre legado autentica a empresa. A carga também compara os metadados de nome
 
 Inclua `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` no backup. Use `withMailbox(selection, callback)` com as chaves históricas para autenticar e verificar os bytes no escopo do callback. A verificação de checkpoint já arquivado também abre a chave histórica. O restauro exige as chaves ativas somente quando houver novas gravações. [Migração](030-email-mailboxes.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-mailboxes.test.js)
 
+## Carga e restauro dos cursores de e-mail
+
+Execute `createEmailCursorRepository({ pool, keyProvider }).importCursor(directory, manifest, selection)` depois de arquivar a caixa na mesma empresa e raiz. A seleção usa o ordinal dos cursores no inventário, o `workspaceId`, o `sourceManifestSha256` e o `emailPlanSha256`. A carga lê a posição no SQLite congelado, autentica a caixa no PostgreSQL, confere o identificador privado e revalida a prova na transação que grava o cursor. A chave estrangeira liga o cursor à configuração cifrada exata da caixa e aos metadados autenticados. A obtenção das chaves ocorre fora da transação de escrita.
+
+Pasta, UIDVALIDITY, posição IMAP e valor de paginação nativa ficam no envelope sob a finalidade `email-cursor`. O relatório indica backfill pendente ou concluído. UIDVALIDITY desconhecida fica preservada como evidência de revisão. Vínculo órfão, titular fora da empresa, formato incompatível ou valor de paginação inválido ficam pendentes na origem. A sincronização permanece pausada durante a carga e a leitura.
+
+Inclua `crm.email_cursors`, `crm.email_mailboxes`, `crm.import_batches` e `crm.imported_memberships` na cópia lógica. Use `withCursor(selection, callback)` para autenticar a caixa e os valores do cursor no escopo autorizado. A leitura e o replay do arquivo existentes usam as chaves históricas. [Migração](031-email-cursors.sql) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-cursors.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

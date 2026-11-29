@@ -122,4 +122,10 @@ function mailboxOrdinal(directory, mailboxId) {
     .all().findIndex(({ id }) => id === mailboxId) + 1);
 }
 
-export { clientAddress, cursor, filename, folder, legacyEmailFixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId, settings, sharedAddress };
+function cursorOrdinal(directory, mailboxId, selectedFolder) {
+  return edit(directory, filename, db => db.prepare(`SELECT account_id, folder FROM email_cursors ORDER BY account_id COLLATE BINARY, folder COLLATE BINARY`)
+    .all().findIndex(row => row.account_id === mailboxId && row.folder === selectedFolder) + 1);
+}
+
+export { clientAddress, cursor, cursorOrdinal, filename, folder, legacyEmailFixture, mailbox, mailboxOrdinal, marker, remoteId, rfcId,
+  settings, sharedAddress };
