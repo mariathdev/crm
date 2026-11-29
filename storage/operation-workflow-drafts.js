@@ -6,6 +6,7 @@ import { RequestError } from '../server-utils.js';
 import { prepareWorkflowInput, visibleWorkflow } from '../workflow-access.js';
 import { simulateWorkflowGraph, validateGraph, validateWorkflowTrigger } from '../workflow.js';
 import { createRecordEncryption } from './record-encryption.js';
+import { readArchivedSavedReplyReferences } from './saved-reply-archives.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const expectedFields = ['name', 'graph', 'trigger', 'enabled', 'version'];
@@ -110,7 +111,13 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const row = await read(tx, workspaceId, id);
       if (!row || row.retired) throw unavailable();
       const draft = decodeDetails(await open(workspaceId, row));
-      return simulateWorkflowGraph(draft.graph, prepareWorkflowInput(member, normalizeSimulation(input), draft), undefined, simulationBudget);
+      const inputs = prepareWorkflowInput(member, normalizeSimulation(input), draft);
+      const nodes = (inputs.graph ?? draft.graph)?.nodes;
+      const references = Array.isArray(nodes) ? [...new Set(nodes.slice(0, 100)
+        .map(node => node?.quickId).filter(value => typeof value === 'string' || typeof value === 'number')
+        .map(Number).filter(value => Number.isSafeInteger(value) && value > 0))] : [];
+      const replies = await readArchivedSavedReplyReferences(tx, keyProvider, workspaceId, references);
+      return simulateWorkflowGraph(draft.graph, inputs, id => replies.get(id), simulationBudget);
     },
     async listInTransaction(tx, workspaceId, after = null) {
       const size = 50;

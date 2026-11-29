@@ -30,6 +30,7 @@ import { deterministicImportBatchId } from './import-batches.js';
 import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
 import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
+import { readArchivedSavedReplyAttachment, readArchivedSavedReplyPage } from './saved-reply-archives.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -373,6 +374,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'POST' && path === '/api/calendar-events') return;
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendar-events\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
+      if (method === 'GET' && /^\/api\/quick-replies(?:\/[1-9]\d{0,18}\/attachment)?$/.test(path)) return;
       if (method === 'GET' && (path==='/api/company-profile'||/^\/api\/company-files(?:\/[^/]{1,12288}\/download)?$/.test(path))) return;
       if (method === 'PUT' && path === '/api/company-profile') return;
       if (method === 'POST' && path === '/api/company-files') return;
@@ -662,6 +664,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         simulateWorkflowDraft(id, input, requireEditor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
             workflowDrafts.simulateInTransaction(tx, workspaceId, await requireEditor(tx), id, input));
+        },
+        readSavedReplyArchive({ after, id }, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            await requireViewer(tx);
+            return id ? readArchivedSavedReplyAttachment(tx,keyProvider,workspaceId,id)
+              : readArchivedSavedReplyPage(tx,keyProvider,workspaceId,after);
+          });
         },
         readCompanyArchive(options,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{

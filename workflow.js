@@ -53,8 +53,9 @@ export function validateGraph(input, { strict = true } = {}) {
     if (type === 'message' || type === 'choice' || type === 'media') {
       node.body = optionalText(raw.body, 4000);
       if (raw.quickId !== undefined && raw.quickId !== null && raw.quickId !== '') {
-        if (!Number.isSafeInteger(Number(raw.quickId)) || Number(raw.quickId) < 1) fail('Selecione uma mensagem salva válida.');
-        node.quickId = Number(raw.quickId);
+        const id = typeof raw.quickId === 'string' || typeof raw.quickId === 'number' ? Number(raw.quickId) : NaN;
+        if (!Number.isSafeInteger(id) || id < 1) fail('Selecione uma mensagem salva válida.');
+        node.quickId = id;
       }
       if (raw.audioId || raw.audio_id) { node.audioId = Number(raw.audioId || raw.audio_id); if (!Number.isSafeInteger(node.audioId) || node.audioId < 1) fail('Mídia legada inválida.'); }
       if (strict && !node.body && !node.quickId && !node.audioId) fail(`Preencha a mensagem do bloco “${node.title}”.`);

@@ -39,6 +39,7 @@ let scheduledAttachment;
 const sendCommands = new Map();
 const pipelineEditor = byId('pipeline-editor');
 const quickDialog = byId('quick-dialog');
+let quickReplyRequest = 0;
 const flowDialog = byId('flow-dialog');
 let flowTemplates = [];
 let changingNativeLabel = false;
@@ -936,11 +937,57 @@ byId('save-draft-form').onsubmit = async event => {
   finally { button.disabled = false; }
 };
 
-async function refreshQuickReplies() {
-  const savedMessages = await api('/quick-replies');
+async function downloadSavedReply(saved, button, request) {
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/quick-replies/' + encodeURIComponent(saved.id) + '/attachment', { redirect:'error' });
+    if (!response.ok) throw new Error('Anexo indisponível para este acesso.');
+    const current = () => request === quickReplyRequest && quickDialog.open;
+    if (!current()) { await response.body?.cancel(); return; }
+    const blob = await response.blob();
+    if (!current()) return;
+    const localUrl = URL.createObjectURL(blob);
+    const download = make('a');
+    download.href = localUrl;
+    download.download = saved.attachment.name;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(localUrl), 1000);
+  } catch (error) {
+    if (quickDialog.open && request === quickReplyRequest) report(quickDialog,error);
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
+async function refreshQuickReplies(cursors = ['0']) {
+  const request = ++quickReplyRequest, after = cursors.at(-1);
+  const snapshot = await api('/quick-replies' + (after === '0' ? '' : '?after=' + encodeURIComponent(after)));
+  if (request !== quickReplyRequest || !quickDialog.open) return;
+  const savedMessages = Array.isArray(snapshot) ? snapshot : snapshot.replies;
   const list = byId('quick-list');
+  const archived = snapshot.archiveOnly === true;
+  byId('quick-form').hidden = archived;
   list.replaceChildren(...savedMessages.map(saved => {
     const row = make('div', undefined, 'saved-row');
+    if (archived) {
+      const details = make('details');
+      details.append(make('summary', saved.title));
+      if (saved.body) details.append(make('p', saved.body));
+      if (saved.attachment) {
+        const download = make('button', 'Baixar ' + saved.attachment.name);
+        download.type = 'button';
+        download.onclick = () => downloadSavedReply(saved, download, request);
+        details.append(download);
+      }
+      row.append(details);
+      if (currentLead && saved.body && window.crmAccess?.can('inbox.reply')) {
+        const use = make('button', 'Copiar para a resposta');
+        use.type = 'button';
+        use.onclick = () => { reply.value = saved.body; quickDialog.close(); reply.focus(); };
+        row.append(use);
+      }
+      return row;
+    }
     const choose = make('button', saved.title + ' · ' + (mediaLabels[saved.attachment?.kind] ?? 'Texto'), 'saved-choice');
     choose.type = 'button';
     choose.disabled = !currentLead;
@@ -973,12 +1020,30 @@ async function refreshQuickReplies() {
     return row;
   }));
   if (!savedMessages.length) list.append(make('p', 'Nenhuma mensagem salva.'));
+  const pagination = make('div', undefined, 'saved-row');
+  const addPage = (label, page) => {
+    const button = make('button', label);
+    button.type = 'button';
+    button.onclick = () => refreshQuickReplies(page).catch(error => report(quickDialog, error));
+    pagination.append(button);
+  };
+  if (cursors.length > 1) addPage('Página anterior', cursors.slice(0, -1));
+  if (typeof snapshot.nextAfter === 'string') addPage('Próxima página', [...cursors, snapshot.nextAfter]);
+  if (pagination.childElementCount) list.append(pagination);
 }
 byId('quick-menu').onclick = () => {
   report(quickDialog);
+  byId('quick-form').hidden = true;
   quickDialog.showModal();
   refreshQuickReplies().catch(error => report(quickDialog, error));
 };
+quickDialog.addEventListener('close', () => {
+  quickReplyRequest++;
+  byId('quick-list').replaceChildren();
+});
+document.addEventListener('crm:permissions-changed', () => {
+  if (quickDialog.open) quickDialog.close();
+});
 
 function stopRecording() {
   if (recorder?.state === 'recording') recorder.stop();
@@ -1222,7 +1287,8 @@ byId('open-flows').onclick = async () => {
   report(flowDialog);
   flowDialog.showModal();
   try {
-    flowTemplates = await api('/quick-replies');
+    const saved = await api('/quick-replies');
+    flowTemplates = Array.isArray(saved) ? saved : saved.replies;
     if (!byId('flow-steps').children.length) {
       addFlowStep();
       addFlowStep();

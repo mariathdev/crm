@@ -48,6 +48,7 @@ let viewport, scene, lines, inspector, listContainer, statusLine, countLabel, sa
 let opened = false, renderRequest = 0, dashboardError = '', loadRequest = 0;
 let archiveOnly = null, archiveCursors = [0], nextArchivePage = null, archiveDialog, loadingDashboard = false;
 let draftMode = false, createFlowDialog;
+let savedRepliesCursor = null;
 const pendingDraftWrites = new Map();
 let pointerGesture, blockPicker, suppressPointerClick;
 const canEditFlow = () => Boolean(window.crmAccess?.can('automations.manage') ?? window.crmSessionUser?.()?.permissions?.includes('automations.manage'));
@@ -121,10 +122,13 @@ function addNode(type, coords) {
 function revealNode(node) { if (!viewport) return; const x = (Number(node.x) || 0) * zoom, y = (Number(node.y) || 0) * zoom; if (x < viewport.scrollLeft || x + width * zoom > viewport.scrollLeft + viewport.clientWidth) viewport.scrollLeft = Math.max(0, x - viewport.clientWidth / 3); if (y < viewport.scrollTop || y + 200 * zoom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = Math.max(0, y - 90); }
 function checkUnsaved() { return !dirty || window.confirm('Há alterações ainda não salvas. Deseja sair deste fluxo?'); }
 function announcement() { document.dispatchEvent(new CustomEvent('crm:workspace-open', { detail: { id: section.id, title: 'Automações' } })); section.hidden = false; opened = true; }
-async function loadSupporting() {
+async function loadSupporting(isCurrent) {
  const values = await Promise.allSettled([api('/ai/agents'), api('/quick-replies'), api('/board'),api('/pipelines')]);
+ if(!isCurrent())return;
  agents = values[0].status === 'fulfilled' ? (values[0].value.agents || values[0].value) : [];
- savedReplies = values[1].status === 'fulfilled' ? values[1].value : [];
+ const library = values[1].status === 'fulfilled' ? values[1].value : [];
+ savedReplies = Array.isArray(library) ? library : library.replies;
+ savedRepliesCursor = library.nextAfter ?? null;
  const board=values[2].status==='fulfilled'?values[2].value:{};
  stages=board.stages||[];leads=board.leads||[];
  const catalog=values[3].status==='fulfilled'?(values[3].value.pipelines||values[3].value):board.pipelines;
@@ -136,7 +140,7 @@ window.openWorkflowStudio = async () => {
  announcement();
  if(flow&&dirty){
   const editor=flow,request=++renderRequest;
-  try{await loadSupporting();}catch{}
+  try{await loadSupporting(()=>request===renderRequest&&editor===flow);}catch{}
   if(request===renderRequest&&editor===flow)renderEditor();
   return;
  }
@@ -158,7 +162,7 @@ async function loadWorkflowPage(cursors, drafts = false) {
   const archived = snapshot.archiveOnly === true;
   const writingDrafts = snapshot.draftOnly === true;
   if (!archived && !writingDrafts && !Array.isArray(snapshot)) throw new Error('Catálogo de automações indisponível.');
-  if (!archived) await loadSupporting();
+  if (!archived) await loadSupporting(()=>request===loadRequest);
   if (request !== loadRequest) return;
   archiveOnly = archived;
   draftMode = writingDrafts;
@@ -695,7 +699,34 @@ function renderInspector() {
  const footer = make('div', undefined, 'wf-node-actions'); footer.append(button('Duplicar bloco', duplicateNode, 'wf-outline-button'), button('Excluir bloco', removeNode, 'wf-danger-button')); inspector.append(footer);
 }
 function renderMedia(node) {
- const available = savedReplies.filter(item => item.attachment || item.audio_id); const legacy = node.audioId && !node.quickId ? [['legacy', 'Arquivo preservado da versão anterior']] : []; const picker = selectInput([['', 'Selecione um arquivo salvo'], ...legacy, ...available.map(item => [String(item.id), item.title + (item.attachment?.kind ? ' · ' + item.attachment.kind : '')])], node.quickId ? String(node.quickId) : legacy.length ? 'legacy' : ''); picker.onchange = () => { snapshot(); if (picker.value === 'legacy') node.quickId = null; else { node.quickId = picker.value ? Number(picker.value) : null; delete node.audioId; } markDirty(); }; inspector.append(field('Arquivo do bloco', picker));
+ const available=savedReplies.filter(item=>(item.attachment||item.audio_id)&&Number.isSafeInteger(Number(item.id)));
+ const legacy=node.audioId&&!node.quickId?[['legacy','Arquivo preservado da versão anterior']]:[];
+ const value=node.quickId?String(node.quickId):legacy.length?'legacy':'';
+ const options=retainedChoice([['','Selecione um arquivo salvo'],...legacy,
+  ...available.map(item=>[String(item.id),item.title+(item.attachment?.kind?' · '+item.attachment.kind:'')])],value,'Referência preservada');
+ const picker=selectInput(options,value);
+ picker.onchange=()=>{
+  snapshot();
+  if(picker.value==='legacy')node.quickId=null;
+  else{node.quickId=picker.value?Number(picker.value):null;delete node.audioId;}
+  markDirty();
+ };
+ inspector.append(field('Arquivo do bloco',picker));
+ if(typeof savedRepliesCursor==='string'){
+  const more=button('Mais arquivos salvos',async()=>{
+   const request=renderRequest,cursor=savedRepliesCursor;
+   more.disabled=true;
+   try{
+    const page=await api('/quick-replies?after='+encodeURIComponent(cursor));
+    if(request!==renderRequest||cursor!==savedRepliesCursor)return;
+    savedReplies.push(...page.replies);
+    savedRepliesCursor=page.nextAfter;
+    if(selectedId===node.id)renderInspector();
+   }catch(error){if(request===renderRequest)notify(error.message,true);}
+   finally{if(more.isConnected)more.disabled=false;}
+  },'wf-outline-button');
+  inspector.append(more);
+ }
  if(flow.nativeDraft)return;
  const upload = make('div', undefined, 'wf-upload'), input = make('input'); input.type = 'file'; input.accept = 'image/jpeg,image/png,video/mp4'; input.hidden = true;
  const choose = button('Enviar imagem ou vídeo', () => input.click(), 'wf-outline-button'); choose.prepend(ico('image')); upload.append(choose, input, make('small', 'JPG, PNG ou MP4 · até 24 MB. Também é possível arrastar o arquivo aqui.'));
@@ -830,6 +861,8 @@ document.addEventListener('crm:permissions-changed',()=>{
   loadRequest++;
   renderRequest++;
   flows=[];
+  savedReplies=[];
+  savedRepliesCursor=null;
   flow=undefined;
   dirty=false;
   if(canView&&!section.hidden)void loadWorkflowPage([0],draftMode);

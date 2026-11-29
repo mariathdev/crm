@@ -638,7 +638,8 @@ get('open-automation').onclick = async () => {
   let ready = false;
   try {
     const [config, saved, available] = await Promise.allSettled([api('/automation'), api('/quick-replies'), api('/ai-providers')]);
-    templates = saved.status === 'fulfilled' ? saved.value : [];
+    const library = saved.status === 'fulfilled' ? saved.value : [];
+    templates = Array.isArray(library) ? library : library.replies;
     providers = available.status === 'fulfilled' ? available.value : [];
     configurationLoaded = config.status === 'fulfilled';
     if (!configurationLoaded && config.reason.status !== 409) throw config.reason;
@@ -737,12 +738,13 @@ get('open-campaigns').onclick = async () => {
   campaign.showModal();
   try {
     const [board, saved, flows] = await Promise.all([api('/board'), api('/quick-replies'), api('/flows')]);
+    const messages = Array.isArray(saved) ? saved : saved.replies;
     contacts = board.leads.filter(lead => lead.channel === 'whatsapp');
     options(get('campaign-tag'), 'Todas', [...new Set(contacts.flatMap(lead => lead.labels))].map(tag => [tag, tag]));
     options(get('campaign-stage'), 'Todas', board.stages);
     options(get('campaign-label'), 'Todas', board.nativeLabels.map(label => [label.id, label.name]));
     options(get('campaign-source'), 'Escrever mensagem', [
-      ...saved.map(item => ['quickId:' + item.id, 'Modelo · ' + item.title]),
+      ...messages.map(item => ['quickId:' + item.id, 'Modelo · ' + item.title]),
       ...flows.map(item => ['flowId:' + item.id, 'Roteiro · ' + item.title])
     ]);
     get('campaign-text-row').hidden = false;

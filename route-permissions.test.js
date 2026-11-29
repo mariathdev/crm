@@ -55,6 +55,15 @@ test('credential-bearing webhook URLs require integration management', () => {
   denied(['automations.view'], '/api/workflows/flow-id/logs');
   call(['automations.view', 'audit.view'], '/api/workflows/flow-id/logs');
 });
+test('saved reply downloads require shared media permission', () => {
+  const path = '/api/quick-replies/1/attachment';
+  call(['inbox.view'], path);
+  call(['quickReplies.manage'], path);
+  call(['automations.view'], path);
+  denied(['inbox.reply'], path);
+  denied(['leads.view'], path);
+  denied(['quickReplies.manage'], path, 'DELETE');
+});
 test('report exports require both dashboard access and explicit export permission', () => {
   denied(['dashboard.export'], '/api/dashboard/export');
   denied(['dashboard.view'], '/api/dashboard/export');

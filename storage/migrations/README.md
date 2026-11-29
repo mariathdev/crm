@@ -578,3 +578,9 @@ Inclua `crm.workflow_runs`, `crm.workflow_run_directory`, suas definições e se
 A migração 078 guarda cada revisão e seu resumo em envelopes cifrados, separados por finalidade. A API grava rascunhos com controle de versão e chave de idempotência. Uma repetição devolve a revisão do comando original enquanto o rascunho permanece disponível. A retirada bloqueia as consultas e mantém o histórico. A revisão vigente e os predecessores são obrigatórios no restauro. A permissão de integrações controla a configuração HTTP. Gatilhos e execução permanecem pausados durante a validação.
 
 Restaure `crm.operation_workflow_drafts` e `crm.operation_workflow_draft_revisions` junto do catálogo de empresas e dos membros. O retorno à cópia legada fica bloqueado enquanto houver revisões nativas que precisem de conciliação. [Migração](078-operation-workflow-drafts.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Biblioteca de mensagens salvas
+
+A migração 079 preserva os IDs e separa texto, metadados e bytes cifrados. A raiz deriva do inventário aceito e o catálogo exige reconciliação de registros, contagem e checkpoints antes de abrir. O navegador revalida a empresa para baixar um anexo. A simulação de automação pode consultar uma referência da mesma empresa sem carregar seus bytes.
+
+Inclua `crm.saved_reply_archive_roots`, `crm.saved_reply_archives`, `crm.saved_reply_archive_attachments` e os checkpoints no mesmo backup. O importador `importLegacySavedReplies` autentica a cópia offline, preserva anexos de até 24 MiB e reporta posições inválidas para tratamento. [Migração](079-saved-reply-archive.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

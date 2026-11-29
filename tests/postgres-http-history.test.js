@@ -23,6 +23,7 @@ import { createOperations } from '../operations.js';
 import { createWorkflowEngine } from '../workflow.js';
 import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
 import { importLegacyWorkflowRuns } from '../storage/workflow-runs.js';
+import { importLegacySavedReplies } from '../storage/saved-reply-archives.js';
 import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
 import { createCalendarEventRepository } from '../storage/calendar-events.js';
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
@@ -1668,10 +1669,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const emailSource = join(emailArchive.sourceDirectory, 'email.sqlite');
   const tasksSource = join(emailArchive.sourceDirectory, 'operations.sqlite');
   const workflowSource = join(emailArchive.sourceDirectory, 'workflows.sqlite');
+  const savedReplySource = join(emailArchive.sourceDirectory, 'inbox.sqlite');
   renameSync(emailSource, emailSource + '.hold');
   try {
     renameSync(tasksSource, tasksSource + '.hold');
     renameSync(workflowSource, workflowSource + '.hold');
+    renameSync(savedReplySource, savedReplySource + '.hold');
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
@@ -1679,7 +1682,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive(api, owner.cookie, emailArchive.company);
       await verifyHttpWorkflowArchive(api, owner.cookie, emailArchive);
+      await verifyHttpSavedReplies(api, owner.cookie, emailArchive.savedReplies);
+      const wrongCompany = await api('/api/quick-replies/'+emailArchive.savedReplies.file.id+'/attachment',undefined,owner.cookie,
+        {'X-Workspace-Id':provisioned.id,'X-User-Id':'owner'});
+      assert.equal(wrongCompany.status,409,wrongCompany.body);
       const denied = await api('/api/auth/login', { email: readerEmail, password });
+      const leadOnly = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+      assert.equal((await api('/api/quick-replies',undefined,leadOnly.cookie)).status,403);
+      assert.equal((await api('/api/quick-replies/'+emailArchive.savedReplies.file.id+'/attachment',undefined,leadOnly.cookie)).status,403);
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
       assert.equal((await api('/api/workflows', undefined, denied.cookie)).status, 403);
       assert.equal((await api('/api/workflows?drafts=1', undefined, denied.cookie)).status, 403);
@@ -1695,6 +1705,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     renameSync(emailSource + '.hold', emailSource);
     if (existsSync(tasksSource + '.hold')) renameSync(tasksSource + '.hold', tasksSource);
     if (existsSync(workflowSource + '.hold')) renameSync(workflowSource + '.hold', workflowSource);
+    if (existsSync(savedReplySource + '.hold')) renameSync(savedReplySource + '.hold', savedReplySource);
   }
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
@@ -1723,7 +1734,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   try {
     workflowDraftWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
-      return exerciseWorkflowDrafts(api, owner.cookie);
+      const changes = await exerciseWorkflowDrafts(api, owner.cookie);
+      await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, emailArchive.savedReplies.text);
+      return changes;
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
   const archiveBeforeReturn = readFileSync(workflowSource);
@@ -1803,6 +1816,13 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   } finally { operations.close(); }
   const incomingMarker = 'Dados privados da execução sintética arquivada.';
   const crm = openCrm(join(sourceDirectory, 'inbox.sqlite'));
+  const sampleBytes = Buffer.from('Bytes privados de uma mensagem salva sintética.');
+  const savedReplies = {
+    text:crm.addQuickReply('Resposta salva sintética da migração','A resposta foi preservada após o corte.'),
+    file:crm.addQuickReply('Documento da biblioteca sintética','Arquivo preenchido para o ensaio.',
+      {bytes:sampleBytes,name:'Material da resposta.csv',kind:'document',mime:'text/csv'}),
+    sampleBytes
+  };
   const engine = createWorkflowEngine({ directory: sourceDirectory, getLead: id => crm.get(id),
     send: () => assert.fail(), fetcher: () => assert.fail() });
   let workflow, workflowWithRun, archivedRun;
@@ -1823,6 +1843,10 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
   const plan = await planLegacyEmail(sourceDirectory, manifest);
   await importLegacyMemberships(pool, identity, 'default');
+  const replies = await importLegacySavedReplies({pool,keyProvider},sourceDirectory,manifest,'default');
+  assert.deepEqual(replies,{workspaceId:'default',archived:2,replayed:0,pending:[]});
+  const replayed = await importLegacySavedReplies({pool,keyProvider},sourceDirectory,manifest,'default');
+  assert.deepEqual(replayed,{...replies,replayed:2});
   const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
   assert.match(backupPassword, /^[0-9a-f]{64}$/);
   const auditPool = new pg.Pool({ host: 'postgres-fixture', database: 'crm_http_fixture', user: 'crm_backup',
@@ -1891,7 +1915,38 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
   return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
-    task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker };
+    task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker, savedReplies };
+}
+
+async function verifyHttpSavedReplies(api,cookie,{text,file,sampleBytes}) {
+  const response=await api('/api/quick-replies',undefined,cookie);
+  assert.equal(response.status,200,response.body);
+  const {replies,nextAfter,archiveOnly}=JSON.parse(response.body);
+  assert.equal(archiveOnly,true);
+  assert.equal(nextAfter,null);
+  assert.deepEqual(replies.map(({id,title,body})=>({id,title,body})),[text,file].map(({id,title,body})=>({id,title,body})));
+  assert.equal(replies[0].attachment,null);
+  assert.equal(replies[1].attachment.name,file.attachment.name);
+  assert.equal(replies[1].attachment.url,'/api/quick-replies/'+file.id+'/attachment');
+  assert.doesNotMatch(response.body,/sha256|keyId|Bytes privados/);
+  const downloaded=await api(replies[1].attachment.url,undefined,cookie);
+  assert.equal(downloaded.status,200);
+  assert.deepEqual(downloaded.bytes,sampleBytes);
+  assert.match(downloaded.headers.get('content-disposition'),/^attachment;/);
+  assert.equal(downloaded.headers.get('content-type'),'application/octet-stream');
+  assert.equal(downloaded.headers.get('cache-control'),'no-store');
+  assert.equal((await api('/api/quick-replies/'+text.id+'/attachment',undefined,cookie)).status,404);
+  const after=await api('/api/quick-replies?after='+text.id,undefined,cookie);
+  assert.deepEqual(JSON.parse(after.body).replies.map(reply=>reply.id),[file.id]);
+  assert.equal((await api('/api/quick-replies?after=9223372036854775808',undefined,cookie)).status,400);
+}
+
+async function verifySavedReplySimulation(api,cookie,draftId,reply) {
+  const path='/api/workflows/'+draftId+'/test';
+  const data={graph:{start:'reply',nodes:[{id:'reply',type:'message',quickId:reply.id}]}};
+  const response=await api(path,data,cookie);
+  assert.equal(response.status,200,response.body);
+  assert.equal(JSON.parse(response.body).steps[0].message,reply.body);
 }
 
 async function verifyHttpWorkflowArchive(api, cookie, { workflow: expected, workflowWithRun, archivedRun, incomingMarker }) {
@@ -2552,6 +2607,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
       await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyWorkflowDrafts((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, workflowDraftWrites);
+      await verifyHttpSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,emailArchive.savedReplies);
+      await verifySavedReplySimulation((path,body,cookie)=>api(path,body,cookie,headers),
+        signed.cookie,workflowDraftWrites.saved.id,emailArchive.savedReplies.text);
       const material=await api('/api/company-files/'+materialWrites.document.id+'/download',undefined,signed.cookie,headers);
       assert.equal(material.status,200,material.body);
       assert.equal(material.body,materialWrites.text);

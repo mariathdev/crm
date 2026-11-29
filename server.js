@@ -812,6 +812,31 @@ const server=createServer(async(request,response)=>{
       publishUpdate();
       return json(response, 200, result);
     }
+    const archivedReplyPath = /^\/api\/quick-replies(?:\/([1-9]\d{0,18})\/attachment)?$/.exec(path);
+    if (runtime.readSavedReplyArchive && method === 'GET' && archivedReplyPath) {
+      const id = archivedReplyPath[1] ?? null, after = params.get('after') ?? '0';
+      const maximum = 9223372036854775807n;
+      if (!/^(?:0|[1-9]\d{0,18})$/.test(after) || BigInt(after) > maximum || (id && BigInt(id) > maximum)) {
+        throw new RequestError(400, 'Informe uma posição válida da biblioteca.');
+      }
+      const result = await runtime.readSavedReplyArchive({ after, id }, async tx => {
+        const member = await currentMember(request, tx);
+        enforceRoutePermissions({ user:member,path,method,params });
+      });
+      if (!id) {
+        await currentMember();
+        return json(response, 200, { ...result, archiveOnly:true });
+      }
+      if (!result) throw new RequestError(404, 'Anexo indisponível para este acesso.');
+      const clear = () => result.bytes.fill(0);
+      try {
+        await currentMember();
+        if (response.destroyed || response.writableEnded) { clear(); return; }
+        response.once('finish', clear);
+        response.once('close', clear);
+        return sendAttachment(response, { ...result, kind:'document' });
+      } catch (error) { clear(); throw error; }
+    }
     if (path === '/api/quick-replies') {
       if (method === 'GET') return json(response, 200, crm.quickReplies());
       if (method === 'POST') {

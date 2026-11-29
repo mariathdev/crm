@@ -122,7 +122,7 @@ function init(){
   const layout=make('div',undefined,'agents-layout');rail=make('aside',undefined,'agents-rail');rail.setAttribute('aria-label','Lista de agentes');content=make('div',undefined,'agents-editor');content.id='agents-editor';layout.append(rail,content);
   root.append(header,feedback,overview,layout);
   buildProviderDialog();
-  $('quick-dialog')?.addEventListener('close',async()=>{try{quickReplies=await api('/quick-replies');if(draft&&!root.hidden){renderSavedPermissions();refreshSavedSourceChoices();}}catch{}});
+  $('quick-dialog')?.addEventListener('close',async()=>{try{const saved=await api('/quick-replies');quickReplies=Array.isArray(saved)?saved:saved.replies;if(draft&&!root.hidden){renderSavedPermissions();refreshSavedSourceChoices();}}catch{}});
 }
 function renderOverview(){
   const box=$('agents-overview');box.replaceChildren();
@@ -571,7 +571,7 @@ export async function openAgentStudio(){
   try{
     const [freshAgents,freshProviders,saved]=await Promise.all([api('/ai/agents'),api('/ai/providers'),api('/quick-replies')]);
     await loadActions();if(request!==opening)return;
-    agents=freshAgents;providers=freshProviders;quickReplies=saved;renderOverview();renderRail();
+    agents=freshAgents;providers=freshProviders;quickReplies=Array.isArray(saved)?saved:saved.replies;renderOverview();renderRail();
     if(dirty&&draft){renderRail();return;}
     currentId=agents.some(item=>item.id===currentId)?currentId:agents[0]?.id||'';renderRail();if(currentId)await loadAgent(currentId);else renderEmpty();
   }catch(error){showMessage(error.message,true);if(!draft)renderEmpty();}

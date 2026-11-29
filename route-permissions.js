@@ -126,6 +126,9 @@ export function enforceRoutePermissions({ user, path, method, params = new URLSe
     if (method === 'POST') return requireAny('quickReplies.manage');
   }
   if (/^\/api\/quick-replies\/\d+$/.test(path) && method === 'DELETE') return requireAny('quickReplies.manage');
+  if (/^\/api\/quick-replies\/[1-9]\d{0,18}\/attachment$/.test(path) && method === 'GET') {
+    return requireAny('inbox.view', 'quickReplies.manage', 'ai.view', 'automations.view');
+  }
   if (/^\/api\/(audio|media)\/\d+$/.test(path) && method === 'GET') return requireAny('inbox.view', 'quickReplies.manage', 'ai.view', 'ai.manage', 'automations.view', 'automations.manage');
   if (path === '/api/channels') {
     if (method === 'GET') return readableChannels();
