@@ -1,0 +1,242 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { authenticateLegacyOperationRecord } from '../operations-vault.js';
+import { reconcileLegacyIdentity } from './legacy-identity.js';
+import { inventoryLegacyCopy } from './legacy-inventory.js';
+import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+
+const formatVersion = 1;
+const fileName = 'operations.sqlite';
+const statuses = ['open', 'in_progress', 'done', 'cancelled'];
+const priorities = ['low', 'normal', 'high', 'urgent'];
+const alertTypes = ['due_soon', 'overdue'];
+const operationFile = file => file === fileName || file.endsWith(`/${fileName}`);
+
+function invalid(message) {
+  return Object.assign(new Error(message), { code: 'LEGACY_OPERATION_TASKS_INVALID' });
+}
+
+export function legacyOperationTaskPlanSha256(manifestSha256, batchSize) {
+  return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.operation-tasks', formatVersion, manifestSha256, batchSize])).digest('hex');
+}
+
+function rows(database, sql) {
+  const statement = database.prepare(sql);
+  statement.setReadBigInts(true);
+  return statement.iterate();
+}
+
+function numericId(value) {
+  if (typeof value !== 'bigint' || value < 1n) throw invalid('Tarefa ou alerta tem uma posição numérica inválida.');
+  return legacyId(value);
+}
+
+function instant(value) {
+  try { return new Date(legacyUtcMillis(value)).toISOString(); }
+  catch { throw invalid('Tarefa ou alerta tem data inválida ou sem fuso horário.'); }
+}
+
+function rememberId(ids, value, coordinate) {
+  if (typeof value !== 'string' || !value || !value.isWellFormed() || value.includes('\0') || ids.has(value)) {
+    throw invalid('Tarefa ou alerta tem um identificador inválido ou duplicado.');
+  }
+  ids.set(value, coordinate);
+}
+
+function knownMember(members, id) {
+  if (!members.has(id)) throw invalid('Tarefa ou alerta tem autoria, responsável ou destinatário fora da sua empresa.');
+  return members.get(id);
+}
+
+function hasTable(database, tables, table) {
+  if (tables.has(table)) return true;
+  if (database.prepare("SELECT 1 FROM main.sqlite_schema WHERE lower(name) = ? AND type IN ('table', 'view')").get(table)) {
+    throw invalid('A cópia contém um objeto incompatível com as tabelas de tarefas.');
+  }
+  return false;
+}
+
+function readLeads(database) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(leads)').all().map(row => row.name));
+  const createdAt = columns.has('created_at') ? 'created_at' : 'NULL AS created_at';
+  const leads = new Map();
+  for (const { id, created_at } of rows(database, `SELECT id, ${createdAt} FROM main.leads`)) {
+    const key = numericId(id);
+    if (leads.has(key)) throw invalid('A caixa tem um identificador de lead duplicado.');
+    // A data só é usada quando a cópia a representa de forma inequívoca.
+    let created = null;
+    try { if (created_at !== null) created = legacyUtcMillis(created_at); }
+    catch { /* Older inbox schemas may contain noncanonical timestamps. */ }
+    leads.set(key, created);
+  }
+  return leads;
+}
+
+function readTasks(database, members, leads, note) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(op_tasks)').all().map(row => row.name));
+  const hasSuggestions = columns.has('suggestion_key');
+  if (hasSuggestions && database.prepare(`SELECT 1 FROM main.op_tasks WHERE suggestion_key IS NOT NULL GROUP BY suggestion_key
+    HAVING typeof(suggestion_key) <> 'text' OR count(*) > 1 LIMIT 1`).get()) {
+    throw invalid('A procedência de uma sugestão está inválida ou duplicada.');
+  }
+  const hasSuggestion = hasSuggestions ? "CASE WHEN length(trim(suggestion_key)) > 0 THEN 1 ELSE 0 END" : '0';
+  const statement = `SELECT id, owner_user_id, assignee_id, lead_id, due_at, status, version, created_at, updated_at,
+    ${hasSuggestion} AS has_suggestion,
+    CASE WHEN json_valid(payload) THEN json_type(payload) END AS payload_type,
+    CASE WHEN json_valid(payload) THEN EXISTS (
+      SELECT 1 FROM json_each(payload) WHERE key IN ('createdBy', 'priority', 'alertMinutes', 'completedAt')
+      GROUP BY key HAVING count(*) > 1
+    ) END AS duplicate_fields,
+    CASE WHEN json_valid(payload) THEN json_type(payload, '$.createdBy') IS NOT NULL
+      AND json_extract(payload, '$.createdBy') COLLATE BINARY IS NOT owner_user_id END AS conflicting_author,
+    CASE WHEN json_valid(payload) THEN json_extract(payload, '$.priority') END AS priority,
+    CASE WHEN json_valid(payload) THEN json_extract(payload, '$.alertMinutes') END AS alert_minutes,
+    CASE WHEN json_valid(payload) THEN json_type(payload, '$.alertMinutes') END AS alert_minutes_type,
+    CASE WHEN json_valid(payload) THEN json_extract(payload, '$.completedAt') END AS completed_at
+    FROM main.op_tasks ORDER BY due_at, created_at, id COLLATE BINARY`;
+  const ids = new Map();
+  const records = Array.from(rows(database, statement), (row, index) => {
+    const ordinal = index + 1;
+    const ownerActive = knownMember(members, row.owner_user_id);
+    const assigneeActive = knownMember(members, row.assignee_id);
+    const leadId = row.lead_id === null ? null : numericId(row.lead_id);
+    const dueAt = instant(row.due_at);
+    const createdAt = instant(row.created_at);
+    const updatedAt = instant(row.updated_at);
+    const version = numericId(row.version);
+    const { status, priority } = row;
+    if (row.duplicate_fields === 1n || row.conflicting_author === 1n) {
+      throw invalid('O conteúdo técnico da tarefa legada contém campos repetidos ou autoria divergente.');
+    }
+    if (row.payload_type !== 'object' || !statuses.includes(status) || (priority !== null && !priorities.includes(priority))
+      || (row.alert_minutes !== null && (row.alert_minutes_type !== 'integer' || typeof row.alert_minutes !== 'bigint'
+        || row.alert_minutes < 0n || row.alert_minutes > 10080n))) {
+      throw invalid('A tarefa legada tem status, prioridade ou antecedência de alerta inválida.');
+    }
+    const leadCreatedAt = leads.get(leadId);
+    const reusedLead = Number.isFinite(leadCreatedAt) && leadCreatedAt > Date.parse(updatedAt);
+    if (leadId !== null && !leads.has(leadId)) note('task_lead_missing', 'tasks', ordinal);
+    else if (reusedLead) note('task_lead_newer_than_link', 'tasks', ordinal);
+    const record = { ordinal, ownerUserId: row.owner_user_id, assigneeId: row.assignee_id, ownerActive, assigneeActive, leadId,
+      linkedLeadId: leadId !== null && leads.has(leadId) && !reusedLead ? leadId : null, status, priority, dueAt, createdAt, updatedAt,
+      completedAt: row.completed_at === null ? null : instant(row.completed_at), alertMinutes: row.alert_minutes === null ? null : Number(row.alert_minutes),
+      version, hasSuggestion: row.has_suggestion === 1n, open: status === 'open' || status === 'in_progress' };
+    rememberId(ids, row.id, record);
+    return record;
+  });
+  return { ids, records };
+}
+
+function readAlerts(database, members, tasks, note) {
+  const ids = new Map();
+  const versions = new Set();
+  return Array.from(rows(database, `SELECT id, task_id, user_id, type, task_version, created_at, read_at
+    FROM main.op_alerts ORDER BY created_at DESC, id COLLATE BINARY`), (row, index) => {
+    const ordinal = index + 1;
+    const task = tasks.get(row.task_id);
+    if (!task) throw invalid('Um alerta não referencia uma tarefa da mesma empresa.');
+    const userActive = knownMember(members, row.user_id);
+    const version = numericId(row.task_version);
+    if (!alertTypes.includes(row.type)) throw invalid('O alerta legado tem tipo inválido.');
+    const key = JSON.stringify([task.ordinal, version, row.type]);
+    if (versions.has(key)) throw invalid('Há alertas repetidos para a mesma tarefa, versão e tipo.');
+    versions.add(key);
+    if (version === task.version && row.user_id !== task.assigneeId) throw invalid('Um alerta da versão atual está associado a outro responsável.');
+    if (BigInt(version) > BigInt(task.version)) note('alert_version_ahead_of_task', 'alerts', ordinal);
+    const record = { ordinal, taskOrdinal: task.ordinal, userId: row.user_id, userActive, type: row.type, version,
+      createdAt: instant(row.created_at), readAt: row.read_at === null ? null : instant(row.read_at), current: task.open && version === task.version };
+    rememberId(ids, row.id, ordinal);
+    return record;
+  });
+}
+
+function pages(records, batchSize) {
+  const batches = [];
+  for (let offset = 0; offset < records.length; offset += batchSize) {
+    batches.push({ batchNumber: batches.length + 1, records: records.slice(offset, offset + batchSize) });
+  }
+  return batches;
+}
+
+function markerQuery(database, tables, fields) {
+  if (!hasTable(database, tables, 'op_meta')) return [];
+  const markers = database.prepare(`SELECT ${fields} FROM main.op_meta WHERE key = 'meeting_webhook' LIMIT 2`).all();
+  if (markers.length > 1) throw invalid('O domínio tem mais de um marcador de origem.');
+  return markers;
+}
+
+function projectWorkspace(database, tables, members, leads, batchSize) {
+  const diagnostics = [];
+  const note = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
+  const tasks = readTasks(database, members, leads, note);
+  const alerts = hasTable(database, tables, 'op_alerts') ? readAlerts(database, members, tasks.ids, note) : [];
+  const origin = markerQuery(database, tables, '1').length ? 'custody_required' : 'marker_absent';
+  const totals = { tasks: tasks.records.length, alerts: alerts.length };
+  return { status: 'ready', origin, totals, diagnostics, suggestionCount: tasks.records.filter(task => task.hasSuggestion).length,
+    currentAlertCount: alerts.filter(alert => alert.current).length, readAlertCount: alerts.filter(alert => alert.readAt !== null).length,
+    supersededAlertCount: alerts.filter(alert => BigInt(alert.version) < BigInt(tasks.records[alert.taskOrdinal - 1].version)).length,
+    tasks: pages(tasks.records, batchSize), alerts: pages(alerts, batchSize) };
+}
+
+/** Project task and alert coordinates from an accepted SQLite copy without opening the operations runtime. */
+export async function planLegacyOperationTasks(directory, expectedInventory, { batchSize = 100 } = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new TypeError('Informe um tamanho de lote de tarefas de 1 a 100.');
+  const manifest = structuredClone(expectedInventory);
+  const leads = new Map();
+  const identity = await reconcileLegacyIdentity(directory, manifest, {
+    inspectInbox(database, workspaceId) { leads.set(workspaceId, readLeads(database)); }
+  });
+  const globalActive = new Map(identity.users.map(({ id, active }) => [id, active]));
+  const members = new Map(identity.workspaceIds.map(id => [id, new Map()]));
+  for (const { workspaceId, userId, active } of identity.memberships) {
+    members.get(workspaceId).set(userId, active && globalActive.get(userId));
+  }
+  const projections = new Map();
+  const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId }) => {
+    if (workspaceId && operationFile(file)) {
+      if (!leads.has(workspaceId) || !members.has(workspaceId)) throw invalid('As operações não têm caixa e identidade da mesma empresa.');
+      projections.set(workspaceId, projectWorkspace(database, tables, members.get(workspaceId), leads.get(workspaceId), batchSize));
+    }
+  });
+  if (!isDeepStrictEqual(checked, manifest)) throw invalid('As operações divergem do manifesto aceito.');
+  const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
+    if (!provisioned) return { workspaceId: id, status: 'unprovisioned' };
+    const projection = projections.get(id);
+    if (!projection) return { workspaceId: id, status: 'absent' };
+    const operation = databases.find(({ file }) => operationFile(file));
+    const counts = new Map(operation.tables.map(({ name, rows }) => [name, rows]));
+    if (counts.get('op_tasks') !== String(projection.totals.tasks) || (counts.get('op_alerts') ?? '0') !== String(projection.totals.alerts)) {
+      throw invalid('A contagem das operações diverge do manifesto aceito.');
+    }
+    return { workspaceId: id, ...projection };
+  });
+  const { manifestSha256 } = identity;
+  return { formatVersion, manifestSha256, batchSize, planSha256: legacyOperationTaskPlanSha256(manifestSha256, batchSize), workspaces };
+}
+
+/** Confirm the workspace AAD using the custodian's key and the frozen SQLite copy. */
+export async function verifyLegacyOperationTaskSource(directory, expectedInventory, { workspaceId, getLegacyKey } = {}) {
+  if (typeof workspaceId !== 'string' || !workspaceId || typeof getLegacyKey !== 'function') {
+    throw new TypeError('Informe a empresa e a custódia da chave de operações.');
+  }
+  const manifest = structuredClone(expectedInventory);
+  let marker;
+  const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId: id }) => {
+    if (id === workspaceId && operationFile(file)) [marker] = markerQuery(database, tables, 'value');
+  });
+  if (!isDeepStrictEqual(checked, manifest) || !marker) {
+    throw invalid('A origem da cópia de operações não pôde ser confirmada com o manifesto aceito.');
+  }
+  const sourceManifestSha256 = createHash('sha256').update(JSON.stringify(checked)).digest('hex');
+  let provided;
+  try { provided = await getLegacyKey({ workspaceId, sourceManifestSha256 }); }
+  catch { /* Keep custody failures out of migration reports. */ }
+  if (!Buffer.isBuffer(provided) || provided.length !== 32) {
+    throw Object.assign(new Error('Chave legada de operações indisponível para a empresa.'), { code: 'LEGACY_OPERATION_KEY_UNAVAILABLE' });
+  }
+  const key = Buffer.from(provided);
+  try { authenticateLegacyOperationRecord(key, workspaceId, marker.value); }
+  catch { throw invalid('O marcador cifrado de operações não confirma a empresa da cópia.'); }
+  finally { key.fill(0); }
+  return { workspaceId, sourceManifestSha256 };
+}

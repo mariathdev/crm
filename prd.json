@@ -676,8 +676,21 @@
         "Comparar a projeção com o cliente legado em duas empresas usando relógio fixo e relatório sem conteúdo privado."
       ],
       "priority": 52,
+      "passes": true,
+      "notes": "Plano 04-27 aprovado com revisão independente. Cinco tarefas e cinco alertas foram conciliados em duas empresas. A custódia recusou troca de arquivo com IDs locais coincidentes."
+    },
+    {
+      "id": "MIG-26",
+      "title": "Importar páginas de tarefas com origem autenticada",
+      "description": "Carregar tarefas cifradas em PostgreSQL após verificação da origem e dos vínculos no manifesto aceito.",
+      "acceptanceCriteria": [
+        "Autenticar o marcador de operações e ler somente a página privada escolhida.",
+        "Vincular usuários, lead opcional e checkpoint da mesma empresa e raiz, preservando o conteúdo e a deduplicação de sugestões.",
+        "Comprovar rollback, repetição concorrente, rotação de chave e restauro com a execução de alertas desativada."
+      ],
+      "priority": 53,
       "passes": false,
-      "notes": "Plano 04-27. Depende do manifesto de identidade e da caixa comercial da mesma empresa."
+      "notes": "Plano 04-28. Depende do inventário de tarefas, da identidade, da caixa e da custódia sintética da mesma empresa."
     }
   ]
 }

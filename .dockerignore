@@ -32,6 +32,7 @@
 !mailer.js
 !meeting-transcriber.js
 !operations.js
+!operations-vault.js
 !permissions.js
 !pipeline-routing.js
 !platform-oauth-apps.js
@@ -77,6 +78,7 @@
 !storage/ad-conversion-sales.js
 !storage/ad-conversion-deliveries.js
 !storage/legacy-ad-conversion-import.js
+!storage/legacy-operation-tasks.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js

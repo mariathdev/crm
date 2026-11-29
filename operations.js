@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createCipheriv,createDecipheriv,randomBytes,randomUUID,createHash } from 'node:crypto';
+import { createCipheriv,randomBytes,randomUUID,createHash } from 'node:crypto';
 import { mkdirSync,existsSync,readFileSync,writeFileSync,openSync,closeSync,chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeCalendarConnector,safeCalendarConnector,callCalendarConnector,eventsToIcs,parseIcs } from './calendar-connectors.js';
+import { openLegacyOperationRecord } from './operations-vault.js';
 
 export class OperationsError extends Error {constructor(status,message,code='operations_error'){super(message);this.status=status;this.code=code;}}
 const fail=(status,message,code)=>{throw new OperationsError(status,message,code);};
@@ -47,7 +48,7 @@ export function createOperations({directory,workspaceId='default',crm,team=()=>[
     }catch{throw storageError();}
   }
   function encrypt(value){const nonce=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key(true),nonce);cipher.setAAD(Buffer.from('follow-leadz-operations:'+workspaceId));return Buffer.concat([nonce,cipher.update(JSON.stringify(value)),cipher.final(),cipher.getAuthTag()]).toString('base64');}
-  function decrypt(value){try{const input=Buffer.from(value,'base64'),decipher=createDecipheriv('aes-256-gcm',key(),input.subarray(0,12));decipher.setAAD(Buffer.from('follow-leadz-operations:'+workspaceId));decipher.setAuthTag(input.subarray(-16));return JSON.parse(Buffer.concat([decipher.update(input.subarray(12,-16)),decipher.final()]).toString('utf8'));}catch{throw storageError();}}
+  function decrypt(value){try{return openLegacyOperationRecord(key(),workspaceId,value);}catch{throw storageError();}}
   function transaction(work){db.exec('BEGIN IMMEDIATE');try{const result=work();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}}
   function leadFor(id){if(id===undefined||id===null||id==='')return null;if(!Number.isSafeInteger(id)||id<1)fail(400,'Escolha um lead válido.');const lead=crm?.get?.(id);if(!lead)fail(404,'Lead não encontrado nesta empresa.');return lead;}
   function member(id){if(typeof id!=='string'||!id)fail(400,'Escolha uma pessoa responsável.');const members=typeof team==='function'?team():team;const person=members.find(value=>value.id===id&&value.active!==false);if(!person)fail(400,'Escolha uma pessoa ativa desta empresa.');return person;}
