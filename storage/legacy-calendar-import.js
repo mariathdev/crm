@@ -148,10 +148,9 @@ async function verifyExisting(repository, source, { kind, selection }) {
   if (!isDeepStrictEqual(expected, actual)) throw mismatch();
 }
 
-/** Reconcile calendars and appointments without scheduling synchronization or contacting providers. */
-export async function importLegacyCalendars(ports, directory, acceptedInventory, {
+async function runCalendarImport(ports, directory, acceptedInventory, {
   inboxBatchSize = 100, inboxPageSize = 80, historyBatchSize = 100, batchSize = 100
-} = {}) {
+} = {}, verifyOnly = false) {
   if (![inboxBatchSize, historyBatchSize, batchSize].every(value => Number.isInteger(value) && value >= 1 && value <= 100)
     || !Number.isInteger(inboxPageSize) || inboxPageSize < 1 || inboxPageSize > 80) throw new TypeError('Informe os tamanhos válidos da carga de agendas.');
   const atPosition = calendarPositions();
@@ -171,7 +170,7 @@ export async function importLegacyCalendars(ports, directory, acceptedInventory,
   const audit = () => atPosition({ stage: 'destination' }, () => auditDestination(dependencies, workspaceIds));
   const initial = await audit();
   for (const workspace of workspaces) {
-    await atPosition({ workspaceId: workspace.workspaceId, stage: 'preflight' }, () => verifyAudit(initial.get(workspace.workspaceId), workspace, false));
+    await atPosition({ workspaceId: workspace.workspaceId, stage: 'preflight' }, () => verifyAudit(initial.get(workspace.workspaceId), workspace, verifyOnly));
   }
   await atPosition({ stage: 'commercial' }, async () => {
     const verified = await verifyLegacyCommercialPrerequisites(dependencies, directory, manifest, {
@@ -195,6 +194,7 @@ export async function importLegacyCalendars(ports, directory, acceptedInventory,
         }
       }));
     }
+    if (verifyOnly) return;
     for (const { workspaceId, pages } of active) {
       const completed = initial.get(workspaceId).checkpoints;
       if (completed.size === pages.length) continue;
@@ -219,4 +219,14 @@ export async function importLegacyCalendars(ports, directory, acceptedInventory,
     report.push({ workspaceId, status, totals, sourceTotals, diagnostics, overlappingEvents, replayed: replayed.get(workspaceId) ?? 0 });
   }
   return { manifestSha256, calendarPlanSha256, eventsPlanSha256, syncPaused: true, workspaces: report };
+}
+
+/** Reconcile calendars and appointments with synchronization paused. */
+export function importLegacyCalendars(ports, directory, acceptedInventory, options) {
+  return runCalendarImport(ports, directory, acceptedInventory, options);
+}
+
+/** Authenticate a complete calendar destination for dependent meeting imports without writing. */
+export function verifyLegacyCalendarPrerequisites(ports, directory, acceptedInventory, options) {
+  return runCalendarImport(ports, directory, acceptedInventory, options, true);
 }

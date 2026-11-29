@@ -4,7 +4,7 @@ import { applyImportBatch, deterministicImportBatchId } from './import-batches.j
 import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256 } from './legacy-calendars.js';
 import { legacyMeetingSessionStates, legacyMeetingTranscriptMaxBatch, legacyMeetingTranscriptPlanSha256,
-  readLegacyPrivateMeetingTranscriptBatch } from './legacy-meeting-transcripts.js';
+  readLegacyPrivateMeetingTranscriptBatch, readPreparedLegacyMeetingBatch } from './legacy-meeting-transcripts.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
@@ -38,7 +38,7 @@ export function meetingTranscriptPosition({ workspaceId, sourceManifestSha256, t
     batchId, calendarSelection, identityBatchId: calendarSelection.identityBatchId };
 }
 
-function checkpoint(scope, expectedCount) {
+export function meetingTranscriptCheckpoint(scope, expectedCount) {
   return { batchId: scope.batchId, domain: domains.get(scope.type), manifestSha256: scope.transcriptPlanSha256,
     batchNumber: scope.batchNumber, transformVersion: version, expectedCount };
 }
@@ -262,6 +262,29 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
     return page.records;
   }
 
+  async function importPage(chosen, { sourceManifestSha256, records }) {
+  const scope = meetingTranscriptPosition({ ...chosen, sourceManifestSha256 });
+  return withIdentity(scope, true, async identity => {
+    const parents = await getReferences(scope, records, identity);
+    const entries = prepareRecords(records, scope, parents.items, identity.digest);
+    const sealed = await withBatchRecordEncryption(keyProvider, async encryption => {
+      const rows = [];
+      for (const { row, data } of entries) rows.push({ ...row, ...await sealImportRecord(encryption, context(scope, identity.pin, row), data) });
+      return rows;
+    });
+    let saved;
+    try {
+      saved = await applyImportBatch(pool, scope.workspaceId, meetingTranscriptCheckpoint(scope, entries.length),
+        tx => writeRows(tx, scope, identity.pin, parents, entries, sealed));
+    } catch (error) {
+      if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+      throw error;
+    }
+    if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), records)) throw mismatch();
+    return saved;
+  });
+  }
+
   return {
     /** Check the archived or absent chunk and the exact capture session named by each request. */
     async verifyAudioRequestArchives(selection, links) {
@@ -348,27 +371,11 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
-      const { sourceManifestSha256, records } = await readLegacyPrivateMeetingTranscriptBatch(directory, inventory, chosen, custody);
-      const scope = meetingTranscriptPosition({ ...chosen, sourceManifestSha256 });
-      return withIdentity(scope, true, async identity => {
-        const parents = await getReferences(scope, records, identity);
-        const entries = prepareRecords(records, scope, parents.items, identity.digest);
-        const sealed = await withBatchRecordEncryption(keyProvider, async encryption => {
-          const rows = [];
-          for (const { row, data } of entries) rows.push({ ...row, ...await sealImportRecord(encryption, context(scope, identity.pin, row), data) });
-          return rows;
-        });
-        let saved;
-        try {
-          saved = await applyImportBatch(pool, scope.workspaceId, checkpoint(scope, entries.length),
-            tx => writeRows(tx, scope, identity.pin, parents, entries, sealed));
-        } catch (error) {
-          if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-          throw error;
-        }
-        if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), records)) throw mismatch();
-        return saved;
-      });
+      return importPage(chosen, await readLegacyPrivateMeetingTranscriptBatch(directory, inventory, chosen, custody));
+    },
+    async importPreparedBatch(source, selection) {
+      const chosen = { ...selection };
+      return importPage(chosen, readPreparedLegacyMeetingBatch(source, chosen));
     }
   };
 }

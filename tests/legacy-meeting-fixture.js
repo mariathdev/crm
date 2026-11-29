@@ -97,16 +97,18 @@ async function seed(directory, workspaceId, { full = false, callbackText = priva
   return { event, earlier, recording, callback, earlierCallback, invalidCallback, hash, get calls() { return calls; } };
 }
 
-async function fixture(t, { callbackText, callbackCases = false } = {}) {
+async function fixture(t, { callbackText, callbackCases = false, alternateAuthor = false } = {}) {
   const { directory } = temporaryDirectory(t, 'follow-crm-mig33-');
   const email = 'owner@example.test';
   const auth = createAuth({ directory, ownerEmail: email });
-  let peer, peerDirectory, absent, absentDirectory, missing;
+  let peer, peerDirectory, absent, absentDirectory, missing, member;
   try {
     const client = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
     const token = new URLSearchParams(new URL(auth.bootstrapUrl).hash.slice(1)).get('setup');
     const { cookies } = auth.setup({ email, token, password: 'Senha sintética de transcrição' }, client);
     const request = { ...client, headers: { cookie: cookies.map(cookie => cookie.split(';')[0]).join('; ') } };
+    if (alternateAuthor) member = auth.createTeamMember({ name: 'Autoria alternativa', email: 'alternate-author@example.test',
+      password: 'Senha sintética de autoria', jobRole: 'sdr' }, request).member;
     const workspace = name => auth.createWorkspace({ name }, request).workspace.id;
     peer = workspace('Segunda empresa');
     absent = workspace('Empresa sem transcrições');
@@ -132,7 +134,7 @@ async function fixture(t, { callbackText, callbackCases = false } = {}) {
   for (const [, path] of sources) renameSync(join(path, 'operations-vault.key'), join(path, 'fixture-key'));
   const keys = new Map(sources.map(([workspaceId, path]) => [workspaceId, readFileSync(join(path, 'fixture-key'))]));
   const custody = { getLegacyKey: ({ workspaceId }) => keys.get(workspaceId) };
-  return { directory, peerDirectory, peer, absent, absentDirectory, missing, main, other, keys, custody, manifest: await inventoryLegacyCopy(directory) };
+  return { directory, peerDirectory, peer, absent, absentDirectory, missing, member, main, other, keys, custody, manifest: await inventoryLegacyCopy(directory) };
 }
 
 export const meetingKeyIds = ['meeting-fixture-first', 'meeting-fixture-second'];
@@ -171,8 +173,8 @@ export const cacheAttestationId = 'fixture-meeting-cache-collection';
 export const divergentRequestText = privateMarker + '-resultado-divergente';
 export const invalidRequestHash = privateMarker + '-hash-invalido';
 
-export async function meetingRequestFixture(t) {
-  const input = await fixture(t);
+export async function meetingRequestFixture(t, options) {
+  const input = await fixture(t, options);
   const { directory, peerDirectory, absentDirectory, absent } = input;
   edit(directory, requestsFile, db => {
     db.prepare('UPDATE transcript_requests SET text=? WHERE sequence=2').run(divergentRequestText);

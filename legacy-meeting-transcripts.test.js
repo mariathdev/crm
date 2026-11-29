@@ -5,7 +5,7 @@ import test from 'node:test';
 import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256, planLegacyCalendars } from './storage/legacy-calendars.js';
 import { inspectAcceptedLegacyMeetingSources, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { legacyMeetingReceiptPlanSha256, legacyMeetingRequestPlanSha256, legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts,
-  readLegacyPrivateMeetingTranscriptBatch } from './storage/legacy-meeting-transcripts.js';
+  prepareLegacyMeetingImport, readLegacyPrivateMeetingTranscriptBatch, readPreparedLegacyMeetingBatch } from './storage/legacy-meeting-transcripts.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
 import { cacheAttestationId, divergentRequestText, meetingFixture as fixture, meetingRequestFixture, privateMarker,
   requestsFile, sameEvent, sameSession, secretReceipt } from './tests/legacy-meeting-fixture.js';
@@ -13,6 +13,51 @@ import { cacheAttestationId, divergentRequestText, meetingFixture as fixture, me
 const invalid = { code: 'LEGACY_MEETING_TRANSCRIPTS_INVALID' };
 
 const byWorkspace = report => new Map(report.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+
+test('fixa custódia e atestado em uma autorização e reaproveita o par de cópias por empresa', async t => {
+  const { directory, manifest, absent, peer, keys, attestation } = await meetingRequestFixture(t);
+  const prepared = await prepareLegacyMeetingImport(directory, manifest, { batchSize: 2, calendarBatchSize: 2 });
+  const { manifestSha256 } = prepared.plan;
+  const calendarPlan = legacyCalendarPlanSha256(manifestSha256, 2);
+  const transcriptPlanSha256 = legacyMeetingTranscriptPlanSha256(manifestSha256, legacyCalendarEventsPlanSha256(calendarPlan), 2);
+  const selection = { workspaceId: 'default', batchSize: 2, batchNumber: 1, calendarBatchSize: 2, transcriptPlanSha256,
+    receiptPlanSha256: legacyMeetingReceiptPlanSha256(transcriptPlanSha256), requestPlanSha256: legacyMeetingRequestPlanSha256(transcriptPlanSha256) };
+  const getLegacyKey = t.mock.fn(({ workspaceId }) => keys.get(workspaceId));
+  const accepted = { ...attestation };
+  const getCacheCollectionAttestation = t.mock.fn(() => accepted);
+  prepared.plan.workspaces[0].totals.requests = 0;
+  let expired, openLater;
+  await prepared.authorize(['default', absent], { getLegacyKey, getCacheCollectionAttestation }, async open => {
+    openLater = open;
+    accepted.collectionId = 'after-authorization';
+    await assert.rejects(() => open(peer, () => assert.fail('Empresa fora do escopo')), invalid);
+    await open('default', source => {
+      expired = source;
+      const read = (type, extra = {}) => readPreparedLegacyMeetingBatch(source, { ...selection, ...extra, type }).records;
+      const [session] = read('session');
+      assert.deepEqual(session.chunkGaps, [{ from: 1, to: 1 }]);
+      session.chunkGaps[0].from = 99;
+      assert.deepEqual(read('session')[0].chunkGaps, [{ from: 1, to: 1 }]);
+      assert.equal(read('receipt')[0].state, 'matched');
+      assert.equal(read('request')[0].outcome, 'archived');
+      assert.equal(read('chunk').length, 2);
+      assert.throws(() => read('request', { workspaceId: absent }), invalid);
+      assert.throws(() => read('request', { batchSize: 3 }), invalid);
+    });
+    assert.throws(() => readPreparedLegacyMeetingBatch(expired, { ...selection, type: 'session' }), invalid);
+    await open(absent, source => {
+      const pick = { ...selection, workspaceId: absent, type: 'request' };
+      const [record] = readPreparedLegacyMeetingBatch(source, pick).records;
+      assert.equal(record.collection.collectionId, cacheAttestationId);
+      record.collection.collectionId = 'modified';
+      assert.equal(readPreparedLegacyMeetingBatch(source, pick).records[0].collection.collectionId, cacheAttestationId);
+      assert.throws(() => readPreparedLegacyMeetingBatch(source, { ...pick, type: 'session' }), invalid);
+    });
+  });
+  await assert.rejects(() => openLater('default', () => assert.fail('Autorização encerrada')), invalid);
+  assert.equal(getLegacyKey.mock.callCount(), 1);
+  assert.equal(getCacheCollectionAttestation.mock.callCount(), 1);
+});
 
 test('lê cache privado por página e exige atestado da coleta para fonte sem operações', async t => {
   const { directory, manifest, absent, peer, peerDirectory, keys, custody, attestation, main } = await meetingRequestFixture(t);

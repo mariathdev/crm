@@ -845,8 +845,21 @@
         "Ensaiar interrupção, rotação, auditor de outra base e vínculo divergente, preservando diagnósticos técnicos e efeitos pausados."
       ],
       "priority": 65,
+      "passes": true,
+      "notes": "Plano 04-40 aprovado em revisão independente. Conciliou três sessões, quatro trechos, um recibo, onze solicitações e dezenove checkpoints de três empresas com efeitos pausados."
+    },
+    {
+      "id": "MIG-39",
+      "title": "Inventariar perfis, logotipos e documentos das empresas",
+      "description": "Reconciliar o perfil e os materiais do SQLite por empresa, preservando a decisão de compartilhamento e a privacidade dos dados.",
+      "acceptanceCriteria": [
+        "Vincular o perfil, a autoria, o logotipo e os documentos à empresa e ao manifesto.",
+        "Preservar estados e instantes e identificar inconsistências pelos ordinais da origem.",
+        "Testar duas empresas sintéticas e verificar que a saída exclui nomes, hashes e conteúdo privado."
+      ],
+      "priority": 66,
       "passes": false,
-      "notes": "Plano 04-40. A agenda conciliada é pré-requisito para a carga coordenada das reuniões."
+      "notes": "Plano 04-41. O inventário prepara as cargas cifradas do perfil e dos arquivos da empresa."
     }
   ]
 }

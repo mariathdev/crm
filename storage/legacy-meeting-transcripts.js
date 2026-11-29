@@ -15,6 +15,7 @@ const requestOrder = 'r.session_id COLLATE BINARY, r.sequence';
 export const legacyMeetingRequestStates = Object.freeze(['processing', 'interrupted', 'complete', 'failed']);
 export const legacyMeetingAudioProviders = Object.freeze(['openai', 'gemini']);
 const requestFile = file => file === 'meeting-transcriptions.sqlite' || file.endsWith('/meeting-transcriptions.sqlite');
+const openedMeetingSources = new WeakMap();
 
 function invalid() {
   return Object.assign(new Error('A cópia contém estrutura ou contagens incompatíveis com o inventário de transcrições.'),
@@ -318,16 +319,18 @@ function projectArchive(database, tables, members, leads, diagnose) {
   return { hasSessions, hasChunks, events, sessions, chunks };
 }
 
-function projectWorkspace(database, operations, requests, members, leads) {
+function inspectWorkspace(database, operations, requests, members, leads, includeMarker = false) {
   const counts = new Map(operations?.tables?.map(({ name, rows }) => [name, rows]));
   const tables = new Set(counts.keys());
   const diagnostics = [];
   const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
-  const { hasSessions, hasChunks, events, sessions, chunks } = projectArchive(database, tables, members, leads, diagnose);
+  const archive = projectArchive(database, tables, members, leads, diagnose);
+  const { hasSessions, hasChunks, events, sessions, chunks } = archive;
   const hasReceipts = hasOperationTable(database, tables, 'op_meeting_receipts', invalid);
   const hasRequests = requests?.status === 'present';
   const receipts = readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, diagnose);
   const requestRows = readRequests(database, hasRequests, hasChunks, sessions, diagnose);
+  Object.assign(archive, { receipts, requests: requestRows });
   const totals = { sessions: sessions.size, chunks: chunks.length, receipts: receipts.length, requests: requestRows.length };
   const requestCount = hasRequests ? requests.tables.find(({ name }) => name === 'transcript_requests')?.rows : '0';
   if ((counts.get('op_events') ?? '0') !== String(events.size)
@@ -336,19 +339,20 @@ function projectWorkspace(database, operations, requests, members, leads) {
     || (counts.get('op_meeting_receipts') ?? '0') !== String(totals.receipts)
     || requestCount !== String(totals.requests)) throw invalid();
   const hasMeetingArchive = hasSessions || hasChunks || hasReceipts;
-  return {
+  const marker = operationsVaultMarker(database, tables, invalid, { includeValue: includeMarker });
+  const projection = {
     status: hasMeetingArchive || hasRequests ? 'ready' : 'absent',
-    origin: operationsVaultMarker(database, tables, invalid) ? 'custody_required' : 'marker_absent',
+    origin: marker ? 'custody_required' : 'marker_absent',
     sources: { archive: hasMeetingArchive ? 'present' : 'absent', requests: hasRequests ? 'present' : 'absent' },
     totals, sessions: Array.from(sessions.values(), ({ record }) => record), chunks, receipts, requests: requestRows, diagnostics
   };
+  return { marker, projection, archive, diagnostics };
 }
 
-/** Inventory coordinates and recovery status, keeping content comparisons inside verified SQLite snapshots. */
-export async function planLegacyMeetingTranscripts(directory, acceptedInventory) {
-  const manifest = structuredClone(acceptedInventory);
+async function inspectMeetingPlan(directory, manifest, includeMarker = false) {
   const { manifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
   const workspaces = [];
+  const sources = new Map();
   for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
     if (!provisioned) {
       workspaces.push({ workspaceId, status: 'unprovisioned' });
@@ -356,14 +360,20 @@ export async function planLegacyMeetingTranscripts(directory, acceptedInventory)
     }
     const operations = databases.find(({ file }) => isOperationsFile(file));
     const requests = databases.find(({ file }) => requestFile(file));
-    const scope = { operations, requests };
-    const projection = await inspectAcceptedLegacyMeetingSources(directory, workspaceId, scope, database => {
-      try { return projectWorkspace(database, operations, requests, members.get(workspaceId), leads.get(workspaceId)); }
+    const scope = { operations, requests, members: members.get(workspaceId), leads: leads.get(workspaceId) };
+    const { projection, marker } = await inspectAcceptedLegacyMeetingSources(directory, workspaceId, scope, database => {
+      try { return inspectWorkspace(database, operations, requests, scope.members, scope.leads, includeMarker); }
       catch { throw invalid(); }
     });
+    if (includeMarker) sources.set(workspaceId, { ...scope, marker, totals: projection.totals });
     workspaces.push({ workspaceId, ...projection });
   }
-  return { formatVersion: 1, manifestSha256, workspaces };
+  return { plan: { formatVersion: 1, manifestSha256, workspaces }, sources };
+}
+
+/** Inventory coordinates and recovery status, keeping content comparisons inside verified SQLite snapshots. */
+export async function planLegacyMeetingTranscripts(directory, acceptedInventory) {
+  return (await inspectMeetingPlan(directory, structuredClone(acceptedInventory))).plan;
 }
 
 export function legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize) {
@@ -398,7 +408,7 @@ function privateNumber(value, optional = false) {
 
 function sessionPayload(row, record) {
   const leadId = privateNumber(row.lead_id, true);
-  return { ...record, id: privateText(row.id, 1024), eventId: privateText(row.event_id, 1024),
+  return { ...record, chunkGaps: record.chunkGaps.map(gap => ({ ...gap })), id: privateText(row.id, 1024), eventId: privateText(row.event_id, 1024),
     leadId, linkedLeadId: record.lead === 'verified' ? leadId : null,
     createdBy: privateText(row.created_by, 1024, true), sessionKey: privateText(row.session_key, 1024, true),
     title: privateText(row.title, 200), sourceStatus: privateText(row.status, 1024), sourceProvider: privateText(row.provider, 100),
@@ -434,7 +444,7 @@ function requestPayload(row, record, archive) {
   return { ...record, outcome, issues, sessionId: privateText(row.session_id, 1024), sourceSequence: privateNumber(row.sequence),
     audioHash: privateText(row.audio_hash, 1024), sourceProvider: privateText(row.provider, 1024),
     sourceStatus: privateText(row.status, 1024), text, sourceError: privateText(row.error, 50_000, true),
-    collection: archive.collection, linkedSessionOrdinal: linked ? session.record.ordinal : null,
+    collection: { ...archive.collection }, linkedSessionOrdinal: linked ? session.record.ordinal : null,
     linkedEventOrdinal: linked ? session.record.eventOrdinal : null, linkedChunkOrdinal: outcome === 'archived' ? record.chunkOrdinal : null };
 }
 
@@ -497,11 +507,7 @@ async function cacheCollectionAttestation(scope, cacheSha256, getCacheCollection
     { code: 'LEGACY_MEETING_CACHE_ATTESTATION_REQUIRED' });
 }
 
-/** Only the selected private page leaves the authenticated copy. */
-export async function readLegacyPrivateMeetingTranscriptBatch(directory, inventory, selection, {
-  getLegacyKey, getCacheCollectionAttestation
-} = {}) {
-  const chosen = { ...selection };
+function meetingPageSelection(chosen) {
   const { workspaceId, type, batchSize = 16, batchNumber, transcriptPlanSha256, calendarBatchSize = 100 } = chosen;
   if (!isPostgresWorkspaceId(workspaceId) || typeof type !== 'string' || !Object.hasOwn(archivePages, type)
     || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > legacyMeetingTranscriptMaxBatch
@@ -509,19 +515,33 @@ export async function readLegacyPrivateMeetingTranscriptBatch(directory, invento
     || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647) {
     throw new TypeError('Informe a empresa e a página do plano aceito de transcrições.');
   }
-  const manifest = structuredClone(inventory);
-  const { manifestSha256: sourceManifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
+  return { ...chosen, workspaceId, type, batchSize, batchNumber, transcriptPlanSha256, calendarBatchSize };
+}
+
+function assertMeetingPlan(chosen, sourceManifestSha256) {
+  const { type, batchSize, transcriptPlanSha256, calendarBatchSize } = chosen;
   const calendarPlanSha256 = legacyCalendarPlanSha256(sourceManifestSha256, calendarBatchSize);
   const eventsPlanSha256 = legacyCalendarEventsPlanSha256(calendarPlanSha256);
+  if (transcriptPlanSha256 !== legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize)
+    || (type === 'receipt' && chosen.receiptPlanSha256 !== legacyMeetingReceiptPlanSha256(transcriptPlanSha256))
+    || (type === 'request' && chosen.requestPlanSha256 !== legacyMeetingRequestPlanSha256(transcriptPlanSha256))
+    || (chosen.sourceManifestSha256 !== undefined && chosen.sourceManifestSha256 !== sourceManifestSha256)) throw invalid();
+}
+
+/** Only the selected private page leaves the authenticated copy. */
+export async function readLegacyPrivateMeetingTranscriptBatch(directory, inventory, selection, {
+  getLegacyKey, getCacheCollectionAttestation
+} = {}) {
+  const chosen = meetingPageSelection({ ...selection });
+  const { workspaceId, type, batchSize, batchNumber } = chosen;
+  const manifest = structuredClone(inventory);
+  const { manifestSha256: sourceManifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
   const databases = manifest.workspaces.find(item => item.id === workspaceId)?.databases;
   const operations = databases?.find(({ file }) => isOperationsFile(file));
   const requests = databases?.find(({ file }) => requestFile(file));
   const isRequest = type === 'request';
-  if ((isRequest ? requests?.status !== 'present' : operations?.status !== 'present')
-    || transcriptPlanSha256 !== legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize)
-    || (type === 'receipt' && chosen.receiptPlanSha256 !== legacyMeetingReceiptPlanSha256(transcriptPlanSha256))
-    || (isRequest && chosen.requestPlanSha256 !== legacyMeetingRequestPlanSha256(transcriptPlanSha256))
-    || (chosen.sourceManifestSha256 !== undefined && chosen.sourceManifestSha256 !== sourceManifestSha256)) throw invalid();
+  if (isRequest ? requests?.status !== 'present' : operations?.status !== 'present') throw invalid();
+  assertMeetingPlan(chosen, sourceManifestSha256);
   const scope = { workspaceId, sourceManifestSha256 };
   const inspect = async database => {
     const tables = new Set(operations?.tables?.map(({ name }) => name));
@@ -552,4 +572,73 @@ export async function readLegacyPrivateMeetingTranscriptBatch(directory, invento
     ? await inspectAcceptedLegacyMeetingSources(directory, workspaceId, { operations, requests }, inspect)
     : await inspectAcceptedLegacyOperations(directory, workspaceId, operations, inspect);
   return { sourceManifestSha256, records };
+}
+
+/** Fix the source plan and verify every active workspace before exposing any private page. */
+export async function prepareLegacyMeetingImport(directory, acceptedInventory, { batchSize = 16, calendarBatchSize = 100 } = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > legacyMeetingTranscriptMaxBatch
+    || !Number.isInteger(calendarBatchSize) || calendarBatchSize < 1 || calendarBatchSize > 100) {
+    throw new TypeError('Informe os tamanhos válidos da carga de transcrições.');
+  }
+  const { plan, sources } = await inspectMeetingPlan(directory, structuredClone(acceptedInventory), true);
+  const { manifestSha256: sourceManifestSha256 } = plan;
+  const originFailures = new WeakMap();
+  return {
+    plan: structuredClone(plan),
+    reportedOriginWorkspace(error) { return originFailures.get(error); },
+    async authorize(workspaceIds, { getLegacyKey, getCacheCollectionAttestation } = {}, run) {
+      const accepted = new Map();
+      for (const workspaceId of new Set(workspaceIds)) {
+        const source = sources.get(workspaceId);
+        if (!source || !Object.values(source.totals).some(count => count > 0)) throw invalid();
+        try {
+          const scope = { workspaceId, sourceManifestSha256 };
+          let collection;
+          if (source.operations?.status === 'present') {
+            await withLegacyOperationKey(source.marker, scope, getLegacyKey, invalid, () => {});
+            collection = { kind: 'operations_marker', cacheSha256: source.requests?.sha256, collectionId: null };
+          } else {
+            collection = await cacheCollectionAttestation(scope, source.requests.sha256, getCacheCollectionAttestation);
+          }
+          accepted.set(workspaceId, collection);
+        } catch (error) {
+          originFailures.set(error, workspaceId);
+          throw error;
+        }
+      }
+      let active = true;
+      try {
+        return await run(async (workspaceId, use) => {
+          if (!active || !accepted.has(workspaceId)) throw invalid();
+          const { operations, requests, members, leads, marker: expectedMarker } = sources.get(workspaceId);
+          return inspectAcceptedLegacyMeetingSources(directory, workspaceId, { operations, requests }, async database => {
+            if (!active) throw invalid();
+            let inspected;
+            try { inspected = inspectWorkspace(database, operations, requests, members, leads, true); }
+            catch { throw invalid(); }
+            const { archive, diagnostics, marker } = inspected;
+            if (marker?.value !== expectedMarker?.value) throw invalid();
+            archive.collection = accepted.get(workspaceId);
+            const source = Object.freeze({});
+            openedMeetingSources.set(source, { workspaceId, sourceManifestSha256, archive, diagnostics,
+              database, batchSize, calendarBatchSize, isActive: () => active });
+            try { return await use(source); }
+            finally { openedMeetingSources.delete(source); }
+          });
+        });
+      } finally { active = false; }
+    }
+  };
+}
+
+export function readPreparedLegacyMeetingBatch(source, selection) {
+  const opened = openedMeetingSources.get(source);
+  if (!opened?.isActive()) throw invalid();
+  const chosen = meetingPageSelection({ ...selection });
+  if (chosen.workspaceId !== opened.workspaceId || chosen.batchSize !== opened.batchSize || chosen.calendarBatchSize !== opened.calendarBatchSize) throw invalid();
+  assertMeetingPlan(chosen, opened.sourceManifestSha256);
+  try {
+    const records = privatePage(opened.database, opened.archive, opened.diagnostics, chosen);
+    return { sourceManifestSha256: opened.sourceManifestSha256, records };
+  } catch { throw invalid(); }
 }

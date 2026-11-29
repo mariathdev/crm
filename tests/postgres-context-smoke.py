@@ -435,6 +435,7 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_receipt_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_request_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_request_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_import_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -494,6 +495,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_meeting_request_fixture, crm_meeting_request_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_request_fixture, crm_meeting_request_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_request_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_meeting_import_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_meeting_import_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -653,6 +656,9 @@ def verify():
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcript-requests.test.js"],
                           MEETING_REQUESTS_RESTORE_READY, restore_meeting_requests,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-import.test.js",
+            env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 

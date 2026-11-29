@@ -100,6 +100,12 @@ Execute `importLegacyCalendars` no destino isolado com identidade, caixa e dados
 
 O relatório registra totais, ordinais de diagnóstico e páginas reaproveitadas por empresa. A ausência de marcador de custódia deixa a empresa em `awaiting_origin`, com a contagem da origem disponível. Na divergência de checkpoint ou vínculo, conserve a cópia e a base do ensaio para conferência e use a posição registrada para obter a página autorizada. [Coordenador](../legacy-calendar-import.js)
 
+## Carga coordenada e retomada das reuniões
+
+Execute `importLegacyMeetings` no destino isolado com as agendas da mesma raiz conciliadas. A conferência das agendas é somente leitura. Use o mesmo manifesto e os mesmos tamanhos de página ao retomar. A carga autoriza a origem por empresa, confere os checkpoints existentes e importa sessões, trechos, recibos e solicitações nessa ordem. As páginas de uma passagem compartilham a mesma cópia verificada das fontes necessárias. Para fontes com somente o cache, forneça o atestado de coleta registrado. Os pedidos dessa fonte ficam pendentes.
+
+A auditoria final compara vínculos, estados e checkpoints. O relatório publica contagens e ordinais técnicos, com os efeitos pausados. Uma falha informa empresa, domínio e página quando disponíveis. Preserve o mesmo destino e a custódia para repetir a execução após corrigir a causa registrada. [Coordenador](../legacy-meeting-import.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
