@@ -130,6 +130,7 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.inbox_contact_authority') IS NULL
        AND to_regclass('crm.inbox_media_refs') IS NULL
        AND to_regclass('crm.auth_sessions') IS NULL
+       AND to_regclass('crm.auth_identity') IS NULL
        AND to_regclass('crm.ai_provider_configurations') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
@@ -140,7 +141,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 46 ]]
+[[ ${#applied_versions[@]} == 47 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -187,8 +188,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[43]}" == 44\|inbox-contact-authority\|* ]]
 [[ "${applied_versions[44]}" == 45\|inbox-media-refs\|* ]]
 [[ "${applied_versions[45]}" == 46\|auth-sessions\|* ]]
+[[ "${applied_versions[46]}" == 47\|auth-identity\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 046 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 047 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -221,9 +223,11 @@ BEGIN
                       'crm.workflow_runs'::regclass, 'crm.workflow_event_evidence'::regclass,
                       'crm.whatsapp_channels'::regclass, 'crm.whatsapp_channel_selections'::regclass, 'crm.ai_agent_configurations'::regclass,
                       'crm.ai_action_definitions'::regclass, 'crm.ai_provider_configurations'::regclass, 'crm.ai_action_run_history'::regclass,
-                      'crm.manual_scheduled_sends'::regclass, 'crm.inbox_contact_authority'::regclass, 'crm.inbox_media_refs'::regclass)
+                      'crm.manual_scheduled_sends'::regclass, 'crm.inbox_contact_authority'::regclass, 'crm.inbox_media_refs'::regclass,
+                      'crm.auth_sessions'::regclass, 'crm.auth_identity'::regclass, 'crm.auth_workspace_catalog'::regclass,
+                      'crm.auth_workspace_membership'::regclass, 'crm.auth_login_attempts'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 54 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 59 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END
@@ -231,6 +235,38 @@ $$;
 ROLLBACK;
 SQL
 printf 'FORCE RLS confirmado para o proprietário\n'
+
+as_runtime <<'SQL'
+BEGIN;
+SET LOCAL crm.auth_rate_peer = '1111111111111111111111111111111111111111111111111111111111111111';
+SET LOCAL crm.auth_rate_subject = '2222222222222222222222222222222222222222222222222222222222222222';
+DO $$
+DECLARE
+  now_ms bigint := (extract(epoch FROM statement_timestamp()) * 1000)::bigint;
+BEGIN
+  INSERT INTO crm.auth_login_attempts (rate_key, attempt_count, started_at)
+    VALUES (repeat('1',64), 1, now_ms-3600000), (repeat('2',64), 1, now_ms);
+  PERFORM set_config('crm.session_hash', repeat('3',64), true);
+  INSERT INTO crm.auth_sessions (token_hash,expires_at,envelope_version,key_id,nonce,tag,ciphertext)
+    VALUES (repeat('3',64), 1, 1, 'fixture', decode(repeat('00',12),'hex'), decode(repeat('00',16),'hex'), decode('00','hex'));
+  PERFORM set_config('crm.session_hash', repeat('4',64), true);
+  INSERT INTO crm.auth_sessions (token_hash,expires_at,envelope_version,key_id,nonce,tag,ciphertext)
+    VALUES (repeat('4',64), now_ms+3600000, 1, 'fixture', decode(repeat('00',12),'hex'), decode(repeat('00',16),'hex'), decode('00','hex'));
+  PERFORM crm.purge_expired_auth_state();
+  IF (SELECT count(*) FROM crm.auth_login_attempts) <> 1
+    OR NOT EXISTS (SELECT FROM crm.auth_login_attempts WHERE rate_key=repeat('2',64))
+    OR NOT EXISTS (SELECT FROM crm.auth_sessions WHERE token_hash=repeat('4',64)) THEN
+    RAISE EXCEPTION 'A limpeza deve preservar sessões e limites vigentes';
+  END IF;
+  PERFORM set_config('crm.session_hash', repeat('3',64), true);
+  IF EXISTS (SELECT FROM crm.auth_sessions) THEN
+    RAISE EXCEPTION 'A limpeza deve eliminar a sessão vencida';
+  END IF;
+END
+$$;
+ROLLBACK;
+SQL
+printf 'Sessões e limites expirados removidos com acesso restrito\n'
 
 as_backup <<'SQL'
 DO $$
@@ -252,6 +288,7 @@ SQL
 
 PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_backup_password" \
   pg_dump --no-password --host=127.0.0.1 \
-  --username=crm_backup --dbname=crm_fixture --schema=crm --exclude-table=crm.auth_sessions --inserts \
+  --username=crm_backup --dbname=crm_fixture --schema=crm \
+  --exclude-table=crm.auth_sessions --exclude-table=crm.auth_login_attempts --inserts \
   | awk '/^INSERT INTO crm.workspace_records / { rows++ } END { exit rows != 5 }'
 printf 'Cópia lógica sintética exportou as duas empresas com o papel de leitura\n'

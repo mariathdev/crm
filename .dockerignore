@@ -148,6 +148,8 @@
 !storage/demo-postgres-writer.js
 !storage/auth-sessions.js
 !storage/demo-postgres-auth.js
+!storage/demo-auth-identity.js
+!storage/demo-legacy-identity.js
 !storage/demo-history-rollback.js
 !storage/demo-legacy-schedules.js
 !storage/runtime-writer-lock.js

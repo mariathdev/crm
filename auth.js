@@ -11,11 +11,11 @@ const BUNDLE_COOKIE = 'follow_leadz_bundle';
 const MFA_COOKIE = 'follow_leadz_mfa';
 const factorChangeOperations = new Set(['backup_authentication', 'backup', 'revoke']);
 const HOUR = 60 * 60 * 1000;
-const passwordHash = (value, salt) => scryptSync(value, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
-const equalHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.length === b.length
+export const passwordHash = (value, salt) => scryptSync(value, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+export const equalHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.length === b.length
   && a.length % 2 === 0 && /^[a-f0-9]+$/.test(a) && /^[a-f0-9]+$/.test(b)
   && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
-const normalizedEmail = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+export const normalizedEmail = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function isCanonicalIdentityEmail(value) {
@@ -243,7 +243,8 @@ export function createAuth({
     if (!canDelegate(actor, permissions)) fail(403, 'Você só pode conceder permissões que possui nesta empresa.', 'permission_delegation_denied');
   }
   function roleLabel(id) { return roles.find(role => role.id === id)?.label ?? id; }
-  function userFrom(row, record = db.prepare('SELECT id,email,name,global_role,active FROM auth_users WHERE id=?').get(row.user_id)) {
+  function userFrom(row) {
+    const record = db.prepare('SELECT id,email,name,global_role,active FROM auth_users WHERE id=?').get(row.user_id);
     const membership = activeMembership(row.workspace_id, row.user_id);
     if (!record?.active || !membership) return null;
     return { id: record.id, email: record.email, name: membership.name || record.name,
@@ -251,15 +252,6 @@ export function createAuth({
       workspaceId: row.workspace_id, workspaceRole: membership.role,
       jobRole: membership.job_role, permissions: storedPermissions(membership), permissionRevision: membership.permission_revision,
       workspace: { id: row.workspace_id, name: membership.workspace_name } };
-  }
-  function browserIdentity(workspaceId, userId, record = db.prepare(
-    'SELECT id,email,name,global_role,active,password_hash FROM auth_users WHERE id=?'
-  ).get(userId)) {
-    if (!record?.password_hash) return null;
-    const user = userFrom({ workspace_id: workspaceId, user_id: userId }, record);
-    const installationHash = owner().password_hash;
-    if (!user || !installationHash) return null;
-    return { user, accessVersion: digest(JSON.stringify([installationHash, record.password_hash, user.permissionRevision])) };
   }
   const trustedAccess = request => !mfa.origin || request?.crmTrustedHttps === true;
   function requireTrustedAccess(request, { ceremony = false } = {}) {
@@ -878,12 +870,6 @@ export function createAuth({
     get bootstrapUrl() { const value = bootstrap; bootstrap = undefined; return value; },
     status: authStatus,
     readSession, requireWorkspace, requirePermission, hasPermission, canDelegate, setup, login, logout, logoutAll, connected, connectIdentity, switchIdentity,
-    verifyPasswordIdentity(data, request) {
-      if (mfa.origin) fail(409, 'A autenticação deste modo exige WebAuthn.', 'mfa_reauthentication_required');
-      const { record, workspaceId } = verifyCredentials(data, request);
-      return browserIdentity(workspaceId, record.id, record);
-    },
-    browserIdentity,
     revokeBrowserSessions() {
       transaction(() => db.exec('DELETE FROM auth_connected; DELETE FROM auth_sessions; DELETE FROM auth_bundles; DELETE FROM auth_mfa_challenges;'));
     },

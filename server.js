@@ -40,30 +40,33 @@ const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoWriter=await openDemoPostgresWriter({directory,setting:process.env.CRM_DEMO_POSTGRES,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,ownerEmail:process.env.CRM_OWNER_EMAIL});
-let auth=createAuth({directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin});
-if(demoWriter){
-  const owner=auth.team('default').find(member=>member.id==='owner');
-  if(!auth.status().initialized||owner?.email!==process.env.CRM_OWNER_EMAIL)throw new Error('Provisione o proprietário sintético antes do ensaio.');
-}
+const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
+if(demoWriter&&mfaSetting==='1')throw new Error('A migração de WebAuthn ainda requer a autoridade de autenticação original.');
 const revertDemo = process.argv.includes('--revert-demo-postgres');
+const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
 const importDemoSchedules = process.argv.includes('--import-demo-schedules');
 const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority');
 const indexDemoMedia = process.argv.includes('--index-demo-inbox-media');
-const demoOperations = [revertDemo, importDemoSchedules, importDemoAuthority, indexDemoMedia].filter(Boolean).length;
+const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia].filter(Boolean).length;
 if(demoOperations) {
   if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
-  const workspaces = auth.allWorkspaces().map(({ id }) => ({ id, directory: auth.workspaceDirectory(id) }));
   const opened = new Map();
-  const runtimeFor = workspaceId => {
-    if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, directory: auth.workspaceDirectory(workspaceId), auth }));
-    return opened.get(workspaceId);
-  };
   try {
+    const identity = importDemoIdentity ? null : await demoWriter.openAuth();
+    const workspaces = identity?.allWorkspaces().map(({ id }) => ({ id, directory: identity.workspaceDirectory(id) }));
+    const runtimeFor = workspaceId => {
+      if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, directory: identity.workspaceDirectory(workspaceId), auth: identity }));
+      return opened.get(workspaceId);
+    };
     let report;
-    if (revertDemo) {
+    if (importDemoIdentity) report = await demoWriter.importAuthIdentity();
+    else if (revertDemo) {
+      await demoWriter.assertReturnIdentity();
       report = await demoWriter.restoreHistory(workspaces);
       await demoWriter.resetSessions();
-      auth.revokeBrowserSessions();
+      const legacyAuth = createAuth(authOptions);
+      try { legacyAuth.revokeBrowserSessions(); }
+      finally { legacyAuth.close(); }
     }
     else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
     else if (indexDemoMedia) {
@@ -89,15 +92,15 @@ if(demoOperations) {
     process.exitCode=1;
   } finally {
     for (const runtime of opened.values()) runtime.closeSource();
-    auth.close();
     await demoWriter.close();
     releaseRuntimeWriter();
   }
   process.exit(process.exitCode ?? 0);
 }
+const auth=demoWriter ? await demoWriter.openAuth() : createAuth(authOptions);
 if (demoWriter) {
+  await demoWriter.purgeExpiredAuthState();
   for (const { id } of auth.allWorkspaces()) await demoWriter.prepareWorkspace(id);
-  auth=demoWriter.sessionAuth(auth);
 }
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;
@@ -899,6 +902,7 @@ server.listen(port,bindAddress,()=>{
  if(demoWriter) {
    for (const { id } of auth.allWorkspaces()) getRuntime(id);
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
+   setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
  for(const item of workspaces){const runtime=getRuntime(item.id);void runtime.restore().catch(()=>console.error('Falha ao restaurar um canal de WhatsApp.'));}

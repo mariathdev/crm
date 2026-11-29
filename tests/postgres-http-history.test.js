@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import pg from 'pg';
 import { createAuth } from '../auth.js';
+import { membershipContext } from '../storage/demo-auth-identity.js';
 import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
@@ -39,6 +40,7 @@ const ownerEmail = 'dono-dat10@example.test';
 const readerEmail = 'restrito-dat10@example.test';
 const leadsOnlyEmail = 'leads-dat10@example.test';
 const schedulerEmail = 'agenda-dat10@example.test';
+const disabledMemberEmail = 'desativado-dat10@example.test';
 const timestamp = '2026-11-28T15:30:09.001Z';
 
 function fixturePool(port = 5432) {
@@ -201,7 +203,7 @@ if (childFixture) {
     }
   });
 } else {
-  test('o CRM serve histórico e download equivalentes a partir da fatia PostgreSQL cifrada', {
+  test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
     skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 60000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
@@ -224,6 +226,9 @@ if (childFixture) {
           permissions: ['leads.view', 'leads.view_all'] }, authorized);
         auth.createTeamMember({ email: schedulerEmail, name: 'Atendente agenda', password, jobRole: 'sdr',
           permissions: ['inbox.view', 'inbox.reply', 'leads.view', 'leads.view_all'] }, authorized);
+        const inactive = auth.createTeamMember({ email: disabledMemberEmail, name: 'Atendente desativado', password, jobRole: 'sdr',
+          permissions: ['leads.view'] }, authorized);
+        auth.updateTeamMember(inactive.member.id, { active: false }, authorized);
         const second = auth.createWorkspace({ name: 'Segunda empresa sintética' }, authorized).workspace.id;
         workspaces = ['default', second].map(id => ({ id, directory: auth.workspaceDirectory(id) }));
       } finally { auth.close(); }
@@ -403,6 +408,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     assert.equal((await api('/api/auth/status')).status, 200);
   });
+  const legacyAuthFile = join(dataDirectory, 'auth.sqlite');
+  const originalAuth = createHash('sha256').update(readFileSync(legacyAuthFile)).digest('hex');
+  for (const replayed of [false, true]) {
+    const report = await runConfiguredRollback(dataDirectory, '--import-demo-auth-identity');
+    assert.equal(report.code, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), { users: 5, workspaces: 2, memberships: 6, replayed });
+    assert.equal(createHash('sha256').update(readFileSync(legacyAuthFile)).digest('hex'), originalAuth);
+  }
   for (const [index, workspace] of workspaces.entries()) {
     const crm = openCrm(join(workspace.directory, 'inbox.sqlite'), { externalAutomations: true });
     try {
@@ -494,9 +507,34 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     body: 'Sequência temporária do ensaio', externalId: 'fixture-gap' });
   const identity = createAuth({ directory: dataDirectory, ownerEmail });
   const loginRequest = { socket: { remoteAddress: '127.0.0.1' } };
-  let legacyOwnerCookie;
-  try { legacyOwnerCookie = cookieHeader(identity.login({ email: ownerEmail, password }, loginRequest).cookies); }
-  finally { identity.close(); }
+  let legacyOwnerCookie, schedulerId;
+  try {
+    legacyOwnerCookie = cookieHeader(identity.login({ email: ownerEmail, password }, loginRequest).cookies);
+    schedulerId = identity.team('default').find(item => item.email === schedulerEmail).id;
+  } finally { identity.close(); }
+  async function changePostgresScheduler(active) {
+    const context = membershipContext('default', schedulerId);
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      const { rows: [row] } = await tx.query(`SELECT envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+        FROM crm.auth_workspace_membership WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE`, ['default', schedulerId]);
+      const previous = await encryption.open(context, row);
+      const sealed = await encryption.seal(context, { ...previous, active, permissionRevision: previous.permissionRevision + 1 });
+      const updated = await tx.query(`UPDATE crm.auth_workspace_membership SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
+        WHERE workspace_id=$1 AND user_id=$2`, ['default', schedulerId, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext]);
+      assert.equal(updated.rowCount, 1);
+    });
+  }
+  function changeLegacyScheduler(active) {
+    const legacyAuth = createAuth({ directory: dataDirectory, ownerEmail });
+    try {
+      legacyAuth.updateTeamMember(schedulerId, { active }, { ...loginRequest, headers: { cookie: legacyOwnerCookie } });
+    } finally { legacyAuth.close(); }
+  }
+  async function withoutLegacyAuth(run) {
+    renameSync(legacyAuthFile, legacyAuthFile + '.hold');
+    try { return await run(); }
+    finally { renameSync(legacyAuthFile + '.hold', legacyAuthFile); }
+  }
   const sessionRow = cookie => withPostgresTransaction(pool, async tx => {
     const hash = hashAuthToken(readAuthCookie({ headers: { cookie } }));
     await tx.query("SELECT pg_catalog.set_config('crm.session_hash', $1, true)", [hash]);
@@ -524,6 +562,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await assert.rejects(pool.query('SELECT crm.reset_auth_sessions()'), { code: '42501' });
     assert.equal((await api('/api/auth/me', undefined, owner.cookie)).status, 200);
     assert.equal((await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, restricted.cookie)).status, 403);
+    assert.equal((await pool.query('SELECT count(*)::integer AS total FROM crm.auth_identity')).rows[0].total, 0);
+    for (const [email, status] of [['rate-prova@example.test', 401], [disabledMemberEmail, 403]]) {
+      const attempts = await Promise.all(Array.from({ length: 10 }, () => api('/api/auth/login', { email, password })));
+      assert.ok(attempts.every(row => row.status === status));
+      assert.equal((await api('/api/auth/login', { email: ' ' + email.toUpperCase() + ' ', password })).status, 429);
+    }
     let cookie = owner.cookie;
     assert.equal((await api(schedulePath, { body: 'Agendamento sem data' }, cookie)).status, 400);
     assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
@@ -642,18 +686,19 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(failedWithPending.code, 1);
   assert.ok(failedWithPending.stderr.includes('DEMO_ROLLBACK_PENDING'));
   assert.deepEqual(sourceDigests(), frozen);
-  const auth = createAuth({ directory: dataDirectory, ownerEmail });
-  try {
-    const member = auth.team('default').find(item => item.email === schedulerEmail);
-    auth.updateTeamMember(member.id, { active: false }, { ...loginRequest, headers: { cookie: legacyOwnerCookie } });
-  } finally { auth.close(); }
+  await changePostgresScheduler(false);
+  const divergentIdentity = await runConfiguredRollback(dataDirectory);
+  assert.equal(divergentIdentity.code, 1);
+  assert.ok(divergentIdentity.stderr.includes('DEMO_IDENTITY_MISMATCH'));
+  assert.deepEqual(sourceDigests(), frozen);
+  changeLegacyScheduler(false);
   const intents = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory),
     recordConfirmation: async () => assert.fail('A associação sem autorização foi executada.') });
   const unmarked = await intents.enqueue('default', { kind: 'manual-message', commandId: randomUUID(), availableAt: timestamp,
     actorId: 'owner', leadId: '2', channelId: 'demo', accountId: 'demo', body: 'O executor agendado deve ignorar esta intenção' },
   (tx, jobId) => intents.linkScheduleInTransaction(tx, 'default', '3', jobId));
   await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['12000']));
-  await withServer(dataDirectory, null, async api => {
+  await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/me', undefined, ownerCookie)).status, 200);
     assert.ok(await sessionRow(schedulerCookie));
     assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
@@ -694,19 +739,17 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(unaffected.status, 200, unaffected.body);
     assert.ok(!JSON.parse(unaffected.body).schedules.some(row => row.id === unmarked.jobId));
     assert.equal((await api('/api/leads/3/scheduled/' + unmarked.jobId, undefined, defaultOwner.cookie, {}, 'DELETE')).status, 409);
-    const legacyAuth = createAuth({ directory: dataDirectory, ownerEmail });
-    try {
-      const scheduler = legacyAuth.team('default').find(item => item.email === schedulerEmail);
-      legacyAuth.updateTeamMember(scheduler.id, { active: true }, { ...loginRequest, headers: { cookie: legacyOwnerCookie } });
-    } finally { legacyAuth.close(); }
+    await changePostgresScheduler(true);
     assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
     const freshScheduler = await api('/api/auth/login', { email: schedulerEmail, password });
     assert.equal(freshScheduler.status, 200, freshScheduler.body);
     assert.equal((await api('/api/auth/me', undefined, freshScheduler.cookie)).status, 200);
-  }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') });
+    assert.equal(existsSync(legacyAuthFile), false);
+  }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') }));
+  changeLegacyScheduler(true);
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
-    await withServer(dataDirectory, null, async api => {
+    await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       const reader = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/leads/2', undefined, reader.cookie)).status, 404);
@@ -760,7 +803,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.deepEqual(JSON.parse(otherBoard.body).leads.map(row => row.name), ['Empresa 2', 'Empresa 2']);
       assert.ok(!otherBoard.body.includes(contactName));
       assert.equal(existsSync(defaultInbox), false);
-    }, { demoWriter: true });
+      assert.equal(existsSync(legacyAuthFile), false);
+    }, { demoWriter: true }));
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   for (const [index, workspace] of workspaces.entries()) {
     const page = await repository.page(workspace.id, 2);

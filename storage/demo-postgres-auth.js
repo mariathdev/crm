@@ -14,7 +14,7 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
     const hash = tokenHashFor(request);
     const scope = hash && await sessions.read(hash);
     if (!scope) return null;
-    const member = identity.browserIdentity(scope.workspaceId, scope.userId);
+    const member = await identity.browserIdentity(scope.workspaceId, scope.userId);
     return member?.accessVersion === scope.accessVersion ? { user: member.user, hash, expiresAt: scope.expiresAt } : null;
   }
 
@@ -31,7 +31,7 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
   }
 
   async function login(data, request) {
-    const member = identity.verifyPasswordIdentity(data, request);
+    const member = await identity.verifyPasswordIdentity(data, request);
     if (!member) throw sessionRequired();
     const { user, accessVersion } = member;
     const expiresAt = clock() + sessionTtlMs;
@@ -45,7 +45,7 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
     if (!isPostgresWorkspaceId(workspaceId)) throw new AuthError(400, 'Escolha uma conta de trabalho válida.');
     const { user: active, hash, expiresAt } = await requireContext(request);
     assertWorkspaceIdentity(request, active);
-    const member = identity.browserIdentity(workspaceId, active.id);
+    const member = await identity.browserIdentity(workspaceId, active.id);
     if (!member) throw new AuthError(403, 'Você não tem acesso a esta conta de trabalho.');
     const { user, accessVersion } = member;
     const token = await sessions.issue({ workspaceId, userId: user.id, accessVersion, expiresAt, previousHash: hash, requirePrevious: true });
@@ -74,7 +74,6 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
     allWorkspaces: identity.allWorkspaces,
     workspaceDirectory: identity.workspaceDirectory,
     workspaceUser: identity.workspaceUser,
-    close: identity.close,
     requireWorkspace,
     sessionBinding: tokenHashFor,
     async handleRoute({ path, method, request, response, readJson, json }) {

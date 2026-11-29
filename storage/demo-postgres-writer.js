@@ -20,6 +20,8 @@ import { isLegacyAttachmentMetadata, targetAttachmentId } from './legacy-history
 import { createSendMediaStore } from './send-media.js';
 import { createAuthSessionRepository } from './auth-sessions.js';
 import { createDemoPostgresAuth } from './demo-postgres-auth.js';
+import { createDemoAuthIdentity } from './demo-auth-identity.js';
+import { readDemoLegacyIdentity } from './demo-legacy-identity.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me']);
@@ -79,6 +81,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
   } catch {
     holder?.release(true);
     await pool.end();
@@ -112,6 +115,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', master).update(`${workspaceId}/${purpose}`).digest();
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
+  const authIdentity = createDemoAuthIdentity({ pool: authPool, keyProvider, directory, ownerEmail });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -123,7 +127,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
 
   return {
     // Authorization can run while the writer transaction waits for the current session.
-    sessionAuth: identity => createDemoPostgresAuth({ identity, sessions: createAuthSessionRepository({ pool: authPool, keyProvider }) }),
+    async openAuth() {
+      const identity = await authIdentity.openRuntime();
+      return createDemoPostgresAuth({ identity, sessions: createAuthSessionRepository({ pool: authPool, keyProvider }) });
+    },
+    importAuthIdentity: () => authIdentity.importSnapshot(readDemoLegacyIdentity(directory, ownerEmail)),
+    assertReturnIdentity: () => authIdentity.assertReturnSnapshot(readDemoLegacyIdentity(directory, ownerEmail)),
+    purgeExpiredAuthState: () => authPool.query('SELECT crm.purge_expired_auth_state()'),
     resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
     indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
     async prepareWorkspace(workspaceId) {
@@ -237,8 +247,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
       };
       const authorize = createManualSendAuthorization({
-        findActor: ({ actorId }) => {
-          const actor = auth.workspaceUser(workspaceId, actorId);
+        findActor: async ({ tx, actorId }) => {
+          const actor = await auth.workspaceUser(workspaceId, actorId, tx);
           return actor && { ...actor, active: true };
         },
         findLead: ({ tx, leadId }) => loadLeadInTransaction(tx, leadId, { lock: true }),
