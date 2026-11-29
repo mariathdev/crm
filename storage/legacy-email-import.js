@@ -249,16 +249,30 @@ async function preflightDestination(scope, previous, dependencies, at) {
     await at({ workspaceId, stage: 'encryption', kind }, () =>
       withPinnedImportKey(dependencies.keyProvider, { workspaceId, purpose: `email-${kind}` }, null, [], () => {}));
   }
+  const mailboxBatches = [...expected].filter(([, record]) => record.config.kind === 'mailbox').map(([id]) => id);
+  if (mailboxBatches.length) {
+    await at({ workspaceId, stage: 'encryption', kind: 'mailbox' }, async () => {
+      const missingDirectory = await withWorkspaceTransaction(dependencies.pool, workspaceId, async tx =>
+        (await tx.query(`SELECT 1 FROM pg_catalog.unnest($2::uuid[]) AS requested(batch_id)
+          WHERE NOT EXISTS (SELECT 1 FROM crm.email_mailbox_directory directory
+            WHERE directory.workspace_id=$1 AND directory.mailbox_batch_id=requested.batch_id) LIMIT 1`,
+        [workspaceId, mailboxBatches])).rowCount === 1);
+      if (missingDirectory) await withPinnedImportKey(dependencies.keyProvider,
+        { workspaceId, purpose: 'email-mailbox-directory' }, null, [], () => {});
+      scope.missingMailboxDirectory = missingDirectory;
+    });
+  }
   scope.replayed = previous.checkpoints.size;
 }
 
 async function writeVault(scope, previous, token, repositories, at) {
   for (const [id, record] of scope.expected) {
-    if (previous.checkpoints.has(id)) continue;
+    const exists = previous.checkpoints.has(id);
     const { ordinal } = record.selection;
     const { kind } = record.config;
+    if (exists && kind !== 'mailbox') continue;
     await at({ workspaceId: scope.workspaceId, stage: kind, ordinal }, async () => {
-      if (await archiveRecord(repositories, token, record, false)) scope.replayed += 1;
+      if (await archiveRecord(repositories, token, record, false) && !exists) scope.replayed += 1;
     });
   }
 }
@@ -305,7 +319,7 @@ async function reconcile(prepared, dependencies, audit, at) {
     for (const scope of scopes) {
       const { workspaceId, expected } = scope;
       const previous = existing.get(workspaceId);
-      if (expected.size === previous.checkpoints.size) continue;
+      if (expected.size === previous.checkpoints.size && !scope.missingMailboxDirectory) continue;
       await at({ workspaceId, stage: 'source' }, () =>
         open(workspaceId, token => writeVault(scope, previous, token, repositories, at)));
     }

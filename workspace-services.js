@@ -1,5 +1,6 @@
 import { randomUUID,timingSafeEqual } from 'node:crypto';
 import { hasPermission,canAccessLead } from './permissions.js';
+import { enforceRoutePermissions } from './route-permissions.js';
 import { RequestError,json,readJson as readRequestJson } from './server-utils.js';
 import { serviceActor,requireCapability,requireServiceLead,visibleLinkedRecord,canReadMailbox,safeMailbox,canReadCalendar,canEditCalendar,safeCalendar,canReadTask,canEditTask } from './workspace-service-access.js';
 
@@ -90,6 +91,21 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  if(path==='/api/pipeline-routing/preview'&&method==='POST')return respond(crm.previewRouting(await read()));
 
+ const emailDirectoryRoute=match(path,'/api/email/accounts(?:/'+uuid+')?');
+ if(runtime.listEmailDirectory&&method==='GET'&&emailDirectoryRoute){
+  const accountId=emailDirectoryRoute[1]??null;
+  const accounts=await runtime.listEmailDirectory(accountId,async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  if(accountId){
+   if(!accounts.length)unavailable();
+   return respond({account:accounts[0]});
+  }
+  return respond({accounts,canManage:false});
+ }
  if(path==='/api/email/accounts'){
   if(method==='GET')return respond({accounts:email.listAccounts().filter(value=>canReadMailbox(user,value)).map(value=>safeMailbox(user,value)),canManage:hasPermission(user,'email.manage')&&hasPermission(user,'integrations.manage')});
   if(method==='POST')return respond({account:await email.createAccount(await read(),actor)},201);

@@ -48,7 +48,7 @@ test('archives exact cursor positions with authenticated mailboxes and restores 
   t.after(() => { for (const key of [...legacyKeys.values(), ...keyHistory.values()]) key.fill(0); });
   const getKey = async ({ workspaceId, purpose, keyId }) => {
     assert.ok(['default', peer].includes(workspaceId));
-    assert.ok(['email-cursor', 'email-mailbox'].includes(purpose));
+    assert.ok(['email-cursor', 'email-mailbox', 'email-mailbox-directory'].includes(purpose));
     // A real key catalog can use the same pool. No writer transaction may hold its only connection.
     await pool.query('SELECT 1');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);

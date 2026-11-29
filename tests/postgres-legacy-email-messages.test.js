@@ -46,7 +46,7 @@ test('archives private mail history with exact mailbox proofs and restores it wi
   t.after(() => { for (const key of [...legacyKeys.values(), ...keyHistory.values()]) key.fill(0); });
   const getKey = async ({ workspaceId, purpose, keyId }) => {
     assert.ok(['default', peer].includes(workspaceId));
-    assert.ok(['email-mailbox', 'email-message'].includes(purpose));
+    assert.ok(['email-mailbox', 'email-mailbox-directory', 'email-message'].includes(purpose));
     // Exercise a key catalog using the same pool with a single available connection.
     await pool.query('SELECT 1');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);

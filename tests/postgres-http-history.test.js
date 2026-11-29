@@ -2116,6 +2116,11 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   const channelStatus = await api('/api/channel', undefined, owner.cookie);
   assert.deepEqual(JSON.parse(channelStatus.body), { state: 'offline', channelId: null, onlineCount: 0, totalChannels: 0 });
   assert.equal((await api('/api/channel?channelId=numero-arquivado&pairing=1', undefined, owner.cookie)).status, 404);
+  const mailboxes = await api('/api/email/accounts', undefined, owner.cookie);
+  assert.equal(mailboxes.status, 200, mailboxes.body);
+  assert.deepEqual(JSON.parse(mailboxes.body), { accounts: [], canManage: false });
+  assert.equal((await api('/api/email/accounts', undefined, reader.cookie)).status, 403);
+  assert.equal((await api('/api/email/accounts/' + randomUUID(), undefined, owner.cookie)).status, 404);
 }
 
 async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, password }) {

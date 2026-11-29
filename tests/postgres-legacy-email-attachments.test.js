@@ -47,7 +47,7 @@ test('archives original email attachments under exact message proofs and restore
   t.after(() => { for (const key of [...legacyKeys.values(), ...keyHistory.values()]) key.fill(0); });
   const getKey = async ({ workspaceId, purpose, keyId }) => {
     assert.ok(['default', peer].includes(workspaceId));
-    assert.ok(['email-mailbox', 'email-message', 'email-attachment'].includes(purpose));
+    assert.ok(['email-mailbox', 'email-mailbox-directory', 'email-message', 'email-attachment'].includes(purpose));
     await pool.query('SELECT 1');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
     if (!keyHistory.has(coordinate)) keyHistory.set(coordinate, randomBytes(32));

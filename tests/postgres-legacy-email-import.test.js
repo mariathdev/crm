@@ -100,7 +100,7 @@ test('coordinates the paused email archive across workspaces and reauthenticates
   t.after(() => { for (const key of [...sourceKeys.values(), ...history.values()]) key.fill(0); });
   const getKey = async ({ workspaceId, purpose, keyId }) => {
     assert.ok(['default', peer].includes(workspaceId));
-    assert.match(purpose, /^email-(mailbox|cursor|message|attachment)$/);
+    assert.match(purpose, /^email-(mailbox|mailbox-directory|cursor|message|attachment)$/);
     await live.pool.query('SELECT 1');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
     if (!history.has(coordinate)) history.set(coordinate, randomBytes(32));
@@ -239,7 +239,9 @@ test('coordinates the paused email archive across workspaces and reauthenticates
       console.log('PostgreSQL: arquivo de e-mail coordenado pronto para exportação.');
       await ready;
     } finally { listener.release(); }
+    assert.equal((await restored.auditPool.query('SELECT count(*) FROM crm.email_mailbox_directory')).rows[0].count, '0');
     const replay = await load(restored);
+    assert.equal((await restored.auditPool.query('SELECT count(*) FROM crm.email_mailbox_directory')).rows[0].count, '3');
     assert.equal(replayed(replay), 15);
     const reconciled = ({ workspaces }) => workspaces.map(({ replayed: _replayed, ...scope }) => scope);
     assert.deepEqual(reconciled(replay), reconciled(report));

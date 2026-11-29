@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
+import { createEmailMailboxDirectory } from '../storage/email-mailbox-directory.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { planLegacyEmail, withLegacyEmailMailbox } from '../storage/legacy-email.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
@@ -44,8 +45,8 @@ test('archives mailbox configuration and historical custody by workspace and res
   const second = 'mailbox-fixture-second';
   const getKey = ({ workspaceId, purpose, keyId }) => {
     assert.ok(['default', peer].includes(workspaceId));
-    assert.equal(purpose, 'email-mailbox');
-    const id = JSON.stringify([workspaceId, keyId]);
+    assert.ok(['email-mailbox', 'email-mailbox-directory'].includes(purpose));
+    const id = JSON.stringify([workspaceId, purpose, keyId]);
     if (!keyHistory.has(id)) keyHistory.set(id, randomBytes(32));
     return keyHistory.get(id);
   };
@@ -91,7 +92,22 @@ test('archives mailbox configuration and historical custody by workspace and res
       return client.query(sql, changed);
     });
     await assert.rejects(load(active, unpaused), mismatch);
+    const directoryInterrupted = intercept(pool, async (client, sql, args) => {
+      const result = await client.query(sql, args);
+      if (sql.includes('INSERT INTO crm.email_mailbox_directory')) throw new Error('Interrupção sintética do cadastro.');
+      return result;
+    });
+    await assert.rejects(load(active, directoryInterrupted), { code: 'IMPORT_EMAIL_MAILBOX_ARCHIVE_FAILED' });
+    const withoutDirectoryReadKey = {
+      getActiveKey: scope => keyProvider.getActiveKey(scope),
+      getKey(scope) {
+        if (scope.purpose === 'email-mailbox-directory') return null;
+        return getKey(scope);
+      }
+    };
+    await assert.rejects(load(active, pool, withoutDirectoryReadKey), { code: 'RECORD_KEY_UNAVAILABLE' });
     assert.deepEqual(await counts(), { mailboxes: 0, checkpoints: 0 });
+    assert.equal((await audit.query('SELECT count(*) FROM crm.email_mailbox_directory')).rows[0].count, '0');
   });
 
   const selections = [active, revoked, disconnected, native];
@@ -109,7 +125,11 @@ test('archives mailbox configuration and historical custody by workspace and res
     assert.deepEqual(competing.map(result => result.checkpoint.replayed).sort(), [false, true]);
     results.push(competing.find(result => !result.checkpoint.replayed));
     keyProvider.active = second;
-    for (const selection of selections.slice(1)) results.push(await load(selection, inspected));
+    const withoutDirectory = intercept(pool, (client, sql, args) =>
+      sql.includes('INSERT INTO crm.email_mailbox_directory') ? { rowCount: 1 } : client.query(sql, args));
+    for (const selection of selections.slice(1)) {
+      results.push(await load(selection, selection === disconnected ? withoutDirectory : inspected));
+    }
     assert.deepEqual(results.map(result => [result.status, result.visibility, result.lifecycle, result.ownerState, result.connectionKind, result.nativeGrant]), [
       ['ready', 'private', 'active', 'active', 'imap_smtp', 'none'],
       ['requires_review', 'shared', 'archived', 'inactive', 'native', 'removed'],
@@ -140,6 +160,51 @@ test('archives mailbox configuration and historical custody by workspace and res
     await assert.rejects(load(active, changed), { code: 'RECORD_ENVELOPE_INVALID' });
   });
 
+  const directoryKeys = {
+    getActiveKey() { assert.fail('O cadastro das caixas é somente leitura.'); },
+    getKey(scope) {
+      assert.equal(scope.purpose, 'email-mailbox-directory');
+      return getKey(scope);
+    }
+  };
+  await t.test('reauthenticates the winning envelope when two writers backfill the same historical mailbox', async () => {
+    assert.equal((await audit.query('SELECT count(*) FROM crm.email_mailbox_directory')).rows[0].count, '3');
+    let writes = 0;
+    let release;
+    const bothWriting = new Promise(resolve => { release = resolve; });
+    const concurrent = intercept(pool, async (client, sql, args) => {
+      if (sql.includes('INSERT INTO crm.email_mailbox_directory')) {
+        writes += 1;
+        if (writes === 2) release();
+        await bothWriting;
+      }
+      return client.query(sql, args);
+    });
+    const replayed = await Promise.all([load(disconnected, concurrent), load(disconnected, concurrent)]);
+    assert.equal(writes, 2);
+    assert.ok(replayed.every(result => result.checkpoint.replayed));
+  });
+  const directoryReader = createEmailMailboxDirectory(directoryKeys);
+  const list = (db, workspaceId, id, options) => withWorkspaceTransaction(db, workspaceId, tx =>
+    directoryReader.listInTransaction(tx, workspaceId, { id, permissions: ['email.view'] }, options));
+
+  await t.test('reads only the encrypted directory and scopes private and shared mailboxes', async () => {
+    assert.deepEqual((await pool.query('SELECT mailbox_batch_id FROM crm.email_mailbox_directory')).rows, []);
+    const own = await list(pool, 'default', 'owner');
+    assert.deepEqual(own.map(entry => entry.id), [defaultMail.imap.id]);
+    assert.equal(own[0].email, mailbox);
+    assert.equal(own[0].verified, false);
+    assert.equal(own[0].syncEnabled, false);
+    assert.deepEqual(await list(pool, 'default', member.id), []);
+    assert.deepEqual(await list(pool, 'default', member.id, { accountId: defaultMail.archived.id }), []);
+    assert.deepEqual((await list(pool, 'default', 'owner', { accountId: defaultMail.archived.id })).map(entry => entry.active), [false]);
+    const shared = await list(pool, peer, member.id);
+    assert.deepEqual(shared.map(entry => entry.id), [peerMail.native.id]);
+    for (const name of ['imap', 'smtp', 'oauthAccountId', 'accessToken', 'password', 'lastError']) {
+      assert.ok(!JSON.stringify([...own, ...shared]).includes(name));
+    }
+  });
+
   await t.test('reopens exact bytes and source metadata after backup without requiring the current write key', async () => {
     assert.equal(results.length, selections.length);
     const listener = await restored.connect();
@@ -151,6 +216,8 @@ test('archives mailbox configuration and historical custody by workspace and res
     } finally { listener.release(); }
     const historical = { getKey, getActiveKey() { assert.fail('A leitura histórica requisitou uma chave para gravar.'); } };
     const recovered = repo(restored, historical);
+    assert.deepEqual(await list(restored, 'default', 'owner'), await list(pool, 'default', 'owner'));
+    assert.deepEqual(await list(restored, peer, member.id), await list(pool, peer, member.id));
     for (const [index, selection] of selections.entries()) {
       await withLegacyEmailMailbox(directory, manifest, selection, legacyCustody, async ({ mailbox: original }) => {
         const borrowed = await recovered.withMailbox(selection, async entry => {

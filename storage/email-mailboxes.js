@@ -7,6 +7,7 @@ import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedAct
 import { legacyEmailConfigurationMaxBytes, legacyEmailMailboxScope, withLegacyEmailMailbox, withPreparedLegacyEmail } from './legacy-email.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { archiveEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
+import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 
 const domain = 'caixas-email';
 const version = 1;
@@ -119,6 +120,20 @@ function mailboxAddress(bytes) {
   throw mismatch();
 }
 
+function mailboxDirectoryEntry(row, mailbox) {
+  let config;
+  try { config = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(mailbox.bytes)); }
+  catch { throw mismatch(); }
+  const email = mailboxAddress(mailbox.bytes);
+  const native = row.connectionKind === 'native';
+  const name = typeof config.name === 'string' ? config.name.trim() : '';
+  const lastSyncAt = mailbox.source.lastSyncAt;
+  return { id: mailbox.id, name: name && name.isWellFormed() && name.length <= 254 && !/[\u0000-\u001f\u007f]/.test(name) ? name : email,
+    email, ownerUserId: mailbox.ownerId, shared: row.visibility === 'shared', native,
+    provider: native ? nativeCoordinates(mailbox.bytes, row.lifecycle).provider : 'custom', active: row.lifecycle === 'active',
+    lastSyncAt: typeof lastSyncAt === 'string' && lastSyncAt.length <= 64 && /^[\dT:Z.+-]+$/.test(lastSyncAt) ? lastSyncAt : null };
+}
+
 const scopeFields = ({ workspaceId, sourceManifestSha256, emailPlanSha256, ordinal, identityBatchId, batchId }) =>
   [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(emailPlanSha256, 'hex'), ordinal, identityBatchId, batchId];
 
@@ -199,6 +214,7 @@ async function writeMailbox(tx, scope, ownerId, sealed) {
 
 /** Offline workspace archive. Plaintext is borrowed for the duration of an authorized read. */
 export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
+  const directory = createEmailMailboxDirectory(keyProvider);
   async function readAuthenticated(scope, use, allowMissing = false) {
     const transact = operation => withWorkspaceTransaction(pool, scope.workspaceId, operation);
     const row = await transact(tx => snapshot(tx, scope));
@@ -209,10 +225,37 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
   }
 
   async function save(scope, mailbox, row, existingOnly) {
-    const plaintext = encode(mailbox);
     const checkpoint = emailMailboxCheckpoint(scope);
-    const match = (stored, _recovered, bytes, recordedAt) => {
+    const { workspaceId, batchId } = scope;
+    const entry = mailboxDirectoryEntry(row, mailbox);
+    const transact = operation => withWorkspaceTransaction(pool, workspaceId, operation);
+    const sealDirectory = () => directory.seal(workspaceId, batchId, entry);
+    const readDirectory = async () => {
+      const stored = await transact(tx => directory.readEnvelope(tx, workspaceId, batchId));
+      if (stored) await directory.verifyEnvelope(workspaceId, batchId, stored, entry);
+      return stored;
+    };
+    const plaintext = encode(mailbox);
+    const match = async (stored, recovered, bytes, recordedAt, storedRow) => {
       if (!isDeepStrictEqual(stored, row) || !bytes.equals(plaintext)) throw mismatch();
+      const storedEntry = await readDirectory();
+      const newEntry = !storedEntry && !existingOnly ? await sealDirectory() : null;
+      const assertSnapshot = async (tx, envelope) => {
+        await verifyMailboxSnapshot(tx, scope, storedRow, recovered.ownerId);
+        await directory.assertEnvelope(tx, workspaceId, batchId, envelope);
+      };
+      if (!newEntry) await transact(tx => assertSnapshot(tx, storedEntry));
+      else {
+        const inserted = await transact(async tx => {
+          await verifyMailboxSnapshot(tx, scope, storedRow, recovered.ownerId);
+          return directory.recordInTransaction(tx, workspaceId, batchId, newEntry);
+        });
+        if (!inserted) {
+          const winner = await readDirectory();
+          if (!winner) throw mismatch();
+          await transact(tx => assertSnapshot(tx, winner));
+        }
+      }
       return { ...checkpoint, recordedAt: recordedAt.toISOString(), replayed: true };
     };
     try {
@@ -227,8 +270,12 @@ export function createEmailMailboxRepository({ pool, keyProvider } = {}) {
         finally { opened.fill(0); }
         return sealed;
       });
-      const saved = await applyImportBatch(pool, scope.workspaceId, checkpoint,
-        tx => writeMailbox(tx, scope, mailbox.ownerId, { ...row, ...envelope }));
+      const directoryEnvelope = await sealDirectory();
+      const saved = await applyImportBatch(pool, workspaceId, checkpoint, async tx => {
+        const written = await writeMailbox(tx, scope, mailbox.ownerId, { ...row, ...envelope });
+        if (!await directory.recordInTransaction(tx, workspaceId, batchId, directoryEnvelope)) throw mismatch();
+        return written;
+      });
       return saved.replayed ? await readAuthenticated(scope, match) : saved;
     } finally { plaintext.fill(0); }
   }
