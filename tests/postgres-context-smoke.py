@@ -46,6 +46,7 @@ WORKFLOW_DEFINITIONS_RESTORE_READY = "PostgreSQL: definições de automação pr
 WORKFLOW_RUNS_RESTORE_READY = "PostgreSQL: execuções de automação prontas para exportação."
 WORKFLOW_EVENTS_RESTORE_READY = "PostgreSQL: evidências de automação prontas para exportação."
 WHATSAPP_CATALOG_RESTORE_READY = "PostgreSQL: canais de WhatsApp prontos para exportação."
+AI_AGENT_ARCHIVE_RESTORE_READY = "PostgreSQL: agentes de IA prontos para exportação."
 
 
 def verify():
@@ -704,6 +705,23 @@ def verify():
         print("PostgreSQL: cópia cifrada preservou seis canais, três seleções e seus checkpoints.")
         run(*psql, "-d", "crm_whatsapp_catalog_restore_fixture", "-c", "NOTIFY crm_test_whatsapp_catalog_restore_complete")
 
+    def restore_ai_agent_archive():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_ai_agent_archive_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.ai_agent_configurations", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG68_AGENTE_PRIVADO", b"modelo_privado_mig68", b"old-route", b"11111111-1111-4111-8111-111111111111",
+                   b"44444444-4444-4444-8444-444444444444")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.ai_agent_configurations ") != 5 or dump.count(b"'configuracoes-agentes-ia'") != 5
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia do arquivo de agentes diverge dos checkpoints ou contém conteúdo privado legível.")
+        run(*psql, "-d", "crm_ai_agent_archive_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada preservou cinco configurações de agentes e seus checkpoints.")
+        run(*psql, "-d", "crm_ai_agent_archive_restore_fixture", "-c", "NOTIFY crm_test_ai_agent_archive_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -890,6 +908,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_events_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_whatsapp_catalog_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_whatsapp_catalog_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_agent_archive_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ai_agent_archive_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -1009,7 +1029,9 @@ def verify():
             "-c", "REVOKE CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_workflow_events_fixture, crm_workflow_events_restore_fixture TO crm_runtime, crm_backup",
             "-c", "REVOKE CONNECT ON DATABASE crm_whatsapp_catalog_fixture, crm_whatsapp_catalog_restore_fixture FROM PUBLIC",
-            "-c", "GRANT CONNECT ON DATABASE crm_whatsapp_catalog_fixture, crm_whatsapp_catalog_restore_fixture TO crm_runtime, crm_backup")
+            "-c", "GRANT CONNECT ON DATABASE crm_whatsapp_catalog_fixture, crm_whatsapp_catalog_restore_fixture TO crm_runtime, crm_backup",
+            "-c", "REVOKE CONNECT ON DATABASE crm_ai_agent_archive_fixture, crm_ai_agent_archive_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_ai_agent_archive_fixture, crm_ai_agent_archive_restore_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -1270,6 +1292,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-whatsapp-channels.test.js"],
                           WHATSAPP_CATALOG_RESTORE_READY, restore_whatsapp_catalog,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-ai-agent-archive.test.js"],
+                          AI_AGENT_ARCHIVE_RESTORE_READY, restore_ai_agent_archive,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")

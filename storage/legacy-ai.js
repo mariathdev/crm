@@ -1,14 +1,14 @@
 import { isLegacyChannelId, isLegacyWhatsAppAccount, readLegacyChannelRows } from './legacy-channel-source.js';
+import { createHash } from 'node:crypto';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
-import { inspectAcceptedLegacyAiSources } from './legacy-inventory.js';
+import { legacyAiAgentArchiveMetadata, legacyAiModel as modelPattern, legacyAiProviderIds as providerIds,
+  legacyAiRecordId as idPattern, maxAiAgentArchiveBytes } from './legacy-ai-agent-config.js';
+import { inspectAcceptedLegacyAiConfiguration, inspectAcceptedLegacyAiSources } from './legacy-inventory.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
 import { readLegacyWorkflowAgentReferences } from './legacy-workflows.js';
 
-const providerIds = ['openai', 'claude', 'gemini'];
 const responseStates = new Set(['pending', 'processing', 'interrupted']);
 const actionRunStates = new Set(['succeeded', 'failed', 'processing', 'uncertain', 'confirmation_required', 'cancelled']);
-const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$(?!\s)/;
-const modelPattern = /^[a-zA-Z0-9_.:-]{0,180}$(?!\s)/;
 const maxRuntimeInteger = BigInt(Number.MAX_SAFE_INTEGER);
 const bounded = (field, maximum = 480) => `CASE WHEN typeof(${field})='text' AND length(CAST(${field} AS BLOB))<=${maximum} THEN ${field} END`;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -17,6 +17,20 @@ const epoch = value => typeof value === 'bigint' && value >= 0n && value <= 8_64
 const paused = { generationPaused: true, actionsPaused: true, workersPaused: true, effectsPaused: true };
 const sourceErrors = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH']);
+const privateText = (field, maximum, configurations) => configurations ? `CAST(${bounded(field, maximum)} AS BLOB)` : bounded(field, maximum);
+
+function decodeFields(row, fields, decoder) {
+  for (const key of fields) {
+    const bytes = row[key];
+    if (!bytes) continue;
+    try { row[key] = decoder.decode(bytes); }
+    catch { row[key] = null; }
+    finally { bytes.fill(0); }
+  }
+}
+
+const sourceDecoder = (database, schema) =>
+  new TextDecoder(database.prepare(`PRAGMA ${schema}.encoding`).get().encoding, { fatal: true, ignoreBOM: true });
 
 function table(database, schema, name, required) {
   const [entry] = database.prepare('SELECT type FROM pragma_table_list WHERE schema=? AND name COLLATE BINARY=?').all(schema, name);
@@ -138,12 +152,17 @@ function actionReferences(value, catalog) {
   return { source: 'present', links };
 }
 
-function agentCatalog(database, filePresent, providers, actions) {
+function agentCatalog(database, filePresent, providers, actions, configurations) {
   const byId = new Map(), rows = [];
   if (!filePresent) return { source: 'absent', byId, rows };
   if (!table(database, 'main', 'agents', ['id', 'config', 'created_at', 'updated_at'])) return { source: 'unrecorded', byId, rows };
-  for (const row of query(database, `SELECT ${bounded('a.id', 144)} AS id, ${bounded('a.config', 262144)} AS config,
-    ${bounded('a.created_at', 160)} AS created_at, ${bounded('a.updated_at', 160)} AS updated_at FROM main.agents a ORDER BY a.id COLLATE BINARY`)) {
+  const text = (field, maximum) => privateText(field, maximum, configurations);
+  const decoder = configurations && sourceDecoder(database, 'main');
+  const name = configurations && table(database, 'main', 'agents', ['name']) ? text('a.name', 320) : 'NULL';
+  for (const row of query(database, `SELECT ${text('a.id', 144)} AS id, ${text('a.config', 262144)} AS config,
+    ${text('a.created_at', 160)} AS created_at, ${text('a.updated_at', 160)} AS updated_at, ${name} AS name
+    FROM main.agents a ORDER BY a.id COLLATE BINARY`)) {
+    if (decoder) decodeFields(row, ['id', 'name', 'config', 'created_at', 'updated_at'], decoder);
     const config = readObject(row.config), codes = [];
     if (!id(row.id)) codes.push('agent_id_invalid');
     if (!period(row)) codes.push('agent_time_invalid');
@@ -158,6 +177,7 @@ function agentCatalog(database, filePresent, providers, actions) {
       default: config?.isDefault === true, provider: provider ? { ordinal: provider.ordinal, state: provider.state } : { state: 'unverified' },
       actions: actionLinks, codes };
     rows.push(report);
+    configurations?.push({ row, config, report });
     if (id(row.id)) add(byId, row.id, report);
   }
   for (const entries of byId.values()) if (entries.length > 1) for (const row of entries) {
@@ -194,19 +214,27 @@ function workflowLinks(database, present, agents) {
   return { source: 'present', rows };
 }
 
-function legacyConfigurations(database, agents) {
+function legacyConfigurations(database, agents, configurations) {
   if (!table(database, 'inbox', 'auto_configs', ['account', 'config'])) return { source: 'unrecorded', rows: [] };
-  const mappings = new Map();
+  const mappings = new Map(), origins = new Map();
+  const text = (field, maximum) => privateText(field, maximum, true);
   if (table(database, 'main', 'migrations', ['source', 'agent_id'])) {
-    for (const row of query(database, `SELECT ${bounded('source')} AS source, ${bounded('agent_id', 144)} AS agent_id FROM main.migrations`)) {
-      if (row.source) add(mappings, row.source, row.agent_id);
+    const decoder = sourceDecoder(database, 'main');
+    for (const row of query(database, `SELECT ${text('source', 480)} AS source, ${text('agent_id', 144)} AS agent_id FROM main.migrations`)) {
+      decodeFields(row, ['source', 'agent_id'], decoder);
+      if (row.source) {
+        add(mappings, row.source, row.agent_id);
+        if (id(row.agent_id)) add(origins, row.agent_id, row.source);
+      }
     }
   }
   const rows = [];
   let ordinal = 0;
-  for (const row of query(database, `SELECT ${bounded('c.account')} AS account, ${bounded('c.config', 1048576)} AS config,
+  const decoder = sourceDecoder(database, 'inbox');
+  for (const row of query(database, `SELECT ${text('c.account', 480)} AS account, ${text('c.config', 1048576)} AS config,
     count(*) OVER(PARTITION BY c.account COLLATE BINARY) AS matches FROM inbox.auto_configs c ORDER BY c.account COLLATE BINARY`)) {
     ordinal += 1;
+    decodeFields(row, ['account', 'config'], decoder);
     const config = readObject(row.config);
     if (config && !Object.hasOwn(config, 'ai')) continue;
     const candidates = mappings.get(row.account) ?? [];
@@ -214,9 +242,13 @@ function legacyConfigurations(database, agents) {
     const codes = [];
     if (!record(config?.ai)) codes.push('legacy_ai_config_unverified');
     if (!row.account || row.matches !== 1n || candidates.length > 1) codes.push('legacy_ai_source_ambiguous');
+    if (candidates.length === 1 && new Set(origins.get(candidates[0])).size > 1) codes.push('legacy_ai_mapping_ambiguous');
     if (link && !['recorded', 'disabled'].includes(link.state)) codes.push('legacy_ai_mapped_agent_unverified');
-    rows.push({ ordinal, state: codes.length ? 'requires_review' : link ? 'migration_recorded' : 'legacy_only', codes,
-      ...(link && { agent: link }) });
+    const report = { ordinal, state: codes.length ? 'requires_review' : link ? 'migration_recorded' : 'legacy_only', codes,
+      ...(link && { agent: link }) };
+    rows.push(report);
+    configurations?.push({ account: row.account, config: config?.ai, report,
+      mappedAgentId: candidates.length === 1 && id(candidates[0]) ? candidates[0] : null });
   }
   return { source: 'present', rows };
 }
@@ -349,6 +381,111 @@ function workspaceEvidence(database, sources, workspaceId) {
 
 const filenames = { ai: 'ai.sqlite', actions: 'ai-actions.sqlite', queue: 'ai-response-queue.sqlite', workflow: 'workflows.sqlite',
   inbox: 'inbox.sqlite', channels: 'channels.sqlite' };
+const workspaceSources = databases => Object.fromEntries(Object.entries(filenames).map(([key, name]) => [key,
+  databases.find(({ file }) => file === name || file.endsWith(`/${name}`))]));
+
+export const legacyAiAgentPlanSha256 = manifestSha256 =>
+  createHash('sha256').update(JSON.stringify(['follow-leadz.crm.ai-agent-configurations', 1, manifestSha256])).digest('hex');
+
+const archiveSourceFailure = () => Object.assign(new Error('A configuração de agentes diverge da cópia aceita.'), { code: 'LEGACY_AI_INVALID' });
+
+function attachmentLookup(database) {
+  const complete = table(database, 'inbox', 'quick_replies', ['id', 'audio_id'])
+    && table(database, 'inbox', 'audio_clips', ['id', 'bytes']) && table(database, 'inbox', 'attachment_details', ['id', 'kind']);
+  if (!complete) return () => 'unrecorded';
+  const lookup = database.prepare(`SELECT d.kind, typeof(a.bytes)='blob' AND length(a.bytes)>0 AS available
+    FROM inbox.quick_replies q LEFT JOIN inbox.audio_clips a ON a.id=q.audio_id
+    LEFT JOIN inbox.attachment_details d ON d.id=a.id WHERE typeof(q.id)='integer' AND q.id=? LIMIT 2`);
+  return attachmentId => {
+    const candidates = lookup.all(attachmentId);
+    if (candidates.length !== 1) return candidates.length ? 'ambiguous' : 'missing';
+    const [row] = candidates;
+    return row.available && ['image', 'video', 'document'].includes(row.kind) ? 'present_unverified' : 'ineligible';
+  };
+}
+
+function* agentConfigurations(database, scope) {
+  const { sources, selection: { workspaceId }, currentCount, legacyCount } = scope;
+  const providers = readProviders(database, sources.ai.status === 'present', workspaceId);
+  const actions = actionCatalog(database, sources.actions.status === 'present');
+  const current = [], legacy = [];
+  const agents = agentCatalog(database, sources.ai.status === 'present', providers, actions, current);
+  const old = legacyConfigurations(database, agents, legacy);
+  if (agents.source === 'present' && current.length !== currentCount) throw archiveSourceFailure();
+  if (old.source === 'present' && legacy.some(({ report }) => report.ordinal > legacyCount)) throw archiveSourceFailure();
+  const unresolvedDefault = current.some(({ config }) => typeof config?.isDefault !== 'boolean');
+  const attachment = attachmentLookup(database);
+  const countKnowledge = table(database, 'main', 'knowledge', ['agent_id'])
+    && database.prepare('SELECT count(*) AS count FROM main.knowledge WHERE agent_id COLLATE BINARY=?');
+  const links = config => Array.isArray(config?.attachmentIds) ? config.attachmentIds.map((key, index) => ({ position: index + 1,
+    state: Number.isSafeInteger(key) && key > 0 ? attachment(key) : 'ineligible' })) : [];
+  if (agents.source === 'unrecorded') for (let ordinal = 1; ordinal <= currentCount; ordinal += 1) {
+    yield { ordinal, codes: ['agent_configuration_schema_unrecorded'] };
+  }
+  for (const { row, config, report } of current) {
+    const defaultState = !report.default ? 'not_selected' : report.codes.includes('agent_default_ambiguous') ? 'ambiguous'
+      : unresolvedDefault ? 'unverified' : config.enabled ? 'selected' : 'recorded_disabled';
+    const definition = { id: row.id, name: row.name, config, createdAt: row.created_at, updatedAt: row.updated_at };
+    const evidence = { defaultState, providerState: report.provider.state, legacyState: 'not_applicable', actions: report.actions,
+      attachments: links(config), knowledgeCount: countKnowledge ? countKnowledge.get(row.id).count : null };
+    yield { ordinal: report.ordinal, codes: report.codes, payload: !report.codes.includes('agent_id_ambiguous')
+      ? { kind: 'agent', sourceOrdinal: report.ordinal, definition, evidence } : null };
+  }
+  if (old.source === 'unrecorded') for (let index = 1; index <= legacyCount; index += 1) {
+    yield { ordinal: currentCount + index, codes: ['agent_configuration_schema_unrecorded'] };
+  }
+  for (const { account, config, mappedAgentId, report } of legacy) {
+    const evidence = { defaultState: 'unrecorded', providerState: providers.byId.get(config?.provider)?.state ?? 'unverified',
+      legacyState: report.state, actions: actionReferences(undefined, actions), attachments: links(config), knowledgeCount: null };
+    yield { ordinal: currentCount + report.ordinal, codes: report.codes, payload: !report.codes.includes('legacy_ai_source_ambiguous')
+      ? { kind: 'legacy', sourceOrdinal: report.ordinal, definition: { account, config, mappedAgentId }, evidence } : null };
+  }
+}
+
+async function withAgentScan(directory, scope, use) {
+  const { sources, selection } = scope;
+  return inspectAcceptedLegacyAiConfiguration(directory, selection.workspaceId, sources, async database => {
+    let active = true, busy = false, borrowed;
+    try {
+      return await use(async consume => {
+        if (!active || busy || typeof consume !== 'function') throw archiveSourceFailure();
+        busy = true;
+        try {
+          for (const { ordinal, codes, payload } of agentConfigurations(database, scope)) {
+            if (!active) throw archiveSourceFailure();
+            const metadata = legacyAiAgentArchiveMetadata(payload);
+            const bytes = metadata ? Buffer.from(JSON.stringify(payload)) : null;
+            borrowed = bytes;
+            try {
+              await consume(bytes && bytes.length <= maxAiAgentArchiveBytes ? { ordinal, metadata, bytes }
+                : { ordinal, codes, code: 'agent_configuration_requires_review' });
+            } finally { bytes?.fill(0); borrowed = null; }
+            if (!active) throw archiveSourceFailure();
+          }
+        } finally { busy = false; }
+      });
+    } finally { active = false; borrowed?.fill(0); }
+  });
+}
+
+/** Prepare only private agent configuration, never a provider or action vault. */
+export async function prepareLegacyAiAgentArchiveSource(directory, acceptedInventory, workspaceId) {
+  const manifest = structuredClone(acceptedInventory);
+  const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
+  const company = manifest.workspaces.find(({ id }) => id === workspaceId);
+  if (!company) throw archiveSourceFailure();
+  const sources = workspaceSources(company.databases);
+  const countRows = (source, table) => Number(source?.tables?.find(({ name }) => name === table)?.rows ?? 0);
+  const currentCount = countRows(sources.ai, 'agents'), legacyCount = countRows(sources.inbox, 'auto_configs');
+  const count = currentCount + legacyCount;
+  if (![currentCount, legacyCount, count].every(value => Number.isInteger(value) && value >= 0 && value <= 2_147_483_647)) throw archiveSourceFailure();
+  const selection = Object.freeze({ workspaceId, sourceManifestSha256, aiAgentPlanSha256: legacyAiAgentPlanSha256(sourceManifestSha256) });
+  const status = company.provisioned ? 'ready' : 'unprovisioned';
+  return { selection, status, count, withRecords(use) {
+    if (status !== 'ready' || typeof use !== 'function') throw archiveSourceFailure();
+    return withAgentScan(directory, { sources, selection, currentCount, legacyCount }, use);
+  } };
+}
 
 /** Inventory a frozen workspace without opening vault keys, running queued work or contacting providers. */
 export async function inventoryLegacyAi(directory, acceptedInventory) {
@@ -361,8 +498,7 @@ export async function inventoryLegacyAi(directory, acceptedInventory) {
         workspaces.push({ workspaceId, status: 'unprovisioned' });
         continue;
       }
-      const sources = Object.fromEntries(Object.entries(filenames).map(([key, name]) => [key,
-        databases.find(({ file }) => file === name || file.endsWith(`/${name}`))]));
+      const sources = workspaceSources(databases);
       const evidence = await inspectAcceptedLegacyAiSources(directory, workspaceId, sources, database => workspaceEvidence(database, sources, workspaceId));
       workspaces.push({ workspaceId, status: 'ready', ...evidence });
     }

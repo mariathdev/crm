@@ -1235,8 +1235,8 @@
         "Ensaiar duas empresas, configuração antiga, retomada e restauro com chaves históricas."
       ],
       "priority": 95,
-      "passes": false,
-      "notes": "Plano 04-70. O inventário da MIG-66 foi aceito."
+      "passes": true,
+      "notes": "Plano 04-70 aprovado em revisão independente. Cinco configurações restauradas de três empresas com chaves históricas e geração pausada."
     },
     {
       "id": "MIG-69",
@@ -1250,6 +1250,19 @@
       "priority": 96,
       "passes": false,
       "notes": "Plano 04-71. O inventário da MIG-66 foi aceito."
+    },
+    {
+      "id": "MIG-70",
+      "title": "Arquivar credenciais legadas e desativações de provedores",
+      "description": "Autenticar a origem autorizada, cifrar credenciais armazenadas e preservar o bloqueio de fallback dos provedores.",
+      "acceptanceCriteria": [
+        "Autenticar a chave custodiada para a origem aceita e registrar limitações de proveniência.",
+        "Cifrar e vincular o envelope a empresa, provedor e checkpoint, preservando desativações.",
+        "Ensaiar duas empresas, ausência, chave divergente, retomada e restauro com a geração pausada."
+      ],
+      "priority": 97,
+      "passes": false,
+      "notes": "Plano 04-72. O inventário da MIG-66 foi aceito."
     }
   ]
 }

@@ -122,7 +122,8 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.workflow_runs') IS NULL
        AND to_regclass('crm.workflow_event_evidence') IS NULL
        AND to_regclass('crm.whatsapp_channels') IS NULL
-       AND to_regclass('crm.whatsapp_channel_selections') IS NULL")"
+       AND to_regclass('crm.whatsapp_channel_selections') IS NULL
+       AND to_regclass('crm.ai_agent_configurations') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
 fi
@@ -132,7 +133,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 37 ]]
+[[ ${#applied_versions[@]} == 38 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -170,8 +171,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[34]}" == 35\|workflow-runs\|* ]]
 [[ "${applied_versions[35]}" == 36\|workflow-event-evidence\|* ]]
 [[ "${applied_versions[36]}" == 37\|whatsapp-channel-catalog\|* ]]
+[[ "${applied_versions[37]}" == 38\|ai-agent-configurations\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 037 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 038 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -202,9 +204,9 @@ BEGIN
                       'crm.oauth_grants'::regclass, 'crm.email_mailboxes'::regclass, 'crm.email_cursors'::regclass,
                       'crm.email_messages'::regclass, 'crm.email_attachments'::regclass, 'crm.workflow_definitions'::regclass,
                       'crm.workflow_runs'::regclass, 'crm.workflow_event_evidence'::regclass,
-                      'crm.whatsapp_channels'::regclass, 'crm.whatsapp_channel_selections'::regclass)
+                      'crm.whatsapp_channels'::regclass, 'crm.whatsapp_channel_selections'::regclass, 'crm.ai_agent_configurations'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 47 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 48 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

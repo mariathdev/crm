@@ -329,6 +329,12 @@ Use `inventoryLegacyAi(directory, manifest)` sobre a cópia aceita. O leitor cru
 
 `protected_unverified` descreve um envelope com formato reconhecido. A carga privada deverá autenticar os envelopes com as chaves e vínculos da origem. `environment_unverified` aponta a possibilidade de configuração externa da empresa original. Os processos de recuperação tratam uma confirmação pendente como revisão e um trabalho interrompido ou com resultado persistido como efeito incerto. Uma revisão da fila sem histórico suficiente também fica pendente. As leituras do inventário ocorrem com geração, ações e workers pausados. [Inventário](../legacy-ai.js) · [Ensaio com duas empresas](../../tests/legacy-ai.test.js)
 
+### Arquivo cifrado das configurações dos agentes
+
+Depois da carga de identidades, execute `importLegacyAiAgents({ pool, auditPool, keyProvider }, directory, manifest, { workspaceId })`. O arquivo cifra nome, instruções, treinamento, parâmetros e vínculos históricos de provedores, ações e materiais. Configurações antigas de `auto_configs.ai` mantêm campos e posições do formato de origem. Os estados de seleção `selected`, `ambiguous` e `unverified` descrevem a configuração histórica. Vínculos de migração conflitantes ficam em revisão e os recursos referenciados aguardam recuperação e validação próprias.
+
+O ordinal do arquivo usa a posição no catálogo de agentes. Para a configuração histórica, ele soma o tamanho desse catálogo à posição em `auto_configs`. Assim posições ocupadas por automações sem configuração de IA podem ficar vazias. `withArchivedAiAgent` abre os bytes autenticados no callback autorizado usando empresa, manifesto, `aiAgentPlanSha256` e ordinal. Inclua `crm.ai_agent_configurations`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-agent-configuration`. A recuperação mantém geração, ações e efeitos pausados. [Migração](038-ai-agent-configurations.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-agent-archive.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

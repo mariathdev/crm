@@ -352,3 +352,9 @@ export function inspectAcceptedLegacyAiSources(directory, workspaceId, { ai, act
     [inboxSource, inbox], [channelSource, channels]];
   return inspectAcceptedSources(directory, workspaceId, files, inspect, { primary: aiSource, recheckSources: true });
 }
+
+/** Open only the frozen configuration and reference catalogs required by the agent archive. */
+export function inspectAcceptedLegacyAiConfiguration(directory, workspaceId, { ai, actions, inbox }, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[aiSource, ai], [actionSource, actions], [inboxSource, inbox]], inspect,
+    { primary: aiSource, recheckSources: true });
+}

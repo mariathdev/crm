@@ -309,3 +309,11 @@ SELECT NOT EXISTS (
   \ir 037-whatsapp-channel-catalog.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (37, 'whatsapp-channel-catalog');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 38
+) AS apply_038 \gset
+\if :apply_038
+  \ir 038-ai-agent-configurations.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (38, 'ai-agent-configurations');
+\endif
