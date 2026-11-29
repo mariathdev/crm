@@ -47,14 +47,19 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!editing&&(method!=='GET'||stages))return false;
   const input=editing?await read():null;
   const member=await currentMember();
+  const leadAccessVersion=runtime.leadAccessVersion();
   const {pipelines,defaultPipelineId,canManageCatalog,canManageRouting}=await runtime.readBoard({pipelineId:id,
    canRead:row=>canAccessLead(member,row),includeHistory:false,includeActivity:false,checkAccess:()=>currentMember()});
   await currentMember();
+  runtime.assertLeadAccessVersion(leadAccessVersion);
   if(!id)return respond({pipelines,defaultPipelineId,canManageCatalog,canManageRouting});
   const pipeline=pipelines.find(row=>row.id===id);
   if(editing){
    const saved=await runtime.savePipelineStages(id,input.stages,requirePipelineEditor);
-   return respond({pipeline:{...pipeline,...saved},stages:saved.stages});
+   runtime.publishUpdate();
+   const result={...pipeline,...saved};
+   if(runtime.leadAccessVersion()!==leadAccessVersion)delete result.leadCount;
+   return respond({pipeline:result,stages:saved.stages});
   }
   if(!pipeline)unavailable();
   return respond({pipeline});

@@ -86,6 +86,10 @@ export function normalizeStoredMembershipPermissions(value) {
 export function hasPermission(user, permission) {
   return validPermissions.has(permission) && Array.isArray(user?.permissions) && user.permissions.includes(permission);
 }
+
+export function canReadTeamDirectory(user) {
+  return ['inbox.view', 'inbox.assign', 'tasks.view', 'calendar.view', 'email.view'].some(capability => hasPermission(user, capability));
+}
 export function canDelegate(user, permissions) {
   try { return normalizePermissions(permissions).every(permission => hasPermission(user, permission)); }
   catch { return false; }

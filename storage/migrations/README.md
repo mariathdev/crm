@@ -491,4 +491,10 @@ Nesta etapa a reversão consiste em parar o projeto descartável. O banco em mem
 
 ### Empresas criadas no destino
 
-A migra??o 059 cria a empresa, o v?nculo protegido do fundador e o cat?logo inicial no mesmo commit. A empresa nova mant?m uma refer?ncia cifrada ao lote e ao hash original do cat?logo. A verifica??o de partida autentica ambos junto ao v?nculo do fundador. O replay do lote antigo conserva suas contagens e verifica as empresas criadas depois do corte separadamente. O ensaio exige WebAuthn e origem autorizada para criar empresas quando MFA est? ativo. [Migra??o](059-auth-workspace-creations.sql) ? [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+A migração 059 cria a empresa, o vínculo protegido do fundador e o catálogo inicial no mesmo commit. A empresa nova mantém uma referência cifrada ao lote e ao hash original do catálogo. A verificação de partida autentica ambos junto ao vínculo do fundador. O replay do lote antigo conserva suas contagens e verifica as empresas criadas depois do corte separadamente. O ensaio exige WebAuthn e origem autorizada para criar empresas quando MFA está ativo. [Migração](059-auth-workspace-creations.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Caixa de entrada e responsáveis
+
+O escritor publica avisos de atualização por empresa. Cada conexão verifica o vínculo e agrupa avisos enquanto uma verificação está em curso. Troca de empresa, saída e revogação encerram as conexões afetadas. O executor também avisa quando concilia um envio vencido.
+
+A migração 060 guarda o responsável vigente como uma revisão cifrada com autoria e valores anterior e novo. A atribuição congela o lote importado, limita o responsável a um membro ativo da empresa e altera a autorização usada pelo executor. A API relê a autoridade na transação de envio e cancelamento. O ensaio verifica que a delegação restringe a leitura e bloqueia envios agendados pelo responsável anterior. Inclua `crm.inbox_contact_assignments` no restauro. O retorno a uma cópia antiga é bloqueado enquanto houver revisões sem conciliação. [Migração](060-inbox-contact-assignments.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

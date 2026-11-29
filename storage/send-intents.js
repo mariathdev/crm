@@ -213,7 +213,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
             AND job.state IN ('pending','reserved','blocked')
           FOR UPDATE OF job`, [workspaceId, contactId, intentId, legacyId]);
         if (!row || !await openSchedule(workspaceId, contactId, row)) return false;
-        await assertCurrent();
+        await assertCurrent(tx);
         const cancelled = await tx.query(`UPDATE crm.send_intents job SET state='cancelled', lease_id=NULL, lease_expires_at=NULL, blocked_reason=NULL
           WHERE workspace_id=$1 AND id=$2 AND NOT EXISTS (SELECT 1 FROM crm.send_attempts attempt
             WHERE attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id)`, [workspaceId, row.id]);

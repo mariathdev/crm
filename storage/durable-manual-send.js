@@ -5,10 +5,10 @@ import { describeSendMedia } from './send-media.js';
 const immediate = '1970-01-01T00:00:00.000Z';
 
 /** Ports must authorize against the active writer and share its transaction for all local writes. */
-export function createDurableManualSend({ workspaceId, pool, keyProvider, authorize, send, recordConfirmation, mediaStore }) {
+export function createDurableManualSend({ workspaceId, pool, keyProvider, authorize, send, recordConfirmation, mediaStore, onReconciled }) {
   if (typeof recordConfirmation !== 'function') throw new TypeError('Informe a gravação transacional do histórico.');
   const repository = createSendIntentRepository({ pool, keyProvider, recordConfirmation });
-  const run = createManualSendWorker({ repository, authorize, send });
+  const run = createManualSendWorker({ repository, authorize, send, onReconciled });
   async function accept({ commandId, actorId, leadId, channelId, body, resolveDelivery, assertCurrent, upload, dueAt, usedDraft = false }, legacyScheduleId) {
     const availableAt = dueAt ?? immediate;
     let media = upload && describeSendMedia(upload);
@@ -44,13 +44,13 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
         const queued = await repository.enqueue(workspaceId, { kind: 'manual-message', commandId, availableAt,
           actorId, leadId, channelId: selectedChannel, accountId, body, ...(media && { media }), ...(dueAt && { scheduled: true }),
           ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }) }, async (tx, newJobId) => {
-          await assertCurrent();
+          await assertCurrent(tx);
           const denied = await authorize({ tx, workspaceId, actorId, leadId, channelId: selectedChannel, accountId });
           if (denied !== null) throw Object.assign(new Error('O envio perdeu a autorização.'), { code: 'SEND_NOT_AUTHORIZED' });
           if (dueAt) await repository.linkScheduleInTransaction(tx, workspaceId, leadId, newJobId, legacyScheduleId);
           if (media) {
             await mediaStore.stage(workspaceId, newJobId, media, bytes);
-            await assertCurrent();
+            await assertCurrent(tx);
           }
         });
         jobId = queued.jobId;

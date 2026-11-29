@@ -27,7 +27,7 @@ import { visibleWorkflow,prepareWorkflowInput } from './workflow-access.js';
 import { enforceRoutePermissions } from './route-permissions.js';
 import { requireLeadAccess, visibleLead, scopedAnalytics, canReadAttachment } from './access-scope.js';
 import { convertVoiceNote } from './audio.js';
-import { RequestError,json,readJson,requiredText,uploadedAttachment,attachmentMessageBody,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit } from './server-utils.js';
+import { RequestError,json,readJson,requiredText,uploadedAttachment,attachmentMessageBody,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit,writeAuthorizedInboxEvent } from './server-utils.js';
 
 const directory=resolve(process.env.DATA_DIR||'data');
 const port=Number(process.env.PORT??3000);if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT inválida');
@@ -141,7 +141,7 @@ function getRuntime(id){
 async function trackWorkspaceRequest(request, response) {
   const binding=await auth.sessionBinding(request);
   if(!binding||response.destroyed)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
-  const state={active:true};
+  const state={active:true,binding};
   const requests=workspaceRequests.get(binding)??new Set();
   requests.add(state);
   workspaceRequests.set(binding,requests);
@@ -152,7 +152,7 @@ async function trackWorkspaceRequest(request, response) {
   });
   return state;
 }
-function closeStaleAccess(previousBinding, response) {
+function closeStaleAccess(previousBinding, response, recheckOtherSessions = false) {
   const cookies = [response.getHeader('Set-Cookie') ?? []].flat();
   const changed = cookies.some(cookie => typeof cookie === 'string' && cookie.startsWith('follow_leadz_session='));
   if(changed&&previousBinding){
@@ -160,7 +160,8 @@ function closeStaleAccess(previousBinding, response) {
     workspaceRequests.delete(previousBinding);
   }
   for (const runtime of runtimes.values()) for (const stream of runtime.subscribers) {
-    if ((changed && previousBinding && stream.crmSessionBinding === previousBinding) || !stream.crmSessionCurrent()) stream.end();
+    if (changed && previousBinding && stream.crmSessionBinding === previousBinding) stream.end();
+    else if (!changed || recheckOtherSessions) void writeAuthorizedInboxEvent(stream);
   }
 }
 function onOwnerRecovered() {
@@ -275,7 +276,7 @@ const server=createServer(async(request,response)=>{
   const previousBinding=audienceChange?await auth.sessionBinding(request):null;
   if(await auth.handleRoute({path,method,request,response,readJson,json,onOwnerRecovered})){
    if(!demoWriter&&path==='/api/auth/setup'&&method==='POST'&&auth.status().initialized)clearPrivateBootstrap();
-   if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response);
+   if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response,path==='/api/auth/mfa/finish'||path==='/api/auth/logout-all');
    return;
   }
   const publicAsset=path==='/login'||path==='/login.js'||path==='/auth-webauthn.js'||path==='/login.css'||path==='/invite.js'||path==='/invite.css'||path==='/brand-system.css'||path==='/oauth-complete'||path==='/oauth-complete.js'||path==='/oauth-complete.css'||path.startsWith('/brand/');
@@ -289,7 +290,6 @@ const server=createServer(async(request,response)=>{
   const analytics=scopedAnalytics(runtime,user);
   const objectLead=/^\/api\/leads\/(\d+)(?:\/|$)/.exec(path);
   let postgresLead;
-  const scopedLead = id => runtime.loadLead ? postgresLead : crm.get(id);
   const currentMember=async(input=request,tx)=>{
     if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
     const member=await auth.requireWorkspace(input,user.workspaceId,tx);
@@ -301,10 +301,20 @@ const server=createServer(async(request,response)=>{
     }
     return member;
   };
+  const requireCurrentLead = async (id, tx) => {
+    if (tx && runtime.readLeadAuthority) {
+      return requireLeadAccess(await currentMember(request, tx), await runtime.readLeadAuthority(id, tx));
+    }
+    const version = runtime.leadAccessVersion?.();
+    const lead = runtime.readLeadAuthority ? await runtime.readLeadAuthority(id) : crm.get(id);
+    const member = await currentMember();
+    runtime.assertLeadAccessVersion?.(version);
+    return requireLeadAccess(member, lead);
+  };
   const readWorkspaceJson=async(input,limit)=>{
     const payload=await readJson(input,limit);
-    const member=await currentMember(input);
-    if(objectLead)requireLeadAccess(member,scopedLead(Number(objectLead[1])));
+    if(objectLead)await requireCurrentLead(Number(objectLead[1]));
+    else await currentMember(input);
     return payload;
   };
   const requireCapability=capability=>{if(!hasPermission(user,capability))throw new RequestError(403,'Esta ação não está liberada para o seu usuário.');};
@@ -324,7 +334,7 @@ const server=createServer(async(request,response)=>{
     }
     if (data.upload && (typeof data.upload !== 'object' || Array.isArray(data.upload))) throw new RequestError(400, 'Informe um anexo válido.');
     const member = await currentMember();
-    const assertCurrent = async () => requireLeadAccess(await currentMember(), scopedLead(lead.id));
+    const assertCurrent = tx => requireCurrentLead(lead.id, tx);
     await assertCurrent();
     let upload;
     try {
@@ -528,18 +538,23 @@ const server=createServer(async(request,response)=>{
       return response.end(contents);
     }
     if (method === 'GET' && path === '/api/events') {
-      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
-      response.write('event: inbox\ndata: ready\n\n');
-      response.crmSessionBinding=auth.sessionBinding(request);
-      response.crmSessionCurrent=()=>{
+      const checkAccess = auth.readSession ? () => {
         const active=auth.readSession(request);
         return active?.id===user.id&&active.workspaceId===user.workspaceId;
-      };
+      } : () => currentMember().then(() => true, () => false);
+      if (!await checkAccess()) throw new RequestError(401, 'A sessão ou conta ativa foi alterada.');
+      if (response.destroyed || response.writableEnded) return;
+      const binding = authority.binding;
+      if ([...subscribers].filter(stream => stream.crmSessionBinding === binding && !stream.writableEnded).length >= 8) {
+        throw new RequestError(429, 'Limite de abas com atualização em tempo real para esta sessão.');
+      }
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+      response.write('event: inbox\ndata: ready\n\n');
+      response.crmSessionBinding=binding;
+      response.crmSessionCurrent=checkAccess;
       subscribers.add(response);
       const heartbeat = setInterval(() => {
-        if(!response.crmSessionCurrent()){response.end();return;}
-        if (response.writableNeedDrain) response.destroy();
-        else response.write(': heartbeat\n\n');
+        void writeAuthorizedInboxEvent(response, ': heartbeat\n\n');
       }, 20000);
       response.on('close', () => {
         subscribers.delete(response);
@@ -556,9 +571,11 @@ const server=createServer(async(request,response)=>{
     if (method === 'GET' && path === '/api/board') {
       if (runtime.readBoard) {
         const member = await currentMember();
+        const leadAccessVersion = runtime.leadAccessVersion();
         const board = await runtime.readBoard({ pipelineId: params.get('pipelineId'), canRead: lead => canAccessLead(member, lead),
           includeHistory: hasPermission(member, 'inbox.view'), checkAccess: currentMember });
         const active = await currentMember();
+        runtime.assertLeadAccessVersion(leadAccessVersion);
         return json(response, 200, { ...board, leads: board.leads.map(lead => visibleLead(active, lead)) }, historyPageResponseLimit);
       }
       const leads=crm.leads().filter(lead=>{try{requireLeadAccess(user,lead);return true;}catch{return false;}}).map(lead=>({...visibleLead(user,lead),optedOut:crm.optedOut(lead.id),channels:leadChannels(lead.id),nativeLabels:lead.channel==='whatsapp'?nativeForLead(lead.id):[]}));
@@ -672,6 +689,7 @@ const server=createServer(async(request,response)=>{
       const { stages, pipelineId } = await readWorkspaceJson(request);
       if (runtime.savePipelineStages) {
         const saved = await runtime.savePipelineStages(pipelineId, stages, requirePipelineEditor, { existingIdsOnly: true });
+        publishUpdate();
         return json(response, 200, saved.stages);
       }
       const selected = pipelineId === undefined ? crm.defaultPipelineId() : pipelineId;
@@ -734,9 +752,11 @@ const server=createServer(async(request,response)=>{
       let allowed=false;
       try {
         if (media && (mediaMatch[1] !== 'audio' || media.kind === 'audio')) {
+          const leadAccessVersion = runtime.leadAccessVersion?.();
           const lead = media.authorizedLeadId === undefined ? null : runtime.loadLead
             ? await runtime.loadLead(media.authorizedLeadId, { commercial: false }) : crm.get(media.authorizedLeadId);
           const member=await currentMember();
+          runtime.assertLeadAccessVersion?.(leadAccessVersion);
           allowed=canReadMedia(member) &&
             (media.authorizedLeadId===undefined||canAccessLead(member,lead));
         }
@@ -782,7 +802,7 @@ const server=createServer(async(request,response)=>{
     if (scheduleMatch) {
       const leadId = Number(scheduleMatch[1]);
       if (runtime.cancelDurableSchedule) {
-        const assertCurrent = async () => requireLeadAccess(await currentMember(), scopedLead(leadId));
+        const assertCurrent = tx => requireCurrentLead(leadId, tx);
         if (method === 'DELETE' && scheduleMatch[2]) {
           await assertCurrent();
           const cancelled = await runtime.cancelDurableSchedule(leadId, scheduleMatch[2], assertCurrent);
@@ -840,9 +860,11 @@ const server=createServer(async(request,response)=>{
         const viewInbox=hasPermission(user,'inbox.view');
         const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
         const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
+        const leadAccessVersion = runtime.leadAccessVersion?.();
         const refreshed = runtime.loadLead
           ? await runtime.loadLead(lead.id, { canRead: async candidate => canAccessLead(await currentMember(), candidate) }) : crm.get(lead.id);
         const member=await currentMember();
+        runtime.assertLeadAccessVersion?.(leadAccessVersion);
         const currentLead=requireLeadAccess(member,refreshed);
         const catalog=pool.listChannels({includeArchived:true});
         const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));
@@ -866,13 +888,22 @@ const server=createServer(async(request,response)=>{
             if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');
             change = { label: { action: data.label.action, value } };
             capability = 'tags.manage';
+          } else if (data.assignment !== undefined) {
+            const assignment = data.assignment;
+            if (!assignment || typeof assignment !== 'object' || Array.isArray(assignment)
+              || Object.keys(assignment).some(key => key !== 'userId')
+              || (assignment.userId != null && typeof assignment.userId !== 'string')) {
+              throw new RequestError(400, 'Escolha um atendente ativo desta empresa.');
+            }
+            change = { assignment: { userId: assignment.userId || null } };
           } else throw new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
           const result = await runtime.editContact(lead.id, change, async tx => {
             const editor = await currentMember(request, tx);
-            if (!hasPermission(editor, capability)) throw new RequestError(403, 'Esta ação não está liberada para o seu usuário.');
+            if (capability && !hasPermission(editor, capability)) throw new RequestError(403, 'Esta ação não está liberada para o seu usuário.');
             return editor;
           }, canAccessLead);
           publishUpdate();
+          if (!canAccessLead(result.editor, result.lead)) return json(response, 200, { id: lead.id });
           return json(response, 200, visibleLead(result.editor, result.lead));
         }
         if(data.profile){requireCapability('leads.edit');crm.updateLead(lead.id,data.profile,actor);runtime.emailService.linkKnownMessagesForLead(lead.id);

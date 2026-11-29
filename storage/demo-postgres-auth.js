@@ -1,7 +1,7 @@
 import { AuthError, assertWorkspaceIdentity } from '../auth.js';
 import { formatAuthCookie, hashAuthToken, readAuthCookie, sessionTtlMs } from '../auth-session.js';
 import { isPostgresWorkspaceId, withPostgresTransaction } from './postgres.js';
-import { hasPermission, permissionMetadata } from '../permissions.js';
+import { canReadTeamDirectory, hasPermission, permissionMetadata } from '../permissions.js';
 
 const tokenHashFor = request => {
   const token = readAuthCookie(request);
@@ -156,6 +156,16 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, see
         else if (method === 'GET' && path === '/api/permissions') {
           await requireWorkspace(request);
           json(response, 200, permissionMetadata());
+        }
+        else if (method === 'GET' && path === '/api/team/directory') {
+          const user = await requireWorkspace(request);
+          const checkDirectoryAccess = member => {
+            if (!canReadTeamDirectory(member)) throw new AuthError(403, 'Seu acesso não permite consultar os responsáveis pelo atendimento.', 'permission_denied');
+          };
+          checkDirectoryAccess(user);
+          const members = (await identity.team(user.workspaceId, { activeOnly: true })).map(({ id, name }) => ({ id, name }));
+          checkDirectoryAccess(await requireWorkspace(request, user.workspaceId));
+          json(response, 200, { members });
         }
         else if (method === 'GET' && path === '/api/team') {
           const user = await requireWorkspace(request);

@@ -1539,11 +1539,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal((await editLabel('remove', protectedLabel)).status, 200);
       const reader = await api('/api/auth/login', { email: leadsOnlyEmail, password });
       assert.equal((await editLabel('add', 'Alteração recusada', reader.cookie)).status, 403);
+      const intents = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory),
+        recordConfirmation: () => assert.fail('A tentativa expirada não deve ser confirmada.') });
+      await exercisePostgresInboxEvents(api, { owner, reader, password, peer: workspaces[1].id, editLabel, intents });
       const board = await api('/api/board', undefined, owner.cookie);
       assert.deepEqual(JSON.parse(board.body).leads.find(lead => lead.id === 2).labels, ['Cliente A', 'Cliente B']);
       await withWorkspaceTransaction(pool, 'default', async tx => {
         const { rows } = await tx.query('SELECT revision,ciphertext FROM crm.inbox_contact_label_history ORDER BY revision');
-        assert.deepEqual(rows.map(row => row.revision), ['1', '2', '3']);
+        assert.deepEqual(rows.map(row => row.revision), ['1', '2', '3', '4', '5']);
         assert.ok(rows.every(row => !row.ciphertext.includes('Cliente A')));
       });
       await withWorkspaceTransaction(pool, workspaces[1].id, async tx => {
@@ -1555,7 +1558,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const indexed = value => lookup.findContactIdsByIdentifier('default', { kind: 'email', value, allowedContactIds: ['2'] });
       assert.deepEqual((await indexed(frozenEmail)).contactIds, ['2']);
       assert.equal((await profile({ email: 'invalido' })).status, 400);
-      assert.equal((await profile({ name: 'Operação recusada' }, reader.cookie)).status, 403);
+      const reactivatedReader = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+      assert.equal((await profile({ name: 'Operação recusada' }, reactivatedReader.cookie)).status, 403);
+      await exerciseContactAssignments(api, { pool, owner, reader: reactivatedReader, password, peer: workspaces[1].id });
       assert.equal((await profile({ email: emailBefore })).status, 200);
       assert.deepEqual((await indexed(frozenEmail)).contactIds, []);
       assert.deepEqual((await indexed(emailBefore)).contactIds, ['2']);
@@ -1628,8 +1633,11 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
   chmodSync(join(objectDirectory, 'outgoing'), 0o700);
   writeFileSync(join(directory, 'postgres-demo-writer.json'), JSON.stringify({ ...configuration, database, objectDirectory }),
     { mode: 0o600, flag: 'wx' });
-  const summarize = db => Promise.all(workspaces.map(({ id }) => withWorkspaceTransaction(db, id, async tx =>
-    (await tx.query('SELECT state,count(*)::integer AS total FROM crm.send_intents GROUP BY state ORDER BY state')).rows)));
+  const summarize = db => Promise.all(workspaces.map(({ id }) => withWorkspaceTransaction(db, id, async tx => {
+    const jobs = (await tx.query('SELECT state,count(*)::integer AS total FROM crm.send_intents GROUP BY state ORDER BY state')).rows;
+    const assignments = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_assignments ORDER BY contact_id,revision')).rows;
+    return { jobs, assignments };
+  })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   try {
@@ -1654,6 +1662,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(contact.email, null);
       assert.deepEqual(contact.labels, ['Cliente A', 'Cliente B']);
       assert.equal(contact.draft, null);
+      assert.equal(contact.assigned_user_id, 'owner');
       assert.equal(messages.filter(message => message.body === draft).length, 1);
       assert.ok(schedules.some(row => row.id === pastScheduleId && row.historical && row.status === 'sent'));
       assert.deepEqual(contact.pipelineStages.map(([, name]) => name), ['Espera', 'Qualificação revisada no PostgreSQL']);
@@ -1993,6 +2002,128 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
+async function exercisePostgresInboxEvents(api, { owner, reader, password, peer, editLabel, intents }) {
+  assert.equal((await api('/api/events')).status, 401);
+  const homeLogin = await api('/api/auth/login', { email: ownerEmail, password });
+  const otherLogin = await api('/api/auth/login', { email: ownerEmail, password });
+  const otherCompany = await api('/api/accounts/switch', { workspaceId: peer }, otherLogin.cookie);
+  assert.equal(otherCompany.status, 200, otherCompany.body);
+  const home = await api.openEvents(homeLogin.cookie);
+  try {
+    const other = await api.openEvents(otherCompany.cookie);
+    try {
+      assert.equal(home.status, 200);
+      assert.equal(other.status, 200);
+      const ready = 'event: inbox\ndata: ready\n\n';
+      const updated = 'event: inbox\ndata: updated\n\n';
+      await until(() => home.frames.includes(ready) && other.frames.includes(ready));
+      assert.equal((await editLabel('add', 'Marcador efêmero de atualização')).status, 200);
+      await until(() => home.frames.includes(updated));
+      assert.equal(home.frames, ready + updated);
+      assert.equal(other.frames, ready);
+      assert.equal((await editLabel('remove', 'Marcador efêmero de atualização')).status, 200);
+      await until(() => home.frames === ready + updated + updated);
+      assert.equal((await api('/api/accounts/switch', { workspaceId: 'default' }, otherCompany.cookie)).status, 200);
+      await until(() => other.closed);
+      assert.equal(other.frames, ready);
+      assert.equal(home.closed, false);
+      await exerciseExpiredScheduleEvent(api, home, owner.cookie, intents, ready + updated.repeat(3));
+      const readerStream = await api.openEvents(reader.cookie);
+      try {
+        await until(() => readerStream.frames.includes(ready));
+        const { user } = JSON.parse((await api('/api/auth/me', undefined, reader.cookie)).body);
+        const membership = active => api('/api/team/' + user.id, { active }, owner.cookie, {}, 'PATCH');
+        assert.equal((await membership(false)).status, 200);
+        await until(() => readerStream.closed);
+        assert.equal(home.closed, false);
+        assert.equal((await membership(true)).status, 200);
+      } finally {
+        readerStream.close();
+      }
+      assert.equal((await api('/api/auth/logout', {}, homeLogin.cookie)).status, 200);
+      await until(() => home.closed);
+    } finally {
+      other.close();
+    }
+  } finally {
+    home.close();
+  }
+}
+
+async function exerciseExpiredScheduleEvent(api, stream, cookie, intents, expectedFrames) {
+  const workspace = 'default';
+  const body = 'Agendamento interrompido no transporte de teste';
+  const { jobId } = await intents.enqueue(workspace, { kind: 'manual-message', commandId: randomUUID(),
+    availableAt: '2000-01-01T00:00:00.000Z', actorId: 'owner', leadId: '2', channelId: 'demo',
+    accountId: 'demo', body, scheduled: true }, async (tx, id) => {
+    await intents.linkScheduleInTransaction(tx, workspace, '2', id);
+    // Restore a synthetic worker state atomically before the online poller can claim it.
+    const leaseId = randomUUID();
+    await tx.query(`UPDATE crm.send_intents SET state='started', lease_id=$3,
+      lease_expires_at=statement_timestamp() - INTERVAL '1 second' WHERE workspace_id=$1 AND id=$2`,
+    [workspace, id, leaseId]);
+    await tx.query('INSERT INTO crm.send_attempts(workspace_id,id,intent_id,lease_id) VALUES($1,$2,$3,$4)',
+      [workspace, randomUUID(), id, leaseId]);
+  });
+  await until(() => stream.frames === expectedFrames);
+  const { schedules } = JSON.parse((await api('/api/leads/2', undefined, cookie)).body);
+  assert.equal(schedules.find(item => item.id === jobId)?.status, 'uncertain');
+}
+
+async function exerciseContactAssignments(api, { pool, owner, reader, password, peer }) {
+  const read = async cookie => api('/api/leads/2', undefined, cookie);
+  const assign = (cookie, userId) => api('/api/leads/2', { assignment: { userId } }, cookie, {}, 'PATCH');
+  const patchMember = (id, permissions) => api('/api/team/' + id, { permissions }, owner.cookie, {}, 'PATCH');
+  const { user: operator } = JSON.parse((await api('/api/auth/me', undefined, reader.cookie)).body);
+  assert.equal((await api('/api/team/directory', undefined, reader.cookie)).status, 403);
+  assert.equal((await assign(reader.cookie, operator.id)).status, 403);
+  assert.equal((await assign(owner.cookie, randomUUID())).status, 400);
+  const disabled = JSON.parse((await api('/api/team', undefined, owner.cookie)).body).members
+    .find(member => member.email === disabledMemberEmail);
+  assert.ok(disabled);
+  assert.equal((await assign(owner.cookie, disabled.id)).status, 400);
+  const reply = ['inbox.view', 'inbox.reply', 'leads.view', 'leads.view_unassigned'];
+  const assignee = async permissions => {
+    assert.equal((await patchMember(operator.id, permissions)).status, 200);
+    return (await api('/api/auth/login', { email: leadsOnlyEmail, password })).cookie;
+  };
+  const replyCookie = await assignee(reply);
+  const directory = await api('/api/team/directory', undefined, replyCookie);
+  assert.equal(directory.status, 200, directory.body);
+  const { members } = JSON.parse(directory.body);
+  assert.ok(members.some(member => member.id === operator.id));
+  assert.ok(!members.some(member => member.id === disabled.id));
+  assert.ok(members.every(member => Object.keys(member).sort().join(',') === 'id,name'));
+  assert.equal((await read(replyCookie)).status, 404);
+  assert.equal((await assign(owner.cookie, null)).status, 200);
+  assert.equal((await assign(replyCookie, 'owner')).status, 403);
+  const claimed = await assign(replyCookie, operator.id);
+  assert.equal(claimed.status, 200, claimed.body);
+  assert.equal(JSON.parse(claimed.body).assigned_user_id, operator.id);
+  assert.equal((await assign(replyCookie, operator.id)).status, 200);
+  const delegated = await assignee([...reply, 'inbox.assign']);
+  const scheduled = await api('/api/leads/2/scheduled', { body: 'Envio que deve perder a autorização',
+    dueAt: new Date(Date.now() + 4000).toISOString() }, delegated, { 'Idempotency-Key': randomUUID() });
+  assert.equal(scheduled.status, 201, scheduled.body);
+  const jobId = JSON.parse(scheduled.body).id;
+  const transferred = await assign(delegated, 'owner');
+  assert.equal(transferred.status, 200, transferred.body);
+  assert.deepEqual(JSON.parse(transferred.body), { id: 2 });
+  assert.equal((await read(delegated)).status, 404);
+  assert.equal((await api('/api/leads/2/scheduled/' + jobId, undefined, delegated, {}, 'DELETE')).status, 404);
+  await until(async () => {
+    const { schedules } = JSON.parse((await read(owner.cookie)).body);
+    return schedules.some(row => row.id === jobId && row.status === 'blocked' && row.blocked_reason === 'lead_out_of_scope');
+  }, 15000);
+  assert.equal((await patchMember(operator.id, ['leads.view', 'leads.view_all'])).status, 200);
+  const changes = await withWorkspaceTransaction(pool, 'default', tx => tx.query(
+    'SELECT revision,ciphertext FROM crm.inbox_contact_assignments ORDER BY revision'));
+  assert.deepEqual(changes.rows.map(row => row.revision), ['1', '2', '3']);
+  assert.ok(changes.rows.every(row => !row.ciphertext.includes(operator.id) && !row.ciphertext.includes(operator.name)));
+  assert.equal(await withWorkspaceTransaction(pool, peer, async tx =>
+    (await tx.query('SELECT 1 FROM crm.inbox_contact_assignments')).rowCount), 0);
+}
+
 async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin,
   failDraftConfirmation = false, showStartupError = false, workspaceSeedFixture } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -2026,6 +2157,19 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
     const bytes = Buffer.from(await response.arrayBuffer());
     return { status: response.status, body: bytes.toString('utf8'), bytes, cookie: [...session, ...previous].join('; '), headers: response.headers };
   }
+  api.openEvents = cookie => new Promise((resolve, reject) => {
+    const request = httpRequest(`http://127.0.0.1:${port}/api/events`, { headers: { Cookie: cookie } }, response => {
+      request.setTimeout(0);
+      const stream = { status: response.statusCode, frames: '', closed: false, close: () => request.destroy() };
+      response.setEncoding('utf8').on('data', chunk => { stream.frames += chunk; });
+      response.on('error', reject);
+      response.on('close', () => { stream.closed = true; });
+      resolve(stream);
+    });
+    request.setTimeout(5000, () => request.destroy(new Error('O CRM não abriu o stream da caixa de entrada.')));
+    request.on('error', reject);
+    request.end();
+  });
   try {
     await until(async () => {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('O CRM encerrou durante a inicialização da prova HTTP.');

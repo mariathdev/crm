@@ -24,13 +24,13 @@ export function createManualSendAuthorization({ findActor, findLead, findDestina
 }
 
 /** A started attempt records the only call this worker can make for the intent. */
-export function createManualSendWorker({ repository, authorize, send }) {
+export function createManualSendWorker({ repository, authorize, send, onReconciled }) {
   if (typeof authorize !== 'function' || typeof send !== 'function') {
     throw new TypeError('Informe a autorização e o transporte para o executor.');
   }
 
   return async function runManualSend(workspaceId, reservation) {
-    await repository.reconcileExpired(workspaceId);
+    if (await repository.reconcileExpired(workspaceId)) onReconciled?.();
     const claim = await repository.reserveNext(workspaceId, reservation);
     if (!claim) return null;
 

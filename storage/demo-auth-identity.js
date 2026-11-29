@@ -351,13 +351,15 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
       },
       browserIdentity: (workspaceId, userId, tx) => tx ? browserIdentityInTransaction(tx, workspaceId, userId)
         : withPostgresTransaction(pool, connection => browserIdentityInTransaction(connection, workspaceId, userId)),
-      team: workspaceId => withPostgresTransaction(pool, async tx => {
-        const members = await readMemberships(tx, { workspaceId });
+      team: (workspaceId, { activeOnly = false } = {}) => withPostgresTransaction(pool, async tx => {
+        const memberships = await readMemberships(tx, { workspaceId });
+        const members = activeOnly ? memberships.filter(membership => membership.active) : memberships;
         members.sort((a, b) => (a.createdAt ?? Number.MAX_SAFE_INTEGER) - (b.createdAt ?? Number.MAX_SAFE_INTEGER)
           || a.userId.localeCompare(b.userId));
         const result = [];
         for (const membership of members) {
           const profile = await readUser(tx, membership.userId);
+          if (activeOnly && !profile?.active) continue;
           result.push(memberDto(membership, profile));
         }
         return result;

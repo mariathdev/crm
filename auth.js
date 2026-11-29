@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { allPermissions, roles, permissionPresets, permissionCatalog, normalizePermissions, normalizeStoredMembershipPermissions, hasPermission, canDelegate, permissionMetadata } from './permissions.js';
+import { allPermissions, roles, permissionPresets, permissionCatalog, normalizePermissions, normalizeStoredMembershipPermissions, hasPermission, canDelegate, permissionMetadata, canReadTeamDirectory } from './permissions.js';
 import { configureMfaOrigin, createMfaStore } from './auth-mfa.js';
 import { sessionCookie as COOKIE, sessionTtlMs, hashAuthToken as digest, readAuthCookie as cookieToken, formatAuthCookie } from './auth-session.js';
 
@@ -866,7 +866,7 @@ export function createAuth({
       else if (path === '/api/accounts' && method === 'GET') result = accounts(request);
       else if (path === '/api/accounts' && method === 'POST') { result = createWorkspace(await readJson(request), request); status = 201; }
       else if (path === '/api/accounts/switch' && method === 'POST') { const value = switchWorkspace((await readJson(request)).workspaceId, request); setCookies(response, value); result = { user: value.user }; }
-      else if (path === '/api/team/directory' && method === 'GET') { const user = requireWorkspace(request); if (!['inbox.view','inbox.assign','tasks.view','calendar.view','email.view'].some(cap=>hasPermission(user,cap))) fail(403, 'Seu acesso não permite consultar os responsáveis pelo atendimento.', 'permission_denied'); result = { members: team(user.workspaceId).filter(member => member.active).map(({ id, name }) => ({ id, name })) }; }
+      else if (path === '/api/team/directory' && method === 'GET') { const user = requireWorkspace(request); if (!canReadTeamDirectory(user)) fail(403, 'Seu acesso não permite consultar os responsáveis pelo atendimento.', 'permission_denied'); result = { members: team(user.workspaceId).filter(member => member.active).map(({ id, name }) => ({ id, name })) }; }
       else if (path === '/api/team' && method === 'GET') { const user = requirePermission(request, 'team.view'); result = { members: team(user.workspaceId), canManage: hasPermission(user, 'team.manage'), grantablePermissions: user.permissions }; }
       else if (path === '/api/team' && method === 'POST') { requirePermission(request, 'team.manage'); fail(410, 'Crie um convite para que a pessoa defina a própria senha e aceite o acesso.', 'invitation_required'); }
       else if (/^\/api\/team\/[^/]+$/.test(path) && method === 'PATCH') result = updateTeamMember(decodeURIComponent(path.split('/').at(-1)), await readJson(request), request);

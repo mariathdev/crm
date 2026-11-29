@@ -16,7 +16,7 @@ import { createAnalytics } from './analytics.js';
 import { createMailer } from './mailer.js';
 import { createAiActions } from './ai-actions.js';
 import { createAiResponseQueue, DEFAULT_HANDOFF_MESSAGE, responseDelay } from './ai-response-queue.js';
-import { RequestError, requiredText, uploadedAttachment, attachmentMessageBody } from './server-utils.js';
+import { RequestError, requiredText, uploadedAttachment, attachmentMessageBody, writeAuthorizedInboxEvent } from './server-utils.js';
 import { canAccessLead, hasPermission } from './permissions.js';
 
 /** Every company owns its databases, queues, subscriptions, credentials and WhatsApp sessions. */
@@ -29,11 +29,7 @@ export function createWorkspaceRuntime({ workspaceId, directory, auth, port, wha
   if(runtimeClosed||pendingUpdate)return;
   pendingUpdate=setTimeout(()=>{
    pendingUpdate=undefined;
-   for(const response of subscribers){
-    if(response.crmSessionCurrent&&!response.crmSessionCurrent())response.end();
-    else if(response.writableNeedDrain)response.destroy();
-    else response.write('event: inbox\ndata: updated\n\n');
-   }
+   for(const response of subscribers)void writeAuthorizedInboxEvent(response,'event: inbox\ndata: updated\n\n');
   },100);
  }
  const crm=openCrm(resolve(directory,'inbox.sqlite'),{externalAutomations:true,onInbound:event=>{

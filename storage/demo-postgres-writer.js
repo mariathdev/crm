@@ -4,8 +4,9 @@ import { lstat, mkdir, open } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
-import { RequestError } from '../server-utils.js';
+import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
 import { InvalidContactIdentifier } from '../contact-normalization.js';
+import { hasPermission } from '../permissions.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
@@ -29,7 +30,7 @@ import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-le
 import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions', '/api/team']);
+const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions', '/api/team', '/api/team/directory', '/api/events']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
@@ -86,6 +87,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
     await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -167,6 +169,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         if (await display.hasConsumedDrafts(id)) {
           throw Object.assign(new Error('Os rascunhos consumidos exigem conciliação antes do retorno.'), { code: 'DEMO_DRAFT_RETURN_UNAVAILABLE' });
+        }
+        if (await authority.hasAssignments(id)) {
+          throw Object.assign(new Error('As atribuições de responsáveis exigem conciliação antes do retorno.'), { code: 'DEMO_ASSIGNMENT_RETURN_UNAVAILABLE' });
         }
       }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
@@ -266,6 +271,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       throw unavailable();
     },
     attach({ workspaceId, auth }) {
+      let leadAccessVersion = 0;
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true } = {}) {
         const numericId = Number(id);
         if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
@@ -357,7 +363,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         isSuppressed: ({ lead }) => lead.optedOut
       });
       const durable = createDurableManualSend({
-        workspaceId, pool: writerPool, keyProvider, authorize, mediaStore,
+        workspaceId, pool: writerPool, keyProvider, authorize, mediaStore, onReconciled: publishUpdate,
         async send({ jobId, leadId, accountId, channelId, media }) {
           if (media) await mediaStore.use(workspaceId, jobId, media, () => {});
           return { accepted: true, leadId, accountId, channelId, providerReference: demoProviderReference(randomUUID()) };
@@ -392,14 +398,40 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return media ? mediaStore.use(workspaceId, jobId, media, save) : save();
         }
       });
-      let ticking = false;
+      const subscribers = new Set();
+      let ticking = false, pendingUpdate;
+      function publishUpdate() {
+        if (pendingUpdate || !subscribers.size) return;
+        pendingUpdate = setTimeout(() => {
+          pendingUpdate = undefined;
+          for (const response of subscribers) void writeAuthorizedInboxEvent(response, 'event: inbox\ndata: updated\n\n');
+        }, 100).unref();
+      }
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
-        async editContact(id, { profile, label }, requireEditor, canRead) {
+        readLeadAuthority(id, tx) {
+          return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });
+        },
+        leadAccessVersion: () => leadAccessVersion,
+        assertLeadAccessVersion(version) {
+          if (version !== leadAccessVersion) throw new RequestError(409, 'Os responsáveis foram alterados. Atualize o painel.');
+        },
+        async editContact(id, { profile, label, assignment }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (assignment !== undefined) {
+              const target = assignment.userId;
+              if (!hasPermission(editor, 'inbox.assign') && (target !== editor.id || !hasPermission(editor, 'inbox.reply'))) {
+                throw new RequestError(403, 'Seu acesso permite apenas assumir a própria conversa.');
+              }
+              const member = target && await auth.workspaceUser(workspaceId, target, tx);
+              if (target && !member) throw new RequestError(400, 'Escolha um atendente ativo desta empresa.');
+              const { assignedUserId, assignedUserName } = await authority.assignInTransaction(tx, workspaceId, id, editor.id, member);
+              if (assignedUserId !== lead.assigned_user_id) leadAccessVersion += 1;
+              return { lead: { ...lead, assigned_user_id: assignedUserId, assigned_user_name: assignedUserName }, editor };
+            }
             if (label) {
               const labels = await display.editLabels(tx, workspaceId, id, editor.id, label);
               return { lead: { ...lead, labels }, editor };
@@ -470,7 +502,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               return { ...row, stages: stagePairs(stages), stageDetails: stages, leadCount: counts.get(row.id) ?? 0 };
             }), nativeLabels: [], channels: [], defaultChannelId: null, canManageCatalog: false, canManageRouting: false };
         },
-        durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
+        durableMedia: Boolean(mediaStore), sending: new Set(), subscribers, publishUpdate,
         importLegacySchedule({ legacyScheduleId, upload, ...command }) {
           if (upload && !mediaStore) {
             throw Object.assign(new Error('Provisione o volume privado antes de importar mídia agendada.'), { code: 'DEMO_LEGACY_SCHEDULE_INVALID' });
@@ -481,7 +513,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         async tickScheduled() {
           if (ticking) return;
           ticking = true;
-          try { await durable.dispatchScheduled(); }
+          try { if (await durable.dispatchScheduled()) publishUpdate(); }
           finally { ticking = false; }
         },
         team: () => auth.team(workspaceId), pool: { listChannels: () => [] }, whatsapp: { account: () => 'demo' },

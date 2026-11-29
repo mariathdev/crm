@@ -15,6 +15,40 @@ export function json(response, status, payload, maximumBytes) {
   response.end(body);
 }
 
+const inboxEventChecks = new WeakMap();
+
+export async function writeAuthorizedInboxEvent(response, frame) {
+  if (response.destroyed || response.writableEnded) return;
+  const pending = inboxEventChecks.get(response);
+  if (pending) {
+    if (!frame) pending.recheck = true;
+    if (frame && (!pending.frame || frame.startsWith('event:'))) pending.frame = frame;
+    return;
+  }
+  const state = { frame, recheck: false };
+  inboxEventChecks.set(response, state);
+  try {
+    while (!response.destroyed && !response.writableEnded) {
+      state.recheck = false;
+      if (!await response.crmSessionCurrent()) {
+        response.end();
+        break;
+      }
+      // A change may have reached the stream after the previous database read.
+      if (state.recheck) continue;
+      if (state.frame && !response.destroyed && !response.writableEnded) {
+        if (response.writableNeedDrain) response.destroy();
+        else response.write(state.frame);
+      }
+      break;
+    }
+  } catch {
+    response.destroy();
+  } finally {
+    inboxEventChecks.delete(response);
+  }
+}
+
 export async function readJson(request, limit = 16384) {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new RequestError(415, 'Use application/json.');
