@@ -9,6 +9,7 @@ import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { hasPermission } from '../permissions.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
+import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -88,6 +89,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -130,6 +132,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
+  const stageMoves = createInboxContactStageMoves({ pool: writerPool, keyProvider });
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
@@ -157,6 +160,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
+        if (await stageMoves.hasMoves(id)) {
+          throw Object.assign(new Error('As movimentações de contatos exigem conciliação antes do retorno.'), { code: 'DEMO_STAGE_MOVE_RETURN_UNAVAILABLE' });
+        }
         const baseline = await catalogs.readOperationalCatalog(id);
         if ((await catalogs.readStageHistory(id, baseline))?.size) {
           throw Object.assign(new Error('As alterações de etapas exigem conciliação antes do retorno.'), { code: 'DEMO_PIPELINE_RETURN_UNAVAILABLE' });
@@ -282,11 +288,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
         if (contact?.channel !== 'demo') return null;
         if (!commercial) return scoped;
-        const link = await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId));
+        const frozenLink = await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId));
+        const link = await stageMoves.read(tx, workspaceId, frozenLink, currentCatalog());
         const presentation = includeDisplay && await display.readInTransaction(tx, workspaceId, id);
         return { ...presentation, ...scoped, name: contact.name, address: contact.address, email: contact.email,
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
+          canMoveWithinPipeline: Boolean(link),
           pipeline_pinned: link?.pinned ?? false, pipeline_routing_state: link?.routingState ?? null,
           routed_rule_id: link?.routedRuleId ?? null, lost_reason: link?.lostReason ?? null, value: link?.value ?? null,
           pipeline_source: link?.pipelineSource ?? null, pipeline_channel_id: link?.pipelineChannelId ?? null,
@@ -416,11 +424,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         assertLeadAccessVersion(version) {
           if (version !== leadAccessVersion) throw new RequestError(409, 'Os responsáveis foram alterados. Atualize o painel.');
         },
-        async editContact(id, { profile, label, assignment }, requireEditor, canRead) {
+        async editContact(id, { profile, label, assignment, stage }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (stage !== undefined) {
+              const frozen = await pipelineLinks.readContactInTransaction(tx, workspaceId, id, baseline);
+              const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
+              const catalog = operationalPipelineCatalog(baseline, history);
+              const moved = await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history);
+              return { lead: { ...lead, stage: moved.stageId, outcome: moved.outcome, lost_reason: moved.lostReason }, editor };
+            }
             if (assignment !== undefined) {
               const target = assignment.userId;
               if (!hasPermission(editor, 'inbox.assign') && (target !== editor.id || !hasPermission(editor, 'inbox.reply'))) {

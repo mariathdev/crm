@@ -262,6 +262,7 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
   }
 
   return {
+    readStageHistoryInTransaction: readStageHistory,
     async seedWorkspaceInTransaction(tx, { id: workspaceId, createdAt }) {
       const { catalog, planSha256 } = workspaceSeed(createdAt);
       const batchId = checkedBatchId(workspaceId, planSha256);

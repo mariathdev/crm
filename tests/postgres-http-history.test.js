@@ -1510,7 +1510,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   const blockedPipelineReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedPipelineReturn.code, 1);
-  assert.ok(blockedPipelineReturn.stderr.includes('DEMO_PIPELINE_RETURN_UNAVAILABLE'));
+  assert.ok(blockedPipelineReturn.stderr.includes('DEMO_STAGE_MOVE_RETURN_UNAVAILABLE'));
   assert.deepEqual(sourceDigests(), sourceBeforeStageEdit);
   await withoutLegacyAuth(() => exerciseDraftConfirmation({ dataDirectory, password, pool, draft: protectedDraft }));
   const collidingMessage = historicalMediaId - 2 ** 52;
@@ -1636,7 +1636,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
   const summarize = db => Promise.all(workspaces.map(({ id }) => withWorkspaceTransaction(db, id, async tx => {
     const jobs = (await tx.query('SELECT state,count(*)::integer AS total FROM crm.send_intents GROUP BY state ORDER BY state')).rows;
     const assignments = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_assignments ORDER BY contact_id,revision')).rows;
-    return { jobs, assignments };
+    const stageMoves = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision')).rows;
+    return { jobs, assignments, stageMoves };
   })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
@@ -1663,6 +1664,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.deepEqual(contact.labels, ['Cliente A', 'Cliente B']);
       assert.equal(contact.draft, null);
       assert.equal(contact.assigned_user_id, 'owner');
+      assert.equal(contact.stage, 'pgsql-test-stage');
+      assert.equal(contact.outcome, 'won');
       assert.equal(messages.filter(message => message.body === draft).length, 1);
       assert.ok(schedules.some(row => row.id === pastScheduleId && row.historical && row.status === 'sent'));
       assert.deepEqual(contact.pipelineStages.map(([, name]) => name), ['Espera', 'Qualificação revisada no PostgreSQL']);
@@ -1725,6 +1728,10 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
   const next = [{ id: 'pgsql-test-stage', name: updatedName, outcome: 'won' }, { name: 'Aguardando decisão' }];
   const firstAccess = api => api('/api/auth/login', { email: ownerEmail, password });
   const options = { demoWriter: true };
+  const readFrozenLink = () => withWorkspaceTransaction(pool, 'default', tx =>
+    tx.query('SELECT * FROM crm.lead_pipeline_links WHERE contact_id=2').then(result => result.rows));
+  const originalLink = await readFrozenLink();
+  assert.equal(originalLink.length, 1);
   let createdId;
   await withServer(dataDirectory, null, async api => {
     const owner = await firstAccess(api);
@@ -1756,28 +1763,51 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     const reordered = await api('/api/pipeline', { stages: [{ id: createdId, name: 'Espera' }, next[0]] }, owner.cookie, {}, 'PUT');
     assert.equal(reordered.status, 200, reordered.body);
     assert.deepEqual(JSON.parse(reordered.body), [[createdId, 'Espera'], ['pgsql-test-stage', updatedName]]);
+    const move = (cookie, stage) => api('/api/leads/2', { stage }, cookie, {}, 'PATCH');
+    assert.equal((await move(reader.cookie, createdId)).status, 403);
+    assert.equal((await move(owner.cookie, 'archived-stage')).status, 400);
+    const moved = await Promise.all([move(owner.cookie, createdId), move(owner.cookie, createdId)]);
+    for (const response of moved) {
+      assert.equal(response.status, 200, response.body);
+      assert.equal(JSON.parse(response.body).stage, createdId);
+      assert.equal(JSON.parse(response.body).outcome, 'open');
+    }
+    const won = await move(owner.cookie, 'pgsql-test-stage');
+    assert.equal(won.status, 200, won.body);
+    assert.equal(JSON.parse(won.body).outcome, 'won');
+    assert.equal(JSON.parse((await move(owner.cookie, createdId)).body).outcome, 'open');
+    assert.equal(JSON.parse((await move(owner.cookie, 'pgsql-test-stage')).body).outcome, 'won');
     const peer = await api('/api/accounts/switch', { workspaceId }, owner.cookie);
     assert.equal(peer.status, 200, peer.body);
     assert.equal((await api(endpoint, undefined, peer.cookie)).status, 404);
     assert.equal((await api(endpoint + '/stages', { stages: next }, peer.cookie, {}, 'PUT')).status, 404);
+    assert.equal((await move(peer.cookie, createdId)).status, 400);
   }, options);
   await withServer(dataDirectory, null, async api => {
     const owner = await firstAccess(api);
     const lead = await api('/api/leads/2', undefined, owner.cookie);
     assert.equal(lead.status, 200, lead.body);
     assert.deepEqual(JSON.parse(lead.body).lead.pipelineStages, [[createdId, 'Espera'], ['pgsql-test-stage', updatedName]]);
+    assert.equal(JSON.parse(lead.body).lead.outcome, 'won');
+    const board = JSON.parse((await api('/api/board', undefined, owner.cookie)).body);
+    assert.equal(board.leads.find(contact => contact.id === 2).outcome, 'won');
     assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
     assert.equal(existsSync(join(dataDirectory, 'inbox.sqlite')), false);
   }, options);
   assert.deepEqual((await catalog.verifyCatalog('default', catalogPlanSha256, syntheticCatalog)).catalog,
     (await catalog.readOperationalCatalog('default')).catalog);
+  assert.deepEqual(await readFrozenLink(), originalLink);
   await withWorkspaceTransaction(pool, workspaceId, async tx => {
     assert.equal((await tx.query('SELECT * FROM crm.pipeline_stage_history')).rowCount, 0);
+    assert.equal((await tx.query('SELECT 1 FROM crm.inbox_contact_stage_moves')).rowCount, 0);
   });
   await withWorkspaceTransaction(pool, 'default', async tx => {
     const history = await tx.query('SELECT revision,ciphertext FROM crm.pipeline_stage_history ORDER BY revision');
     assert.deepEqual(history.rows.map(row => row.revision), ['1', '2', '3', '4']);
     assert.ok(history.rows.every(row => !row.ciphertext.includes(updatedName)));
+    const moves = await tx.query('SELECT revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY revision');
+    assert.deepEqual(moves.rows.map(row => row.revision), ['1', '2', '3', '4']);
+    assert.ok(moves.rows.every(row => !row.ciphertext.includes(createdId)));
   });
 }
 

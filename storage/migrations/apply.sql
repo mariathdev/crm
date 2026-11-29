@@ -493,3 +493,11 @@ SELECT NOT EXISTS (
   \ir 060-inbox-contact-assignments.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (60, 'inbox-contact-assignments');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 61
+) AS apply_061 \gset
+\if :apply_061
+  \ir 061-inbox-contact-stage-moves.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (61, 'inbox-contact-stage-moves');
+\endif

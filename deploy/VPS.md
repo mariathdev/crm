@@ -44,3 +44,28 @@ docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.
 Confirme o HTTP 401 para visitantes e credenciais incorretas, o HTTP 200 em `/login` com acesso autorizado, o bloqueio de origem alternativa e a saúde dos serviços do site principal. A verificação do deploy confirmou esses resultados, o redirecionamento HTTP 308, HSTS e `Cache-Control: private, no-store`. A inscrição do autenticador do operador deve ser conferida no primeiro acesso.
 
 Para retirar o CRM da internet, remova apenas a rota desse hostname da configuração do túnel, preservando as rotas do site e o fallback. Confirme o retorno 404 no hostname e pare os dois serviços do projeto Compose. Para reverter código com dados compatíveis, selecione a pasta e a etiqueta da última revisão verificada e aplique o Compose ao mesmo volume. Uma mudança de esquema exige verificar previamente as condições de restauração do plano de migração. [Configuração de túnel Cloudflare](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/subresources/configurations/methods/update/)
+
+## Preparar o destino PostgreSQL
+
+O Compose do banco usa uma rede interna sem portas no host. O volume externo persiste entre recriações. Provisione o volume em armazenamento cifrado, com o ponto de montagem ativo e com capacidade para o banco, WAL e operações de manutenção. O Caddy e a rede do túnel permanecem na composição da aplicação. [Compose PostgreSQL](vps.postgres.compose.yaml)
+
+Guarde o segredo de provisionamento em arquivo privado, fora do repositório, com modo `0600`. Gere-o uma vez e preserve-o para recriações do serviço. O arquivo privado de variáveis do Compose contém somente `CRM_POSTGRES_DATA_VOLUME` e `CRM_POSTGRES_BOOTSTRAP_FILE`, o nome do volume e o caminho do segredo.
+
+Na raiz da revisão, execute os comandos abaixo depois de provisionar os caminhos. Use o diretório de dados do armazenamento cifrado como destino bind do volume externo.
+
+```bash
+docker volume create --driver local \
+  --opt type=none --opt o=bind --opt device=/srv/followleadz-crm/postgres \
+  followleadz-crm-postgres-data
+
+db_compose() {
+  docker compose --env-file /opt/followleadz-crm/config/postgres.env -f deploy/vps.postgres.compose.yaml "$@"
+}
+
+db_compose config -q
+db_compose up -d --wait
+db_compose exec -T -u postgres postgres psql -X -q -d crm -v ON_ERROR_STOP=1 \
+  --single-transaction -c 'SET ROLE crm_migrator' -f /migrations/apply.sql
+```
+
+O bootstrap cria papéis independentes para migração, aplicação, arquivo OAuth e cópia de segurança. O papel de arquivo OAuth permanece sem login. Provisione as identidades operacionais antes de conectar serviços. Em uma instalação nova, o socket local usa autenticação por identidade do processo e as conexões TCP exigem SCRAM. Faça a restauração em destino isolado e confira as migrações, os objetos cifrados e o acesso por empresa. A aplicação deve assumir a escrita somente após as rotas e filas da fase 4 passarem no ensaio integrado.

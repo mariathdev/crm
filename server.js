@@ -883,6 +883,9 @@ const server=createServer(async(request,response)=>{
           if (data.profile !== undefined) {
             change = { profile: data.profile };
             capability = 'leads.edit';
+          } else if (data.stage !== undefined) {
+            change = { stage: data.stage };
+            capability = 'leads.edit';
           } else if (['add', 'remove'].includes(data.label?.action)) {
             const value = requiredText(data.label.value, 32);
             if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');

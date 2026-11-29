@@ -208,7 +208,7 @@ function renderBoard() {
     heading.append(make('span', String(cards.length), 'count'));
     column.append(heading);
     if (!cards.length) column.append(make('p', 'Sem conversas nesta etapa', 'empty'));
-    for (const lead of cards) column.append(leadCard(lead, true));
+    for (const lead of cards) column.append(leadCard(lead, lead.canMoveWithinPipeline !== false));
     if (id === null) return column;
     column.dataset.stage = id;
     column.ondragover = event => { if (draggedLead) event.preventDefault(); };

@@ -132,14 +132,24 @@ def verify(*, cutover_only=False, ai_action_run_only=False):
             stdout=subprocess.PIPE,
         ).stdout
         retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
-                    "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts", "send_attempts")
+                    "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts",
+                    "inbox_contact_assignments", "inbox_contact_stage_moves", "send_attempts")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
             raise RuntimeError("A cópia do escritor contém dados legíveis ou diverge do inventário de restauração.")
-        run(*psql, "-d", "crm_http_recovered_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        restore = (*psql, "-d", "crm_http_recovered_fixture", "--single-transaction", "-f", "-")
+        missing_catalog = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(b"INSERT INTO crm.pipeline_stage_history "))
+        try:
+            run(*restore, input=missing_catalog, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_stage_move_catalog_fk" not in failure.stderr:
+                raise RuntimeError("O restauro parcial falhou antes de validar o vínculo comercial.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou movimentações sem a revisão de catálogo correspondente.")
+        run(*restore, input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
 
     def restore_imported_media():
