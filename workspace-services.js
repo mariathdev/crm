@@ -120,12 +120,14 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  const emailArchiveRoute=match(path,'/api/email/messages(?:/'+uuid+')?');
  if(runtime.readArchivedEmail&&method==='GET'&&emailArchiveRoute){
+  const accessVersion=runtime.leadAccessVersion();
   const result=await runtime.readArchivedEmail({...query,id:emailArchiveRoute[1]??null},async tx=>{
    const member=await currentMember(request,tx);
    enforceRoutePermissions({user:member,path,method,params});
    return member;
   });
   await currentMember();
+  runtime.assertLeadAccessVersion(accessVersion);
   if(!result)unavailable();
   return respond(result);
  }

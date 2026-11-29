@@ -525,3 +525,11 @@ SELECT NOT EXISTS (
   \ir 064-email-mailbox-directory.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (64, 'email-mailbox-directory');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 65
+) AS apply_065 \gset
+\if :apply_065
+  \ir 065-email-contact-authority.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (65, 'email-contact-authority');
+\endif

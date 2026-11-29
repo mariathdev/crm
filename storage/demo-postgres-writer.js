@@ -98,6 +98,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -502,8 +503,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId, includeArchived: true }));
         },
         readArchivedEmail(query, requireViewer) {
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
-            archivedEmail.readInTransaction(tx, workspaceId, await requireViewer(tx), query));
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            const canReadLead = async id => {
+              const access = await authority.getInTransaction(tx, workspaceId, id);
+              return Boolean(access && canAccessLead(member, { assigned_user_id: access.assignedUserId }));
+            };
+            return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadLead);
+          });
         },
         readContactHistoryPage(id, before, maximumBytes, checkAccess) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {

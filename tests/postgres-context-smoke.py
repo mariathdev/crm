@@ -638,7 +638,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def restore_email_leads():
         tables = ("import_batches", "imported_memberships", "contacts", "contact_identifiers", "messages", "message_attachments",
-                  "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments")
+                  "email_mailboxes", "email_mailbox_directory", "email_cursors", "email_messages", "email_attachments",
+                  "email_contact_authority")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_email_lead_fixture",
@@ -647,12 +648,19 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         markers = (b"MIG54_LEAD_PRIVADO", b"MIG47_PRIVADO", b"mig54-peer@example.test", b"mig47-client@example.test")
         lower_dump = dump.lower()
         if (dump.count(b"INSERT INTO crm.email_messages ") != 15 or dump.count(b"INSERT INTO crm.contacts ") != 8
+                or dump.count(b"INSERT INTO crm.email_contact_authority ") != 6
                 or dump.count(b"'mensagens-email'") != 15 or dump.count(b"'contatos'") != 5
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
             raise RuntimeError("A cópia de mensagens e contatos diverge dos lotes ou expõe dados privados.")
         run(*psql, "-d", "crm_email_lead_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
-        print("PostgreSQL: cópia cifrada preservou quinze mensagens de e-mail, oito contatos e seus checkpoints.")
+        print("PostgreSQL: cópia cifrada preservou quinze mensagens de e-mail, oito contatos, seis vínculos cifrados e seus checkpoints.")
         run(*psql, "-d", "crm_email_lead_restore_fixture", "-c", "NOTIFY crm_test_email_lead_restore_complete")
+
+    def run_email_lead_archive():
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-leads.test.js"],
+                          EMAIL_LEAD_RESTORE_READY, restore_email_leads,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
 
     def restore_email_replies():
         tables = ("import_batches", "imported_memberships", "contacts", "contact_identifiers", "messages", "message_attachments",
@@ -991,11 +999,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         if email_mailbox_only:
             prepare_email_mailbox_archive()
             prepare_email_import_archive()
-            for database in ("crm_email_message_fixture", "crm_email_message_restore_fixture"):
+            for database in ("crm_email_message_fixture", "crm_email_message_restore_fixture",
+                             "crm_email_lead_fixture", "crm_email_lead_restore_fixture"):
                 run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
             run_email_mailbox_archive(build=True)
             run_email_import_archive()
             run_email_message_archive()
+            run_email_lead_archive()
             return
         for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture"):
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
@@ -1441,10 +1451,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           NATIVE_EMAIL_GRANT_RESTORE_READY, restore_native_email_grants,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password,
                                "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD": oauth_archive_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-leads.test.js"],
-                          EMAIL_LEAD_RESTORE_READY, restore_email_leads,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_email_lead_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-replies.test.js"],
                           EMAIL_REPLY_RESTORE_READY, restore_email_replies,

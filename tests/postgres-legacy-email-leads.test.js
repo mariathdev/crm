@@ -6,15 +6,17 @@ import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { openCrm } from '../crm.js';
+import { createArchivedEmailReader } from '../storage/email-messages.js';
 import { applyImportBatch } from '../storage/import-batches.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { legacyContactBatchMetadata } from '../storage/legacy-contact-import.js';
 import { importLegacyEmail } from '../storage/legacy-email-import.js';
-import { reconcileLegacyEmailLeads } from '../storage/legacy-email-leads.js';
+import { importLegacyEmailContactAuthority, reconcileLegacyEmailLeads } from '../storage/legacy-email-leads.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
 import { importLegacyInbox } from '../storage/legacy-inbox-import.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { createFilesystemAttachmentStore } from '../storage/message-attachments.js';
+import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { at, edit } from './legacy-calendar-fixture.js';
 import { clientAddress, filename, legacyEmailFixture, marker as mailMarker, messageOrdinal } from './legacy-email-fixture.js';
 import { temporaryDirectory } from './private-storage-fixture.js';
@@ -207,6 +209,41 @@ test('confirms frozen email lead evidence against the correct encrypted contact 
     }
   });
 
+  const importAuthority = (workspaceId, target = main, provider = keyProvider) =>
+    importLegacyEmailContactAuthority({ ...target, keyProvider: provider }, directory, manifest, { workspaceId, ...coordinate });
+  const archiveReader = createArchivedEmailReader({
+    getActiveKey: unexpectedActive,
+    getKey(scope) {
+      assert.ok(['email-mailbox-directory', 'email-contact-authority', 'email-message'].includes(scope.purpose));
+      return getKey(scope);
+    }
+  });
+  const authorized = (db, workspaceId, query, contactId) => withWorkspaceTransaction(db, workspaceId, tx =>
+    archiveReader.readInTransaction(tx, workspaceId, { id: 'owner', permissions: ['email.view'] }, query,
+      async id => id === String(contactId)));
+
+  await t.test('persists only corroborated links and scopes candidate ciphertext before reading it', async () => {
+    const first = await importAuthority('default');
+    assert.deepEqual(first.bindings, { written: 5, replayed: 0 });
+    assert.deepEqual((await importAuthority(peer)).bindings, { written: 1, replayed: 0 });
+    assert.deepEqual((await importAuthority('default', main, history)).bindings, { written: 0, replayed: 5 });
+    const query = { accountId: defaultMail.imap.id, leadId: String(defaultMail.lead.id) };
+    const list = await authorized(main.pool, 'default', query, defaultMail.lead.id);
+    assert.ok(list.messages.some(message => message.id === defaultMail.imapReceived.id));
+    assert.ok(list.messages.every(message => message.leadId === defaultMail.lead.id));
+    assert.ok(!list.messages.some(message => message.id === defaultMail.reusedLink.id));
+    await assert.rejects(authorized(main.pool, 'default', query, null), { status: 404 });
+    const inspect = intercept(main.pool, (client, sql, args) => {
+      if (sql.includes('JOIN crm.email_contact_authority proof')) assert.ok(!sql.includes('m.ciphertext'));
+      if (sql.includes('budget.total')) assert.deepEqual(args[5], []);
+      return client.query(sql, args);
+    });
+    assert.equal(await authorized(inspect, 'default', { id: defaultMail.imapReceived.id }, null), null);
+    const detail = await authorized(main.pool, 'default', { accountId: defaultMail.imap.id, id: defaultMail.imapReceived.id }, defaultMail.lead.id);
+    assert.equal(detail.message.text.trim(), mailMarker);
+    assert.equal(await authorized(main.pool, peer, { id: detail.message.id }, peerMail.lead.id), null);
+  });
+
   await t.test('restores exact link results with historical keys and rejects an unexpected contact checkpoint', async () => {
     assert.ok(reports);
     const listener = await restored.pool.connect();
@@ -217,6 +254,10 @@ test('confirms frozen email lead evidence against the correct encrypted contact 
       await ready;
     } finally { listener.release(); }
     for (const report of reports) assert.deepEqual(await load(report.workspaceId, restored), report);
+    const query = { leadId: String(defaultMail.lead.id) };
+    assert.deepEqual(await authorized(restored.pool, 'default', query, defaultMail.lead.id),
+      await authorized(main.pool, 'default', query, defaultMail.lead.id));
+    assert.deepEqual((await importAuthority('default', restored, history)).bindings, { written: 0, replayed: 5 });
     const extra = legacyContactBatchMetadata('default', reports[0].inboxPlanSha256, 999, 1);
     await applyImportBatch(restored.pool, 'default', extra, () => 1);
     await assert.rejects(load('default', restored), rejected('EMAIL_LEAD_DESTINATION_MISMATCH', 'destination'));
