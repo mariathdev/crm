@@ -28,12 +28,18 @@ function tableExists(database, tables, name) {
   return false;
 }
 
-function readRows(database, table, fields, optional = {}) {
+function readRows(database, table, fields, optional = {}, ids) {
   const columns = new Set(database.prepare(`PRAGMA main.table_info(${table})`).all().map(row => row.name));
   const expressions = Object.entries(optional).map(([column, fallback]) => columns.has(column) ? column : `${fallback} AS ${column}`);
-  const query = database.prepare(`SELECT id, lead_id, ${[...fields, ...expressions].join(', ')} FROM main.${table}`);
+  const where = ids ? ` WHERE id IN (${ids.map(() => '?').join(', ')})` : '';
+  const query = database.prepare(`SELECT id, lead_id, ${[...fields, ...expressions].join(', ')} FROM main.${table}${where}`);
   query.setReadBigInts(true);
-  return query.iterate();
+  return query.iterate(...(ids ?? []));
+}
+
+function selectedRows(database, table, fields, optional, records) {
+  const rows = readRows(database, table, fields, optional, records.map(({ id }) => BigInt(id)));
+  return new Map(Array.from(rows, row => [String(row.id), row]));
 }
 
 function utcTime(value) {
@@ -173,9 +179,11 @@ function readEvents(database, leadIds, pipelines, stages, byExternalId) {
   });
 }
 
+const sessionDefaults = { ended_at: 'NULL', pipeline_id: "'default'" };
+
 function readSessions(database, leadIds, pipelines) {
   let reversedSessions = 0;
-  const rows = readRows(database, 'handling_sessions', ['started_at'], { ended_at: 'NULL', pipeline_id: "'default'" });
+  const rows = readRows(database, 'handling_sessions', ['started_at'], sessionDefaults);
   const sessions = collect(rows, leadIds, row => {
     const pipelineOrdinal = pipelines.get(row.pipeline_id);
     if (!pipelineOrdinal) throw invalidHistory('Uma sessão de atendimento aponta para outro funil ou empresa.');
@@ -242,12 +250,8 @@ export function planLegacyCommercialEvents(directory, expectedInventory, options
 }
 
 function selectedTouches(database, records) {
-  const columns = new Set(database.prepare('PRAGMA main.table_info(lead_touches)').all().map(row => row.name));
-  const fields = commercialTouchFields.map(field => columns.has(field) ? field : `NULL AS ${field}`);
-  const query = database.prepare(`SELECT id, lead_id, occurred_at, ${fields.join(', ')}
-    FROM main.lead_touches WHERE id IN (${records.map(() => '?').join(', ')})`);
-  query.setReadBigInts(true);
-  const rows = new Map(query.all(...records.map(record => BigInt(record.id))).map(row => [String(row.id), row]));
+  const optional = Object.fromEntries(commercialTouchFields.map(field => [field, 'NULL']));
+  const rows = selectedRows(database, 'lead_touches', ['occurred_at'], optional, records);
   return records.map(({ id, leadId, at }) => {
     const { lead_id, occurred_at, id: _id, ...signals } = rows.get(id) ?? {};
     if (String(lead_id) !== leadId || utcTime(occurred_at) !== Date.parse(at)
@@ -286,14 +290,9 @@ async function selectedCommercialBatch(directory, expectedInventory, {
 }
 
 function selectedEvents(database, records) {
-  const columns = new Set(database.prepare('PRAGMA main.table_info(lead_events)').all().map(row => row.name));
   const optional = { pipeline_id: "'default'", from_stage: 'NULL', to_stage: 'NULL', user_id: 'NULL', user_name: 'NULL',
     channel_id: 'NULL', details: "'{}'" };
-  const fields = Object.entries(optional).map(([column, fallback]) => columns.has(column) ? column : `${fallback} AS ${column}`);
-  const query = database.prepare(`SELECT id, lead_id, created_at, ${fields.join(', ')}
-    FROM main.lead_events WHERE id IN (${records.map(() => '?').join(', ')})`);
-  query.setReadBigInts(true);
-  const rows = new Map(query.all(...records.map(record => BigInt(record.id))).map(row => [String(row.id), row]));
+  const rows = selectedRows(database, 'lead_events', ['created_at'], optional, records);
   return records.map(record => {
     const { lead_id, created_at, pipeline_id, from_stage, to_stage, user_id, user_name, channel_id, details } = rows.get(record.id) ?? {};
     if (String(lead_id) !== record.leadId || utcTime(created_at) !== Date.parse(record.at)
@@ -309,4 +308,25 @@ function selectedEvents(database, records) {
 export async function readLegacyCommercialEventBatch(directory, expectedInventory, selection) {
   const { records, sourceManifestSha256 } = await selectedCommercialBatch(directory, expectedInventory, { ...selection }, 'events', selectedEvents);
   return { events: records, sourceManifestSha256 };
+}
+
+function selectedSessions(database, records) {
+  const optional = { ...sessionDefaults, user_id: 'NULL', user_name: 'NULL', channel_id: 'NULL' };
+  const rows = selectedRows(database, 'handling_sessions', ['started_at'], optional, records);
+  return records.map(record => {
+    const { lead_id, started_at, ended_at, pipeline_id, user_id, user_name, channel_id } = rows.get(record.id) ?? {};
+    if (String(lead_id) !== record.leadId || utcTime(started_at) !== Date.parse(record.at)
+      || (ended_at === null ? null : new Date(utcTime(ended_at)).toISOString()) !== record.endedAt
+      || [user_id, user_name, channel_id].some(value => value !== null && typeof value !== 'string')) {
+      throw invalidHistory('O conteúdo da sessão de atendimento diverge da posição no plano aceito.');
+    }
+    return { ...record, sourceStartedAt: started_at, sourceEndedAt: ended_at, pipelineId: pipeline_id,
+      userId: user_id, userName: user_name, channelId: channel_id };
+  });
+}
+
+/** Devolve a página escolhida com os horários originais e a atribuição histórica. */
+export async function readLegacyHandlingSessionBatch(directory, expectedInventory, selection) {
+  const { records, sourceManifestSha256 } = await selectedCommercialBatch(directory, expectedInventory, { ...selection }, 'sessions', selectedSessions);
+  return { sessions: records, sourceManifestSha256 };
 }

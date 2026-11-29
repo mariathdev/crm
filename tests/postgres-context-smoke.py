@@ -15,6 +15,7 @@ RULES_RESTORE_READY = "PostgreSQL: regras de funil prontas para exportação."
 LEAD_LINKS_RESTORE_READY = "PostgreSQL: vínculos de leads prontos para exportação."
 COMMERCIAL_TOUCHES_RESTORE_READY = "PostgreSQL: toques de atribuição prontos para exportação."
 COMMERCIAL_EVENTS_RESTORE_READY = "PostgreSQL: eventos comerciais prontos para exportação."
+HANDLING_SESSIONS_RESTORE_READY = "PostgreSQL: sessões de atendimento prontas para exportação."
 
 
 def verify():
@@ -169,6 +170,23 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou 14 eventos, dois toques e 13 checkpoints.")
         run(*psql, "-d", "crm_commercial_events_restore_fixture", "-c", "NOTIFY crm_test_commercial_events_restore_complete")
 
+    def restore_handling_sessions():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_handling_sessions_fixture",
+            "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.pipeline_catalog", "--table=crm.pipeline_catalog_stages",
+            "--table=crm.lead_pipeline_links", "--table=crm.handling_sessions", "--table=crm.imported_memberships",
+            "--table=crm.import_batches", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"mig18_privado", b"mig18-lead@example.test", b"mig18-member@example.test", b"2026-11-28t11:02:00+01:00")
+        if (dump.count(b"INSERT INTO crm.handling_sessions ") != 5
+                or dump.count(b"INSERT INTO crm.import_batches ") != 11 or dump.count(b"'sessoes-atendimento'") != 3
+                or any(marker in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia das sessões diverge dos lotes ou contém dados legíveis.")
+        run(*psql, "-d", "crm_handling_sessions_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou cinco sessões e 11 checkpoints.")
+        run(*psql, "-d", "crm_handling_sessions_restore_fixture", "-c", "NOTIFY crm_test_handling_sessions_restore_complete")
+
     try:
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
         psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
@@ -188,6 +206,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_commercial_touches_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_commercial_events_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_commercial_events_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_handling_sessions_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_handling_sessions_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -206,6 +226,8 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_commercial_touches_fixture, crm_commercial_touches_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_commercial_events_fixture, crm_commercial_events_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_commercial_events_fixture, crm_commercial_events_restore_fixture TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_handling_sessions_fixture, crm_handling_sessions_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_handling_sessions_fixture, crm_handling_sessions_restore_fixture TO crm_runtime")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -315,6 +337,9 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-commercial-events.test.js"],
                           COMMERCIAL_EVENTS_RESTORE_READY, restore_commercial_events)
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-handling-sessions.test.js"],
+                          HANDLING_SESSIONS_RESTORE_READY, restore_handling_sessions)
     finally:
         run("down", "--remove-orphans")
 

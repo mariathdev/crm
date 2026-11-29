@@ -585,8 +585,21 @@
         "Verificar falta de chave, rollback, concorrência, escopo cruzado e replay dos dados cifrados."
       ],
       "priority": 45,
+      "passes": true,
+      "notes": "Plano 04-20 aprovado no PostgreSQL descartável e em revisão independente. Restaurou cinco sessões e 11 checkpoints. As durações coincidiram com a métrica legada por funil, atendente e período."
+    },
+    {
+      "id": "MIG-19",
+      "title": "Coordenar e reconciliar a carga dos domínios comerciais",
+      "description": "Usar o manifesto aceito para carregar e conferir catálogo, roteamento, posição, toques, eventos e sessões de cada empresa.",
+      "acceptanceCriteria": [
+        "Verificar a caixa importada, a empresa, a raiz e a conexão de auditoria do mesmo destino antes de gravar.",
+        "Retomar após interrupção com a ordem dos vínculos e os checkpoints preservados.",
+        "Conciliar registros, vínculos e checkpoints por empresa e detectar registros extras com relatório sanitizado."
+      ],
+      "priority": 46,
       "passes": false,
-      "notes": "Plano 04-20. Depende da identidade importada, do catálogo, dos vínculos dos leads e do plano do histórico comercial."
+      "notes": "Plano 04-21. Depende do ensaio da caixa e das cargas cifradas do domínio comercial."
     }
   ]
 }

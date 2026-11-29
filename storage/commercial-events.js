@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { verifyCommercialTouchReferences } from './commercial-touches.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
-import { identityBatchId } from './import-memberships.js';
+import { hasImportedActors, identityBatchId, isLegacyActorId } from './import-memberships.js';
 import { commercialEventCatalog, commercialEventReferences, isCommercialEventOutcome, legacyCommercialPlanSha256,
   readLegacyCommercialEventBatch } from './legacy-commercial-events.js';
 import { legacyPipelinePlanSha256 } from './legacy-pipelines.js';
@@ -13,7 +13,6 @@ import { withBatchRecordEncryption } from './record-encryption.js';
 const domain = 'eventos-comerciais';
 const transformVersion = 1;
 const sha256Pattern = /^[0-9a-f]{64}$/;
-const actorPattern = /^(owner|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 
 function mismatch() {
   return Object.assign(new Error('O destino diverge do lote aceito de eventos comerciais.'), { code: 'IMPORT_COMMERCIAL_EVENTS_MISMATCH' });
@@ -45,10 +44,6 @@ function envelopeContext(workspaceId, row) {
   return { workspaceId, purpose: 'commercial-event', recordId: JSON.stringify(Object.values(positionFields(row))) };
 }
 
-function actorId(value) {
-  return value === null || value === '' || (typeof value === 'string' && actorPattern.test(value));
-}
-
 function prepareEvents(events, scope, catalog) {
   if (!Array.isArray(events) || !events.length || events.length > scope.batchSize) throw mismatch();
   const technicalCatalog = commercialEventCatalog(catalog.catalog);
@@ -72,7 +67,7 @@ function prepareEvents(events, scope, catalog) {
     const touchRef = touchId ?? canonicalTouchId;
     const numericId = BigInt(id);
     if (seen.has(id) || time < previousTime || (time === previousTime && numericId <= previousId) || new Date(time).toISOString() !== at
-      || !isCommercialEventOutcome(type, outcome) || !actorId(userId) || !actorId(actor)
+      || !isCommercialEventOutcome(type, outcome) || !isLegacyActorId(userId) || !isLegacyActorId(actor)
       || [userName, channelId].some(value => value !== null && typeof value !== 'string')
       || (touchExternalId !== null && typeof touchExternalId !== 'string') || (touchExternalId === null) !== (touchRef === null)
       || (touchId !== null && canonicalTouchId !== null) || !isDeepStrictEqual(edges, {
@@ -105,14 +100,7 @@ function readRows(tx, { workspaceId, batchId }) {
 }
 
 async function checkActors(tx, scope, prepared) {
-  const actors = [...new Set(prepared.flatMap(event => event.actors))];
-  if (!actors.length) return;
-  const { rows } = await tx.query(`SELECT m.user_id FROM crm.imported_memberships m JOIN crm.import_batches b
-      ON b.workspace_id = m.workspace_id AND b.batch_id = m.batch_id
-    WHERE m.workspace_id = $1 AND m.batch_id = $2 AND m.user_id = ANY($3::text[])
-      AND b.domain = 'identidade' AND b.manifest_sha256 = $4 AND b.batch_number = 1 AND b.transform_version = 1
-  `, [scope.workspaceId, scope.identityBatchId, actors, Buffer.from(scope.sourceManifestSha256, 'hex')]);
-  if (rows.length !== actors.length) throw mismatch();
+  if (!await hasImportedActors(tx, scope, prepared.flatMap(event => event.actors))) throw mismatch();
 }
 
 async function writeEvents(tx, scope, catalog, touches, prepared, sealed) {

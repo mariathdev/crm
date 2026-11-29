@@ -3,8 +3,27 @@ import { normalizePermissions } from '../permissions.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 
+const actorPattern = /^(owner|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+
 export function identityBatchId(workspaceId, manifestSha256) {
   return deterministicImportBatchId(['follow-leadz.crm.import-memberships', 1, workspaceId, manifestSha256]);
+}
+
+export function isLegacyActorId(value) {
+  return value === null || value === '' || (typeof value === 'string' && actorPattern.test(value));
+}
+
+export async function hasImportedActors(tx, { workspaceId, identityBatchId, sourceManifestSha256 }, actorIds) {
+  const actors = [...new Set(actorIds.filter(Boolean))];
+  const { rows: [checkpoint] } = await tx.query(`
+    SELECT pg_catalog.count(m.user_id)::integer AS actors FROM crm.import_batches b
+    LEFT JOIN crm.imported_memberships m ON m.workspace_id = b.workspace_id AND m.batch_id = b.batch_id
+      AND m.user_id = ANY($3::text[])
+    WHERE b.workspace_id = $1 AND b.batch_id = $2 AND b.domain = 'identidade' AND b.manifest_sha256 = $4
+      AND b.batch_number = 1 AND b.transform_version = 1
+    GROUP BY b.batch_id
+  `, [workspaceId, identityBatchId, actors, Buffer.from(sourceManifestSha256, 'hex')]);
+  return checkpoint?.actors === actors.length;
 }
 
 function selectWorkspaceMemberships(snapshot, workspaceId) {
