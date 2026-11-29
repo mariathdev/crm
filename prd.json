@@ -858,8 +858,21 @@
         "Testar duas empresas sintéticas e verificar que a saída exclui nomes, hashes e conteúdo privado."
       ],
       "priority": 66,
+      "passes": true,
+      "notes": "Plano 04-41 aprovado em revisão independente. Inventariou dois perfis, três logotipos e três documentos em fontes sintéticas, com decisões de compartilhamento e diagnósticos técnicos por empresa."
+    },
+    {
+      "id": "MIG-40",
+      "title": "Importar perfis de empresa cifrados em PostgreSQL",
+      "description": "Guardar os perfis legados em envelopes autenticados por empresa e manifesto, com publicação para agentes pausada.",
+      "acceptanceCriteria": [
+        "Verificar a cópia e a custódia antes de ler o perfil privado e revalidar o vínculo do autor na empresa.",
+        "Preservar a decisão histórica de compartilhamento, a referência privada ao logotipo e a evidência de pendências.",
+        "Ensaiar isolamento, rollback, reexecução concorrente, rotação e restauro com publicação pausada."
+      ],
+      "priority": 67,
       "passes": false,
-      "notes": "Plano 04-41. O inventário prepara as cargas cifradas do perfil e dos arquivos da empresa."
+      "notes": "Plano 04-42. A carga dos arquivos confirmará o vínculo relacional do logotipo."
     }
   ]
 }

@@ -9,6 +9,43 @@ export const isOperationsFile = file => file === 'operations.sqlite' || file.end
 // The characters removed by String.prototype.trim() in the legacy runtime.
 export const legacyTrimCharactersSql = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
 
+/** Trusted SQL expressions only. JavaScript limits strings in UTF-16 units. */
+export function legacyTextFitsSql(expression, limit) {
+  return `CASE WHEN length(${expression}) <= ${Math.floor(limit / 2)} THEN 1
+    WHEN length(${expression}) > ${limit} THEN 0
+    ELSE (WITH RECURSIVE code_units(position, units) AS (
+      VALUES (1, 0)
+      UNION ALL
+      SELECT position + 1, units + 1 + (unicode(substr(${expression}, position, 1)) > 65535)
+      FROM code_units WHERE position <= length(${expression}) AND units <= ${limit}
+    ) SELECT position > length(${expression}) AND units <= ${limit} FROM code_units ORDER BY position DESC LIMIT 1) END`;
+}
+
+/** Count UTF-16 units in large SQLite UTF-8 values without projecting the text. */
+export function legacyUtf8TextFitsSql(expression, limit) {
+  const bytes = `CAST(${expression} AS BLOB)`;
+  const size = `length(${bytes})`;
+  const points = `length(${expression})`;
+  const firstByte = `substr(${bytes}, position, 1)`;
+  // With no NUL, n code points and b bytes bound the number of supplementary points
+  // between b - 3*n (BMP can take up to 3 bytes) and (b - n)/3 (each costs 3 extra bytes).
+  const scan = `(WITH RECURSIVE utf16(position, units) AS (
+    VALUES (1, 0)
+    UNION ALL
+    SELECT position + CASE WHEN ${firstByte} < X'C0' THEN 1 WHEN ${firstByte} < X'E0' THEN 2
+      WHEN ${firstByte} < X'F0' THEN 3 ELSE 4 END,
+      units + 1 + (${firstByte} >= X'F0')
+    FROM utf16 WHERE position <= ${size} AND units <= ${limit}
+  ) SELECT units <= ${limit} FROM utf16 WHERE position > ${size} OR units > ${limit} LIMIT 1)`;
+  return `CASE WHEN ${size} <= ${limit} THEN 1
+    WHEN ${size} > ${3 * limit} OR ${points} > ${limit} THEN 0
+    WHEN instr(${expression}, char(0)) <> 0 THEN ${scan}
+    WHEN ${size} - 2 * ${points} > ${limit} THEN 0
+    WHEN ${points} <= ${Math.floor(limit / 2)} OR (${size} + 2 * ${points}) / 3 <= ${limit}
+      OR ${expression} NOT GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*') THEN 1
+    ELSE ${scan} END`;
+}
+
 export function hasOperationTable(database, tables, name, invalid) {
   if (tables.has(name)) return true;
   if (database.prepare("SELECT 1 FROM main.sqlite_schema WHERE lower(name) = ? AND type IN ('table', 'view')").get(name)) {
@@ -44,11 +81,11 @@ function inspectLeads(database, invalid) {
 }
 
 /** Reconcile members and lead coordinates without opening private workspace vaults. */
-export async function reconcileLegacyOperationScope(directory, manifest, invalid) {
+export async function reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads = true } = {}) {
   const leads = new Map();
-  const identity = await reconcileLegacyIdentity(directory, manifest, {
+  const identity = await reconcileLegacyIdentity(directory, manifest, includeLeads ? {
     inspectInbox(database, workspaceId) { leads.set(workspaceId, inspectLeads(database, invalid)); }
-  });
+  } : {});
   const globalActive = new Map(identity.users.map(({ id, active }) => [id, active]));
   const members = new Map(identity.workspaceIds.map(id => [id, new Map()]));
   for (const { workspaceId, userId, active } of identity.memberships) {

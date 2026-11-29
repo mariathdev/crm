@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { legacyCalendarEventOrder, legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256 } from './legacy-calendars.js';
 import { inspectAcceptedLegacyMeetingSources, inspectAcceptedLegacyOperations } from './legacy-inventory.js';
-import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTrimCharactersSql, operationsVaultMarker,
-  reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
+import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTextFitsSql, legacyTrimCharactersSql,
+  legacyUtf8TextFitsSql, operationsVaultMarker, reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
@@ -183,15 +183,7 @@ function readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, d
   if (hasReceipts) assertUnique(database, 'main.op_meeting_receipts', 'event_key COLLATE BINARY');
   const source = hasSessions ? 'LEFT JOIN main.op_transcripts t ON t.id COLLATE BINARY = r.transcript_id' : '';
   const suffix = 'substr(r.event_key, length(t.event_id) + 2)';
-  // SQLite length counts code points. The legacy JavaScript limit counts UTF-16 units.
-  const keyFits = `CASE WHEN length(${suffix}) <= 150 THEN 1
-    WHEN length(${suffix}) > 300 THEN 0
-    ELSE (WITH RECURSIVE code_units(position, units) AS (
-      VALUES (1, 0)
-      UNION ALL
-      SELECT position + 1, units + 1 + (unicode(substr(${suffix}, position, 1)) > 65535)
-      FROM code_units WHERE position <= length(${suffix}) AND units <= 300
-    ) SELECT position > length(${suffix}) AND units <= 300 FROM code_units ORDER BY position DESC LIMIT 1) END`;
+  const keyFits = legacyTextFitsSql(suffix, 300);
   const keyMatch = hasSessions ? `typeof(r.event_key) = 'text' AND instr(r.event_key, char(0)) = 0
     AND length(${suffix}) > 0 AND ${suffix} COLLATE BINARY = trim(${suffix}, ${legacyTrimCharactersSql}) AND ${keyFits}
     AND ('callback:' || r.event_key) COLLATE BINARY = t.session_key` : '0';
@@ -240,22 +232,7 @@ function readRequests(database, hasRequests, hasChunks, sessions, diagnose) {
     ? `EXISTS (SELECT 1 FROM main.op_transcript_chunks c WHERE c.transcript_id COLLATE BINARY = r.session_id
         AND c.sequence = r.sequence AND typeof(c.text) = 'text' AND CAST(c.text AS BLOB) = CAST(r.text AS BLOB)
         AND c.provider COLLATE BINARY = r.provider)` : '0';
-  const bytes = 'CAST(r.text AS BLOB)';
-  const size = `length(${bytes})`;
-  const firstByte = `substr(${bytes}, position, 1)`;
-  // The cache files use UTF-8. Walk bytes only when length cannot decide the runtime's UTF-16 limit.
-  const resultFits = `CASE WHEN ${size} <= 50000 THEN 1
-    WHEN ${size} > 150000 OR length(r.text) > 50000 THEN 0
-    WHEN instr(r.text, char(0)) = 0 AND (length(r.text) <= 25000
-      OR r.text NOT GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*')) THEN 1
-    ELSE (WITH RECURSIVE utf16(position, units) AS (
-      VALUES (1, 0)
-      UNION ALL
-      SELECT position + CASE WHEN ${firstByte} < X'C0' THEN 1 WHEN ${firstByte} < X'E0' THEN 2
-        WHEN ${firstByte} < X'F0' THEN 3 ELSE 4 END,
-        units + 1 + (${firstByte} >= X'F0')
-      FROM utf16 WHERE position <= ${size} AND units <= 50000
-    ) SELECT units <= 50000 FROM utf16 WHERE position > ${size} OR units > 50000 LIMIT 1) END`;
+  const resultFits = legacyUtf8TextFitsSql('r.text', 50000);
   const sql = `SELECT r.session_id, r.sequence, r.status, r.provider,
       CASE WHEN r.text IS NULL THEN 'absent'
         WHEN typeof(r.text) <> 'text' THEN 'invalid'

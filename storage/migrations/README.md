@@ -106,6 +106,12 @@ Execute `importLegacyMeetings` no destino isolado com as agendas da mesma raiz c
 
 A auditoria final compara vínculos, estados e checkpoints. O relatório publica contagens e ordinais técnicos, com os efeitos pausados. Uma falha informa empresa, domínio e página quando disponíveis. Preserve o mesmo destino e a custódia para repetir a execução após corrigir a causa registrada. [Coordenador](../legacy-meeting-import.js)
 
+## Inventário de perfis e materiais da empresa
+
+Execute `planLegacyCompanyProfile` com o manifesto aceito da cópia SQLite congelada. O relatório vincula os totais, a decisão histórica de compartilhamento com agentes e os ordinais dos materiais à empresa e à raiz do manifesto. Um perfil antigo sem decisão explícita fica privado por padrão. Decisões ilegíveis ficam pendentes. A autoria é resumida pelo estado do vínculo na empresa.
+
+O relatório indica o logotipo em uso e mantém a ordem de criação de documentos e logotipos anteriores. Tamanho, tipo, assinatura das imagens, limite de extração e duplicidade de hashes armazenados são verificados na cópia. O estado `ready` indica que os metadados estão disponíveis. Consulte os diagnósticos por ordinal antes da carga. Os diagnósticos preservam a privacidade dos nomes, identificadores dos arquivos, hashes, texto e conteúdo binário. A carga privada deve recalcular o hash dos bytes antes de importar o arquivo. O marcador de origem no relatório indica que a chave deverá ser conferida sob custódia na carga privada. [Inventário](../legacy-company-profile.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

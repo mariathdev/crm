@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 58
-  completed_plans: 57
+  total_plans: 59
+  completed_plans: 58
   percent: 98
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-41 · inventário de perfis e materiais da empresa
+Plan: 04-42 · carga cifrada de perfis das empresas
 
-Status: A carga de reuniões tem retomada e conciliação por empresa sob a mesma raiz das agendas. A próxima fatia inventaria perfis, logotipos e documentos das empresas.
+Status: O inventário de perfis, logotipos e documentos conserva o escopo e a decisão histórica de compartilhamento por empresa. A próxima fatia cifra os perfis em PostgreSQL com exposição a agentes pausada.
 
-Last activity: 2026-11-29 — MIG-38 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — MIG-39 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Coordenação da carga das reuniões](phases/04-migracao/04-40-SUMMARY.md) · [Inventário de perfis e materiais](phases/04-migracao/04-41-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Inventário de perfis e materiais](phases/04-migracao/04-41-SUMMARY.md) · [Carga cifrada dos perfis](phases/04-migracao/04-42-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
