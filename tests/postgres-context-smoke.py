@@ -1134,14 +1134,15 @@ def verify(*, cutover_only=False):
         job_dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture",
-            "--data-only", "--inserts", "--table=crm.send_intents", "--table=crm.send_attempts", stdout=subprocess.PIPE,
+            "--data-only", "--inserts", "--table=crm.send_intents", "--table=crm.send_attempts", "--table=crm.messages",
+            stdout=subprocess.PIPE,
         ).stdout
         markers = (b"JOB01A_CONTEUDO_SINTETICO_", b"JOB01B_CONTEUDO_SINTETICO_", b"JOB01B_RECIBO_SINTETICO_")
-        if (job_dump.count(b"INSERT INTO crm.send_intents ") != 13
-                or job_dump.count(b"INSERT INTO crm.send_attempts ") != 6
+        if (job_dump.count(b"INSERT INTO crm.send_intents ") != 14
+                or job_dump.count(b"INSERT INTO crm.send_attempts ") != 7
                 or any(marker in job_dump or marker.hex().encode("ascii") in job_dump.lower() for marker in markers)):
             raise RuntimeError("A cópia da fila diverge da contagem ou expõe conteúdo ou recibo legível.")
-        print("PostgreSQL: cópia lógica da fila incluiu treze intenções e seis tentativas sem expor conteúdo ou recibo.")
+        print("PostgreSQL: a cópia incluiu 14 intenções, sete tentativas e o histórico sem expor conteúdo ou recibos.")
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-import-batches.test.js", env=environment)
         import_dump = run(

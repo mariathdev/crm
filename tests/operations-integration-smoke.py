@@ -24,6 +24,7 @@ ROOT=Path(__file__).resolve().parent.parent
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port',type=int,default=3370)
 parser.add_argument('--api-only',action='store_true')
+parser.add_argument('--chromium',default='/usr/bin/chromium')
 parser.add_argument('--screenshots',type=Path)
 args=parser.parse_args();BASE=f'http://127.0.0.1:{args.port}'
 checks=[];private=[];errors=[]
@@ -92,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix='follow-operations-qa-') as temporary:
     except Exception:time.sleep(.1)
    else:raise RuntimeError('Isolated test server did not start.')
    with sync_playwright() as playwright:
-    browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+    browser=playwright.chromium.launch(executable_path=args.chromium,headless=True,args=['--no-sandbox'])
     owner=login(browser,owner_email,password);alice=login(browser,'alice@example.test',password);bob=login(browser,'bob@example.test',password);reader=login(browser,'reader@example.test',password);manager=login(browser,'manager@example.test',password)
     due=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat()
     task=api(alice,'/tasks','POST',{'title':'Qualificar lead da Alice','leadId':lead_one,'dueAt':due},expected=201)['task']

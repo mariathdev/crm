@@ -3,15 +3,17 @@
 
 Uses only fixture leads and disabled WhatsApp; no email, AI or ads requests.
 Run: python tests/dashboard-pdf-smoke.py [--screenshots /tmp/follow-dashboard-qa]
-Requires Python Playwright, Chromium and pdftotext.
+Requires Python Playwright, Chromium and either pdftotext or pypdf.
 """
-import argparse,json,os,secrets,socket,subprocess,tempfile,time
+import argparse,json,os,secrets,shutil,socket,subprocess,tempfile,time
 from pathlib import Path
 from urllib.request import urlopen
 from playwright.sync_api import sync_playwright,expect
 ROOT=Path(__file__).resolve().parent.parent
 OWNER='proprietario@example.test'
-parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--screenshots',type=Path);args=parser.parse_args()
+parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--screenshots',type=Path)
+parser.add_argument('--chromium',default='/usr/bin/chromium');args=parser.parse_args()
+pdftotext=shutil.which('pdftotext')
 checks=[]
 def check(name,condition=True):
  if not condition:raise AssertionError(name)
@@ -38,7 +40,10 @@ with tempfile.TemporaryDirectory(prefix='follow-dashboard-pdf-qa-') as temporary
   return response
  def text_of_pdf(response,name):
   target=directory/name;target.write_bytes(response.body());assert target.read_bytes().startswith(b'%PDF-')
-  result=subprocess.run(['pdftotext',str(target),'-'],capture_output=True,text=True,check=True);return result.stdout
+  if pdftotext:
+   result=subprocess.run([pdftotext,str(target),'-'],capture_output=True,encoding='utf-8',check=True);return result.stdout
+  from pypdf import PdfReader
+  return '\n'.join(page.extract_text() for page in PdfReader(target).pages)
  with log.open('w') as output:
   server=subprocess.Popen(['node','server.js'],cwd=ROOT,env={**os.environ,'DATA_DIR':str(directory/'data'),'PORT':str(port),'WHATSAPP_ENABLED':'0'},stdout=output,stderr=output)
   try:
@@ -49,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='follow-dashboard-pdf-qa-') as temporary
     except Exception:time.sleep(.1)
    else:raise RuntimeError('Isolated dashboard server did not start')
    with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox']);anonymous=browser.new_context()
+    browser=p.chromium.launch(executable_path=args.chromium,headless=True,args=['--no-sandbox']);anonymous=browser.new_context()
     admin=browser.new_context(viewport={'width':1512,'height':1100});personal=browser.new_context();reader=browser.new_context()
     for context,email in [(admin,OWNER),(personal,records['personal']),(reader,records['reader'])]:api(context,'/api/auth/login','POST',{'email':email,'password':password})
     route='/api/dashboard/export.pdf?pipelineId=default&timezone=America%2FSao_Paulo'
@@ -61,8 +66,13 @@ with tempfile.TemporaryDirectory(prefix='follow-dashboard-pdf-qa-') as temporary
     check('Dashboard shows two donut charts with readable percentage legends',page.locator('.dash-donut-legend li').count()>=4 and '%' in page.locator('.dash-donut-legend').first.inner_text())
     check('Chart denominators distinguish stock and received leads','estoque atual' in page.locator('.dash-stage-distribution-card').inner_text() and 'leads recebidos no período' in page.locator('.dash-source-distribution-card').inner_text())
     check('Only one navigation item is marked current',page.locator('.nav-item[aria-current="page"]').count()==1)
-    with page.expect_download() as pending:page.get_by_role('button',name='Exportar PDF',exact=True).click()
-    download=pending.value;check('Export button downloads a PDF using the dashboard filters',download.suggested_filename.endswith('.pdf'))
+    export_button=page.get_by_role('button',name='Exportar PDF',exact=True)
+    export_button.focus()
+    page.keyboard.press('Shift+Tab')
+    page.keyboard.press('Tab')
+    expect(export_button).to_be_focused()
+    with page.expect_download() as pending:page.keyboard.press('Enter')
+    download=pending.value;check('Keyboard navigation and Enter download a PDF using the dashboard filters',download.suggested_filename.endswith('.pdf'))
     export_path=directory/'browser.pdf';download.save_as(export_path);check('Browser download contains a real PDF',export_path.read_bytes().startswith(b'%PDF-'))
     if args.screenshots:args.screenshots.mkdir(parents=True,exist_ok=True);page.screenshot(path=str(args.screenshots/'dashboard-desktop.png'),full_page=True)
     page.set_viewport_size({'width':390,'height':844});check('Percentage charts and export controls fit a 390px viewport',page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'))
