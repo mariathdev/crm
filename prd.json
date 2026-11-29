@@ -936,8 +936,21 @@
         "Ensaiar falha transacional, retomada concorrente, rotação e restauro sem chamadas aos provedores."
       ],
       "priority": 72,
+      "passes": true,
+      "notes": "Plano 04-47 aprovado em revisão independente. Restaurou cinco concessões com classificação de conteúdo, comprovação do aplicativo e renovação e recursos pausados."
+    },
+    {
+      "id": "MIG-46",
+      "title": "Coordenar a carga e conciliar aplicativos e concessões OAuth",
+      "description": "Retomar a carga OAuth na mesma raiz, verificar arquivos existentes e conciliar os estados com efeitos pausados.",
+      "acceptanceCriteria": [
+        "Autenticar a custódia e verificar os checkpoints e a base auditada antes de acrescentar registros.",
+        "Carregar aplicativos antes das concessões, preservando o isolamento entre as empresas e a instalação.",
+        "Ensaiar retomada, pendências, descarte de estados temporários e restauro sem chamadas externas."
+      ],
+      "priority": 73,
       "passes": false,
-      "notes": "Plano 04-47. Os estados transitórios permanecem destinados ao descarte no corte."
+      "notes": "Plano 04-48. O relatório concilia os dois arquivos e conserva renovação e recursos pausados."
     }
   ]
 }

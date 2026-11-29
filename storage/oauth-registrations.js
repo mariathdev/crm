@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId } from './import-memberships.js';
@@ -86,6 +87,15 @@ function envelopeFields({ provider, revision, updatedAt, configurationPaused, ve
   return [provider, revision, updatedAt, configurationPaused, envelopeVersion, keyId, nonce, tag, ciphertext];
 }
 
+async function hasRegistration(tx, scope) {
+  const root = Buffer.from(scope.sourceManifestSha256, 'hex');
+  const { rows } = scope.workspaceId === null ? await tx.query(`SELECT 1 FROM crm.oauth_installation_registrations
+    WHERE source_manifest_sha256=$1 AND ordinal=$2`, [root, scope.ordinal])
+    : await tx.query(`SELECT 1 FROM crm.oauth_workspace_registrations WHERE source_manifest_sha256=$1 AND ordinal=$2 AND workspace_id=$3`,
+      [root, scope.ordinal, scope.workspaceId]);
+  return rows.length === 1;
+}
+
 async function writeWorkspace(tx, scope, sealed) {
   const { rowCount } = await tx.query(`INSERT INTO crm.oauth_workspace_registrations (source_manifest_sha256, oauth_plan_sha256, ordinal, batch_id,
     workspace_id, identity_batch_id, provider, revision, source_updated_at, configuration_paused, envelope_version, key_id, nonce, tag, ciphertext)
@@ -128,7 +138,7 @@ export function createOAuthRegistrationRepository({ pool, keyProvider, platformP
     const bytes = await withBatchRecordEncryption(keys, encryption => encryption.openBytes(context(scope, row), row));
     try {
       if (row.configurationPaused !== true || !isDeepStrictEqual(await transact(tx => snapshot(tx, scope)), row)) throw mismatch();
-      return use(registrationMetadata(row), bytes);
+      return use(registrationMetadata(row), bytes, row);
     } finally { bytes.fill(0); }
   }
 
@@ -166,6 +176,17 @@ export function createOAuthRegistrationRepository({ pool, keyProvider, platformP
       return archiveOperation(() => readAuthenticated(scope, destination(scope), (metadata, bytes) => ({
         workspaceId: scope.workspaceId, ordinal: scope.ordinal, ...metadata, revision: Number(metadata.revision), bytes: Buffer.from(bytes)
       })));
+    },
+    async verifyRegistration(selection) {
+      const scope = oauthRegistrationPosition(selection);
+      return archiveOperation(async () => {
+        const target = destination(scope);
+        if (!await target.transact(tx => hasRegistration(tx, scope))) return null;
+        return readAuthenticated(scope, target, (metadata, _bytes, row) => ({
+          ...metadata, revision: Number(metadata.revision), ordinal: scope.ordinal, keyId: row.keyId, envelopeVersion: row.version,
+          envelopeSha256: createHash('sha256').update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex'), batchId: scope.batchId
+        }));
+      });
     }
   };
 }

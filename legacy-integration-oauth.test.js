@@ -3,7 +3,7 @@ import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { legacyOAuthPlanSha256, planLegacyIntegrationOAuth, withLegacyOAuthRegistration } from './storage/legacy-integration-oauth.js';
+import { legacyOAuthPlanSha256, planLegacyIntegrationOAuth, withLegacyOAuthGrant, withLegacyOAuthRegistration } from './storage/legacy-integration-oauth.js';
 import { inspectAcceptedLegacyOAuth, inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at } from './tests/legacy-calendar-fixture.js';
 import { file, legacyOAuthFixture as fixture, marker, oauthEdit, privateEmail, privateUrl } from './tests/legacy-oauth-fixture.js';
@@ -207,4 +207,61 @@ test('private registration rejects an envelope from another scope and reports in
   assert.deepEqual(result, { status: 'requires_review', ordinal: 1, registration: null,
     diagnostics: [{ code: 'app_configuration_invalid', domain: 'apps', ordinal: 1 }] });
   assertPrivate(result, [frame, malformed.publicBaseUrl]);
+});
+
+test('private OAuth grants retain the original registration source, revision, owner and historical disposition', async t => {
+  const { directory, peerDirectory, peer, historicalGoogle, historicalMicrosoft, connected, removed, member } = await fixture(t);
+  const { manifest, report } = await inspect(directory);
+  const keys = new Map([['default', directory], [peer, peerDirectory]].map(([id, location]) =>
+    [id, readFileSync(join(location, 'integration-oauth.key'))]));
+  const getLegacyOAuthKey = t.mock.fn(({ workspaceId }) => keys.get(workspaceId));
+  const choose = (workspaceId, provider) => ({ workspaceId, ordinal: connection(workspace(report, workspaceId), provider).ordinal,
+    sourceManifestSha256: report.manifestSha256, oauthPlanSha256: report.planSha256 });
+  const verify = (workspaceId, provider, id, ownerId, state, app, tokenPresent) =>
+    withLegacyOAuthGrant(directory, manifest, choose(workspaceId, provider), { getLegacyOAuthKey }, ({ grant, status }) => {
+      assert.equal(status, 'ready');
+      assert.equal(grant.id, id);
+      assert.equal(grant.ownerId, ownerId);
+      assert.equal(grant.providerId, marker + '-provider');
+      assert.equal(grant.account.status, state);
+      assert.equal(grant.app.state, app[0]);
+      assert.equal(grant.app.origin, app[1]);
+      assert.equal(grant.app.revision, app[2]);
+      if (app[0] === 'candidate') assert.deepEqual([grant.app.selection.workspaceId, grant.app.selection.ordinal], [app[3], app[4]]);
+      assert.equal(JSON.parse(grant.bytes.toString()).accessToken !== null, tokenPresent);
+      return grant.bytes;
+    });
+  const borrowed = [
+    await verify('default', 'google', historicalGoogle.id, member.id, 'connected', ['candidate', 'legacy', 1, 'default', 1], true),
+    await verify('default', 'microsoft', historicalMicrosoft.id, 'owner', 'reconnect_required', ['revision_mismatch', 'legacy', 1], true),
+    await verify(peer, 'meta', connected.id, 'owner', 'connected', ['candidate', 'platform', 1, null, 2], true),
+    await verify(peer, 'google', removed.id, 'owner', 'disconnected', ['not_required', 'platform', 1], false)
+  ];
+  assert.ok(borrowed.every(bytes => bytes.every(byte => byte === 0)));
+  assert.deepEqual(getLegacyOAuthKey.mock.calls.map(call => call.arguments[0].workspaceId), ['default', 'default', peer, peer]);
+  await assert.rejects(withLegacyOAuthGrant(directory, manifest, choose(peer, 'meta'), { getLegacyOAuthKey: () => keys.get('default') },
+    () => assert.fail('A chave de outra empresa abriu a concessão.')), { code: 'LEGACY_OAUTH_AUTHENTICATION_FAILED' });
+});
+
+test('OAuth grants leave foreign ownership and contradictory revoked credentials in custody', async t => {
+  const { directory, peerDirectory, peer, connected, otherMember, historicalGoogle } = await fixture(t);
+  oauthEdit(peerDirectory, db => db.prepare('UPDATE integration_accounts SET owner_id=? WHERE id=?').run(otherMember.id, connected.id));
+  oauthEdit(directory, db => db.prepare("UPDATE integration_accounts SET status='disconnected' WHERE id=?").run(historicalGoogle.id));
+  const { manifest, report } = await inspect(directory);
+  const getLegacyOAuthKey = t.mock.fn(({ workspaceId }) =>
+    readFileSync(join(workspaceId === 'default' ? directory : peerDirectory, 'integration-oauth.key')));
+  const run = (workspaceId, provider) => {
+    const { ordinal } = connection(workspace(report, workspaceId), provider);
+    return withLegacyOAuthGrant(directory, manifest, { workspaceId, ordinal, sourceManifestSha256: report.manifestSha256,
+      oauthPlanSha256: report.planSha256 }, { getLegacyOAuthKey }, result => result);
+  };
+  const outside = await run(peer, 'meta');
+  assert.deepEqual(outside.diagnostics.map(diagnostic => diagnostic.code), ['account_owner_outside_scope']);
+  assert.equal(outside.grant, null);
+  assert.equal(getLegacyOAuthKey.mock.callCount(), 0);
+  const contradictory = await run('default', 'google');
+  assert.deepEqual(contradictory.diagnostics.map(diagnostic => diagnostic.code), ['account_owner_inactive', 'account_configuration_invalid']);
+  assert.equal(contradictory.grant, null);
+  assert.equal(contradictory.status, 'requires_review');
+  assertPrivate([outside, contradictory], [otherMember.id, connected.id, historicalGoogle.id]);
 });

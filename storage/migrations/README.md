@@ -151,6 +151,16 @@ Execute `createOAuthRegistrationRepository({ pool, keyProvider, platformPool, pl
 
 Inclua `crm.oauth_installation_registrations`, `crm.oauth_workspace_registrations`, `crm.import_batches` e `crm.imported_memberships` na cópia lógica. A linha central contém seu checkpoint e a gravação de empresa usa o checkpoint transacional do mesmo manifesto. Verifique as duas cópias com `readRegistration`, os papéis autorizados e as chaves históricas. A recuperação é privada e o chamador libera o buffer depois da conferência. [Provisionamento](provision-oauth-archive.sql) · [Migração](028-oauth-registrations.sql) · [Repositório](../oauth-registrations.js)
 
+## Carga e restauro das concessões OAuth
+
+Execute `createOAuthGrantRepository({ pool, keyProvider, registrations }).importGrant` com a cópia congelada, o manifesto aceito, a custódia OAuth da empresa e a seleção do ordinal da concessão. Use o repositório de aplicativos como porta `registrations` para confirmar a configuração central ou legada com o papel correspondente. A porta devolve a prova autenticada do arquivo, incluindo o SHA-256 do envelope, a revisão, o checkpoint e a data da origem. A referência gravada precisa corresponder a essa prova na própria base da concessão.
+
+Uma configuração candidata ainda fora do arquivo retorna `awaiting_app_archive` e libera a retomada após a carga do aplicativo. Revisão divergente, ausência na origem, titular inativo e conteúdo autêntico porém incompleto ficam sinalizados. Titular fora da empresa ou concessão desconectada que ainda contenha tokens ficam sob custódia da origem. O estado desconectado registra a retirada do vínculo no CRM. A confirmação de revogação remota é uma operação do provedor.
+
+A identidade histórica vem da associação entre a linha SQLite e o envelope no manifesto congelado. A cifra legada autentica o contexto do cofre da empresa. O destino autentica também o ordinal, o estado e os metadados da concessão. IDs, escopos, credenciais e vínculos ficam no envelope. Recursos e renovação ficam pausados, com estados temporários destinados ao descarte no corte.
+
+Inclua `crm.oauth_grants`, os arquivos OAuth central e de empresa, `crm.import_batches` e `crm.imported_memberships` no backup. Use `readGrant` com as chaves históricas para recuperar a concessão em escopo autorizado. O chamador libera o buffer privado depois da verificação. [Migração](029-oauth-grants.sql) · [Repositório](../oauth-grants.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.
