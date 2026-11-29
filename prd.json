@@ -572,8 +572,21 @@
         "Verificar falta de chave, rollback, retomada, isolamento e restauração dos eventos cifrados."
       ],
       "priority": 44,
+      "passes": true,
+      "notes": "Plano 04-19 aprovado no PostgreSQL descartável e em revisão independente. Restaurou 14 eventos e seus vínculos em duas empresas e reproduziu o cursor por ID original."
+    },
+    {
+      "id": "MIG-18",
+      "title": "Importar sessões de atendimento cifradas por lote",
+      "description": "Migrar intervalos, autoria e canal com vínculos ao lead e ao funil histórico da empresa e do manifesto aceito.",
+      "acceptanceCriteria": [
+        "Preservar sessões abertas e encerradas, horário de origem, autoria e funil anterior a transferências.",
+        "Restaurar duas empresas e reproduzir as durações do legado com relógio fixo, incluindo intervalos invertidos.",
+        "Verificar falta de chave, rollback, concorrência, escopo cruzado e replay dos dados cifrados."
+      ],
+      "priority": 45,
       "passes": false,
-      "notes": "Plano 04-19. Depende da reconciliação 04-04 e de MIG-14, MIG-15 e MIG-16."
+      "notes": "Plano 04-20. Depende da identidade importada, do catálogo, dos vínculos dos leads e do plano do histórico comercial."
     }
   ]
 }

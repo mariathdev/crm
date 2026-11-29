@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 36
-  completed_plans: 35
+  total_plans: 37
+  completed_plans: 36
   percent: 97
 ---
 
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-19 · carga cifrada dos eventos comerciais
+Plan: 04-20 · carga cifrada das sessões de atendimento
 
-Status: Os toques cifrados foram restaurados em duas empresas com a sequência de cada lead conferida. A próxima fatia importa os eventos que referenciam os toques, incluindo transferências, resultados e atribuição.
+Status: Os eventos comerciais cifrados foram restaurados em duas empresas com autoria, transferências, referências a toques e cursor original de conversão conferidos. A próxima fatia importa os intervalos de atendimento e confere a duração com a métrica legada.
 
-Last activity: 2026-11-28 — MIG-16 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-28 — MIG-17 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Histórico comercial](phases/04-migracao/04-17-SUMMARY.md) · [Toques de atribuição](phases/04-migracao/04-18-SUMMARY.md) · [Eventos comerciais](phases/04-migracao/04-19-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Histórico comercial](phases/04-migracao/04-17-SUMMARY.md) · [Eventos comerciais](phases/04-migracao/04-19-SUMMARY.md) · [Sessões de atendimento](phases/04-migracao/04-20-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

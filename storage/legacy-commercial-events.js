@@ -117,6 +117,30 @@ function references(row, details, pipelines, stages) {
     fromStageOrdinal: stageOrdinal(from, previousPipeline), toStageOrdinal: stageOrdinal(to, pipelineId) };
 }
 
+export function commercialEventCatalog({ pipelines, stages }) {
+  return {
+    pipelines: new Map(pipelines.map(({ id }, index) => [id, index + 1])),
+    stages: new Map(stages.map(({ id, pipelineId }, index) => [id, { pipelineId, ordinal: index + 1 }]))
+  };
+}
+
+function parsedDetails(value) {
+  let details;
+  try { details = typeof value === 'string' ? JSON.parse(value) : null; }
+  catch { throw invalidHistory('O histórico comercial contém detalhes inválidos.'); }
+  if (!details || typeof details !== 'object' || Array.isArray(details)) throw invalidHistory('O histórico comercial contém detalhes inválidos.');
+  return details;
+}
+
+export function commercialEventReferences({ type, pipelineId, fromStage, toStage, details }, catalog) {
+  return references({ type, pipeline_id: pipelineId, from_stage: fromStage, to_stage: toStage }, parsedDetails(details),
+    catalog.pipelines, catalog.stages);
+}
+
+export function isCommercialEventOutcome(type, outcome) {
+  return eventTypes.has(type) && (type === 'outcome' ? ['open', 'won', 'lost'].includes(outcome) : outcome === null);
+}
+
 function readEvents(database, leadIds, pipelines, stages, byExternalId) {
   const rows = readRows(database, 'lead_events', ['type', 'created_at'], {
     pipeline_id: "'default'", details: "'{}'", from_stage: 'NULL', to_stage: 'NULL', outcome: 'NULL'
@@ -124,13 +148,10 @@ function readEvents(database, leadIds, pipelines, stages, byExternalId) {
   const timeMatches = new Map();
   const records = collect(rows, leadIds, row => {
     const { type, outcome } = row;
-    if (!eventTypes.has(type) || (type === 'outcome' ? !['open', 'won', 'lost'].includes(outcome) : outcome !== null)) {
+    if (!isCommercialEventOutcome(type, outcome)) {
       throw invalidHistory('O histórico comercial contém tipo ou resultado inválido.');
     }
-    let details;
-    try { details = typeof row.details === 'string' ? JSON.parse(row.details) : null; }
-    catch { throw invalidHistory('O histórico comercial contém detalhes inválidos.'); }
-    if (!details || typeof details !== 'object' || Array.isArray(details)) throw invalidHistory('O histórico comercial contém detalhes inválidos.');
+    const details = parsedDetails(row.details);
 
     const leadId = String(row.lead_id);
     const time = utcTime(row.created_at);
@@ -169,8 +190,7 @@ function readSessions(database, leadIds, pipelines) {
 
 function projectHistory(database, tables, catalog) {
   const leadIds = new Set(catalog.leadStages.map(lead => lead.leadId));
-  const pipelines = new Map(catalog.pipelines.map(({ id }, index) => [id, index + 1]));
-  const stages = new Map(catalog.stages.map(({ id, pipelineId }, index) => [id, { pipelineId, ordinal: index + 1 }]));
+  const { pipelines, stages } = commercialEventCatalog(catalog);
   const byExternalId = new Map();
   const touches = tableExists(database, tables, 'lead_touches') ? readTouches(database, leadIds, byExternalId) : [];
   const events = tableExists(database, tables, 'lead_events') ? readEvents(database, leadIds, pipelines, stages, byExternalId) : [];
@@ -242,16 +262,51 @@ function selectedTouches(database, records) {
 export async function readLegacyCommercialTouchBatch(directory, expectedInventory, {
   workspaceId, catalogPlanSha256, commercialPlanSha256, batchNumber, batchSize = 100
 } = {}) {
+  const result = await selectedCommercialBatch(directory, expectedInventory,
+    { workspaceId, catalogPlanSha256, commercialPlanSha256, batchNumber, batchSize }, 'touches', selectedTouches);
+  return { touches: result.records, sourceManifestSha256: result.sourceManifestSha256 };
+}
+
+async function selectedCommercialBatch(directory, expectedInventory, {
+  workspaceId, catalogPlanSha256, commercialPlanSha256, batchNumber, batchSize = 100
+}, kind, select) {
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isSafeInteger(batchNumber) || batchNumber < 1
+    || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100
     || typeof commercialPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(commercialPlanSha256)) {
-    throw new TypeError('Informe a empresa e a posição no plano aceito dos toques.');
+    throw new TypeError('Informe a empresa e a posição no plano aceito do histórico comercial.');
   }
-  let touches;
+  let records;
   const start = (batchNumber - 1) * batchSize;
   const plan = await inspectHistoryPlan(directory, expectedInventory, { catalogPlanSha256, batchSize }, (database, workspace, history) => {
-    if (workspace !== workspaceId || start >= history.touches.length) return;
-    touches = selectedTouches(database, history.touches.slice(start, start + batchSize));
+    if (workspace !== workspaceId || start >= history[kind].length) return;
+    records = select(database, history[kind].slice(start, start + batchSize));
   });
-  if (!touches || plan.planSha256 !== commercialPlanSha256) throw invalidHistory('O lote de toques diverge do plano aceito.');
-  return { touches, sourceManifestSha256: plan.manifestSha256 };
+  if (!records || plan.planSha256 !== commercialPlanSha256) throw invalidHistory('O lote diverge do plano aceito do histórico comercial.');
+  return { records, sourceManifestSha256: plan.manifestSha256 };
+}
+
+function selectedEvents(database, records) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(lead_events)').all().map(row => row.name));
+  const optional = { pipeline_id: "'default'", from_stage: 'NULL', to_stage: 'NULL', user_id: 'NULL', user_name: 'NULL',
+    channel_id: 'NULL', details: "'{}'" };
+  const fields = Object.entries(optional).map(([column, fallback]) => columns.has(column) ? column : `${fallback} AS ${column}`);
+  const query = database.prepare(`SELECT id, lead_id, created_at, ${fields.join(', ')}
+    FROM main.lead_events WHERE id IN (${records.map(() => '?').join(', ')})`);
+  query.setReadBigInts(true);
+  const rows = new Map(query.all(...records.map(record => BigInt(record.id))).map(row => [String(row.id), row]));
+  return records.map(record => {
+    const { lead_id, created_at, pipeline_id, from_stage, to_stage, user_id, user_name, channel_id, details } = rows.get(record.id) ?? {};
+    if (String(lead_id) !== record.leadId || utcTime(created_at) !== Date.parse(record.at)
+      || [user_id, user_name, channel_id].some(value => value !== null && typeof value !== 'string')) {
+      throw invalidHistory('O conteúdo do evento diverge da posição no plano aceito.');
+    }
+    return { ...record, sourceOccurredAt: created_at, pipelineId: pipeline_id, fromStage: from_stage, toStage: to_stage,
+      userId: user_id, userName: user_name, channelId: channel_id, details };
+  });
+}
+
+/** Devolve uma página de eventos somente depois de conferir o manifesto e a posição. */
+export async function readLegacyCommercialEventBatch(directory, expectedInventory, selection) {
+  const { records, sourceManifestSha256 } = await selectedCommercialBatch(directory, expectedInventory, { ...selection }, 'events', selectedEvents);
+  return { events: records, sourceManifestSha256 };
 }

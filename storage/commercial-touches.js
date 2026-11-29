@@ -67,14 +67,15 @@ function envelopeContext(workspaceId, row) {
   return { workspaceId, purpose: 'commercial-touch', recordId: JSON.stringify(Object.values(coordinates(row))) };
 }
 
-function readRows(tx, { workspaceId, batchId }) {
-  return tx.query(`
-    SELECT touch_id::text AS id, contact_id::text AS "leadId", occurred_at_ms::text AS "atMs", batch_id::text AS "batchId",
+const touchColumns = `touch_id::text AS id, contact_id::text AS "leadId", occurred_at_ms::text AS "atMs", batch_id::text AS "batchId",
            pg_catalog.encode(source_manifest_sha256, 'hex') AS "sourceManifestSha256",
            pg_catalog.encode(catalog_plan_sha256, 'hex') AS "catalogPlanSha256",
            pg_catalog.encode(history_plan_sha256, 'hex') AS "commercialPlanSha256", batch_size AS "batchSize", batch_position AS "batchPosition",
            envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce, 'hex') AS nonce, pg_catalog.encode(tag, 'hex') AS tag,
-           pg_catalog.encode(ciphertext, 'hex') AS ciphertext
+           pg_catalog.encode(ciphertext, 'hex') AS ciphertext`;
+
+function readRows(tx, { workspaceId, batchId }) {
+  return tx.query(`SELECT ${touchColumns}
       FROM crm.commercial_touches WHERE workspace_id = $1 AND batch_id = $2 ORDER BY batch_position
   `, [workspaceId, batchId]);
 }
@@ -122,6 +123,27 @@ async function openTouches(encryption, workspaceId, rows) {
     }));
   }
   return decoded;
+}
+
+/** Verifica referências de uma página dependente sem buscar chaves na transação de escrita. */
+export async function verifyCommercialTouchReferences({ pool, keyProvider }, workspaceId, sourceManifestSha256, ids) {
+  if (!ids.length) return { touches: new Map(), async assertUnchanged() {} };
+  const selected = [...ids];
+  async function snapshot(tx) {
+    const { rows } = await tx.query(`SELECT ${touchColumns} FROM crm.commercial_touches
+      WHERE workspace_id = $1 AND source_manifest_sha256 = $2 AND touch_id = ANY($3::bigint[]) ORDER BY touch_id
+    `, [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), selected]);
+    if (rows.length !== selected.length) throw touchesMismatch();
+    return rows;
+  }
+  const rows = await withWorkspaceTransaction(pool, workspaceId, snapshot);
+  const data = await withBatchRecordEncryption(keyProvider, encryption => openTouches(encryption, workspaceId, rows));
+  const touches = new Map(data.map((touch, index) => {
+    const row = rows[index];
+    if (touch.id !== row.id || touch.leadId !== row.leadId || String(Date.parse(touch.at)) !== row.atMs) throw touchesMismatch();
+    return [row.id, touch];
+  }));
+  return { touches, async assertUnchanged(tx) { if (!isDeepStrictEqual(await snapshot(tx), rows)) throw touchesMismatch(); } };
 }
 
 /** O chamador offline seleciona a empresa e o manifesto autorizado. */

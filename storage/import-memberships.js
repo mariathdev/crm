@@ -1,15 +1,10 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizePermissions } from '../permissions.js';
-import { applyImportBatch } from './import-batches.js';
+import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 
-function identityBatchId(workspaceId, manifestSha256) {
-  const input = JSON.stringify(['follow-leadz.crm.import-memberships', 1, workspaceId, manifestSha256]);
-  const digest = createHash('sha256').update(input).digest().subarray(0, 16);
-  digest[6] = (digest[6] & 0x0f) | 0x80;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  return digest.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+export function identityBatchId(workspaceId, manifestSha256) {
+  return deterministicImportBatchId(['follow-leadz.crm.import-memberships', 1, workspaceId, manifestSha256]);
 }
 
 function selectWorkspaceMemberships(snapshot, workspaceId) {

@@ -65,6 +65,7 @@
 !storage/legacy-pipelines.js
 !storage/legacy-commercial-events.js
 !storage/commercial-touches.js
+!storage/commercial-events.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js
