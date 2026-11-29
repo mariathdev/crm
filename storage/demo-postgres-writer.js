@@ -28,6 +28,7 @@ import { createOperationCompanyProfile } from './operation-company-profile.js';
 import { createOperationCompanyMaterials } from './operation-company-materials.js';
 import { deterministicImportBatchId } from './import-batches.js';
 import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
+import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -370,7 +371,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'PUT' && path === '/api/company-profile') return;
       if (method === 'POST' && path === '/api/company-files') return;
       if (method === 'DELETE' && /^\/api\/company-files\/[^/]{1,12288}$/.test(path)) return;
-      if (method === 'GET' && /^\/api\/workflows(?:\/[a-f0-9-]{36})?$/.test(path)) return;
+      if (method === 'GET' && /^\/api\/workflows(?:\/[a-f0-9-]{36}(?:\/logs)?)?$/.test(path)) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -621,6 +622,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             await requireViewer(tx);
             return readArchivedWorkflowDirectory(tx,keyProvider,workspaceId,query);
+          });
+        },
+        readWorkflowHistory(query, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            if (!hasPermission(member, 'leads.view_all')
+              || !(hasPermission(member, 'leads.view') || hasPermission(member, 'inbox.view'))) {
+              throw new RequestError(403, 'O histórico arquivado exige acesso a todos os leads da empresa.');
+            }
+            return readArchivedWorkflowHistory(tx, keyProvider, workspaceId, query, canReadArchivedLead(tx, member));
           });
         },
         readCompanyArchive(options,requireViewer) {

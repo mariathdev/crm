@@ -566,3 +566,9 @@ Inclua os materiais nativos, os recibos de envio, os recibos de retirada, o esta
 A migração 076 separa o catálogo cifrado das definições inteiras. A lista busca até 50 entradas por página. A consulta individual mostra o tipo de gatilho e a estrutura resumida dos blocos. URLs, credenciais e configuração dos blocos permanecem no arquivo cifrado. A leitura exige permissão de automações da empresa ativa. Gatilhos, gravações e efeitos ficam pausados no ensaio.
 
 Inclua `crm.workflow_definitions`, `crm.workflow_definition_directory` e os respectivos checkpoints no mesmo backup. Para uma cópia anterior à 076, repita `importLegacyWorkflowDefinitions` com o manifesto e as chaves históricas. A repetição autentica a definição existente e preenche a projeção ausente. [Migração](076-workflow-definition-directory.sql) · [Ensaio de restauração](../../tests/postgres-workflow-definitions.test.js)
+
+### Histórico de execuções de automação
+
+A migração 077 grava um resumo cifrado vinculado à versão, chave e digest do envelope da execução. A consulta abre até 50 resumos por página e exige leitura de automações, auditoria e acesso a todos os leads. Apenas os resumos com um lead acessível são devolvidos. A resposta contém horário, estado e classificação histórica do efeito. O contexto da execução permanece no envelope original.
+
+Inclua `crm.workflow_runs`, `crm.workflow_run_directory`, suas definições e seus checkpoints no mesmo backup. Para uma cópia anterior à 077, repita `importLegacyWorkflowRuns` a partir da cópia offline e das chaves históricas. O procedimento autentica a execução e sua definição antes de completar a projeção. [Migração](077-workflow-run-directory.sql) · [Ensaio de restauração](../../tests/postgres-workflow-runs.test.js)

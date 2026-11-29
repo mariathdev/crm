@@ -191,7 +191,7 @@ async function archiveNew(pool, encryption, archive, plan, bytes) {
   const projection = await openOrdinalEnvelope(encryption, archive, scope, { ...flags, ...envelope }, async (opened, payload) => {
     parent?.verifyPayload(payload);
     if (!opened.equals(bytes)) throw workflowArchiveFailure();
-    return archive.directory?.seal(encryption,scope,flags,payload);
+    return archive.directory?.seal(encryption,scope,{...flags,...envelope},payload);
   });
   const { saved, existing } = await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
     await parent?.assertUnchanged(tx);

@@ -226,6 +226,7 @@ function renderFlowList() {
 async function openArchivedFlow(item) {
  archiveDialog?.close();
  const dialog=modal('Automação arquivada'),request=loadRequest;
+ dialog.setAttribute('aria-label','Automação arquivada');
  archiveDialog=dialog;
  const body=make('div',undefined,'wf-log-list');
  body.append(make('p','Consultando a definição…','wf-muted'));
@@ -243,8 +244,47 @@ async function openArchivedFlow(item) {
    body.append(row);
   }
   if(archived.nodes.length<archived.nodeCount)body.append(make('p','A consulta mostra os primeiros '+archived.nodes.length+' blocos.','wf-muted'));
+  const access=window.crmAccess;
+  if(access?.can('audit.view')&&access.can('leads.view_all')&&(access.can('leads.view')||access.can('inbox.view'))){
+   const history=make('div',undefined,'wf-log-list');
+   const showHistory=button('Consultar execuções arquivadas',()=>{
+    showHistory.remove();
+    void renderArchivedHistory(history,dialog,request,archived,[0]);
+   },'wf-outline-button');
+   body.append(showHistory,history);
+  }
  }catch(error){
   if(dialog.open&&request===loadRequest)body.replaceChildren(make('p',error.message,'wf-status'));
+ }
+}
+
+const archivedRunStates={pending:'Pendente',processing:'Em processamento',waiting_input:'Aguardava resposta',
+ waiting_delay:'Aguardava prazo',uncertain:'Incerta',completed:'Concluída',cancelled:'Cancelada',handed_off:'Transferida',failed:'Falhou'};
+const archivedRunDispositions={wait_corroborated:'Espera comprovada',effect_uncertain:'Efeito não confirmado',
+ closed:'Encerrada',requires_review:'Requer revisão'};
+async function renderArchivedHistory(region,dialog,request,definition,cursors){
+ region.replaceChildren(make('p','Consultando histórico…','wf-muted'));
+ try{
+  const {runs,nextAfter}=await api('/workflows/'+encodeURIComponent(definition.id)+'/logs?'+new URLSearchParams({
+   ordinal:definition.ordinal,after:cursors.at(-1)
+  }));
+  if(!dialog.open||request!==loadRequest)return;
+  region.replaceChildren(make('h4','Execuções arquivadas'));
+  for(const run of runs){
+   const row=make('div',undefined,'wf-log-row');
+   const started=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(run.createdAt));
+   row.append(make('strong',archivedRunStates[run.state]),make('p',started+' · '+archivedRunDispositions[run.disposition]));
+   region.append(row);
+  }
+  if(!runs.length)region.append(make('p','Nenhuma execução foi encontrada nesta página.','wf-muted'));
+  const pagination=make('div',undefined,'wf-row-actions');
+  if(cursors.length>1)pagination.append(button('Execuções anteriores',()=>
+   renderArchivedHistory(region,dialog,request,definition,cursors.slice(0,-1)),'wf-outline-button'));
+  if(Number.isInteger(nextAfter))pagination.append(button('Mais execuções',()=>
+   renderArchivedHistory(region,dialog,request,definition,[...cursors,nextAfter]),'wf-outline-button'));
+  if(pagination.childElementCount)region.append(pagination);
+ }catch(error){
+  if(dialog.open&&request===loadRequest)region.replaceChildren(make('p',error.message,'wf-status'));
  }
 }
 async function deleteFlow(item) { if (!window.confirm(`Excluir a automação “${item.name}”? As execuções pendentes serão interrompidas.`)) return; try { await api('/workflows/' + item.id, 'DELETE'); flows = flows.filter(flow => flow.id !== item.id); renderDashboard(); notify('Automação excluída.'); } catch (error) { notify(error.message, true); } }

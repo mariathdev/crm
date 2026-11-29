@@ -11,7 +11,7 @@ import { inventoryLegacyWorkflows, legacyWorkflowDefinitionPlanSha256, prepareLe
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
 import { importLegacyWorkflowDefinitions, workflowDefinitionPosition } from '../storage/workflow-definitions.js';
-import { importLegacyWorkflowRuns, withArchivedWorkflowRun, workflowRunPosition } from '../storage/workflow-runs.js';
+import { importLegacyWorkflowRuns, readArchivedWorkflowHistory, withArchivedWorkflowRun, workflowRunPosition } from '../storage/workflow-runs.js';
 import { edit } from './legacy-calendar-fixture.js';
 import { legacyWorkflowFixture, marker, mailbox, workflowRunOrdinal, workflowsFile } from './legacy-workflow-fixture.js';
 
@@ -72,7 +72,7 @@ test('archives private runs against exact definition envelopes and restores paus
   const history = new Map();
   t.after(() => { for (const key of history.values()) key.fill(0); });
   const getKey = ({ workspaceId, purpose, keyId }) => {
-    assert.ok(['workflow-run', 'workflow-definition','workflow-definition-directory'].includes(purpose));
+    assert.ok(['workflow-run', 'workflow-run-directory', 'workflow-definition', 'workflow-definition-directory'].includes(purpose));
     assert.equal(keyId, 'mig61-history');
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
     if (!history.has(coordinate)) history.set(coordinate, randomBytes(32));
@@ -173,6 +173,18 @@ test('archives private runs against exact definition envelopes and restores paus
   assert.equal(payload.id, ids.timer);
   assert.equal(payload.context.incoming, marker);
   assert.ok(payload.graph.nodes.some(node => node.type === 'delay'));
+  const definitionOrdinal = root.archived.find(row => row.ordinal === paired).workflowOrdinal;
+  const historyFor = (target, workspaceId, canReadLead, options = {}) => withWorkspaceTransaction(target.pool, workspaceId, tx =>
+    readArchivedWorkflowHistory(tx, historical, workspaceId, { id: payload.flowId, ordinal: definitionOrdinal, after: 0, ...options }, canReadLead));
+  const expectedHistory = { runs: [{ id: ids.timer, createdAt: payload.createdAt, updatedAt: payload.updatedAt,
+    state: 'waiting_delay', disposition: 'wait_corroborated' }], nextAfter: null };
+  assert.deepEqual(await historyFor(live, 'default', id => id === payload.leadId), expectedHistory);
+  assert.deepEqual(await historyFor(live, 'default', () => false), { runs: [], nextAfter: null });
+  await assert.rejects(historyFor(live, 'default', () => true, { id: '00000000-0000-0000-0000-000000000000' }), { status: 404 });
+  assert.deepEqual(await historyFor(live, 'default', () => true, { after: paired }), { runs: [], nextAfter: null });
+  const peerOrdinal = other.archived.find(row => row.ordinal === paired).workflowOrdinal;
+  const scopedToPeer = await historyFor(live, peer, () => true, { ordinal: peerOrdinal });
+  assert.equal(scopedToPeer.runs[0].disposition, 'requires_review');
   await withWorkspaceTransaction(live.pool, 'default', async tx => {
     const { rows } = await tx.query('SELECT DISTINCT workspace_id FROM crm.workflow_runs');
     assert.deepEqual(rows, [{ workspace_id: 'default' }]);
@@ -195,9 +207,13 @@ test('archives private runs against exact definition envelopes and restores paus
     await ready;
   } finally { listener.release(); }
   for (const report of [root, other]) {
+    await assert.rejects(historyFor(restored, report.workspaceId, () => true,
+      report.workspaceId === peer ? { ordinal: peerOrdinal } : {}), { status: 409 });
+    assert.deepEqual(await load(report.workspaceId, restored), { ...report, replayed: 13 });
     assert.deepEqual(await load(report.workspaceId, { ...restored, keyProvider: historical }), { ...report, replayed: 13 });
   }
   assert.deepEqual(await read(restored, 'default', paired, ({ bytes }) => JSON.parse(bytes)), payload);
+  assert.deepEqual(await historyFor(restored, 'default', () => true), expectedHistory);
   const extra = workflowRunPosition(coordinate('default', 999));
   const extraCheckpoint = { batchId: extra.batchId, domain: 'execucoes-automacao',
     manifestSha256: extra.workflowPlanSha256, transformVersion: 1, batchNumber: 999, expectedCount: 1 };

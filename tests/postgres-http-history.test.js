@@ -22,6 +22,7 @@ import { createEmailService } from '../email-service.js';
 import { createOperations } from '../operations.js';
 import { createWorkflowEngine } from '../workflow.js';
 import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
+import { importLegacyWorkflowRuns } from '../storage/workflow-runs.js';
 import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
 import { createCalendarEventRepository } from '../storage/calendar-events.js';
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
@@ -1677,10 +1678,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
       await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive(api, owner.cookie, emailArchive.company);
-      await verifyHttpWorkflowArchive(api, owner.cookie, emailArchive.workflow);
+      await verifyHttpWorkflowArchive(api, owner.cookie, emailArchive);
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
       assert.equal((await api('/api/workflows', undefined, denied.cookie)).status, 403);
+      assert.equal((await api('/api/workflows/'+emailArchive.workflowWithRun.id+'/logs?ordinal=1',
+        undefined, denied.cookie)).status, 403);
       const privateEvent = await api('/api/calendar-events/' + emailArchive.calendar.event.id, undefined, denied.cookie);
       assert.ok([403, 404].includes(privateEvent.status), privateEvent.body);
       assert.equal((await api('/api/company-profile', undefined, denied.cookie)).status, 403);
@@ -1783,8 +1786,11 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     assert.equal(operations.checkDue().created, 1);
     [task.archiveAlert] = operations.notifications(archiveOwner);
   } finally { operations.close(); }
-  const engine = createWorkflowEngine({ directory: sourceDirectory, send: () => assert.fail(), fetcher: () => assert.fail() });
-  let workflow;
+  const incomingMarker = 'Dados privados da execução sintética arquivada.';
+  const crm = openCrm(join(sourceDirectory, 'inbox.sqlite'));
+  const engine = createWorkflowEngine({ directory: sourceDirectory, getLead: id => crm.get(id),
+    send: () => assert.fail(), fetcher: () => assert.fail() });
+  let workflow, workflowWithRun, archivedRun;
   try {
     workflow = engine.create({ name: 'Automação sintética arquivada', enabled: true, trigger: { type: 'webhook' },
       graph: { start: 'callback', nodes: [
@@ -1792,7 +1798,12 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
           headers: { Authorization: 'synthetic-workflow-archive-only' }, body: '{}', next: 'fim' },
         { id: 'fim', type: 'stop' }
       ] } });
-  } finally { engine.close(); }
+    workflowWithRun = engine.create({ name: 'Fluxo manual sintético para auditoria', enabled: true, trigger: { type: 'manual' },
+      graph: { start: 'fim', nodes: [{ id: 'fim', type: 'stop' }] } });
+    const lead = crm.captureLead({ channel: 'demo', address: 'contato-execucao-sintetica', name: 'Contato da execução' });
+    archivedRun = await engine.run(workflowWithRun.id, lead.id, { incoming: incomingMarker, eventId: randomUUID() });
+    assert.equal(archivedRun.status, 'completed');
+  } finally { engine.close(); crm.close(); }
   const manifest = await inventoryLegacyCopy(sourceDirectory);
   const identity = await reconcileLegacyIdentity(sourceDirectory, manifest);
   const plan = await planLegacyEmail(sourceDirectory, manifest);
@@ -1806,6 +1817,9 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       { workspaceId: 'default' });
     assert.equal(report.triggersPaused, true);
     assert.equal(report.effectsPaused, true);
+    const runs = await importLegacyWorkflowRuns({ pool, auditPool, keyProvider }, sourceDirectory, manifest, { workspaceId: 'default' });
+    assert.equal(runs.archived.length, 1);
+    assert.equal(runs.workersPaused, true);
   } finally { await auditPool.end(); }
   const selected = { workspaceId: 'default', ordinal: 1, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 };
   const custody = readFileSync(join(sourceDirectory, 'email-vault.key'));
@@ -1862,13 +1876,14 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
   return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
-    task, calendar, company, workflow };
+    task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker };
 }
 
-async function verifyHttpWorkflowArchive(api, cookie, expected) {
+async function verifyHttpWorkflowArchive(api, cookie, { workflow: expected, workflowWithRun, archivedRun, incomingMarker }) {
   const listing = await api('/api/workflows', undefined, cookie);
   assert.equal(listing.status, 200, listing.body);
-  const { flows: [listed], nextAfter, archiveOnly } = JSON.parse(listing.body);
+  const { flows, nextAfter, archiveOnly } = JSON.parse(listing.body);
+  const listed = flows.find(flow => flow.id === expected.id);
   assert.equal(archiveOnly, true);
   assert.equal(nextAfter, null);
   assert.equal(listed.id, expected.id);
@@ -1882,10 +1897,20 @@ async function verifyHttpWorkflowArchive(api, cookie, expected) {
   assert.equal(detail.status, 200, detail.body);
   assert.deepEqual(JSON.parse(detail.body).flow.nodes.map(node => node.type), ['http', 'stop']);
   assert.doesNotMatch(detail.body, /automacao\.example|Authorization|synthetic-workflow-archive-only|webhookToken/);
-  assert.equal((await api(path + '?ordinal=' + (listed.ordinal + 1), undefined, cookie)).status, 404);
+  const manual = flows.find(flow => flow.id === workflowWithRun.id);
+  assert.equal((await api(path + '?ordinal=' + manual.ordinal, undefined, cookie)).status, 404);
   assert.equal((await api('/api/workflows?after=' + listed.ordinal, undefined, cookie)).status, 200);
   assert.equal((await api('/api/workflows?after=-1', undefined, cookie)).status, 400);
   assert.equal((await api('/api/workflows', { name: 'Prévia sem escrita de automações' }, cookie)).status, 409);
+  const historyPath = '/api/workflows/' + manual.id + '/logs?ordinal=' + manual.ordinal;
+  const history = await api(historyPath, undefined, cookie);
+  assert.equal(history.status, 200, history.body);
+  assert.deepEqual(JSON.parse(history.body), { runs: [{ id: archivedRun.id, state: 'completed', disposition: 'closed',
+    createdAt: archivedRun.createdAt, updatedAt: archivedRun.updatedAt }], nextAfter: null, archiveOnly: true });
+  assert.ok(!history.body.includes(incomingMarker));
+  assert.doesNotMatch(history.body, /leadId|account|context/);
+  assert.equal((await api(path + '/logs?ordinal=' + manual.ordinal, undefined, cookie)).status, 404);
+  assert.equal((await api(path + '/logs', undefined, cookie)).status, 400);
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
@@ -2421,7 +2446,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie,
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
-      await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.workflow);
+      await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       const material=await api('/api/company-files/'+materialWrites.document.id+'/download',undefined,signed.cookie,headers);
       assert.equal(material.status,200,material.body);
       assert.equal(material.body,materialWrites.text);

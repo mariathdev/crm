@@ -109,7 +109,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                   "pipeline_catalog", "pipeline_catalog_stages", "pipeline_routing_rules", "lead_pipeline_links", "commercial_touches",
                   "commercial_events", "handling_sessions",
                   "whatsapp_channels", "whatsapp_channel_selections", "workflow_definitions", "workflow_definition_directory",
-                  "workflow_runs", "workflow_event_evidence",
+                  "workflow_runs", "workflow_run_directory", "workflow_event_evidence",
                   "ai_action_definitions", "ai_action_run_history")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -145,7 +145,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "company_profiles","company_materials","company_material_directory","company_logo_links",
                     "operation_company_profiles","operation_company_profile_revisions",
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
-                    "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory")
+                    "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
+                    "workflow_runs", "workflow_run_directory")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -162,7 +163,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Material sintético de inteligência migrado para o PostgreSQL.",
                             "Empresa com perfil PostgreSQL revisado","Serviço protegido no PostgreSQL",
                             "Material nativo de validação.txt","Documento novo cifrado do perfil empresarial.",
-                            "Automação sintética arquivada","https://automacao.example.com/fixture","synthetic-workflow-archive-only")
+                            "Automação sintética arquivada","https://automacao.example.com/fixture","synthetic-workflow-archive-only",
+                            "Dados privados da execução sintética arquivada.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -184,7 +186,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"company_material_directory",), (b"operation_company_profile_logo_fk",b"operation_company_material")),
             ((b"operation_company_material_removals",), (b"operation_company_material_removal_fk",b"operation_company_archive_material_receipt_fk")),
             ((b"operation_company_archive_material_removal_state",), (b"operation_company_archive_material_state_fk",)),
-            ((b"workflow_definitions",), (b"workflow_definition_directory_parent_fk",)),
+            ((b"workflow_definitions", b"workflow_runs", b"workflow_run_directory"), (b"workflow_definition_directory_parent_fk",)),
+            ((b"workflow_runs",), (b"workflow_run_directory_parent_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))
@@ -858,22 +861,44 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
               WHERE EXISTS (SELECT FROM crm.workflow_runs r WHERE r.workspace_id=d.workspace_id AND r.definition_batch_id=d.batch_id);
             RAISE EXCEPTION 'Alterar flags sem alterar a cifra deve romper a referência da execução';
           EXCEPTION WHEN foreign_key_violation THEN NULL;
+          END $$;
+          DO $$
+          BEGIN
+            UPDATE crm.workflow_runs SET key_id = 'chave-trocada-na-validacao';
+            RAISE EXCEPTION 'A projeção deve rejeitar a troca da chave do arquivo';
+          EXCEPTION WHEN foreign_key_violation THEN NULL;
+          END $$;
+          DO $$
+          BEGIN
+            UPDATE crm.workflow_runs SET tag = pg_catalog.set_byte(tag,0,pg_catalog.get_byte(tag,0) # 1);
+            RAISE EXCEPTION 'A projeção deve rejeitar a alteração da cifra do arquivo';
+          EXCEPTION WHEN foreign_key_violation THEN NULL;
           END $$""", stdout=subprocess.PIPE)
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_workflow_runs_fixture",
             "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
-            "--table=crm.workflow_definitions", "--table=crm.workflow_definition_directory", "--table=crm.workflow_runs", stdout=subprocess.PIPE,
+            "--table=crm.workflow_definitions", "--table=crm.workflow_definition_directory", "--table=crm.workflow_runs",
+            "--table=crm.workflow_run_directory", stdout=subprocess.PIPE,
         ).stdout
         markers = (b"MIG59_AUTOMACAO_PRIVADA", b"5511987654301", b"2512345@lid", b"confirmationText")
         lower_dump = dump.lower()
         if (dump.count(b"INSERT INTO crm.workflow_definitions ") != 27 or dump.count(b"INSERT INTO crm.workflow_runs ") != 26
+                or dump.count(b"INSERT INTO crm.workflow_run_directory ") != 26
                 or dump.count(b"'definicoes-automacao'") != 27 or dump.count(b"'execucoes-automacao'") != 26
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
             raise RuntimeError("A cópia das execuções de automação diverge dos lotes ou contém dados privados legíveis.")
-        run(*psql, "-d", "crm_workflow_runs_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        older_dump = b"".join(line for line in dump.splitlines(keepends=True)
+                              if not line.startswith(b"INSERT INTO crm.workflow_run_directory "))
+        run(*psql, "-d", "crm_workflow_runs_restore_fixture", "--single-transaction", "-f", "-", input=older_dump, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada preservou 26 execuções, 27 definições e seus checkpoints.")
         run(*psql, "-d", "crm_workflow_runs_restore_fixture", "-c", "NOTIFY crm_test_workflow_runs_restore_complete")
+
+    def run_workflow_runs_archive():
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-runs.test.js"],
+                          WORKFLOW_RUNS_RESTORE_READY, restore_workflow_runs,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
 
     def restore_workflow_events():
         run(*psql, "-d", "crm_workflow_events_fixture", "-c", """DO $$
@@ -890,7 +915,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_workflow_events_fixture",
             "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
             "--table=crm.workflow_definitions", "--table=crm.workflow_definition_directory",
-            "--table=crm.workflow_runs", "--table=crm.workflow_event_evidence", stdout=subprocess.PIPE,
+            "--table=crm.workflow_runs", "--table=crm.workflow_run_directory", "--table=crm.workflow_event_evidence", stdout=subprocess.PIPE,
         ).stdout
         markers = (b"MIG63_EVIDENCIA_PRIVADA", b"MIG59_AUTOMACAO_PRIVADA", b"Fluxo iniciado.", b"5511987654301")
         lower_dump = dump.lower()
@@ -1166,9 +1191,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             run_company_archive(build=True)
             return
         if workflow_archive_only:
-            for database in ("crm_workflow_definitions_fixture","crm_workflow_definitions_restore_fixture"):
-                run(*psql,"-d","postgres","-c",f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            for domain in ("definitions", "runs"):
+                for state in ("", "_restore"):
+                    run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE crm_workflow_{domain}{state}_fixture TEMPLATE crm_fixture")
             run_workflow_archive(build=True)
+            run_workflow_runs_archive()
             return
         if email_mailbox_only:
             prepare_email_mailbox_archive()
@@ -1620,10 +1647,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           EMAIL_DELIVERY_RESTORE_READY, restore_email_delivery,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run_workflow_archive()
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-runs.test.js"],
-                          WORKFLOW_RUNS_RESTORE_READY, restore_workflow_runs,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_workflow_runs_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-events.test.js"],
                           WORKFLOW_EVENTS_RESTORE_READY, restore_workflow_events,
@@ -1660,7 +1684,7 @@ if __name__ == "__main__":
     profile.add_argument("--calendar-archive-only", action="store_true", help="executa a carga e o restauro de agendas e compromissos")
     profile.add_argument("--meeting-archive-only", action="store_true", help="executa a carga e o restauro de transcrições")
     profile.add_argument("--company-archive-only", action="store_true", help="executa a carga e o restauro de perfis e materiais")
-    profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições de automação")
+    profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,

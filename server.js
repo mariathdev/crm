@@ -546,9 +546,10 @@ const server=createServer(async(request,response)=>{
       const saved = crm.addQuickReply(input.name.slice(0,64), '', media);
       return json(response, 201, { quickId: saved.id, attachment: saved.attachment });
     }
-    const workflowArchiveRoute = /^\/api\/workflows(?:\/([a-f0-9-]{36}))?$/.exec(path);
+    const workflowArchiveRoute = /^\/api\/workflows(?:\/([a-f0-9-]{36})(\/logs)?)?$/.exec(path);
     if(runtime.readWorkflowArchive&&method==='GET'&&workflowArchiveRoute){
       const id=workflowArchiveRoute[1]??null;
+      const isHistory=Boolean(workflowArchiveRoute[2]);
       const integer=(value,minimum)=>{
         if(value===null)return null;
         if(!/^(?:0|[1-9]\d{0,9})$/.test(value)||Number(value)<minimum||Number(value)>2147483647){
@@ -557,12 +558,19 @@ const server=createServer(async(request,response)=>{
         return Number(value);
       };
       const ordinal=id?integer(params.get('ordinal'),1):null;
-      const after=id?0:integer(params.get('after'),0)??0;
-      const catalog=await runtime.readWorkflowArchive({id,ordinal,after},async tx=>{
+      const after=!id||isHistory?integer(params.get('after'),0)??0:0;
+      const requireViewer=async tx=>{
         const member=await currentMember(request,tx);
         enforceRoutePermissions({user:member,path,method,params});
         return member;
-      });
+      };
+      if(isHistory){
+        if(ordinal===null)throw new RequestError(400,'Informe o ordinal da automação arquivada.');
+        const result=await runtime.readWorkflowHistory({id,ordinal,after},requireViewer);
+        await currentMember();
+        return json(response,200,{...result,archiveOnly:true});
+      }
+      const catalog=await runtime.readWorkflowArchive({id,ordinal,after},requireViewer);
       await currentMember();
       if(!id)return json(response,200,{...catalog,archiveOnly:true});
       if(!catalog.flows.length)throw new RequestError(404,'Automação indisponível para este acesso.');

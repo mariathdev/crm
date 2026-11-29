@@ -39,7 +39,7 @@ export function withArchivedWorkflowDefinition(ports, selection, use) {
   return withWorkflowArchive(archive, ports, selection, use);
 }
 
-export async function readArchivedWorkflowDirectory(tx, keyProvider, workspaceId, {id=null,ordinal=null,after=0}={}) {
+export async function findWorkflowArchiveRoot(tx, workspaceId) {
   const { rows: [integrity] } = await tx.query(`SELECT EXISTS (
     SELECT 1 FROM crm.import_batches b LEFT JOIN crm.workflow_definitions d
       ON d.workspace_id=b.workspace_id AND d.batch_id=b.batch_id
@@ -50,8 +50,13 @@ export async function readArchivedWorkflowDirectory(tx, keyProvider, workspaceId
     pg_catalog.encode(workflow_plan_sha256,'hex') AS "workflowPlanSha256"
     FROM crm.workflow_definitions WHERE workspace_id=$1 GROUP BY source_manifest_sha256,workflow_plan_sha256 LIMIT 2`, [workspaceId]);
   if (rows.length>1) throw workflowArchiveFailure();
-  if (!rows.length) return {flows:[],nextAfter:null};
-  const scope=workflowDefinitionPosition({workspaceId,...rows[0],ordinal:1});
+  return rows.length ? workflowDefinitionPosition({workspaceId,...rows[0],ordinal:1}) : null;
+}
+
+export async function readArchivedWorkflowDirectory(tx, keyProvider, workspaceId, {id=null,ordinal=null,after=0}={},
+  root = undefined) {
+  const scope = root ?? await findWorkflowArchiveRoot(tx, workspaceId);
+  if (!scope) return {flows:[],nextAfter:null};
   const directory=await selectWorkflowDirectory(tx,scope,{ordinal,after,limit:id?201:51});
   if(id&&directory.length>200)throw new RequestError(409,'Abra a automação por sua página no catálogo.');
   const page=id?directory:directory.slice(0,50);
