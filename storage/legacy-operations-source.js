@@ -6,6 +6,8 @@ import { inventoryLegacyCopy } from './legacy-inventory.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 
 export const isOperationsFile = file => file === 'operations.sqlite' || file.endsWith('/operations.sqlite');
+// The characters removed by String.prototype.trim() in the legacy runtime.
+export const legacyTrimCharactersSql = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
 
 export function hasOperationTable(database, tables, name, invalid) {
   if (tables.has(name)) return true;

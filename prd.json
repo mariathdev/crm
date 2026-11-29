@@ -780,8 +780,21 @@
         "Verificar duas empresas sintéticas, callbacks repetidos e sessões interrompidas com relatórios e erros livres de conteúdo privado."
       ],
       "priority": 60,
+      "passes": true,
+      "notes": "Plano 04-35 aprovado em revisão independente. Conferiu três sessões, quatro trechos, um recibo e oito solicitações em duas empresas com relatórios sanitizados e efeitos pausados."
+    },
+    {
+      "id": "MIG-34",
+      "title": "Importar sessões e trechos de transcrições em PostgreSQL",
+      "description": "Arquivar sessões e trechos cifrados, vinculados à mesma empresa, ao evento verificado e ao checkpoint, com efeitos pausados.",
+      "acceptanceCriteria": [
+        "Abrir páginas da fonte autenticada sob custódia e preservar os vínculos confirmados com evento, autor e lead.",
+        "Cifrar título, texto, referências históricas e identificadores legados, conservando estado, ordem, lacunas e instantes.",
+        "Ensaiar rollback, replay concorrente, isolamento por empresa, rotação e restauro em PostgreSQL descartável."
+      ],
+      "priority": 61,
       "passes": false,
-      "notes": "Plano 04-35. A preparação do inventário usa as cópias congeladas e dispensa chamadas aos provedores."
+      "notes": "Plano 04-36. Sessões e trechos antecedem a carga dos recibos e das solicitações."
     }
   ]
 }

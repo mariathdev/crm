@@ -1,0 +1,315 @@
+import { legacyCalendarEventOrder } from './legacy-calendars.js';
+import { inspectAcceptedLegacyMeetingSources } from './legacy-inventory.js';
+import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTrimCharactersSql, operationsVaultMarker,
+  reconcileLegacyOperationScope } from './legacy-operations-source.js';
+import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+
+const sessionStates = ['recording', 'complete', 'failed'];
+const requestStates = ['processing', 'interrupted', 'complete', 'failed'];
+const audioProviders = ['openai', 'gemini'];
+const requestFile = file => file === 'meeting-transcriptions.sqlite' || file.endsWith('/meeting-transcriptions.sqlite');
+
+function invalid() {
+  return Object.assign(new Error('A cópia contém estrutura ou contagens incompatíveis com o inventário de transcrições.'),
+    { code: 'LEGACY_MEETING_TRANSCRIPTS_INVALID' });
+}
+
+function rows(database, sql) {
+  const statement = database.prepare(sql);
+  statement.setReadBigInts(true);
+  return statement.iterate();
+}
+
+function assertUnique(database, table, grouping, condition = '') {
+  if (database.prepare(`SELECT 1 FROM ${table} ${condition} GROUP BY ${grouping} HAVING count(*) > 1 LIMIT 1`).get()) throw invalid();
+}
+
+function technicalId(value) {
+  return typeof value === 'string' && value.length > 0 && value.isWellFormed() && !value.includes('\0');
+}
+
+function remember(index, id, value) {
+  if (!technicalId(id) || index.has(id)) throw invalid();
+  index.set(id, value);
+}
+
+function instant(raw, note, code, { optional = false } = {}) {
+  if (optional && raw === null) return null;
+  try { return new Date(legacyUtcMillis(raw)).toISOString(); }
+  catch { note(code); return null; }
+}
+
+function originalSequence(raw, maximum, note) {
+  if (typeof raw === 'bigint' && raw >= 0n && raw <= BigInt(maximum)) return Number(raw);
+  note('sequence_invalid');
+  return null;
+}
+
+function providerCategory(provider) {
+  if (audioProviders.includes(provider)) return provider;
+  return provider === '' ? 'unspecified' : 'other';
+}
+
+function readEvents(database, tables, members) {
+  const events = new Map();
+  if (!hasOperationTable(database, tables, 'op_events', invalid)) return events;
+  const calendars = new Map();
+  if (hasOperationTable(database, tables, 'op_calendars', invalid)) {
+    for (const { id, owner_user_id: owner } of rows(database, 'SELECT id, owner_user_id FROM main.op_calendars')) {
+      remember(calendars, id, members.has(owner));
+    }
+  }
+  for (const row of rows(database, `SELECT id, calendar_id, owner_user_id, lead_id, created_at FROM main.op_events ORDER BY ${legacyCalendarEventOrder}`)) {
+    const inScope = calendars.get(row.calendar_id) === true && members.has(row.owner_user_id);
+    remember(events, row.id, { ordinal: events.size + 1, leadId: row.lead_id, createdAt: row.created_at, inScope });
+  }
+  return events;
+}
+
+function sessionLead(row, event, leads, note) {
+  if (!event?.inScope) {
+    return row.lead_id === null ? 'unavailable' : 'requires_reconciliation';
+  }
+  if (row.lead_id !== event.leadId) {
+    note('session_lead_event_mismatch');
+    return 'requires_reconciliation';
+  }
+  if (row.lead_id === null) return 'absent';
+  if (typeof row.lead_id !== 'bigint' || row.lead_id < 1n) {
+    note('session_lead_invalid');
+    return 'requires_reconciliation';
+  }
+  let earliestCreation;
+  try { earliestCreation = new Date(Math.min(legacyUtcMillis(event.createdAt), legacyUtcMillis(row.created_at))).toISOString(); }
+  catch {
+    note('session_lead_link_time_unknown');
+    return 'requires_reconciliation';
+  }
+  const issue = legacyLeadReferenceIssue(leads, legacyId(row.lead_id), earliestCreation);
+  if (issue) note(`session_lead_${issue}`);
+  return issue ? 'requires_reconciliation' : 'verified';
+}
+
+function readSessions(database, hasSessions, events, members, leads, diagnose) {
+  const index = new Map();
+  if (!hasSessions) return index;
+  assertUnique(database, 'main.op_transcripts', 'session_key COLLATE BINARY', 'WHERE session_key IS NOT NULL');
+  const sql = `SELECT id, event_id, lead_id, status, provider, created_by, created_at, completed_at,
+      CASE
+        WHEN session_key IS NULL THEN 'capture'
+        WHEN typeof(session_key) <> 'text' OR instr(session_key, char(0)) > 0
+          OR session_key GLOB ('*[' || char(8,11,12,14) || '-' || char(31,127) || ']*') THEN 'unknown'
+        WHEN substr(session_key, 1, length('callback:' || event_id || ':')) COLLATE BINARY = ('callback:' || event_id || ':')
+          AND length(session_key) > length('callback:' || event_id || ':') THEN 'callback'
+        WHEN substr(session_key, 1, length(event_id || ':')) COLLATE BINARY = (event_id || ':')
+          AND length(session_key) > length(event_id || ':') THEN 'capture'
+        ELSE 'unknown'
+      END AS origin
+    FROM main.op_transcripts ORDER BY created_at, id COLLATE BINARY`;
+  for (const row of rows(database, sql)) {
+    const ordinal = index.size + 1;
+    const note = code => diagnose(code, 'sessions', ordinal);
+    const event = events.get(row.event_id);
+    if (!event?.inScope) note('session_event_unavailable');
+    const createdAt = instant(row.created_at, note, 'session_creation_invalid');
+    const completedAt = instant(row.completed_at, note, 'session_completion_invalid', { optional: true });
+    const status = sessionStates.includes(row.status) ? row.status : 'unknown';
+    if (status === 'unknown') note('session_state_unknown');
+    if ((status === 'recording' && row.completed_at !== null)
+      || (['complete', 'failed'].includes(status) && completedAt === null)
+      || (createdAt && completedAt && Date.parse(completedAt) < Date.parse(createdAt))) note('session_state_time_mismatch');
+    const author = row.created_by === null ? 'absent' : members.has(row.created_by) ? (members.get(row.created_by) ? 'active' : 'inactive') : 'outside_scope';
+    if (author === 'outside_scope') note('session_author_outside_scope');
+    if (row.origin === 'unknown') note('session_origin_unknown');
+    remember(index, row.id, {
+      record: { ordinal, eventOrdinal: event?.inScope ? event.ordinal : null, lead: sessionLead(row, event, leads, note),
+        status, author, origin: row.origin, provider: providerCategory(row.provider), createdAt, completedAt, chunkGaps: [] },
+      chunks: new Map(),
+      chunkCount: 0,
+      receiptCount: 0,
+      matchedReceipts: 0
+    });
+  }
+  return index;
+}
+
+function readChunks(database, hasChunks, sessions, diagnose) {
+  if (!hasChunks) return [];
+  assertUnique(database, 'main.op_transcript_chunks', 'transcript_id COLLATE BINARY, sequence');
+  return Array.from(rows(database, `SELECT transcript_id, sequence, provider, started_at, ended_at,
+      typeof(text) = 'text' AND length(CAST(trim(text, ${legacyTrimCharactersSql}) AS BLOB)) > 0
+        AND instr(text, char(0)) = 0 AND text NOT GLOB ('*[' || char(8,11,12,14) || '-' || char(31,127) || ']*') AS has_text
+    FROM main.op_transcript_chunks ORDER BY transcript_id COLLATE BINARY, sequence`), (row, index) => {
+    const ordinal = index + 1;
+    const note = code => diagnose(code, 'chunks', ordinal);
+    const session = sessions.get(row.transcript_id);
+    if (!session) note('chunk_session_missing');
+    if (row.has_text !== 1n) note('chunk_content_invalid');
+    const sequence = originalSequence(row.sequence, 5000, note);
+    const startedAt = instant(row.started_at, note, 'chunk_start_invalid', { optional: true });
+    const endedAt = instant(row.ended_at, note, 'chunk_end_invalid', { optional: true });
+    if (startedAt && endedAt && Date.parse(endedAt) < Date.parse(startedAt)) note('chunk_interval_invalid');
+    if (session) {
+      session.chunkCount += 1;
+      if (sequence !== null) session.chunks.set(sequence, {
+        ordinal, validContent: row.has_text === 1n, untimed: row.started_at === null && row.ended_at === null
+      });
+    }
+    return { ordinal, sessionOrdinal: session?.record.ordinal ?? null, sequence, provider: providerCategory(row.provider), startedAt, endedAt };
+  });
+}
+
+function addGaps(sessions, diagnose) {
+  for (const { record, chunks } of sessions.values()) {
+    let next = 0;
+    // Chunks are read in sequence order for each session, including when archived out of order.
+    for (const sequence of chunks.keys()) {
+      if (sequence > next) record.chunkGaps.push({ from: next, to: sequence - 1 });
+      next = sequence + 1;
+    }
+    if (record.chunkGaps.length) diagnose('session_chunk_gaps', 'sessions', record.ordinal);
+  }
+}
+
+function readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, diagnose) {
+  if (hasReceipts) assertUnique(database, 'main.op_meeting_receipts', 'event_key COLLATE BINARY');
+  const source = hasSessions ? 'LEFT JOIN main.op_transcripts t ON t.id COLLATE BINARY = r.transcript_id' : '';
+  const keyMatch = hasSessions ? `typeof(r.event_key) = 'text' AND instr(r.event_key, char(0)) = 0
+    AND ('callback:' || r.event_key) COLLATE BINARY = t.session_key` : '0';
+  const providerMatch = hasSessions && hasChunks ? `EXISTS (SELECT 1 FROM main.op_transcript_chunks c
+    WHERE c.transcript_id COLLATE BINARY = t.id AND c.sequence = 0 AND c.provider COLLATE BINARY = t.provider)` : '0';
+  const receipts = hasReceipts ? Array.from(rows(database, `SELECT r.transcript_id, r.created_at, ${keyMatch} AS key_matches,
+      ${providerMatch} AS provider_matches
+    FROM main.op_meeting_receipts r ${source} ORDER BY r.created_at, r.event_key COLLATE BINARY`), (row, index) => {
+    const ordinal = index + 1;
+    const note = code => diagnose(code, 'receipts', ordinal);
+    const session = sessions.get(row.transcript_id);
+    if (!session) note('receipt_session_missing');
+    const createdAt = instant(row.created_at, note, 'receipt_creation_invalid');
+    const chunk = session?.chunks.get(0);
+    const matched = session?.record.origin === 'callback' && row.key_matches === 1n
+      && session.record.status === 'complete' && session.record.author === 'absent' && session.record.eventOrdinal !== null
+      && session.chunkCount === 1 && chunk?.validContent && chunk.untimed && row.provider_matches === 1n
+      && createdAt !== null && session.record.createdAt === createdAt && session.record.completedAt === createdAt;
+    if (session) {
+      session.receiptCount += 1;
+      if (matched) session.matchedReceipts += 1;
+      else note('receipt_session_mismatch');
+    }
+    return { ordinal, sessionOrdinal: session?.record.ordinal ?? null, createdAt, state: matched ? 'matched' : 'requires_reconciliation' };
+  }) : [];
+  for (const session of sessions.values()) {
+    if (session.record.origin === 'callback' && (session.matchedReceipts !== 1 || session.receiptCount !== 1)) {
+      diagnose('callback_receipt_unverified', 'sessions', session.record.ordinal);
+    }
+  }
+  return receipts;
+}
+
+function readRequests(database, hasRequests, hasChunks, sessions, diagnose) {
+  if (!hasRequests) return [];
+  assertUnique(database, 'meeting_requests.transcript_requests', 'session_id COLLATE BINARY, sequence');
+  const archive = hasChunks
+    ? `EXISTS (SELECT 1 FROM main.op_transcript_chunks c WHERE c.transcript_id COLLATE BINARY = r.session_id
+        AND c.sequence = r.sequence AND typeof(c.text) = 'text' AND CAST(c.text AS BLOB) = CAST(r.text AS BLOB)
+        AND c.provider COLLATE BINARY = r.provider)` : '0';
+  const sql = `SELECT r.session_id, r.sequence, r.status, r.provider,
+      CASE WHEN r.text IS NULL THEN 'absent'
+        WHEN typeof(r.text) <> 'text' THEN 'invalid'
+        WHEN length(CAST(r.text AS BLOB)) = 0 THEN 'empty'
+        WHEN length(CAST(trim(r.text, ${legacyTrimCharactersSql}) AS BLOB)) > 0 THEN 'present'
+        ELSE 'invalid' END AS text_state,
+      r.error IS NOT NULL AS has_error, ${archive} AS archive_matches,
+      typeof(r.audio_hash) = 'text' AND length(CAST(r.audio_hash AS BLOB)) = 64
+        AND instr(r.audio_hash, char(0)) = 0 AND r.audio_hash NOT GLOB '*[^0-9a-f]*' AS valid_audio_hash
+    FROM meeting_requests.transcript_requests r ORDER BY r.session_id COLLATE BINARY, r.sequence`;
+  return Array.from(rows(database, sql), (row, index) => {
+    const ordinal = index + 1;
+    const note = code => diagnose(code, 'requests', ordinal);
+    const session = sessions.get(row.session_id);
+    if (!session) note('request_session_missing');
+    if (session?.record.origin === 'callback') note('request_session_is_callback');
+    const sequence = originalSequence(row.sequence, 10000, note);
+    if (sequence > 5000) note('request_sequence_outside_archive');
+    if (!audioProviders.includes(row.provider)) note('request_provider_unknown');
+    if (row.valid_audio_hash !== 1n) note('request_audio_fingerprint_invalid');
+    const status = requestStates.includes(row.status) ? row.status : 'unknown';
+    if (status === 'unknown') note('request_state_unknown');
+    const errorStateMismatch = status !== 'unknown' && (row.has_error === 1n) !== (status === 'failed');
+    if (errorStateMismatch) note('request_error_state_mismatch');
+    const chunk = session?.chunks.get(sequence);
+    const chunkOrdinal = chunk?.ordinal ?? null;
+    let outcome = 'requires_reconciliation';
+    if (status === 'complete') {
+      if (row.text_state === 'empty' && chunkOrdinal === null) outcome = 'confirmed_empty';
+      else if (row.text_state !== 'present') note('request_completion_content_invalid');
+      else if (chunkOrdinal === null) {
+        note('request_archive_missing');
+        outcome = 'confirmed_unarchived';
+      } else if (chunk.validContent && row.archive_matches === 1n) outcome = 'archived';
+      else note('request_archive_mismatch');
+    } else if (status !== 'unknown') {
+      if (chunkOrdinal !== null || row.text_state !== 'absent') note('request_unconfirmed_archive_present');
+      else outcome = status === 'failed' ? 'failed' : 'interrupted';
+    }
+    if (!session || session.record.origin !== 'capture' || session.record.eventOrdinal === null || session.record.author === 'outside_scope'
+      || sequence === null || !audioProviders.includes(row.provider) || row.valid_audio_hash !== 1n || errorStateMismatch) {
+      outcome = 'requires_reconciliation';
+    }
+    return { ordinal, sessionOrdinal: session?.record.ordinal ?? null, chunkOrdinal, sequence, status,
+      provider: providerCategory(row.provider), outcome, retry: 'paused' };
+  });
+}
+
+function projectWorkspace(database, operations, requests, members, leads) {
+  const counts = new Map(operations?.tables?.map(({ name, rows }) => [name, rows]));
+  const tables = new Set(counts.keys());
+  const diagnostics = [];
+  const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
+  const hasSessions = hasOperationTable(database, tables, 'op_transcripts', invalid);
+  const hasChunks = hasOperationTable(database, tables, 'op_transcript_chunks', invalid);
+  const hasReceipts = hasOperationTable(database, tables, 'op_meeting_receipts', invalid);
+  const hasRequests = requests?.status === 'present';
+  const events = readEvents(database, tables, members);
+  const sessions = readSessions(database, hasSessions, events, members, leads, diagnose);
+  const chunks = readChunks(database, hasChunks, sessions, diagnose);
+  addGaps(sessions, diagnose);
+  const receipts = readReceipts(database, hasReceipts, hasSessions, hasChunks, sessions, diagnose);
+  const requestRows = readRequests(database, hasRequests, hasChunks, sessions, diagnose);
+  const totals = { sessions: sessions.size, chunks: chunks.length, receipts: receipts.length, requests: requestRows.length };
+  const requestCount = hasRequests ? requests.tables.find(({ name }) => name === 'transcript_requests')?.rows : '0';
+  if ((counts.get('op_events') ?? '0') !== String(events.size)
+    || (counts.get('op_transcripts') ?? '0') !== String(totals.sessions)
+    || (counts.get('op_transcript_chunks') ?? '0') !== String(totals.chunks)
+    || (counts.get('op_meeting_receipts') ?? '0') !== String(totals.receipts)
+    || requestCount !== String(totals.requests)) throw invalid();
+  const hasMeetingArchive = hasSessions || hasChunks || hasReceipts;
+  return {
+    status: hasMeetingArchive || hasRequests ? 'ready' : 'absent',
+    origin: operationsVaultMarker(database, tables, invalid) ? 'custody_required' : 'marker_absent',
+    sources: { archive: hasMeetingArchive ? 'present' : 'absent', requests: hasRequests ? 'present' : 'absent' },
+    totals, sessions: Array.from(sessions.values(), ({ record }) => record), chunks, receipts, requests: requestRows, diagnostics
+  };
+}
+
+/** Inventory coordinates and recovery status, keeping content comparisons inside verified SQLite snapshots. */
+export async function planLegacyMeetingTranscripts(directory, acceptedInventory) {
+  const manifest = structuredClone(acceptedInventory);
+  const { manifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
+  const workspaces = [];
+  for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
+    if (!provisioned) {
+      workspaces.push({ workspaceId, status: 'unprovisioned' });
+      continue;
+    }
+    const operations = databases.find(({ file }) => isOperationsFile(file));
+    const requests = databases.find(({ file }) => requestFile(file));
+    const scope = { operations, requests };
+    const projection = await inspectAcceptedLegacyMeetingSources(directory, workspaceId, scope, database => {
+      try { return projectWorkspace(database, operations, requests, members.get(workspaceId), leads.get(workspaceId)); }
+      catch { throw invalid(); }
+    });
+    workspaces.push({ workspaceId, ...projection });
+  }
+  return { formatVersion: 1, manifestSha256, workspaces };
+}

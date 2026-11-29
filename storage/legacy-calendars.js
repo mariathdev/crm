@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { openLegacyOperationRecord } from '../operations-vault.js';
 import { inspectAcceptedLegacyOperations, inventoryLegacyCopy } from './legacy-inventory.js';
-import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, operationsVaultMarker, readLegacyOperationOriginMarkers,
+import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, legacyTrimCharactersSql, operationsVaultMarker, readLegacyOperationOriginMarkers,
   reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
@@ -14,6 +14,7 @@ const statuses = ['scheduled', 'tentative', 'cancelled'];
 const syncStatuses = ['local', 'synced', 'pending', 'uncertain', 'failed'];
 const oauthStatuses = ['connected', 'reconnect_required', 'disconnected'];
 export const calendarEventLeadIssues = Object.freeze(['event_lead_missing', 'event_lead_creation_unknown', 'event_lead_newer_than_link']);
+export const legacyCalendarEventOrder = 'start_at, id COLLATE BINARY';
 const oauthFile = file => file === 'integration-oauth.sqlite' || file.endsWith('/integration-oauth.sqlite');
 
 function invalid(message) {
@@ -120,8 +121,7 @@ function readEvents(database, calendars, members, leads, note) {
   verifyEventIdentities(database);
   // Some successful connector responses contain an ID made entirely of whitespace.
   const sql = `SELECT id, calendar_id, owner_user_id, lead_id, start_at, end_at, status, created_at, updated_at,
-    COALESCE(length(trim(external_id, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
-      8232,8233,8239,8287,12288,65279))) > 0 AND instr(external_id, char(0)) = 0, 0) AS has_external,
+    COALESCE(length(trim(external_id, ${legacyTrimCharactersSql})) > 0 AND instr(external_id, char(0)) = 0, 0) AS has_external,
     request_id IS NOT NULL AS has_request,
     CASE WHEN typeof(payload) = 'text' AND json_valid(payload) THEN json_type(payload) END AS payload_type,
     CASE WHEN json_valid(payload) THEN EXISTS (
@@ -133,7 +133,7 @@ function readEvents(database, calendars, members, leads, note) {
     CASE WHEN json_valid(payload) THEN json_type(payload, '$.transcriptionRequested') END AS transcription_type,
     CASE WHEN json_valid(payload) THEN json_type(payload, '$.icsUid') END AS ics_type,
     CASE WHEN json_valid(payload) THEN external_id COLLATE BINARY = ('ics:' || json_extract(payload, '$.icsUid')) END AS ics_matches
-    FROM main.op_events ORDER BY start_at, id COLLATE BINARY`;
+    FROM main.op_events ORDER BY ${legacyCalendarEventOrder}`;
   const ids = new Map();
   return Array.from(rows(database, sql), (row, index) => {
     const ordinal = index + 1;

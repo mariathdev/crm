@@ -101,10 +101,14 @@ async function checksum(path, entry, copyTo) {
   }
 }
 
-function openImmutable(path) {
+function immutableUrl(path) {
   const url = pathToFileURL(path);
   url.searchParams.set('immutable', '1');
-  return new DatabaseSync(url.href, { readOnly: true });
+  return url.href;
+}
+
+function openImmutable(path) {
+  return new DatabaseSync(immutableUrl(path), { readOnly: true });
 }
 
 function databaseInventory(path, expectedTables, readWorkspaces, inspectRows) {
@@ -205,9 +209,11 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
   return { formatVersion: 1, installation: [identity, oauth], workspaces };
 }
 
-/** Give a private page reader a local snapshot whose bytes match the accepted operations file. */
-export async function inspectAcceptedLegacyOperations(directory, workspaceId, accepted, inspect) {
-  if (!isPostgresWorkspaceId(workspaceId) || accepted?.status !== 'present' || typeof inspect !== 'function') throw invalidPath();
+const operationsSource = 'operations.sqlite';
+const meetingRequestSource = 'meeting-transcriptions.sqlite';
+
+async function inspectAcceptedWorkspaceSources(directory, workspaceId, sources, inspect) {
+  if (!isPostgresWorkspaceId(workspaceId) || typeof inspect !== 'function') throw invalidPath();
   const root = canonicalRoot(directory);
   const guard = createCopyGuard();
   guard.watch(root, { directory: true });
@@ -216,29 +222,49 @@ export async function inspectAcceptedLegacyOperations(directory, workspaceId, ac
     guard.watch(join(root, 'workspaces'), { directory: true });
     guard.watch(base, { directory: true });
   }
-  const path = join(base, 'operations.sqlite');
-  if (relative(root, path).split(sep).join('/') !== accepted.file) throw invalidPath();
-  const entry = guard.watch(path);
-  for (const suffix of journalSuffixes) {
-    const journal = guard.watch(path + suffix);
-    if (journal && (suffix === '-shm' || journal.size > 0n)) throw changed();
-  }
-  if (!entry || entry.size.toString() !== accepted.bytes) throw changed();
+  const files = sources.map(([name, accepted]) => {
+    const path = join(base, name);
+    if (accepted?.status !== 'present' || relative(root, path).split(sep).join('/') !== accepted.file) throw invalidPath();
+    const entry = guard.watch(path);
+    for (const suffix of journalSuffixes) {
+      const journal = guard.watch(path + suffix);
+      if (journal && (suffix === '-shm' || journal.size > 0n)) throw changed();
+    }
+    if (!entry || entry.size.toString() !== accepted.bytes) throw changed();
+    return { name, path, entry, sha256: accepted.sha256 };
+  });
 
   const scratch = await mkdtemp(join(tmpdir(), 'follow-crm-operation-read-'));
-  const filename = join(scratch, 'operations.sqlite');
   try {
-    const hash = await checksum(path, entry, filename);
+    for (const { name, path, entry, sha256 } of files) {
+      if (await checksum(path, entry, join(scratch, name)) !== sha256) throw changed();
+    }
     guard.verify();
-    if (hash !== accepted.sha256) throw changed();
-    const database = openImmutable(filename);
+    const names = new Set(files.map(({ name }) => name));
+    const database = names.has(operationsSource) ? openImmutable(join(scratch, operationsSource)) : new DatabaseSync(':memory:');
     try {
       database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
+      if (names.has(meetingRequestSource)) {
+        database.prepare('ATTACH DATABASE ? AS meeting_requests').run(immutableUrl(join(scratch, meetingRequestSource)));
+      }
       return await inspect(database);
     } finally { database.close(); }
   } finally {
-    try { await unlink(filename); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    finally { await rmdir(scratch); }
+    try {
+      const results = await Promise.allSettled(files.map(({ name }) => unlink(join(scratch, name))));
+      const failed = results.find(result => result.status === 'rejected' && result.reason.code !== 'ENOENT');
+      if (failed) throw failed.reason;
+    } finally { await rmdir(scratch); }
   }
+}
+
+/** Give a private page reader a local snapshot whose bytes match the accepted operations file. */
+export function inspectAcceptedLegacyOperations(directory, workspaceId, accepted, inspect) {
+  return inspectAcceptedWorkspaceSources(directory, workspaceId, [[operationsSource, accepted]], inspect);
+}
+
+/** Attach only verified snapshots. Request and archive text can be compared within SQLite. */
+export function inspectAcceptedLegacyMeetingSources(directory, workspaceId, { operations, requests }, inspect) {
+  const sources = [[operationsSource, operations], [meetingRequestSource, requests]].filter(([, source]) => source?.status === 'present');
+  return inspectAcceptedWorkspaceSources(directory, workspaceId, sources, inspect);
 }
