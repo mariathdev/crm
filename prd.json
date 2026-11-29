@@ -624,8 +624,21 @@
         "Verificar indisponibilidade de chave, escopo, rollback e replay com execução externa pausada."
       ],
       "priority": 48,
+      "passes": true,
+      "notes": "Plano 04-23 aprovado no PostgreSQL descartável e em revisão independente. Restaurou três configurações, três conexões e duas regras com os cursores e a pausa preservados."
+    },
+    {
+      "id": "MIG-22",
+      "title": "Importar vendas de conversão com cifragem",
+      "description": "Carregar instantâneos de venda e conferi-los com os ganhos históricos e a configuração pausada do mesmo manifesto.",
+      "acceptanceCriteria": [
+        "Conferir o ganho de origem dando contexto a uma transferência ou mesclagem e manter divergências para conciliação.",
+        "Preservar configuração, vínculos, valor, moeda e atribuição no restauro com as chaves autorizadas.",
+        "Verificar falta de chave, escopo cruzado, rollback e replay por checkpoint em duas empresas."
+      ],
+      "priority": 49,
       "passes": false,
-      "notes": "Plano 04-23. Usa a carga comercial e o inventário de conversões aceitos. Vendas e entregas seguem em uma etapa própria."
+      "notes": "Plano 04-24. Depende do inventário de conversões, da carga comercial e das configurações pausadas. As entregas têm carga própria."
     }
   ]
 }

@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isStoredAdRuleConditions } from '../ads-rule-conditions.js';
+import { openLegacyAdRecord } from '../ads-vault.js';
 import { planLegacyCommercialEvents } from './legacy-commercial-events.js';
 import { inventoryLegacyCopy } from './legacy-inventory.js';
 import { planLegacyPipelines } from './legacy-pipelines.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const formatVersion = 1;
 const sourceFile = 'ads-conversions.sqlite';
@@ -207,8 +210,7 @@ function readWorkspace(database, tables, catalog, history) {
   return { status: 'ready', ...meta, totals, deliveryStates, diagnostics, connections: connections.records, rules, sales: sales.records, deliveries };
 }
 
-/** Reconcile offline without opening the application service or reading the legacy vault. */
-export async function planLegacyAdConversions(directory, expectedInventory, { catalogPlanSha256, commercialPlanSha256, historyBatchSize = 100 } = {}) {
+async function inspectAdConversions(directory, expectedInventory, { catalogPlanSha256, commercialPlanSha256, historyBatchSize = 100 } = {}, inspect) {
   if ([catalogPlanSha256, commercialPlanSha256].some(digest => typeof digest !== 'string' || !digestPattern.test(digest))) {
     throw new TypeError('Informe os planos aceitos do catálogo e do histórico comercial.');
   }
@@ -228,7 +230,9 @@ export async function planLegacyAdConversions(directory, expectedInventory, { ca
       if (workspaceCatalog?.status !== 'ready' || workspaceHistory?.status !== 'ready') {
         throw invalidConversions('As conversões não têm histórico comercial na mesma empresa.');
       }
-      workspaces.set(workspaceId, readWorkspace(database, tables, workspaceCatalog, workspaceHistory));
+      const workspace = readWorkspace(database, tables, workspaceCatalog, workspaceHistory);
+      workspaces.set(workspaceId, workspace);
+      inspect?.(workspaceId, database, workspace);
     }
   });
   if (!isDeepStrictEqual(checked, manifest)) throw invalidConversions('A cópia de conversões diverge do manifesto aceito.');
@@ -245,4 +249,86 @@ export async function planLegacyAdConversions(directory, expectedInventory, { ca
   });
   return { formatVersion, manifestSha256: history.manifestSha256, catalogPlanSha256, commercialPlanSha256,
     historyBatchSize, planSha256: legacyAdConversionPlanSha256(commercialPlanSha256), workspaces: result };
+}
+
+/** Reconcile offline without opening the application service or reading the legacy vault. */
+export function planLegacyAdConversions(directory, expectedInventory, options) {
+  return inspectAdConversions(directory, expectedInventory, options);
+}
+
+function isObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function selectedConfig(database, workspace) {
+  const settings = database.prepare("SELECT value FROM main.ads_meta WHERE key='settings'").get();
+  const currency = settings ? JSON.parse(settings.value).currency : null;
+  if (settings && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency))) {
+    throw invalidConversions('A configuração de conversões contém uma moeda inválida.');
+  }
+  const connections = database.prepare('SELECT id, name, config, created_at, updated_at FROM main.ads_connections ORDER BY id COLLATE BINARY').all()
+    .map(({ id, name, config, created_at, updated_at }, index) => {
+      utc(created_at);
+      utc(updated_at);
+      return { ...workspace.connections[index], id, name, encoded: config, createdAt: created_at, updatedAt: updated_at };
+    });
+  const rules = database.prepare(`SELECT id, name, connection_id, conditions FROM main.ads_rules ORDER BY priority, id COLLATE BINARY`).all()
+    .map(({ id, name, connection_id: connectionId, conditions: raw }, index) => {
+      const rule = workspace.rules[index];
+      if (rule.connectionOrdinal === null || connections[rule.connectionOrdinal - 1]?.id !== connectionId) {
+        throw invalidConversions('A regra de conversões não tem destino conciliado na sua empresa.');
+      }
+      let conditions;
+      try { conditions = JSON.parse(raw); }
+      catch { throw invalidConversions('As condições de conversão são inválidas.'); }
+      if (!isStoredAdRuleConditions(conditions)) throw invalidConversions('As condições de conversão são inválidas.');
+      return { ...rule, id, name, connectionId, conditions };
+    });
+  const { cursor, maximumEventId, enabled, automaticRouting } = workspace;
+  return { present: true, cursor, maximumEventId, enabled, automaticRouting, currency, dispatchPaused: true, connections, rules };
+}
+
+async function openConnections(connections, getLegacyKey, scope) {
+  if (!connections.length) return [];
+  let provided;
+  try { provided = await getLegacyKey?.(scope); }
+  catch { /* Leave errors from credentials providers outside migration reports. */ }
+  if (!Buffer.isBuffer(provided) || provided.length !== 32) {
+    throw Object.assign(new Error('Chave legada de conversões indisponível para a empresa.'), { code: 'LEGACY_AD_KEY_UNAVAILABLE' });
+  }
+  const key = Buffer.from(provided);
+  try {
+    return connections.map(({ encoded, ...row }) => {
+      const configuration = openLegacyAdRecord(key, encoded);
+      if (!isObject(configuration) || configuration.provider !== row.provider
+        || (!row.archived && (configuration.name !== row.name || configuration.enabled !== row.enabled))) {
+        throw invalidConversions('O envelope legado diverge da configuração da conexão.');
+      }
+      return { ...row, configuration };
+    });
+  } finally { key.fill(0); }
+}
+
+/** Select one workspace from the accepted copy, using a workspace-scoped legacy key only after verification. */
+export async function readLegacyAdConversionConfig(directory, expectedInventory, selection, { getLegacyKey } = {}) {
+  const chosen = { ...selection };
+  const { workspaceId, adPlanSha256 } = chosen;
+  if (!isPostgresWorkspaceId(workspaceId) || typeof adPlanSha256 !== 'string' || !digestPattern.test(adPlanSha256)) {
+    throw new TypeError('Informe a empresa e o plano aceito de conversões.');
+  }
+  let selected;
+  const plan = await inspectAdConversions(directory, expectedInventory, chosen, (id, database, workspace) => {
+    if (id === workspaceId) selected = selectedConfig(database, workspace);
+  });
+  const workspace = plan.workspaces.find(item => item.workspaceId === workspaceId);
+  if (plan.planSha256 !== adPlanSha256 || !workspace || workspace.status === 'unprovisioned') {
+    throw invalidConversions('A empresa ou a configuração diverge do plano aceito de conversões.');
+  }
+  const scope = { workspaceId, sourceManifestSha256: plan.manifestSha256 };
+  if (!selected) {
+    return { sourceManifestSha256: plan.manifestSha256, config: { present: false, cursor: null, maximumEventId: null, enabled: null,
+      automaticRouting: null, currency: null, dispatchPaused: true, connections: [], rules: [] } };
+  }
+  const connections = await openConnections(selected.connections, getLegacyKey, scope);
+  return { sourceManifestSha256: plan.manifestSha256, config: { ...selected, connections } };
 }
