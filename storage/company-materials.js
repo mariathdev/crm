@@ -6,6 +6,7 @@ import { legacyCompanyMaterialMaxBytes, legacyCompanyProfilePlanSha256, readLega
   withPreparedLegacyCompanyMaterial } from './legacy-company-profile.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { importEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
+import { createCompanyMaterialDirectory } from './company-material-directory.js';
 
 const domain = 'materiais-empresa';
 const version = 1;
@@ -93,16 +94,19 @@ async function writeMaterial(tx, scope, sealed) {
 
 /** Offline archive of bounded materials with one transaction for content and checkpoint. */
 export function createCompanyMaterialRepository({ pool, keyProvider }) {
+  const directory = createCompanyMaterialDirectory(keyProvider);
+  const openStored = (scope,row) => withBatchRecordEncryption(keyProvider,
+    encryption => encryption.openBytes(context(scope,row.publicationPaused),row));
+
   async function withVerifiedMaterial(scope, use) {
     const row = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
-    const plaintext = await withBatchRecordEncryption(keyProvider,
-      encryption => encryption.openBytes(context(scope, row.publicationPaused), row));
+    const plaintext = await openStored(scope,row);
     const assertUnchanged = async tx => {
       if (row.publicationPaused !== true || !isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
     };
     try {
       await withWorkspaceTransaction(pool, scope.workspaceId, assertUnchanged);
-      return use(plaintext, row);
+      return await use(plaintext, row);
     } finally { plaintext.fill(0); }
   }
 
@@ -116,11 +120,46 @@ export function createCompanyMaterialRepository({ pool, keyProvider }) {
     } finally { expected.fill(0); }
   }
 
+  async function checkDirectory(scope,material,{ existing = true, repair = false } = {}) {
+    if(!existing){
+      await directory.seal(scope,material);
+      return false;
+    }
+    await compareMaterial(scope,material);
+    const read = () => withWorkspaceTransaction(pool,scope.workspaceId,tx=>directory.readInTransaction(tx,scope));
+    const saved=await read();
+    if(saved){
+      await directory.verify(scope,saved,material);
+      return false;
+    }
+    const projection=await directory.seal(scope,material);
+    if(!repair)return true;
+    await withVerifiedMaterial(scope,async (opened,row)=>{
+      const expected=encode(material);
+      try{if(!expected.equals(opened))throw mismatch();}
+      finally{expected.fill(0);}
+      await withWorkspaceTransaction(pool,scope.workspaceId,async tx=>{
+        if(!isDeepStrictEqual(await snapshot(tx,scope),row))throw mismatch();
+        await directory.recordInTransaction(tx,scope,projection);
+      });
+    });
+    await directory.verify(scope,await read(),material);
+    return false;
+  }
+
   async function importResult(scope, { status, ordinal, diagnostics, material }) {
     if (!material) return { status, ordinal, diagnostics, checkpoint: null };
+    const publicationPaused = true;
+    const checkpoint = companyMaterialCheckpoint(scope);
+    const exists = await withWorkspaceTransaction(pool,scope.workspaceId,async tx=>(await tx.query(
+      'SELECT 1 FROM crm.company_materials WHERE workspace_id=$1 AND batch_id=$2',[scope.workspaceId,scope.batchId])).rowCount===1);
+    if(exists){
+      await checkDirectory(scope,material,{repair:true});
+      const saved=await applyImportBatch(pool,scope.workspaceId,checkpoint,()=>{throw mismatch();});
+      return { status,ordinal,publicationPaused,checkpoint:saved };
+    }
     const plaintext = encode(material);
     try {
-      const publicationPaused = true;
       const aad = context(scope, publicationPaused);
       const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
         const sealed = await encryption.sealBytes(aad, plaintext);
@@ -129,20 +168,34 @@ export function createCompanyMaterialRepository({ pool, keyProvider }) {
         finally { opened.fill(0); }
         return sealed;
       });
+      const projection = await directory.seal(scope,material);
       let saved;
       try {
-        saved = await applyImportBatch(pool, scope.workspaceId, companyMaterialCheckpoint(scope),
-          tx => writeMaterial(tx, scope, { publicationPaused, ...envelope }));
+        saved = await applyImportBatch(pool, scope.workspaceId, checkpoint, async tx => {
+          const count = await writeMaterial(tx, scope, { publicationPaused, ...envelope });
+          if(!await directory.recordInTransaction(tx,scope,projection))throw mismatch();
+          return count;
+        });
       } catch (error) {
         if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
         throw error;
       }
-      if (saved.replayed) await withVerifiedMaterial(scope, stored => { if (!stored.equals(plaintext)) throw mismatch(); });
+      if (saved.replayed) await checkDirectory(scope,material,{repair:true});
       return { status, ordinal, publicationPaused, checkpoint: saved };
     } finally { plaintext.fill(0); }
   }
 
   return {
+    async checkMaterialDirectory(selection,material,options) {
+      return checkDirectory(companyMaterialPosition(selection),material,options);
+    },
+    async readMaterialInTransaction(tx,selection) {
+      const scope=companyMaterialPosition(selection), row=await snapshot(tx,scope);
+      if(row.publicationPaused!==true)throw mismatch();
+      const plaintext=await openStored(scope,row);
+      try{return decode(plaintext,scope.ordinal);}
+      finally{plaintext.fill(0);}
+    },
     async importMaterial(directory, inventory, selection, custody) {
       const scope = companyMaterialPosition(selection);
       const result = await readLegacyPrivateCompanyMaterial(directory, inventory, scope, custody);

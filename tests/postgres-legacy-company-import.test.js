@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { createOperations } from '../operations.js';
+import { createCompanyArchive } from '../storage/company-archive.js';
 import { applyImportBatch, deterministicImportBatchId } from '../storage/import-batches.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { importLegacyCompanies } from '../storage/legacy-company-import.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
-import { companyProfileFixture, documentId, marker, operationEdit, selectedId } from './legacy-company-profile-fixture.js';
+import { companyProfileFixture, document, documentId, marker, operationEdit, png, selectedId } from './legacy-company-profile-fixture.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
@@ -24,7 +25,7 @@ const mismatch = 'COMPANY_IMPORT_DESTINATION_MISMATCH';
 function destinationKeys() {
   const keys = new Map();
   const getKey = ({ workspaceId, purpose, keyId }) => {
-    assert.ok(['company-profile', 'company-material'].includes(purpose));
+    assert.ok(['company-profile', 'company-material','company-material-directory'].includes(purpose));
     const coordinate = JSON.stringify([workspaceId, purpose, keyId]);
     if (!keys.has(coordinate)) keys.set(coordinate, randomBytes(32));
     return keys.get(coordinate);
@@ -90,6 +91,13 @@ test('coordinates paused company archives and authenticates the logo relation th
     await assert.rejects(run(), failure(mismatch, { stage: 'profile', ordinal: 1, workspaceId: pending }));
     assert.deepEqual(await counts(), { profiles: 0, materials: 0, links: 0, checkpoints: 0 });
     await importLegacyMemberships(pool, identity, pending);
+    const missingDirectoryKey={...keyProvider,getActiveKey(scope){
+      if(scope.workspaceId===peer&&scope.purpose==='company-material-directory')return null;
+      return keyProvider.getActiveKey(scope);
+    }};
+    await assert.rejects(run({keyProvider:missingDirectoryKey}),error=>
+      error.reason==='RECORD_KEY_UNAVAILABLE'&&error.position.stage==='materials'&&error.position.workspaceId===peer);
+    assert.deepEqual(await counts(),{profiles:0,materials:0,links:0,checkpoints:0});
   });
 
   await t.test('retains committed batches and resumes after interrupted material and logo transactions', async () => {
@@ -164,6 +172,39 @@ test('coordinates paused company archives and authenticates the logo relation th
     }
   });
 
+  async function verifyCatalog(db) {
+    const archive=createCompanyArchive({pool:db,keyProvider});
+    const list=(workspaceId,includeProfile)=>withWorkspaceTransaction(db,workspaceId,tx=>
+      archive.readCatalogInTransaction(tx,workspaceId,{includeProfile}));
+    const root=await list('default',true);
+    assert.equal(root.profile.needsReview,true);
+    assert.equal(root.profile.shareWithAgents,false);
+    assert.equal(root.files.length,4);
+    assert.doesNotMatch(JSON.stringify(root),/sourceManifest|base64|ciphertext|extracted|hash/);
+    const unchecked=intercept(db,(client,sql,args)=>{
+      assert.doesNotMatch(sql,/m\.ciphertext[,\s]/);
+      return client.query(sql,args);
+    });
+    await withWorkspaceTransaction(unchecked,'default',tx=>archive.readCatalogInTransaction(tx,'default',{includeProfile:false}));
+    const download=(workspaceId,id)=>withWorkspaceTransaction(db,workspaceId,tx=>archive.downloadInTransaction(tx,workspaceId,id));
+    const [file,logo]=await Promise.all([download('default',documentId),download('default',selectedId)]);
+    try{
+      assert.deepEqual(file.bytes,document);
+      assert.equal(file.mime,'application/octet-stream');
+      assert.deepEqual(logo.bytes,png);
+      assert.equal(logo.mime,'image/png');
+    }finally{file.bytes.fill(0);logo.bytes.fill(0);}
+    await assert.rejects(()=>download(peer,selectedId),{status:404});
+    const peerProfile=(await list(peer,true)).profile;
+    assert.equal(peerProfile.name,marker);
+    assert.equal(peerProfile.logoId,null);
+    return root;
+  }
+  let online;
+  await t.test('lists verified descriptors without opening material bytes and limits downloads to the source workspace',async()=>{
+    online=await verifyCatalog(pool);
+  });
+
   await t.test('restores the archive and rejects mismatched roots, excessive checkpoints and wrong logo links', async () => {
     const listener = await restored.connect();
     try {
@@ -175,6 +216,7 @@ test('coordinates paused company archives and authenticates the logo relation th
     const restoredRun = () => run({ pool: restored, auditPool: restoredAudit });
     const recovered = await restoredRun();
     assert.deepEqual(recovered, { ...completed, workspaces: completed.workspaces.map(item => ({ ...item, replayed: item.totals.checkpoints })) });
+    assert.deepEqual(await verifyCatalog(restored),online);
     const root = Buffer.from(completed.manifestSha256, 'hex');
     await assert.rejects(withWorkspaceTransaction(restored, peer, tx => tx.query(
       'INSERT INTO crm.company_logo_links VALUES ($1,$2,$3)', [peer, Buffer.alloc(32), 1])), { code: '23503' });
@@ -183,6 +225,8 @@ test('coordinates paused company archives and authenticates the logo relation th
       batchNumber: 20, transformVersion: 1, manifestSha256: completed.companyProfilePlanSha256, expectedCount: 0
     }, () => 0);
     await assert.rejects(restoredRun(), failure(mismatch, { stage: 'preflight', workspaceId: 'default' }));
+    await assert.rejects(withWorkspaceTransaction(restored,'default',tx=>
+      createCompanyArchive({pool:restored,keyProvider}).readCatalogInTransaction(tx,'default',{includeProfile:true})),{status:409});
     await withWorkspaceTransaction(pool, peer, tx => tx.query('INSERT INTO crm.company_logo_links VALUES ($1,$2,$3)', [peer, root, 1]));
     await assert.rejects(run(), failure(mismatch, { stage: 'preflight', workspaceId: peer }));
     assert.equal(network.mock.callCount(), 0);

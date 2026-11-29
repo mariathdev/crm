@@ -23,6 +23,7 @@ import { createCalendarEventRepository } from './calendar-events.js';
 import { createMeetingTranscriptRepository } from './meeting-transcripts.js';
 import { createOperationCalendarRecords } from './operation-calendar-records.js';
 import { createOperationCalendarEvents } from './operation-calendar-events.js';
+import { createCompanyArchive } from './company-archive.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -167,6 +168,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const meetingArchive = createMeetingTranscriptRepository({ pool: writerPool, keyProvider });
   const calendarRecords = createOperationCalendarRecords(keyProvider);
   const calendarEvents = createOperationCalendarEvents(keyProvider);
+  const companyArchive = createCompanyArchive({ pool: writerPool, keyProvider });
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -349,6 +351,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'POST' && path === '/api/calendar-events') return;
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendar-events\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
+      if (method === 'GET' && (path==='/api/company-profile'||/^\/api\/company-files(?:\/[^/]{1,12288}\/download)?$/.test(path))) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -573,6 +576,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        readCompanyArchive(options,requireViewer) {
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+            await requireViewer(tx);
+            return companyArchive.readCatalogInTransaction(tx,workspaceId,options);
+          });
+        },
+        async readCompanyArchiveFile(id,requireViewer) {
+          let file;
+          try{
+            return await withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+              await requireViewer(tx);
+              file=await companyArchive.downloadInTransaction(tx,workspaceId,id);
+              return file;
+            });
+          }catch(error){file?.bytes.fill(0);throw error;}
+        },
         readMeetingArchive(query, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);

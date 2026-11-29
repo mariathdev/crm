@@ -54,7 +54,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 
 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
-           calendar_archive_only=False, meeting_archive_only=False):
+           calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -140,7 +140,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
                     "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
                     "meeting_transcript_import_sources", "meeting_transcript_records",
-                    "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions")
+                    "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions",
+                    "company_profiles","company_materials","company_material_directory","company_logo_links")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -152,7 +153,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Conteúdo do compromisso sintético de migração.", "pessoa-agenda@example.test",
                             "Transcrição sintética da agenda", "Trecho sintético da reunião restaurado no PostgreSQL.",
                             "Agenda nativa cifrada do CRM", "Hora nativa protegida do CRM",
-                            "Pauta sintética protegida do compromisso.", "agenda-nativa@example.test")
+                            "Pauta sintética protegida do compromisso.", "agenda-nativa@example.test",
+                            "Empresa sintética de validação","Diretrizes da empresa.txt",
+                            "Material sintético de inteligência migrado para o PostgreSQL.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -167,6 +170,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_task_notifications",), (b"operation_task_notification_read_fk",)),
             ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
             ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
+            ((b"company_materials", b"company_logo_links"), (b"company_material_directory_parent_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))
@@ -446,16 +450,19 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_company_material_fixture",
             "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
-            "--table=crm.company_materials", stdout=subprocess.PIPE,
+            "--table=crm.company_materials", "--table=crm.company_material_directory", stdout=subprocess.PIPE,
         ).stdout
         lower_dump = dump.lower()
         markers = (b"MIG39_DOCUMENTO_PRIVADO", b"MIG41_MATERIAL_PRIVADO", b"MIG41_TEXTO_PRIVADO",
                    b"MIG41_BYTES_PRIVADOS", b"mig39-private-selected-id", b"mig39-private-document-id")
         if (dump.count(b"INSERT INTO crm.company_materials ") != 5
+                or dump.count(b"INSERT INTO crm.company_material_directory ") != 5
                 or dump.count(b"'materiais-empresa'") != 5
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
             raise RuntimeError("A cópia de materiais diverge dos checkpoints ou contém conteúdo legível.")
-        run(*psql, "-d", "crm_company_material_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        previous = b"".join(line for line in dump.splitlines(keepends=True)
+                            if not line.startswith(b"INSERT INTO crm.company_material_directory "))
+        run(*psql, "-d", "crm_company_material_restore_fixture", "--single-transaction", "-f", "-", input=previous, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada confirmou cinco materiais e seus checkpoints.")
         run(*psql, "-d", "crm_company_material_restore_fixture", "-c", "NOTIFY crm_test_company_material_restore_complete")
 
@@ -464,13 +471,15 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_company_import_fixture",
             "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
-            "--table=crm.company_profiles", "--table=crm.company_materials", "--table=crm.company_logo_links", stdout=subprocess.PIPE,
+            "--table=crm.company_profiles", "--table=crm.company_materials", "--table=crm.company_logo_links",
+            "--table=crm.company_material_directory", stdout=subprocess.PIPE,
         ).stdout
         lower_dump = dump.lower()
         markers = (b"MIG39_PERFIL_PRIVADO", b"MIG39_DOCUMENTO_PRIVADO", b"MIG42_PRIVADO_SEM_MARCADOR",
                    b"mig39-private-selected-id", b"mig39-private-document-id")
         if (dump.count(b"INSERT INTO crm.company_profiles ") != 2
                 or dump.count(b"INSERT INTO crm.company_materials ") != 6
+                or dump.count(b"INSERT INTO crm.company_material_directory ") != 6
                 or dump.count(b"INSERT INTO crm.company_logo_links ") != 1
                 or dump.count(b"'perfis-empresa'") != 2 or dump.count(b"'materiais-empresa'") != 6
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
@@ -478,6 +487,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run(*psql, "-d", "crm_company_import_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada confirmou dois perfis, seis materiais e um vínculo de logotipo.")
         run(*psql, "-d", "crm_company_import_restore_fixture", "-c", "NOTIFY crm_test_company_import_restore_complete")
+
+    def run_company_archive(*, build=False):
+        for domain, ready, restore in (
+            ("profiles", COMPANY_PROFILES_RESTORE_READY, restore_company_profiles),
+            ("materials", COMPANY_MATERIALS_RESTORE_READY, restore_company_materials),
+            ("import", COMPANY_IMPORT_RESTORE_READY, restore_company_import),
+        ):
+            run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []),
+                               "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                               "node", "--test", "--test-reporter=spec", f"tests/postgres-legacy-company-{domain}.test.js"],
+                              ready, restore, env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+            build = False
 
     def restore_oauth_registrations():
         dump = run(
@@ -1101,6 +1122,12 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
             run_meeting_archive(build=True)
             return
+        if company_archive_only:
+            for domain in ("profile", "material", "import"):
+                for state in ("", "_restore"):
+                    run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE crm_company_{domain}{state}_fixture TEMPLATE crm_fixture")
+            run_company_archive(build=True)
+            return
         if email_mailbox_only:
             prepare_email_mailbox_archive()
             prepare_email_import_archive()
@@ -1498,18 +1525,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
             "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-import.test.js",
             env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-company-profiles.test.js"],
-                          COMPANY_PROFILES_RESTORE_READY, restore_company_profiles,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-company-materials.test.js"],
-                          COMPANY_MATERIALS_RESTORE_READY, restore_company_materials,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-company-import.test.js"],
-                          COMPANY_IMPORT_RESTORE_READY, restore_company_import,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_company_archive()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "-e",
                            "CRM_TEST_PG_OAUTH_ARCHIVE_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-oauth-registrations.test.js"],
@@ -1602,7 +1618,9 @@ if __name__ == "__main__":
     profile.add_argument("--task-archive-only", action="store_true", help="executa a carga e o restauro de tarefas e alertas arquivados")
     profile.add_argument("--calendar-archive-only", action="store_true", help="executa a carga e o restauro de agendas e compromissos")
     profile.add_argument("--meeting-archive-only", action="store_true", help="executa a carga e o restauro de transcrições")
+    profile.add_argument("--company-archive-only", action="store_true", help="executa a carga e o restauro de perfis e materiais")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
-           calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only)
+           calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
+           company_archive_only=args.company_archive_only)

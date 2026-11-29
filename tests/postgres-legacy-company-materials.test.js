@@ -24,8 +24,8 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function destinationKeys() {
   const keys = new Map();
   const read = ({ workspaceId, purpose, keyId }) => {
-    assert.equal(purpose, 'company-material');
-    const entry = JSON.stringify([workspaceId, keyId]);
+    assert.ok(['company-material','company-material-directory'].includes(purpose));
+    const entry = JSON.stringify([workspaceId,purpose,keyId]);
     if (!keys.has(entry)) keys.set(entry, randomBytes(32));
     return keys.get(entry);
   };
@@ -181,6 +181,14 @@ test('archives intact company materials and restores them with historical keys',
       console.log('PostgreSQL: materiais de empresa prontos para exportação.');
       await ready;
     } finally { listener.release(); }
+    const beforeProjection=await withWorkspaceTransaction(restored,valid[0].workspaceId,tx=>
+      tx.query('SELECT count(*)::int AS count FROM crm.company_material_directory'));
+    assert.equal(beforeProjection.rows[0].count,0);
+    const replay=await Promise.all([load(valid[0],restored),load(valid[0],restored)]);
+    assert.ok(replay.every(result=>result.checkpoint.replayed));
+    const afterProjection=await withWorkspaceTransaction(restored,valid[0].workspaceId,tx=>
+      tx.query('SELECT count(*)::int AS count FROM crm.company_material_directory'));
+    assert.equal(afterProjection.rows[0].count,1);
     for (const [index, chosen] of valid.entries()) {
       const { material } = await readLegacyPrivateCompanyMaterial(directory, manifest, chosen, custody);
       assert.deepEqual(await repository(restored).readMaterial(chosen), { ...material, publicationPaused: true });

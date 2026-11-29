@@ -417,6 +417,34 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  found=match(path,'/api/transcripts/'+uuid+'(?:/(finish))?');
  if(found){const value=ops.transcript(found[1]);event(value.eventId);if(!linked(value))unavailable();if(!found[2]&&method==='GET')return respond({transcript:value});if(found[2]==='finish'&&method==='POST'){if(value.createdBy!==user.id&&!hasPermission(user,'calendar.view_team'))unavailable();const input=await read();return respond({transcript:ops.finishTranscriptSession(value.id,{status:input.status==='failed'?'failed':'complete'})});}}
 
+ const archivedCompanyFile=match(path,'/api/company-files/([^/]{1,12288})/download');
+ if(runtime.readCompanyArchive&&method==='GET'&&(path==='/api/company-profile'||path==='/api/company-files'||archivedCompanyFile)){
+  const requireViewer=async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  };
+  if(!archivedCompanyFile){
+   const data=await runtime.readCompanyArchive({includeProfile:path==='/api/company-profile'},requireViewer);
+   await currentMember();
+   return respond(data);
+  }
+  let id;
+  try{id=decodeURIComponent(archivedCompanyFile[1]);}catch{throw new RequestError(400,'Informe um arquivo válido.');}
+  const file=await runtime.readCompanyArchiveFile(id,requireViewer);
+  const clear=()=>file.bytes.fill(0);
+  let sent=false;
+  try{
+   await currentMember();
+   if(response.destroyed||response.writableEnded)return true;
+   response.setHeader('Cache-Control','private, no-store');
+   response.once('finish',clear);
+   response.once('close',clear);
+   writeDownload(response,file,{inline:params.get('inline')==='1'});
+   sent=true;
+   return true;
+  }finally{if(!sent)clear();}
+ }
  if(path==='/api/company-profile'){
   if(method==='GET')return respond({profile:ops.getCompany(),files:ops.companyFiles()});
   if(method==='PUT')return respond({profile:ops.updateCompany(await read(256*1024),actor)});

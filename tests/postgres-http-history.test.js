@@ -25,6 +25,9 @@ import { createCalendarEventRepository } from '../storage/calendar-events.js';
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
 import { createMeetingTranscriptRepository } from '../storage/meeting-transcripts.js';
 import { legacyMeetingTranscriptPlanSha256 } from '../storage/legacy-meeting-transcripts.js';
+import { createCompanyProfileRepository } from '../storage/company-profiles.js';
+import { createCompanyMaterialRepository } from '../storage/company-materials.js';
+import { planLegacyCompanyProfile } from '../storage/legacy-company-profile.js';
 import { createOperationTaskRepository } from '../storage/operation-tasks.js';
 import { createOperationAlertRepository } from '../storage/operation-alerts.js';
 import { legacyOperationAlertPlanSha256, planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
@@ -1667,10 +1670,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
       await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
       await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
+      await verifyHttpCompanyArchive(api, owner.cookie, emailArchive.company);
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
       const privateEvent = await api('/api/calendar-events/' + emailArchive.calendar.event.id, undefined, denied.cookie);
       assert.ok([403, 404].includes(privateEvent.status), privateEvent.body);
+      assert.equal((await api('/api/company-profile', undefined, denied.cookie)).status, 403);
+      assert.equal((await api('/api/company-files/'+emailArchive.company.file.id+'/download', undefined, denied.cookie)).status,403);
     }, { demoWriter: true }));
   } finally {
     renameSync(emailSource + '.hold', emailSource);
@@ -1732,7 +1738,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const archiveOwner = { id: 'owner', name: 'Responsável do ensaio', permissions: ['tasks.manage'] };
   let operationTime = Date.parse('2027-02-01T16:00:00.000Z');
   const operations = createOperations({ directory: sourceDirectory, team: [archiveOwner], now: () => operationTime });
-  let task, calendar;
+  let task, calendar, company;
   try {
     calendar = operations.createCalendar({ name: 'Agenda sintética restaurada pelo PostgreSQL' }, archiveOwner);
     calendar.event = await operations.createEvent({ calendarId: calendar.id, title: 'Compromisso sintético restaurado pelo PostgreSQL',
@@ -1745,6 +1751,14 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       sequence, text: 'Trecho sintético da reunião restaurado no PostgreSQL. ' + sequence, provider: 'manual'
     });
     calendar.transcript = operations.finishTranscriptSession(transcript.id);
+    const companyText='Material sintético de inteligência migrado para o PostgreSQL.';
+    company={text:companyText,profile:operations.updateCompany({name:'Empresa sintética de validação',
+      website:'https://empresa.example.test/',guidelines:'Orientações da empresa para a prova de restauro.',shareWithAgents:true},archiveOwner)};
+    company.file=await operations.addCompanyFile({name:'Diretrizes da empresa.txt',mime:'text/plain',kind:'document',
+      data:Buffer.from(companyText).toString('base64')},archiveOwner);
+    company.logoBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/F3sAAAAASUVORK5CYII=','base64');
+    company.logo=await operations.addCompanyFile({name:'Marca sintética.png',mime:'image/png',kind:'logo',
+      data:company.logoBytes.toString('base64')},archiveOwner);
     task = operations.createTask({ title: 'Retorno comercial arquivado', description: 'Tarefa sintética migrada com o e-mail.',
       dueAt: '2027-02-01T17:00:00.000Z' }, archiveOwner);
     task.archivedSecond = operations.createTask({ title: 'Tarefa arquivada para reabrir', status: 'cancelled', suggestionKey: 'arquivo:reabrir',
@@ -1798,8 +1812,49 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
         ...calendarScope, batchNumber: index/16+1, transcriptPlanSha256, type: 'chunk'
       }, taskKeys)).expectedCount, Math.min(16,calendar.transcript.chunks.length-index));
     }
+    const companyPlan=await planLegacyCompanyProfile(sourceDirectory,manifest);
+    const companyScope={workspaceId:'default',sourceManifestSha256:companyPlan.manifestSha256,companyProfilePlanSha256:companyPlan.planSha256};
+    assert.ok((await createCompanyProfileRepository({pool,keyProvider})
+      .importProfile(sourceDirectory,manifest,companyScope,taskKeys)).checkpoint);
+    const companyMaterials=createCompanyMaterialRepository({pool,keyProvider});
+    for(const ordinal of [1,2])assert.ok((await companyMaterials.importMaterial(
+      sourceDirectory,manifest,{...companyScope,ordinal},taskKeys)).checkpoint);
+    const logoOrdinal=companyPlan.workspaces.find(workspace=>workspace.workspaceId==='default').profile.logoOrdinal;
+    assert.ok(logoOrdinal);
+    await withWorkspaceTransaction(pool,'default',tx=>tx.query(`INSERT INTO crm.company_logo_links
+      (workspace_id,source_manifest_sha256,material_ordinal) VALUES ($1,$2,$3)`,
+    ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
-  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar };
+  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar, company };
+}
+
+async function verifyHttpCompanyArchive(api,cookie,expected){
+  const result=await api('/api/company-profile',undefined,cookie);
+  assert.equal(result.status,200,result.body);
+  const catalog=JSON.parse(result.body);
+  assert.equal(catalog.archiveOnly,true);
+  assert.equal(catalog.profile.name,expected.profile.name);
+  assert.equal(catalog.profile.website,expected.profile.website);
+  assert.equal(catalog.profile.guidelines,expected.profile.guidelines);
+  assert.equal(catalog.profile.shareWithAgents,false);
+  assert.equal(catalog.profile.originalShareWithAgents,true);
+  assert.equal(catalog.profile.logoId,expected.logo.id);
+  assert.doesNotMatch(result.body,/base64|updatedBy|sourceManifest|ciphertext/);
+  assert.deepEqual(catalog.files.filter(file=>file.kind==='document').map(file=>[file.id,file.name,file.characters]),
+    [[expected.file.id,expected.file.name,expected.file.characters]]);
+  const download=await api('/api/company-files/'+expected.file.id+'/download?inline=1',undefined,cookie);
+  assert.equal(download.status,200,download.body);
+  assert.equal(download.headers.get('content-type'),'application/octet-stream');
+  assert.equal(download.headers.get('cache-control'),'private, no-store');
+  assert.match(download.headers.get('content-disposition'),/^attachment;/);
+  assert.equal(download.body,expected.text);
+  const image=await api('/api/company-files/'+expected.logo.id+'/download?inline=1',undefined,cookie);
+  assert.equal(image.status,200,image.body);
+  assert.equal(image.headers.get('content-type'),'image/png');
+  assert.match(image.headers.get('content-disposition'),/^inline;/);
+  assert.deepEqual(image.bytes,expected.logoBytes);
+  const unknown=await api('/api/company-files/'+randomUUID()+'/download',undefined,cookie);
+  assert.equal(unknown.status,404,unknown.body);
 }
 
 async function verifyHttpCalendarArchive(api, cookie, expected) {
@@ -2187,6 +2242,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
+      await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.company);
       const calendar = await api('/api/calendars/' + calendarWrites.id, undefined, signed.cookie, headers);
       assert.equal(calendar.status,200,calendar.body);
       assert.deepEqual(JSON.parse(calendar.body).calendar,calendarWrites);

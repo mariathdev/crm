@@ -72,11 +72,16 @@ async function writeProfile(tx, scope, profile, sealed) {
 
 /** Offline archive and custody-based recovery of the company profile for a verified source root. */
 export function createCompanyProfileRepository({ pool, keyProvider }) {
+  async function openStored(scope,row) {
+    const profile = await withBatchRecordEncryption(keyProvider,
+      encryption => openImportRecord(encryption, context(scope,row.publicationPaused),row));
+    if (!profile || profile.ordinal !== 1 || row.publicationPaused !== true) throw mismatch();
+    return profile;
+  }
+
   async function authenticate(scope) {
     const row = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
-    const profile = await withBatchRecordEncryption(keyProvider,
-      encryption => openImportRecord(encryption, context(scope, row.publicationPaused), row));
-    if (!profile || profile.ordinal !== 1 || row.publicationPaused !== true) throw mismatch();
+    const profile = await openStored(scope,row);
     const assertUnchanged = async tx => {
       if (!isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
       await verifyAuthor(tx, scope, profile);
@@ -103,6 +108,12 @@ export function createCompanyProfileRepository({ pool, keyProvider }) {
   }
 
   return {
+    async readProfileInTransaction(tx,selection) {
+      const scope=companyProfilePosition(selection);
+      const profile=await openStored(scope,await snapshot(tx,scope));
+      await verifyAuthor(tx,scope,profile);
+      return profile;
+    },
     async importProfile(directory, inventory, selection, custody) {
       const scope = companyProfilePosition(selection);
       return importResult(scope, await readLegacyPrivateCompanyProfile(directory, inventory, scope, custody));

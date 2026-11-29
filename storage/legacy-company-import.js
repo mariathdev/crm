@@ -147,7 +147,11 @@ async function preflightWorkspace(ports, repositories, source, workspace, existi
           return;
         }
         const page = record(workspace, 'materials', ordinal);
-        if (existing.checkpoints.has(page.checkpoint[0])) await repositories.materials.verifyMaterial(materialSelection, material);
+        const alreadyImported=existing.checkpoints.has(page.checkpoint[0]);
+        if(await repositories.materials.checkMaterialDirectory(materialSelection,material,{ existing:alreadyImported })){
+          workspace.directoryRepairs ??= new Set();
+          workspace.directoryRepairs.add(page.checkpoint[0]);
+        }
         if (material.role === 'selected_logo') {
           if (workspace.logoOrdinal !== null || profile?.logo !== 'linked' || profile.logoOrdinal !== ordinal) throw mismatch();
           if (material.id === readPreparedLegacyCompanyLogoId(source, selection)) {
@@ -222,16 +226,16 @@ export async function importLegacyCompanies(ports, directory, acceptedInventory)
       const { workspaceId, expected, logoOrdinal } = workspace;
       const { checkpoints, links } = initial.get(workspaceId);
       const linkNeeded = logoOrdinal !== null && !links.length;
-      if (checkpoints.size === expected.size && !linkNeeded) continue;
+      if (checkpoints.size === expected.size && !linkNeeded && !workspace.directoryRepairs?.size) continue;
       await atPosition({ workspaceId, stage: 'source' }, () => open(workspaceId, async source => {
         for (const [id, page] of expected) {
-          if (checkpoints.has(id)) continue;
+          if (checkpoints.has(id) && !workspace.directoryRepairs?.has(id)) continue;
           await atPosition(page.position, async () => {
             const result = page.kind === 'profile' ? await repository.profiles.importPreparedProfile(source, page.selection)
               : await repository.materials.importPreparedMaterial(source, page.selection);
             if (result.publicationPaused !== true || !result.checkpoint
               || !isDeepStrictEqual(checkpointProjection(result.checkpoint), page.checkpoint)) throw mismatch();
-            if (result.checkpoint.replayed) workspace.replayed += 1;
+            if (result.checkpoint.replayed && !checkpoints.has(id)) workspace.replayed += 1;
           });
         }
         if (linkNeeded) await atPosition({ workspaceId, stage: 'logo', ordinal: logoOrdinal },

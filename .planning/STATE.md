@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou criação, edição, disponibilidade e cancelamento de compromissos locais.
+Last activity: 2026-11-29 — verificou consulta de perfil empresarial e download autenticado de materiais restaurados.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Agendas e compromissos locais já podem ser criados e editados com revisões cifradas. A próxima ação é abrir os perfis e os materiais da empresa com autorização, download autenticado e publicação pausada. Gravações e integrações de outros domínios, transportes de e-mail e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O perfil empresarial e os materiais arquivados já abrem com autorização, download autenticado e publicação pausada. A próxima ação é gravar e revisar o perfil mantendo o vínculo com o arquivo e a preferência histórica. Gravações e integrações de outros domínios, transportes de e-mail e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
