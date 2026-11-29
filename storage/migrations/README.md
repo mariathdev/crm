@@ -548,3 +548,9 @@ Restaure `crm.operation_calendar_events` e `crm.operation_calendar_event_revisio
 A migração 073 cifra o catálogo de materiais com a finalidade `company-material-directory`. A lista verifica os checkpoints e abre os metadados do catálogo. O download autentica o mesmo arquivo e confere tamanho e hash. Documentos são entregues como anexos. A exibição inline exige uma imagem de logotipo com assinatura reconhecida. A resposta desativa cache e limpa os bytes ao concluir ou interromper a transferência. A consulta do perfil limita os campos apresentados e conserva o compartilhamento com agentes em pausa.
 
 Inclua `crm.company_profiles`, `crm.company_materials`, `crm.company_material_directory`, `crm.company_logo_links` e os checkpoints no backup. Para atualizar cópias anteriores à migração, repita `importLegacyCompanies` com o manifesto e as chaves históricas. A repetição autentica o conteúdo antigo e cria a projeção ausente sem substituir o envelope do arquivo. [Migração](073-company-material-directory.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Gravação do perfil da empresa
+
+A migração 074 guarda cada versão cifrada do perfil com a autoria e a referência à origem. A escrita exige a versão esperada e uma chave de idempotência. O logotipo selecionado é vinculado ao catálogo pela raiz e pelo ordinal autenticados. A revisão vigente usa a própria chave de cifra e pode ser consultada quando a chave do perfil histórico estiver indisponível. A preferência de compartilhamento é preservada com publicação pausada.
+
+Restaure `crm.operation_company_profiles` e `crm.operation_company_profile_revisions` com o perfil histórico e o catálogo de materiais. As referências rejeitam a falta da origem, do logotipo e da revisão vigente. O retorno operacional à cópia anterior exige conciliação das revisões gravadas no PostgreSQL. [Migração](074-operation-company-profile.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

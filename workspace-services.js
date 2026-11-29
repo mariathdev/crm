@@ -445,6 +445,16 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    return true;
   }finally{if(!sent)clear();}
  }
+ if(runtime.saveCompanyProfile&&path==='/api/company-profile'&&method==='PUT'){
+  const input=await read(256*1024);
+  const profile=await runtime.saveCompanyProfile(input,request.headers['idempotency-key'],async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  return respond({profile});
+ }
  if(path==='/api/company-profile'){
   if(method==='GET')return respond({profile:ops.getCompany(),files:ops.companyFiles()});
   if(method==='PUT')return respond({profile:ops.updateCompany(await read(256*1024),actor)});

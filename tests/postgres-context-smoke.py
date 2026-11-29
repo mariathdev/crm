@@ -141,7 +141,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
                     "meeting_transcript_import_sources", "meeting_transcript_records",
                     "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions",
-                    "company_profiles","company_materials","company_material_directory","company_logo_links")
+                    "company_profiles","company_materials","company_material_directory","company_logo_links",
+                    "operation_company_profiles","operation_company_profile_revisions")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -155,7 +156,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Agenda nativa cifrada do CRM", "Hora nativa protegida do CRM",
                             "Pauta sintética protegida do compromisso.", "agenda-nativa@example.test",
                             "Empresa sintética de validação","Diretrizes da empresa.txt",
-                            "Material sintético de inteligência migrado para o PostgreSQL.")
+                            "Material sintético de inteligência migrado para o PostgreSQL.",
+                            "Empresa com perfil PostgreSQL revisado","Serviço protegido no PostgreSQL")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -171,6 +173,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
             ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
             ((b"company_materials", b"company_logo_links"), (b"company_material_directory_parent_fk",)),
+            ((b"operation_company_profile_revisions",), (b"operation_company_profile_current_fk",)),
+            ((b"company_profiles", b"company_logo_links"), (b"operation_company_profile_archive_fk",)),
+            ((b"company_material_directory",), (b"operation_company_profile_logo_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))

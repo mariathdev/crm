@@ -27,6 +27,8 @@ import { createMeetingTranscriptRepository } from '../storage/meeting-transcript
 import { legacyMeetingTranscriptPlanSha256 } from '../storage/legacy-meeting-transcripts.js';
 import { createCompanyProfileRepository } from '../storage/company-profiles.js';
 import { createCompanyMaterialRepository } from '../storage/company-materials.js';
+import { createCompanyArchive } from '../storage/company-archive.js';
+import { createOperationCompanyProfile } from '../storage/operation-company-profile.js';
 import { planLegacyCompanyProfile } from '../storage/legacy-company-profile.js';
 import { createOperationTaskRepository } from '../storage/operation-tasks.js';
 import { createOperationAlertRepository } from '../storage/operation-alerts.js';
@@ -1685,6 +1687,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
+  const companyWrite=await withoutLegacyAuth(()=>withServer(dataDirectory,null,api=>
+    exerciseNativeCompanyProfile(api,pool,keyProvider,password,emailArchive.company,provisioned.id),{demoWriter:true}));
+  const blockedCompanyReturn=await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedCompanyReturn.code,1);
+  assert.match(blockedCompanyReturn.stderr,/DEMO_COMPANY_RETURN_UNAVAILABLE/);
   const calendarWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeCalendarWrites(api, pool, password, emailArchive.calendar, provisioned.id), { demoWriter: true }));
   const blockedCalendarReturn = await runConfiguredRollback(dataDirectory);
@@ -1708,7 +1715,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, companyWrite });
   }
 }
 
@@ -1828,16 +1835,23 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar, company };
 }
 
-async function verifyHttpCompanyArchive(api,cookie,expected){
+async function verifyHttpCompanyArchive(api,cookie,expected,native){
   const result=await api('/api/company-profile',undefined,cookie);
   assert.equal(result.status,200,result.body);
   const catalog=JSON.parse(result.body);
   assert.equal(catalog.archiveOnly,true);
-  assert.equal(catalog.profile.name,expected.profile.name);
-  assert.equal(catalog.profile.website,expected.profile.website);
-  assert.equal(catalog.profile.guidelines,expected.profile.guidelines);
-  assert.equal(catalog.profile.shareWithAgents,false);
-  assert.equal(catalog.profile.originalShareWithAgents,true);
+  assert.equal(catalog.profileWritable,true);
+  assert.equal(catalog.filesWritable,false);
+  if(native)assert.deepEqual(catalog.profile,native);
+  else{
+    assert.equal(catalog.profile.name,expected.profile.name);
+    assert.equal(catalog.profile.website,expected.profile.website);
+    assert.equal(catalog.profile.guidelines,expected.profile.guidelines);
+    assert.equal(catalog.profile.shareWithAgents,true);
+    assert.equal(catalog.profile.originalShareWithAgents,true);
+    assert.equal(catalog.profile.publicationPaused,true);
+    assert.equal(catalog.profile.version,0);
+  }
   assert.equal(catalog.profile.logoId,expected.logo.id);
   assert.doesNotMatch(result.body,/base64|updatedBy|sourceManifest|ciphertext/);
   assert.deepEqual(catalog.files.filter(file=>file.kind==='document').map(file=>[file.id,file.name,file.characters]),
@@ -1855,6 +1869,57 @@ async function verifyHttpCompanyArchive(api,cookie,expected){
   assert.deepEqual(image.bytes,expected.logoBytes);
   const unknown=await api('/api/company-files/'+randomUUID()+'/download',undefined,cookie);
   assert.equal(unknown.status,404,unknown.body);
+}
+
+async function exerciseNativeCompanyProfile(api,pool,keyProvider,password,fixture,peerId){
+  const owner=await api('/api/auth/login',{email:ownerEmail,password});
+  assert.equal(owner.status,200,owner.body);
+  const save=(input,key=randomUUID(),cookie=owner.cookie)=>api('/api/company-profile',input,cookie,{'Idempotency-Key':key},'PUT');
+  const original={name:'Empresa com perfil PostgreSQL revisado',version:0};
+  const key=randomUUID();
+  const twins=await Promise.all([save(original,key),save(original,key)]);
+  for(const response of twins)assert.equal(response.status,200,response.body);
+  const saved=JSON.parse(twins[0].body).profile;
+  assert.deepEqual(JSON.parse(twins[1].body),{profile:saved});
+  assert.equal(saved.version,1);
+  assert.equal(saved.logoId,fixture.logo.id);
+  assert.equal(saved.guidelines,fixture.profile.guidelines);
+  assert.equal(saved.shareWithAgents,true);
+  assert.equal(saved.publicationPaused,true);
+  assert.equal((await save({...original,name:'Chave usada novamente'},key)).status,409);
+  assert.equal((await save(original)).status,409);
+  assert.equal((await save({version:1,website:'http://empresa.example.test/'})).status,400);
+  assert.equal((await save({version:1,logoId:fixture.file.id})).status,400);
+  const edited=await save({version:1,services:['Serviço protegido no PostgreSQL','Consultoria de validação'],shareWithAgents:false});
+  assert.equal(edited.status,200,edited.body);
+  const current=JSON.parse(edited.body).profile;
+  assert.equal(current.version,2);
+  assert.equal(current.services,'Serviço protegido no PostgreSQL\nConsultoria de validação');
+  assert.equal(current.shareWithAgents,false);
+  assert.equal(current.publicationPaused,true);
+  const replay=await save(original,key);
+  assert.deepEqual(JSON.parse(replay.body),{profile:current});
+  const reader=await api('/api/auth/login',{email:readerEmail,password});
+  assert.equal((await save({version:2,name:'Mudança sem acesso'},randomUUID(),reader.cookie)).status,403);
+  const peer=await api('/api/auth/login',{email:ownerEmail,password,workspaceId:peerId});
+  assert.equal(peer.status,200,peer.body);
+  const peerCatalog=await api('/api/company-profile',undefined,peer.cookie);
+  assert.equal(peerCatalog.status,200,peerCatalog.body);
+  assert.equal(JSON.parse(peerCatalog.body).profile.version,0);
+  const evidence=await withWorkspaceTransaction(pool,'default',tx=>tx.query(`SELECT c.archive_source_manifest_sha256 IS NOT NULL AS archived,
+    r.logo_source_manifest_sha256 IS NOT NULL AS logo,r.revision::int,r.actor_user_id FROM crm.operation_company_profiles c JOIN crm.operation_company_profile_revisions r
+      USING (workspace_id) ORDER BY r.revision`));
+  assert.deepEqual(evidence.rows,[1,2].map(revision=>({archived:true,logo:true,revision,actor_user_id:'owner'})));
+  const currentKeys={...keyProvider,getKey(scope){
+    return scope.purpose==='company-profile'?null:keyProvider.getKey(scope);
+  }};
+  const archive=createCompanyArchive({pool,keyProvider:currentKeys});
+  const profile=createOperationCompanyProfile(currentKeys);
+  const profileWithoutHistoricalKey=await withWorkspaceTransaction(pool,'default',tx=>archive.readCatalogInTransaction(tx,'default',{
+    includeProfile:true,readPreferredProfile:logos=>profile.readInTransaction(tx,'default',id=>logos.get(id))
+  }));
+  assert.deepEqual(profileWithoutHistoricalKey.profile,current);
+  return current;
 }
 
 async function verifyHttpCalendarArchive(api, cookie, expected) {
@@ -2204,7 +2269,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites }) {
+  eventWrites, companyWrite }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -2242,7 +2307,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
-      await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.company);
+      await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.company, companyWrite);
       const calendar = await api('/api/calendars/' + calendarWrites.id, undefined, signed.cookie, headers);
       assert.equal(calendar.status,200,calendar.body);
       assert.deepEqual(JSON.parse(calendar.body).calendar,calendarWrites);

@@ -24,6 +24,7 @@ import { createMeetingTranscriptRepository } from './meeting-transcripts.js';
 import { createOperationCalendarRecords } from './operation-calendar-records.js';
 import { createOperationCalendarEvents } from './operation-calendar-events.js';
 import { createCompanyArchive } from './company-archive.js';
+import { createOperationCompanyProfile } from './operation-company-profile.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -169,6 +170,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarRecords = createOperationCalendarRecords(keyProvider);
   const calendarEvents = createOperationCalendarEvents(keyProvider);
   const companyArchive = createCompanyArchive({ pool: writerPool, keyProvider });
+  const companyProfiles = createOperationCompanyProfile(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -205,6 +207,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           (await tx.query('SELECT 1 FROM crm.operation_calendars WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasCalendars) throw Object.assign(new Error('As agendas criadas no PostgreSQL exigem conciliação antes de retornar.'),
           { code: 'DEMO_CALENDAR_RETURN_UNAVAILABLE' });
+        const hasCompanyProfile=await withWorkspaceTransaction(writerPool,id,async tx=>
+          (await tx.query('SELECT 1 FROM crm.operation_company_profiles WHERE workspace_id=$1',[id])).rowCount===1);
+        if(hasCompanyProfile)throw Object.assign(new Error('O perfil de empresa gravado no PostgreSQL exige conciliação antes de retornar.'),
+          {code:'DEMO_COMPANY_RETURN_UNAVAILABLE'});
         const changedContacts = await withWorkspaceTransaction(writerPool, id, async tx => {
           if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)) return true;
           let after = '0';
@@ -352,6 +358,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendar-events\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
       if (method === 'GET' && (path==='/api/company-profile'||/^\/api\/company-files(?:\/[^/]{1,12288}\/download)?$/.test(path))) return;
+      if (method === 'PUT' && path === '/api/company-profile') return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -579,7 +586,23 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readCompanyArchive(options,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             await requireViewer(tx);
-            return companyArchive.readCatalogInTransaction(tx,workspaceId,options);
+            const catalog=await companyArchive.readCatalogInTransaction(tx,workspaceId,{
+              ...options,readPreferredProfile:logoPointers=>companyProfiles.readInTransaction(tx,workspaceId,id=>logoPointers.get(id))
+            });
+            if(options.includeProfile&&catalog.profile.version===undefined){
+              catalog.profile={...catalog.profile,version:0,shareWithAgents:catalog.profile.originalShareWithAgents??false,publicationPaused:true};
+            }
+            return {...catalog,profileWritable:true,filesWritable:false};
+          });
+        },
+        saveCompanyProfile(input,commandId,requireActor) {
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+            const member=await requireActor(tx);
+            let materials;
+            const loadBaseline=()=>companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:true,includeBaseline:true});
+            const confirmLogo=async id=>(await (materials??=companyArchive.readCatalogInTransaction(tx,workspaceId,
+              {includeProfile:false,includeBaseline:true}))).logoPointers.get(id);
+            return companyProfiles.saveInTransaction(tx,workspaceId,member,input,commandId,{loadBaseline,confirmLogo});
           });
         },
         async readCompanyArchiveFile(id,requireViewer) {

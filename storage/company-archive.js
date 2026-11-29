@@ -45,12 +45,23 @@ export function createCompanyArchive({ pool,keyProvider }) {
   }
 
   return {
-    async readCatalogInTransaction(tx,workspaceId,{ includeProfile }) {
+    async readCatalogInTransaction(tx,workspaceId,{ includeProfile,includeBaseline = false,readPreferredProfile }) {
       const archive=await openArchive(tx,workspaceId);
-      if(!archive)return { files:[],...(includeProfile?{profile:presentArchivedCompanyProfile(null,null)}:{}),archiveOnly:true };
+      if(!archive){
+        const emptyLogos=new Map();
+        const profile=includeProfile
+          ? await readPreferredProfile?.(emptyLogos)??presentArchivedCompanyProfile(null,null) : undefined;
+        return {files:[],...(includeProfile?{profile}:{}),archiveOnly:true,
+          ...(includeBaseline?{archiveRoot:null,logoPointers:emptyLogos}:{})};
+      }
       const {scope,files,hasProfile}=archive;
       const result=[...files.values()].map(fileCard).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)||a.id.localeCompare(b.id));
-      if(!includeProfile)return { files:result,archiveOnly:true };
+      const logoPointers=new Map([...files].filter(([,file])=>file.kind==='logo').map(([ordinal,file])=>
+        [file.id,{sourceManifestSha256:scope.sourceManifestSha256,ordinal}]));
+      const baseline=includeBaseline?{archiveRoot:hasProfile?scope.sourceManifestSha256:null,logoPointers}:{};
+      if(!includeProfile)return {files:result,archiveOnly:true,...baseline};
+      const preferred=await readPreferredProfile?.(logoPointers);
+      if(preferred)return {profile:preferred,files:result,archiveOnly:true,...baseline};
       const profile=hasProfile?await profiles.readProfileInTransaction(tx,scope):null;
       let logoId=null;
       if(profile?.logo==='linked'){
@@ -59,7 +70,7 @@ export function createCompanyArchive({ pool,keyProvider }) {
         const file=files.get(link?.material_ordinal);
         if(link?.material_ordinal===profile.logoOrdinal&&file?.role==='selected_logo')logoId=file.id;
       }
-      return { profile:presentArchivedCompanyProfile(profile,logoId),files:result,archiveOnly:true };
+      return { profile:presentArchivedCompanyProfile(profile,logoId),files:result,archiveOnly:true,...baseline };
     },
     async downloadInTransaction(tx,workspaceId,id){
       if(typeof id!=='string'||!id||id.length>1024||id.includes('\0')||!id.isWellFormed())throw new RequestError(400,'Informe um arquivo válido.');
