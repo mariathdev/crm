@@ -415,6 +415,12 @@ No escritor PostgreSQL de homologação, pare o processo e execute `node --env-f
 
 A senha vigente e as sessões continuam válidas durante a preparação. Após a prova, a mesma transação avança a revisão da senha cifrada, registra a prova e consome o link. As sessões anteriores e os desafios emitidos para a senha anterior perdem autorização. Preserve `crm.auth_identity` com a coluna `password_revision` no backup. Exclua `crm.auth_owner_recovery` com `--exclude-table=crm.auth_owner_recovery`. Retome uma recuperação interrompida emitindo um novo link no destino.
 
+### 052 · Revisões de etapas comerciais
+
+O catálogo carregado e seu manifesto continuam disponíveis para verificação. Edições, novas etapas e a ordem ativa ficam em `crm.pipeline_stage_history`, com uma revisão cifrada por funil, autoria e horário. A relação com o catálogo de origem é verificada por chave composta. A edição exige `pipeline.manage` revalidada na transação e recusa retirar etapas existentes com HTTP 409.
+
+Inclua `crm.pipeline_stage_history` e a chave `pipeline-stage-history` no backup junto do catálogo e de seus checkpoints. O ensaio recusa o retorno ao SQLite quando já existem edições de etapas no PostgreSQL e aguarda a conciliação dessas revisões.
+
 A migração 050 permite consultar, cadastrar e revogar chaves pela Central de Contas do ensaio. O cadastro de reserva exige senha, sessão autenticada e uma prova nova de uma chave ativa antes de abrir o desafio de registro. A revogação exige senha e uma prova nova e conserva pelo menos uma chave ativa. A confirmação grava uma revogação permanente e a auditoria. Todas as sessões e os desafios anteriores do titular deixam de autorizar no PostgreSQL. A gestão de identidades conectadas e a recuperação de acesso continuam em migração. [Revogação WebAuthn](050-auth-webauthn-revocation.sql)
 
 A intenção mantém os metadados e o SHA-256 no envelope SQL. Os bytes da intenção ocupam o subdiretório privado `outgoing` do volume, cifrados com autenticação por empresa, intenção e descritor. A chave de repetição do áudio compara o arquivo recebido, preservando a versão preparada na primeira tentativa. O objeto confirmado fica no volume principal e a referência é gravada com a mensagem e o recibo. No ensaio, a cópia cifrada em `outgoing` é mantida inclusive após a confirmação. A coleta segura de cópias confirmadas e órfãs exige comprovar o objeto definitivo e conservar operações incertas antes da promoção.

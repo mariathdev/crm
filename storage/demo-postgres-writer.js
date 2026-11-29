@@ -8,7 +8,7 @@ import { RequestError } from '../server-utils.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxMediaRefs } from './inbox-media-refs.js';
-import { createPipelineCatalogRepository } from './pipeline-catalog.js';
+import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
 import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
@@ -126,6 +126,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
   const operationalCatalogs = new Map();
+  const stageHistories = new Map();
   const attachments = store && createMessageAttachmentRepository({ pool: writerPool, keyProvider, store });
   const mediaStore = stagingStore && createSendMediaStore({ store: stagingStore, keyProvider });
 
@@ -144,6 +145,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       (tx, snapshot) => importDemoWebAuthnCredentials(tx, snapshot, keyProvider)),
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
+      for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
+        const baseline = await catalogs.readOperationalCatalog(id);
+        if ((await catalogs.readStageHistory(id, baseline))?.size) {
+          throw Object.assign(new Error('As alterações de etapas exigem conciliação antes do retorno.'), { code: 'DEMO_PIPELINE_RETURN_UNAVAILABLE' });
+        }
+      }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
       const changes = await authIdentity.planReturnSnapshot(snapshot);
       return { snapshot, changes };
@@ -154,7 +161,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
     async prepareWorkspace(workspaceId) {
       await mediaRefs.assertIndexed(workspaceId);
-      operationalCatalogs.set(workspaceId, await catalogs.readOperationalCatalog(workspaceId));
+      const baseline = await catalogs.readOperationalCatalog(workspaceId);
+      operationalCatalogs.set(workspaceId, baseline);
+      stageHistories.set(workspaceId, await catalogs.readStageHistory(workspaceId, baseline));
     },
     restoreHistory(workspaces) {
       const intents = createSendIntentRepository({ pool: writerPool, keyProvider });
@@ -172,6 +181,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (mfaOrigin && method === 'POST' && ['/api/auth/setup', '/api/auth/mfa/finish', '/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) return;
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
+      if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
+      if (method === 'PUT' && (path === '/api/pipeline' || /^\/api\/pipelines\/[^/]+\/stages$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
       if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
@@ -211,15 +222,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (!Number.isSafeInteger(id) || id < 1) return null;
         return withWorkspaceTransaction(writerPool, workspaceId, tx => loadLeadInTransaction(tx, id, { commercial, canRead }));
       }
+      const baseline = operationalCatalogs.get(workspaceId);
+      const currentCatalog = () => operationalPipelineCatalog(baseline, stageHistories.get(workspaceId));
+      const stageDetails = (catalog, id) => (catalog?.stages ?? []).filter(row => row.pipelineId === id).sort((a, b) => a.position - b.position)
+        .map(({ id, name, position, outcome }) => ({ id, name, position, outcome }));
+      const stagePairs = rows => rows.map(({ id, name }) => [id, name]);
       const crm = {
         get: leadId => lead?.get(Number(leadId)),
         canonicalId: record => record.id,
         pipeline(pipelineId) {
-          const catalog = operationalCatalogs.get(workspaceId)?.catalog;
+          const catalog = currentCatalog();
           if (!catalog) return [];
           const selected = pipelineId ?? catalog.pipelines.find(row => row.isDefault).id;
-          return catalog.stages.filter(row => row.pipelineId === selected).sort((a, b) => a.position - b.position)
-            .map(({ id, name }) => [id, name]);
+          return stagePairs(stageDetails(catalog, selected));
         },
         getLeadChannels: () => [],
         async schedules(leadId) {
@@ -310,8 +325,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let ticking = false;
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
-        async readBoard({ pipelineId, canRead, includeHistory, checkAccess }) {
-          const catalog = operationalCatalogs.get(workspaceId)?.catalog;
+        async savePipelineStages(pipelineId, input, requireEditor, { existingIdsOnly = false } = {}) {
+          const id = pipelineId === undefined ? currentCatalog()?.pipelines.find(row => row.isDefault).id : pipelineId;
+          const revisions = await catalogs.saveOperationalStages(workspaceId, baseline, id, input, { requireEditor, existingIdsOnly });
+          stageHistories.set(workspaceId, revisions);
+          const details = revisions.get(id).stages.map(({ id: stageId, name, position, outcome }) =>
+            ({ id: stageId, name, position, outcome }));
+          return { stages: stagePairs(details), stageDetails: details };
+        },
+        async readBoard({ pipelineId, canRead, includeHistory, includeActivity = true, checkAccess }) {
+          const catalog = currentCatalog();
           const defaultPipelineId = catalog?.pipelines.find(row => row.isDefault).id ?? 'default';
           const selectedPipelineId = pipelineId || defaultPipelineId;
           if (selectedPipelineId !== defaultPipelineId && !catalog?.pipelines.some(row => row.id === selectedPipelineId)) {
@@ -328,7 +351,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               for (const id of ids) {
                 const item = await loadLeadInTransaction(tx, id, { commercial: true, canRead, includeLegacy: false });
                 if (!item) continue;
-                const recent = await repository.latestMessageInTransaction(tx, workspaceId, id, { includeHistory });
+                const recent = includeActivity && await repository.latestMessageInTransaction(tx, workspaceId, id, { includeHistory });
                 visible.push({ activity: recent?.createdAt ?? '', messageId: BigInt(recent?.id ?? 0),
                   lead: { ...item, labels: [], channels: [], nativeLabels: [],
                   ...(recent && includeHistory && {
@@ -352,10 +375,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (left.messageId !== right.messageId) return left.messageId > right.messageId ? -1 : 1;
             return right.lead.id - left.lead.id;
           });
-          return { stages: crm.pipeline(selectedPipelineId), selectedPipelineId, defaultPipelineId, leads: leads.map(item => item.lead),
-            pipelines: (catalog?.pipelines ?? []).filter(row => row.active).map(row => ({
-              ...row, stages: crm.pipeline(row.id), leadCount: counts.get(row.id) ?? 0
-            })), nativeLabels: [], channels: [], defaultChannelId: null };
+          return { stages: stagePairs(stageDetails(catalog, selectedPipelineId)), selectedPipelineId, defaultPipelineId, leads: leads.map(item => item.lead),
+            pipelines: (catalog?.pipelines ?? []).filter(row => row.active).map(row => {
+              const stages = stageDetails(catalog, row.id);
+              return { ...row, stages: stagePairs(stages), stageDetails: stages, leadCount: counts.get(row.id) ?? 0 };
+            }), nativeLabels: [], channels: [], defaultChannelId: null, canManageCatalog: false, canManageRouting: false };
         },
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
         closeSource: () => source?.close(),

@@ -143,7 +143,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 51 ]]
+[[ ${#applied_versions[@]} == 52 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -195,8 +195,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[48]}" == 49\|auth-webauthn\|* ]]
 [[ "${applied_versions[49]}" == 50\|auth-webauthn-revocation\|* ]]
 [[ "${applied_versions[50]}" == 51\|auth-owner-recovery\|* ]]
+[[ "${applied_versions[51]}" == 52\|pipeline-stage-history\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 051 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 052 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -234,9 +235,9 @@ BEGIN
                       'crm.auth_workspace_membership'::regclass, 'crm.auth_login_attempts'::regclass,
                       'crm.auth_membership_history'::regclass, 'crm.auth_webauthn_policy'::regclass,
                       'crm.auth_webauthn_credentials'::regclass, 'crm.auth_webauthn_challenges'::regclass,
-                      'crm.auth_webauthn_audit'::regclass, 'crm.auth_owner_recovery'::regclass)
+                      'crm.auth_webauthn_audit'::regclass, 'crm.auth_owner_recovery'::regclass, 'crm.pipeline_stage_history'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 65 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 66 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

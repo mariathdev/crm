@@ -19,7 +19,8 @@ export function writeDownload(response,file,{inline=false}={}){
  response.writeHead(200,{'Content-Type':image?file.mime:'application/octet-stream','Content-Length':file.bytes.length,'Content-Disposition':`${image?'inline':'attachment'}; filename*=UTF-8''${name}`});response.end(file.bytes);
 }
 
-export async function handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson=readRequestJson}){
+export async function handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson=readRequestJson,
+ currentMember,requirePipelineEditor}){
  if(!/^\/api\/(?:pipelines(?:\/|$)|pipeline-routing(?:\/|$)|workspace-context$|email(?:\/|$)|tasks(?:\/|$)|task-alerts(?:\/|$)|calendars(?:\/|$)|calendar-events(?:\/|$)|meetings(?:\/|$)|meeting-settings(?:\/|$)|transcripts(?:\/|$)|company-profile$|company-files(?:\/|$))/.test(path))return false;
  const {crm,emailService:email,operations:ops}=runtime,actor=serviceActor(user),query=Object.fromEntries(params);
  const read=(max=128*1024)=>readJson(request,max).then(checkedObject);
@@ -32,6 +33,32 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  const safePipeline=value=>({...value,leadCount:crm.leads().filter(row=>row.pipeline_id===value.id&&canAccessLead(user,row)).length});
  const pipelines=()=>crm.listPipelines().map(safePipeline);
  const respond=(value,status=200)=>{json(response,status,value);return true;};
+
+ if(runtime.savePipelineStages&&/^\/api\/pipelines(?:\/|$)/.test(path)){
+  const route=match(path,'/api/pipelines(?:/([^/]+)(?:/(stages))?)?');
+  if(!route)return false;
+  const [,segment,stages]=route;
+  let id;
+  if(segment){
+   try{id=decodeURIComponent(segment);}catch{throw new RequestError(400,'Informe um funil válido.');}
+   if(!id||id.length>100||id.includes('\0'))throw new RequestError(400,'Informe um funil válido.');
+  }
+  const editing=method==='PUT'&&stages;
+  if(!editing&&(method!=='GET'||stages))return false;
+  const input=editing?await read():null;
+  const member=await currentMember();
+  const {pipelines,defaultPipelineId,canManageCatalog,canManageRouting}=await runtime.readBoard({pipelineId:id,
+   canRead:row=>canAccessLead(member,row),includeHistory:false,includeActivity:false,checkAccess:()=>currentMember()});
+  await currentMember();
+  if(!id)return respond({pipelines,defaultPipelineId,canManageCatalog,canManageRouting});
+  const pipeline=pipelines.find(row=>row.id===id);
+  if(editing){
+   const saved=await runtime.savePipelineStages(id,input.stages,requirePipelineEditor);
+   return respond({pipeline:{...pipeline,...saved},stages:saved.stages});
+  }
+  if(!pipeline)unavailable();
+  return respond({pipeline});
+ }
 
  if(path==='/api/workspace-context'&&method==='GET')return respond({members:runtime.team().filter(value=>value.active!==false).map(({id,name})=>({id,name})),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(({id,name,email,pipeline_id,stage})=>({id,name,email,pipeline_id,stage})),pipelines:pipelines()});
  if(path==='/api/pipelines'){

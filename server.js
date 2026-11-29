@@ -288,9 +288,9 @@ const server=createServer(async(request,response)=>{
   const objectLead=/^\/api\/leads\/(\d+)(?:\/|$)/.exec(path);
   let postgresLead;
   const scopedLead = id => runtime.loadLead ? postgresLead : crm.get(id);
-  const currentMember=async(input=request)=>{
+  const currentMember=async(input=request,tx)=>{
     if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
-    const member=await auth.requireWorkspace(input,user.workspaceId);
+    const member=await auth.requireWorkspace(input,user.workspaceId,tx);
     if(!authority.active)throw new RequestError(401,'A sessão ou conta ativa foi alterada.');
     if(member.id!==user.id||member.permissionRevision!==user.permissionRevision){
       const error=new RequestError(403,'Seu acesso foi alterado. Atualize o painel e confira a operação.');
@@ -306,6 +306,11 @@ const server=createServer(async(request,response)=>{
     return payload;
   };
   const requireCapability=capability=>{if(!hasPermission(user,capability))throw new RequestError(403,'Esta ação não está liberada para o seu usuário.');};
+  const requirePipelineEditor=async tx=>{
+    const member=await currentMember(request,tx);
+    enforceRoutePermissions({user:member,path,method,params});
+    return member;
+  };
   const acceptDurableSend = async (data, lead, dueAt) => {
     if (data.channelId !== undefined && typeof data.channelId !== 'string') throw new RequestError(400, 'Informe um canal válido para o envio.');
     if ((data.upload && !runtime.durableMedia) || data.quickId !== undefined || data.usedDraft === true) {
@@ -397,7 +402,8 @@ const server=createServer(async(request,response)=>{
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
   if(!demoWriter&&await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
   if(await handleAdsConversionRoutes({runtime,user,path,method,params,request,response,readJson:readWorkspaceJson}))return;
-  if(await handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson:readWorkspaceJson}))return;
+  if(await handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson:readWorkspaceJson,
+    currentMember,requirePipelineEditor}))return;
   if(path==='/api/mail/settings'){
    if(method==='GET')return json(response,200,mailer.status());
    if(method==='PUT')return json(response,200,await mailer.configure(await readWorkspaceJson(request,16*1024)));
@@ -661,8 +667,13 @@ const server=createServer(async(request,response)=>{
       return json(response, 201, { runId });
     }
     if (method === 'PUT' && path === '/api/pipeline') {
-      const { stages,pipelineId=crm.defaultPipelineId() } = await readWorkspaceJson(request);
-      const existing = new Set(crm.pipeline(pipelineId).map(([id]) => id));
+      const { stages, pipelineId } = await readWorkspaceJson(request);
+      if (runtime.savePipelineStages) {
+        const saved = await runtime.savePipelineStages(pipelineId, stages, requirePipelineEditor, { existingIdsOnly: true });
+        return json(response, 200, saved.stages);
+      }
+      const selected = pipelineId === undefined ? crm.defaultPipelineId() : pipelineId;
+      const existing = new Set(crm.pipeline(selected).map(([id]) => id));
       if (!Array.isArray(stages) || stages.length < existing.size || stages.length > 40) {
         throw new RequestError(400, 'Mantenha as etapas existentes e use até 40 etapas.');
       }
@@ -681,7 +692,7 @@ const server=createServer(async(request,response)=>{
         return { id, name };
       });
       if (seen.size !== existing.size) throw new RequestError(409, 'O funil mudou. Reabra o editor.');
-      const result = crm.savePipeline(rows,pipelineId);
+      const result = crm.savePipeline(rows,selected);
       publishUpdate();
       return json(response, 200, result);
     }

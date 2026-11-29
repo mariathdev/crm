@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { RequestError } from '../server-utils.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { readLegacyPipelineCatalog } from './legacy-pipelines.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
@@ -6,6 +8,41 @@ import { withBatchRecordEncryption } from './record-encryption.js';
 
 const transformVersion = 1;
 const domain = 'catalogo-funis';
+const stageHistoryContext = (workspaceId, batchId, pipelineId, revision) => ({
+  workspaceId, purpose: 'pipeline-stage-history', recordId: JSON.stringify([batchId, pipelineId, String(revision)])
+});
+
+function editedStages(input, catalog, pipelineId, { existingIdsOnly = false } = {}) {
+  if (!Array.isArray(input) || !input.length || input.length > 40) {
+    throw new RequestError(400, 'Use de 1 a 40 etapas por funil.');
+  }
+  const previous = new Map(catalog.stages.map(stage => [stage.id, stage]));
+  const ids = new Set();
+  const names = new Set();
+  const stages = input.map((item, position) => {
+    const raw = Array.isArray(item) ? { id: item[0], name: item[1] } : typeof item === 'string' ? { name: item } : item;
+    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+    const key = name.normalize('NFC').toLocaleLowerCase('pt-BR');
+    if (!name || name.length > 48 || !name.isWellFormed() || names.has(key)) {
+      throw new RequestError(400, 'Use nomes diferentes de até 48 caracteres para as etapas.');
+    }
+    names.add(key);
+    const id = raw.id ?? randomUUID();
+    const original = previous.get(id);
+    if (!isId(id) || !id.isWellFormed() || ids.has(id) || (original && original.pipelineId !== pipelineId)
+      || (existingIdsOnly && raw.id != null && !original)) {
+      throw new RequestError(409, 'O funil mudou. Reabra o editor.');
+    }
+    const outcome = raw.outcome === undefined || existingIdsOnly ? original?.outcome ?? null : raw.outcome;
+    if (![null, 'won', 'lost'].includes(outcome)) throw new RequestError(400, 'O resultado da etapa precisa ser ganho, perdido ou vazio.');
+    ids.add(id);
+    return { id, pipelineId, name, position, outcome, synthesized: original?.synthesized ?? false };
+  });
+  if ([...previous.values()].some(stage => stage.pipelineId === pipelineId && !ids.has(stage.id))) {
+    throw new RequestError(409, 'Mantenha as etapas existentes para preservar o histórico.');
+  }
+  return stages;
+}
 
 function catalogMismatch() {
   return Object.assign(new Error('O destino difere do catálogo de funis aceito.'), { code: 'IMPORT_PIPELINE_CATALOG_MISMATCH' });
@@ -173,6 +210,36 @@ async function openCatalog(encryption, workspaceId, rows) {
 
 /** O chamador já autorizou a empresa. O repositório é usado pelos ensaios offline de migração e restauro. */
 export function createPipelineCatalogRepository({ pool, keyProvider }) {
+  async function readStageHistory(tx, workspaceId, baseline) {
+    if (!baseline) return null;
+    const { rows } = await tx.query(`SELECT DISTINCT ON (pipeline_id) pipeline_id, revision, batch_id,
+      envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext FROM crm.pipeline_stage_history
+      WHERE workspace_id=$1 ORDER BY pipeline_id,revision DESC`, [workspaceId]);
+    const revised = new Map();
+    const allIds = new Set(baseline.catalog.stages.map(stage => stage.id));
+    const originals = new Map(baseline.catalog.stages.map(stage => [stage.id, stage.pipelineId]));
+    return withBatchRecordEncryption(keyProvider, async encryption => {
+      for (const row of rows) {
+        const pipeline = baseline.catalog.pipelines[row.pipeline_id - 1];
+        if (!pipeline?.active || row.batch_id !== baseline.batchId) throw catalogMismatch();
+        const { stages } = await encryption.open(stageHistoryContext(workspaceId, row.batch_id, row.pipeline_id, row.revision), row);
+        const required = new Set(baseline.catalog.stages.filter(stage => stage.pipelineId === pipeline.id).map(stage => stage.id));
+        const ownIds = new Set();
+        for (const [index, stage] of stages.entries()) {
+          const original = originals.get(stage.id);
+          if (stage.pipelineId !== pipeline.id || stage.position !== index || ownIds.has(stage.id)
+            || (allIds.has(stage.id) && original !== pipeline.id)) throw catalogMismatch();
+          required.delete(stage.id);
+          ownIds.add(stage.id);
+          allIds.add(stage.id);
+        }
+        if (required.size) throw catalogMismatch();
+        revised.set(pipeline.id, { revision: Number(row.revision), stages });
+      }
+      return revised;
+    });
+  }
+
   async function readCatalog(workspaceId, expectedBatchId, expectedRecords) {
     const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => readCatalogRows(tx, workspaceId));
     if (expectedBatchId !== undefined && (!rows.length || rows.some(row => row.batchId !== expectedBatchId))) throw catalogMismatch();
@@ -183,6 +250,32 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
   }
 
   return {
+    readStageHistory(workspaceId, baseline) {
+      return withWorkspaceTransaction(pool, workspaceId, tx => readStageHistory(tx, workspaceId, baseline));
+    },
+    async saveOperationalStages(workspaceId, baseline, pipelineId, input, { requireEditor, existingIdsOnly }) {
+      const index = baseline?.catalog.pipelines.findIndex(row => row.id === pipelineId) ?? -1;
+      const pipeline = baseline?.catalog.pipelines[index];
+      if (!pipeline) throw new RequestError(404, 'Funil não encontrado.');
+      if (!pipeline.active) throw new RequestError(409, 'Reative o funil antes de editar suas etapas.');
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const editor = await requireEditor(tx);
+        const revisions = await readStageHistory(tx, workspaceId, baseline);
+        const current = operationalPipelineCatalog(baseline, revisions);
+        const stages = editedStages(input, current, pipelineId, { existingIdsOnly });
+        const revision = (revisions.get(pipelineId)?.revision ?? 0) + 1;
+        const ordinal = index + 1;
+        const { version, keyId, nonce, tag, ciphertext } = await withBatchRecordEncryption(keyProvider, encryption =>
+          encryption.seal(stageHistoryContext(workspaceId, baseline.batchId, ordinal, revision),
+            { actorId: editor.id, at: new Date().toISOString(), stages }));
+        await tx.query(`INSERT INTO crm.pipeline_stage_history
+          (workspace_id,pipeline_id,batch_id,revision,envelope_version,key_id,nonce,tag,ciphertext)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [workspaceId, ordinal, baseline.batchId, revision, version, keyId, nonce, tag, ciphertext]);
+        revisions.set(pipelineId, { revision, stages });
+        return revisions;
+      });
+    },
     readCatalog(workspaceId, expectedBatchId) { return readCatalog(workspaceId, expectedBatchId); },
     async readOperationalCatalog(workspaceId) {
       const snapshot = await withWorkspaceTransaction(pool, workspaceId, async tx => {
@@ -233,6 +326,14 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
       return checkpoint;
     }
   };
+}
+
+export function operationalPipelineCatalog(baseline, revisions) {
+  if (!baseline) return null;
+  const { catalog } = baseline;
+  if (!revisions?.size) return catalog;
+  return { pipelines: catalog.pipelines,
+    stages: catalog.stages.filter(stage => !revisions.has(stage.pipelineId)).concat(...[...revisions.values()].map(item => item.stages)) };
 }
 
 /** Conecta o catálogo selecionado na cópia congelada ao repositório cifrado. */

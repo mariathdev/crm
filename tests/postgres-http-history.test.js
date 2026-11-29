@@ -1305,6 +1305,16 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     }
   });
   writeFileSync(marker, writerConfiguration, { mode: 0o600, flag: 'wx' });
+  const sourceBeforeStageEdit = sourceDigests();
+  renameSync(defaultInbox, defaultInbox + '.hold');
+  try {
+    await withoutLegacyAuth(() => exercisePipelineStageHistory({ dataDirectory, pool, password,
+      leadsOnlyEmail, workspaceId: workspaces[1].id, catalog, catalogPlanSha256, syntheticCatalog }));
+  } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
+  const blockedPipelineReturn = await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedPipelineReturn.code, 1);
+  assert.ok(blockedPipelineReturn.stderr.includes('DEMO_PIPELINE_RETURN_UNAVAILABLE'));
+  assert.deepEqual(sourceDigests(), sourceBeforeStageEdit);
   const origin = 'https://crm.example.test';
   await withoutLegacyAuth(() => exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
@@ -1312,6 +1322,69 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres', origin);
   assert.equal(blockedReturn.code, 1);
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
+}
+
+async function exercisePipelineStageHistory({ dataDirectory, pool, password, leadsOnlyEmail, workspaceId,
+  catalog, catalogPlanSha256, syntheticCatalog }) {
+  const endpoint = '/api/pipelines/postgres-default';
+  const updatedName = 'Qualificação revisada no PostgreSQL';
+  const next = [{ id: 'pgsql-test-stage', name: updatedName, outcome: 'won' }, { name: 'Aguardando decisão' }];
+  const firstAccess = api => api('/api/auth/login', { email: ownerEmail, password });
+  const options = { demoWriter: true };
+  let createdId;
+  await withServer(dataDirectory, null, async api => {
+    const owner = await firstAccess(api);
+    assert.equal(owner.status, 200, owner.body);
+    const reader = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+    assert.equal((await api(endpoint + '/stages', { stages: next }, reader.cookie, {}, 'PUT')).status, 403);
+    const listing = await api('/api/pipelines', undefined, owner.cookie);
+    assert.equal(listing.status, 200, listing.body);
+    assert.equal(JSON.parse(listing.body).defaultPipelineId, 'postgres-default');
+    assert.equal((await api(endpoint + '/stages', { stages: [next[1]] }, owner.cookie, {}, 'PUT')).status, 409);
+    const saved = await api(endpoint + '/stages', { stages: next }, owner.cookie, {}, 'PUT');
+    assert.equal(saved.status, 200, saved.body);
+    const { pipeline, stages } = JSON.parse(saved.body);
+    createdId = stages[1]?.[0];
+    assert.match(createdId, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(stages, [['pgsql-test-stage', updatedName], [createdId, 'Aguardando decisão']]);
+    assert.deepEqual(pipeline.stageDetails.map(row => row.outcome), ['won', null]);
+    const board = await api('/api/board', undefined, owner.cookie);
+    assert.equal(board.status, 200, board.body);
+    assert.deepEqual(JSON.parse(board.body).stages, stages);
+    assert.equal(JSON.parse(board.body).leads.find(lead => lead.id === 2).stage, 'pgsql-test-stage');
+    const concurrentNames = ['Revisão Alfa', 'Revisão Beta'];
+    const concurrent = await Promise.all(concurrentNames.map(name => api(endpoint + '/stages',
+      { stages: [{ ...next[0], name }, { id: createdId, name: 'Espera' }] }, owner.cookie, {}, 'PUT')));
+    for (const [index, response] of concurrent.entries()) {
+      assert.equal(response.status, 200, response.body);
+      assert.equal(JSON.parse(response.body).pipeline.stageDetails[0].name, concurrentNames[index]);
+    }
+    const reordered = await api('/api/pipeline', { stages: [{ id: createdId, name: 'Espera' }, next[0]] }, owner.cookie, {}, 'PUT');
+    assert.equal(reordered.status, 200, reordered.body);
+    assert.deepEqual(JSON.parse(reordered.body), [[createdId, 'Espera'], ['pgsql-test-stage', updatedName]]);
+    const peer = await api('/api/accounts/switch', { workspaceId }, owner.cookie);
+    assert.equal(peer.status, 200, peer.body);
+    assert.equal((await api(endpoint, undefined, peer.cookie)).status, 404);
+    assert.equal((await api(endpoint + '/stages', { stages: next }, peer.cookie, {}, 'PUT')).status, 404);
+  }, options);
+  await withServer(dataDirectory, null, async api => {
+    const owner = await firstAccess(api);
+    const lead = await api('/api/leads/2', undefined, owner.cookie);
+    assert.equal(lead.status, 200, lead.body);
+    assert.deepEqual(JSON.parse(lead.body).lead.pipelineStages, [[createdId, 'Espera'], ['pgsql-test-stage', updatedName]]);
+    assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
+    assert.equal(existsSync(join(dataDirectory, 'inbox.sqlite')), false);
+  }, options);
+  assert.deepEqual((await catalog.verifyCatalog('default', catalogPlanSha256, syntheticCatalog)).catalog,
+    (await catalog.readOperationalCatalog('default')).catalog);
+  await withWorkspaceTransaction(pool, workspaceId, async tx => {
+    assert.equal((await tx.query('SELECT * FROM crm.pipeline_stage_history')).rowCount, 0);
+  });
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    const history = await tx.query('SELECT revision,ciphertext FROM crm.pipeline_stage_history ORDER BY revision');
+    assert.deepEqual(history.rows.map(row => row.revision), ['1', '2', '3', '4']);
+    assert.ok(history.rows.every(row => !row.ciphertext.includes(updatedName)));
+  });
 }
 
 function syntheticWebAuthnDevice(origin, { rsa = false } = {}) {

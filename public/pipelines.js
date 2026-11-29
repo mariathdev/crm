@@ -8,9 +8,18 @@ const select=(entries,value)=>{const node=make('select');for(const [id,label]of 
 const can=capability=>Boolean(window.crmAccess?.can?.(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
 const normalizeStages=value=>(Array.isArray(value)?value:[]).map(item=>Array.isArray(item)?[item[0],item[1]]:[item.id,item.name]);
 let catalog=[],defaultId='default',loading,center,body,feedback,currentTab='pipelines',rules=[],rulesDirty=false,centerEpoch=0;
+let canManageCatalog=true,canManageRouting=true;
 
 async function api(path,method='GET',data){const response=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',...(data!==undefined?{headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'Não foi possível concluir esta ação.');return result;}
-export function setPipelineCatalog(value,defaultPipelineId){const rows=Array.isArray(value)?value:value?.pipelines;if(Array.isArray(rows))catalog=rows.map(item=>({...item,stages:normalizeStages(item.stages)}));defaultId=defaultPipelineId||value?.defaultPipelineId||catalog.find(item=>item.isDefault)?.id||catalog[0]?.id||'default';return catalog;}
+export function setPipelineCatalog(value,defaultPipelineId){
+ const rows=Array.isArray(value)?value:value?.pipelines;
+ if(Array.isArray(rows))catalog=rows.map(item=>({...item,stages:normalizeStages(item.stages)}));
+ defaultId=defaultPipelineId||value?.defaultPipelineId||catalog.find(item=>item.isDefault)?.id||catalog[0]?.id||'default';
+ if(typeof value?.canManageCatalog==='boolean')canManageCatalog=value.canManageCatalog;
+ if(typeof value?.canManageRouting==='boolean')canManageRouting=value.canManageRouting;
+ if(!canManageRouting)document.getElementById('manage-pipeline-routing')?.remove();
+ return catalog;
+}
 export function getPipelineCatalog(){return catalog;}
 export function getDefaultPipelineId(){return defaultId;}
 export function pipelineStages(id,fallback=[]){return catalog.find(item=>item.id===(id||defaultId))?.stages||normalizeStages(fallback);}
@@ -22,7 +31,7 @@ function note(text,cls='pc-note'){const node=make('p',text,cls);node.prepend(ico
 function rowActions(){return make('div',undefined,'pc-actions');}
 function errorBox(){const node=make('p',undefined,'pc-feedback');node.hidden=true;node.setAttribute('role','status');return node;}
 function showError(node,message){node.textContent=message||'';node.hidden=!message;}
-async function refreshCenter(){const epoch=++centerEpoch;body.setAttribute('aria-busy','true');try{await loadPipelineCatalog();if(epoch!==centerEpoch||!center.open)return;if(currentTab==='routing'){const data=await api('/pipeline-routing');rules=Array.isArray(data)?data:data.rules||[];rulesDirty=false;}renderCenter();}catch(error){report(error.message,true);body.replaceChildren(button('Tentar novamente',refreshCenter));}finally{if(epoch===centerEpoch)body.removeAttribute('aria-busy');}}
+async function refreshCenter(){const epoch=++centerEpoch;body.setAttribute('aria-busy','true');try{await loadPipelineCatalog();if(epoch!==centerEpoch||!center.open)return;if(!canManageRouting){currentTab='pipelines';center.querySelector('[data-tab="pipelines"]')?.setAttribute('aria-pressed','true');center.querySelector('[data-tab="routing"]')?.remove();}if(currentTab==='routing'){const data=await api('/pipeline-routing');rules=Array.isArray(data)?data:data.rules||[];rulesDirty=false;}renderCenter();}catch(error){report(error.message,true);body.replaceChildren(button('Tentar novamente',refreshCenter));}finally{if(epoch===centerEpoch)body.removeAttribute('aria-busy');}}
 export async function openPipelineCenter(tab='pipelines'){
  if(!can('pipeline.manage'))return;
  if(center?.open){center.focus();return;}
@@ -33,13 +42,13 @@ export async function openPipelineCenter(tab='pipelines'){
 }
 function renderCenter(){body.replaceChildren();report();if(currentTab==='routing')renderRouting();else renderPipelines();}
 function renderPipelines(){
- const toolbar=make('div',undefined,'pc-list-toolbar'),text=make('div');text.append(make('h3','Funis que acompanham seu negócio'),make('p','B2B, B2C, expansão ou pós-venda. Cada operação tem suas próprias etapas.'));toolbar.append(text,button('+ Criar funil',()=>editPipeline(),'pc-button pc-primary'));body.append(toolbar);
+ const toolbar=make('div',undefined,'pc-list-toolbar'),text=make('div');text.append(make('h3','Funis que acompanham seu negócio'),make('p','B2B, B2C, expansão ou pós-venda. Cada operação tem suas próprias etapas.'));toolbar.append(text);if(canManageCatalog)toolbar.append(button('+ Criar funil',()=>editPipeline(),'pc-button pc-primary'));body.append(toolbar);
  const grid=make('div',undefined,'pc-grid');for(const pipeline of catalog){const card=make('article',undefined,'pc-card');if(/^#[a-f0-9]{6}$/i.test(pipeline.color||''))card.style.setProperty('--pipeline-color',pipeline.color);const heading=make('div',undefined,'pc-card-heading');const glyph=make('span',undefined,'pc-pipeline-symbol');glyph.append(icon('columns'));heading.append(glyph);if(pipeline.isDefault)heading.append(make('span','Funil padrão','pc-badge'));card.append(heading,make('h3',pipeline.name),make('p',pipeline.description||'Um caminho claro para suas oportunidades.','pc-card-description'));
   const metrics=make('div',undefined,'pc-card-metrics');metrics.append(make('span',(pipeline.leadCount??0)+' leads'),make('span',pipeline.stages.length+' etapas'));card.append(metrics);
   const chips=make('div',undefined,'pc-stage-chips');for(const [,name]of pipeline.stages.slice(0,4))chips.append(make('span',name));if(pipeline.stages.length>4)chips.append(make('span','+'+(pipeline.stages.length-4)));card.append(chips);
-  const actions=rowActions();actions.append(button('Editar',()=>editPipeline(pipeline),'pc-text-button'),button('Etapas',()=>editStages(pipeline),'pc-text-button'));
-  if(!pipeline.isDefault)actions.append(button('Usar como padrão',async event=>{const control=event.currentTarget;control.disabled=true;try{await api('/pipelines/'+encodeURIComponent(pipeline.id),'PATCH',{isDefault:true});await loadPipelineCatalog();changed();renderPipelinesFresh();report('Este funil receberá as entradas que não coincidirem com uma regra.');}catch(error){report(error.message,true);}finally{control.disabled=false;}},'pc-text-button'));
-  if(!pipeline.isDefault)actions.append(button('Arquivar',async()=>{if(!confirm('Arquivar '+pipeline.name+'? Transfira os leads deste funil antes de arquivá-lo.'))return;try{await api('/pipelines/'+encodeURIComponent(pipeline.id),'PATCH',{active:false});await loadPipelineCatalog();changed();renderPipelinesFresh();report('Funil arquivado.');}catch(error){report(error.message,true);}},'pc-danger-button'));card.append(actions);grid.append(card);
+  const actions=rowActions();if(canManageCatalog)actions.append(button('Editar',()=>editPipeline(pipeline),'pc-text-button'));actions.append(button('Etapas',()=>editStages(pipeline),'pc-text-button'));
+  if(canManageCatalog&&!pipeline.isDefault)actions.append(button('Usar como padrão',async event=>{const control=event.currentTarget;control.disabled=true;try{await api('/pipelines/'+encodeURIComponent(pipeline.id),'PATCH',{isDefault:true});await loadPipelineCatalog();changed();renderPipelinesFresh();report('Este funil receberá as entradas que não coincidirem com uma regra.');}catch(error){report(error.message,true);}finally{control.disabled=false;}},'pc-text-button'));
+  if(canManageCatalog&&!pipeline.isDefault)actions.append(button('Arquivar',async()=>{if(!confirm('Arquivar '+pipeline.name+'? Transfira os leads deste funil antes de arquivá-lo.'))return;try{await api('/pipelines/'+encodeURIComponent(pipeline.id),'PATCH',{active:false});await loadPipelineCatalog();changed();renderPipelinesFresh();report('Funil arquivado.');}catch(error){report(error.message,true);}},'pc-danger-button'));card.append(actions);grid.append(card);
  }
  body.append(grid,note('As conversas continuam reunidas na caixa de entrada. O funil organiza a jornada comercial de cada lead.'));
 }

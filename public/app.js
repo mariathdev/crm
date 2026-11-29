@@ -105,7 +105,7 @@ async function refreshBoard() {
   const request = ++boardRequest;
   const data = await api('/board'+(selectedPipelineId?'?pipelineId='+encodeURIComponent(selectedPipelineId):''));
   if(request!==boardRequest)return;
-  if(data.pipelines)setPipelineCatalog(data.pipelines,data.defaultPipelineId);
+  if(data.pipelines)setPipelineCatalog(data,data.defaultPipelineId);
   else if(!getPipelineCatalog().length)setPipelineCatalog([{id:data.selectedPipelineId||data.pipelineId||'default',name:'Funil principal',isDefault:true,active:true,stages:data.stages||[]}]);
   if(!selectedPipelineId||!getPipelineCatalog().some(item=>item.id===selectedPipelineId))selectedPipelineId=data.selectedPipelineId||data.pipelineId||getDefaultPipelineId();
   if (request !== boardRequest || JSON.stringify(boardData) === JSON.stringify(data)) return;

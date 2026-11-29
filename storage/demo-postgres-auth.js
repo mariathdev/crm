@@ -31,8 +31,8 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clo
     if (!hasPermission(user, capability)) throw new AuthError(403, 'Seu acesso não permite esta ação nesta empresa.', 'permission_denied');
   }
 
-  async function requireWorkspace(request, expectedWorkspace) {
-    const { user } = await requireContext(request);
+  async function requireWorkspace(request, expectedWorkspace, tx) {
+    const { user } = await requireContext(request, tx);
     assertWorkspaceIdentity(request, user, expectedWorkspace);
     return user;
   }
