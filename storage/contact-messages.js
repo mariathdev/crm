@@ -245,6 +245,16 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
 
   return {
     readContactInTransaction,
+    async latestMessageInTransaction(tx, workspaceId, id, { includeHistory }) {
+      const contactId = postgresRecordId(id);
+      const envelope = includeHistory ? `,direction,envelope_version AS message_version,
+        key_id AS message_key_id,nonce AS message_nonce,tag AS message_tag,ciphertext AS message_ciphertext` : '';
+      const { rows: [row] } = await tx.query(`SELECT m.id::text, m.created_at${envelope}
+        FROM crm.messages m WHERE workspace_id=$1 AND contact_id=$2 ORDER BY m.created_at DESC,m.id DESC LIMIT 1`, [workspaceId, contactId]);
+      if (!row) return null;
+      return includeHistory ? openMessage(encryption, workspaceId, contactId, row.id, row)
+        : { id: row.id, createdAt: row.created_at.toISOString() };
+    },
     getContact(workspaceId, id) {
       return withWorkspaceTransaction(pool, workspaceId, tx => readContactInTransaction(tx, workspaceId, id));
     },

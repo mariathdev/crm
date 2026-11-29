@@ -26,6 +26,11 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
   }
   return {
     getInTransaction,
+    async listIdsInTransaction(tx, workspaceId, after) {
+      const { rows } = await tx.query(`SELECT contact_id::text AS id FROM crm.inbox_contact_authority
+        WHERE workspace_id=$1 AND contact_id>$2 ORDER BY contact_id LIMIT 50`, [workspaceId, postgresRecordId(after)]);
+      return rows.map(row => row.id);
+    },
     async importFrozen(workspaceId, id, value, verifySource) {
       const scope = context(workspaceId, id);
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(scope, validate(value));

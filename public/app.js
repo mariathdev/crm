@@ -158,7 +158,8 @@ function renderBoard() {
   const stages=pipelineStages(selectedPipelineId,boardData.stages);
   const activeChannel = view === 'native' ? 'whatsapp' : byId('channel-filter').value;
   const activePipeline=view==='board'?selectedPipelineId:view==='inbox'?inboxPipelineFilter:'all';
-  const source = leads.filter(lead => (activeChannel==='all'||lead.channel===activeChannel)&&(!activePipeline||activePipeline==='all'||(lead.pipeline_id||'default')===activePipeline));
+  const defaultPipelineId = getDefaultPipelineId();
+  const source = leads.filter(lead => (activeChannel==='all'||lead.channel===activeChannel)&&(!activePipeline||activePipeline==='all'||(lead.pipeline_id||defaultPipelineId)===activePipeline));
   byId('demo-button').hidden = activeChannel !== 'demo';
   byId('metric-total').textContent = String(source.length);
   byId('metric-whatsapp').textContent = String(source.filter(lead => lead.channel === 'whatsapp').length);
@@ -195,15 +196,19 @@ function renderBoard() {
     renderNativeBoard(visible);
     return;
   }
-  byId('board').replaceChildren(...stages.map(([id, label]) => {
-    const cards = visible.filter(lead => lead.stage === id);
+  const stageIds = new Set(stages.map(([id]) => id));
+  const unplaced = visible.filter(lead => !stageIds.has(lead.stage));
+  const columns = unplaced.length ? [...stages, [null, 'Sem etapa']] : stages;
+  byId('board').replaceChildren(...columns.map(([id, label]) => {
+    const cards = id === null ? unplaced : visible.filter(lead => lead.stage === id);
     const column = make('section', undefined, 'column');
-    column.dataset.stage = id;
     const heading = make('h2', label);
     heading.append(make('span', String(cards.length), 'count'));
     column.append(heading);
     if (!cards.length) column.append(make('p', 'Sem conversas nesta etapa', 'empty'));
     for (const lead of cards) column.append(leadCard(lead, true));
+    if (id === null) return column;
+    column.dataset.stage = id;
     column.ondragover = event => { if (draggedLead) event.preventDefault(); };
     column.ondrop = event => {
       event.preventDefault();
@@ -290,7 +295,7 @@ function leadCard(lead, draggable) {
   card.append(make('span', initials, 'card-avatar avatar-' + (lead.id % 4)), header, make('span', lead.last_message ?? (lead.channel==='email'?'Histórico de e-mails disponível':'Aguardando mensagens'), 'snippet'));
   if (getPipelineCatalog().length>1 || lead.channel==='email' || lead.handoff || lead.labels.length || lead.nativeLabels.length || lead.channels?.length || lead.assigned_user_name || lead.outcome === 'lost') {
     const chips = make('span', undefined, 'chips');
-    if(getPipelineCatalog().length>1)chips.append(make('span',getPipelineCatalog().find(item=>item.id===(lead.pipeline_id||'default'))?.name||'Funil comercial','chip lead-pipeline-chip'));
+    if(getPipelineCatalog().length>1)chips.append(make('span',getPipelineCatalog().find(item=>item.id===(lead.pipeline_id||getDefaultPipelineId()))?.name||'Funil comercial','chip lead-pipeline-chip'));
     if(lead.channel==='email')chips.append(make('span','E-mail','chip lead-origin-chip'));
     if (lead.handoff) chips.append(make('span', 'Atendimento humano', 'chip human'));
     for (const label of lead.labels) chips.append(make('span', label, 'chip'));

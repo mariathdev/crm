@@ -23,6 +23,11 @@ import { withLegacyHistorySnapshot } from '../storage/legacy-history.js';
 import { importLegacyHistory } from '../storage/legacy-history-import.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from '../storage/message-attachments.js';
 import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
+import { createLeadPipelineLinkRepository } from '../storage/lead-pipeline-links.js';
+import { applyImportBatch } from '../storage/import-batches.js';
+import { legacyContactBatchMetadata } from '../storage/legacy-contact-import.js';
+import { legacyInboxPlanSha256 } from '../storage/legacy-inbox-batches.js';
+import { legacyPipelinePlanSha256 } from '../storage/legacy-pipelines.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 
 const pgPassword = process.env.CRM_TEST_PG_PASSWORD;
@@ -31,6 +36,7 @@ const workspaceModule = new URL('../workspace-runtime.js', import.meta.url).href
 const serverModule = new URL('../server.js', import.meta.url);
 const ownerEmail = 'dono-dat10@example.test';
 const readerEmail = 'restrito-dat10@example.test';
+const leadsOnlyEmail = 'leads-dat10@example.test';
 const schedulerEmail = 'agenda-dat10@example.test';
 const timestamp = '2026-11-28T15:30:09.001Z';
 
@@ -213,6 +219,8 @@ if (childFixture) {
         const authorized = { ...request, headers: { cookie: cookieHeader(owner.cookies) } };
         auth.createTeamMember({ email: readerEmail, name: 'Atendente restrito', password, jobRole: 'sdr',
           permissions: ['inbox.view', 'leads.view'] }, authorized);
+        auth.createTeamMember({ email: leadsOnlyEmail, name: 'Atendente comercial', password, jobRole: 'sdr',
+          permissions: ['leads.view', 'leads.view_all'] }, authorized);
         auth.createTeamMember({ email: schedulerEmail, name: 'Atendente agenda', password, jobRole: 'sdr',
           permissions: ['inbox.view', 'inbox.reply', 'leads.view', 'leads.view_all'] }, authorized);
         const second = auth.createWorkspace({ name: 'Segunda empresa sintética' }, authorized).workspace.id;
@@ -261,6 +269,9 @@ if (childFixture) {
           assert.equal(await attachments.countForContact(workspace.id, contactId), 0);
         }
         assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
+        const latest = await withWorkspaceTransaction(pool, workspace.id, tx =>
+          repository.latestMessageInTransaction(tx, workspace.id, contactId, { includeHistory: true }));
+        assert.equal(latest.body, `Empresa ${index + 1} · Ação 83`);
         await importLegacyHistory({ repository, attachments }, { ...source, contactId: 2 });
         await importLegacyHistory({ repository, attachments }, { ...source, contactId: 3 });
         if (index === 0) {
@@ -430,19 +441,41 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     });
   } finally { accounts.close(); }
   const frozen = sourceDigests();
-  const catalog = createPipelineCatalogRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory) });
+  const keyProvider = fixtureKeys(configuration.secret, configuration.directory);
+  const catalog = createPipelineCatalogRepository({ pool, keyProvider });
   const pipelineName = 'Etapa presente somente no PostgreSQL';
-  await catalog.applyCatalogImport('default', frozen[0], {
-    pipelines: [{ id: 'default', name: 'Funil PostgreSQL', description: '', color: '#2463F4',
-      createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: true }],
-    stages: [{ id: 'pgsql-test-stage', pipelineId: 'default', name: pipelineName, position: 1, outcome: null }]
-  });
+  const syntheticCatalog = {
+    pipelines: [
+      { id: 'default', name: 'Funil arquivado', description: '', color: '#2463F4',
+        createdAt: timestamp, updatedAt: timestamp, active: false, isDefault: false },
+      { id: 'postgres-default', name: 'Funil PostgreSQL', description: '', color: '#2463F4',
+        createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: true }
+    ],
+    stages: [
+      { id: 'archived-stage', pipelineId: 'default', name: 'Etapa arquivada', position: 1, outcome: null },
+      { id: 'pgsql-test-stage', pipelineId: 'postgres-default', name: pipelineName, position: 1, outcome: null }
+    ]
+  };
+  const catalogPlanSha256 = legacyPipelinePlanSha256(frozen[0]);
+  const planSha256 = legacyInboxPlanSha256(frozen[0], 100);
+  await catalog.applyCatalogImport('default', catalogPlanSha256, syntheticCatalog);
   const contactName = 'Nome presente somente no PostgreSQL';
   const { id: contactId, ...contact } = await repository.getContact('default', 2);
   const encryption = createRecordEncryption(fixtureKeys(configuration.secret, configuration.directory));
   const envelope = await encryption.seal({ workspaceId: 'default', purpose: 'contact', recordId: contactId }, { ...contact, name: contactName });
   await withWorkspaceTransaction(pool, 'default', tx => tx.query(`UPDATE crm.contacts SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
     WHERE workspace_id=$1 AND id=$2`, ['default', contactId, envelope.version, envelope.keyId, envelope.nonce, envelope.tag, envelope.ciphertext]));
+  // History was already imported before this fixture added the commercial snapshot.
+  await applyImportBatch(pool, 'default', legacyContactBatchMetadata('default', planSha256, 1, 1), async tx =>
+    (await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2', ['default', contactId])).rowCount);
+  await createLeadPipelineLinkRepository({ pool, keyProvider }).applyLinkImport('default',
+    { planSha256, catalogPlanSha256, sourceManifestSha256: frozen[0], batchSize: 100, batchNumber: 1 }, {
+      catalog: syntheticCatalog,
+      contacts: [{ id: contactId, ...contact, name: contactName }],
+      links: [{ leadId: contactId, pipelineId: 'postgres-default', stageId: 'pgsql-test-stage', outcome: 'open', pinned: false,
+        routingState: 'legacy', routedRuleId: null, lostReason: null, value: 100,
+        pipelineSource: null, pipelineChannelId: null, pipelineEmailAccountId: null }]
+    });
   for (const [imported, replayed] of [[2, 0], [0, 2]]) {
     const report = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
     assert.equal(report.code, 0, report.stderr);
@@ -637,6 +670,30 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(lead.name, contactName);
       assert.deepEqual(lead.pipelineStages, [['pgsql-test-stage', pipelineName]]);
       assert.equal(messages.filter(row => row.body === postgresOnlyBody).length, 1);
+      const board = await api('/api/board', undefined, owner.cookie);
+      assert.equal(board.status, 200, board.body);
+      const view = JSON.parse(board.body);
+      assert.deepEqual(view.leads.map(row => row.id), [2, 3]);
+      assert.deepEqual(view.stages, [['pgsql-test-stage', pipelineName]]);
+      assert.equal(view.defaultPipelineId, 'postgres-default');
+      assert.equal(view.selectedPipelineId, 'postgres-default');
+      assert.equal(view.pipelines[0].leadCount, 2);
+      assert.equal(view.leads[0].name, contactName);
+      assert.equal(view.leads[0].stage, 'pgsql-test-stage');
+      assert.equal(view.leads[0].value, 100);
+      assert.equal(view.leads[1].stage, null);
+      assert.equal(view.leads[0].last_message, postgresOnlyBody);
+      const leadsOnly = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+      assert.equal(leadsOnly.status, 200, leadsOnly.body);
+      const leadsOnlyBoard = await api('/api/board', undefined, leadsOnly.cookie);
+      assert.equal(leadsOnlyBoard.status, 200, leadsOnlyBoard.body);
+      const leadsOnlyRows = JSON.parse(leadsOnlyBoard.body).leads;
+      assert.deepEqual(leadsOnlyRows.map(row => row.id), [2, 3]);
+      assert.ok(leadsOnlyRows.every(row => !Object.hasOwn(row, 'last_message') && !Object.hasOwn(row, 'last_activity')));
+      const restrictedBoard = await api('/api/board', undefined, reader.cookie);
+      assert.equal(restrictedBoard.status, 200, restrictedBoard.body);
+      assert.deepEqual(JSON.parse(restrictedBoard.body).leads, []);
+      assert.equal((await api('/api/board?pipelineId=inexistente', undefined, owner.cookie)).status, 404);
       assert.equal((await api('/api/media/' + restoredMediaIds[0], undefined, owner.cookie)).body, pdf);
       const imported = await api('/api/leads/3', undefined, owner.cookie);
       assert.equal(imported.status, 200, imported.body);
@@ -645,6 +702,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(historic.status, 200, historic.body);
       assert.equal(historic.body, '%PDF-demo-Empresa 1');
       assert.equal((await api('/api/media/' + legacyMediaId, undefined, reader.cookie)).status, 404);
+      const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+      assert.equal(switched.status, 200, switched.body);
+      const otherBoard = await api('/api/board', undefined, switched.cookie);
+      assert.equal(otherBoard.status, 200, otherBoard.body);
+      assert.deepEqual(JSON.parse(otherBoard.body).leads.map(row => row.name), ['Empresa 2', 'Empresa 2']);
+      assert.ok(!otherBoard.body.includes(contactName));
       assert.equal(existsSync(defaultInbox), false);
     }, { demoWriter: true });
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }

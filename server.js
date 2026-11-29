@@ -518,6 +518,13 @@ const server=createServer(async(request,response)=>{
       const metadata=pool.listChannels({includeArchived:true}).find(channel=>channel.id===item.channelId);return {...item,name:metadata?.name||'Número anterior',number:metadata?.number||item.account?.split('@')[0]||null,state:metadata?.state||'archived'};
     });
     if (method === 'GET' && path === '/api/board') {
+      if (runtime.readBoard) {
+        const member = currentMember();
+        const board = await runtime.readBoard({ pipelineId: params.get('pipelineId'), canRead: lead => canAccessLead(member, lead),
+          includeHistory: hasPermission(member, 'inbox.view'), checkAccess: currentMember });
+        const active = currentMember();
+        return json(response, 200, { ...board, leads: board.leads.map(lead => visibleLead(active, lead)) }, historyPageResponseLimit);
+      }
       const leads=crm.leads().filter(lead=>{try{requireLeadAccess(user,lead);return true;}catch{return false;}}).map(lead=>({...visibleLead(user,lead),optedOut:crm.optedOut(lead.id),channels:leadChannels(lead.id),nativeLabels:lead.channel==='whatsapp'?nativeForLead(lead.id):[]}));
       const selectedPipelineId=params.get('pipelineId')||crm.defaultPipelineId();crm.getPipeline(selectedPipelineId);const pipelines=crm.listPipelines().map(item=>({...item,leadCount:leads.filter(lead=>lead.pipeline_id===item.id).length}));
       return json(response,200,{stages:crm.pipeline(selectedPipelineId),selectedPipelineId,defaultPipelineId:crm.defaultPipelineId(),pipelines,leads,nativeLabels:nativeCatalog,channels:pool.listChannels({includeArchived:params.get('includeArchived')==='1'}),defaultChannelId:pool.defaultId()});

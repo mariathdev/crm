@@ -134,7 +134,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
-      if (method === 'GET' && (reads.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
+      if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
       if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
@@ -151,16 +151,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
         WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
       const occupiedMedia = source?.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
-      async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead } = {}) {
-        const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
-        if (contact?.channel !== 'demo') return null;
+      async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeLegacy = true } = {}) {
+        const numericId = Number(id);
+        if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
         const access = await authority.getInTransaction(tx, workspaceId, id);
         if (!access) return null;
-        const scoped = { id: Number(contact.id), channel: contact.channel, assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
+        const scoped = { id: numericId, channel: 'demo', assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
         if (canRead && !canRead(scoped)) return null;
+        const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
+        if (contact?.channel !== 'demo') return null;
         if (!commercial) return scoped;
         const link = await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId));
-        return { ...lead?.get(Number(id)), ...scoped, name: contact.name, address: contact.address, email: contact.email,
+        return { ...(includeLegacy && lead?.get(Number(id))), ...scoped, name: contact.name, address: contact.address, email: contact.email,
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
           pipeline_pinned: link?.pinned ?? false, pipeline_routing_state: link?.routingState ?? null,
@@ -271,6 +273,53 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let ticking = false;
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        async readBoard({ pipelineId, canRead, includeHistory, checkAccess }) {
+          const catalog = operationalCatalogs.get(workspaceId)?.catalog;
+          const defaultPipelineId = catalog?.pipelines.find(row => row.isDefault).id ?? 'default';
+          const selectedPipelineId = pipelineId || defaultPipelineId;
+          if (selectedPipelineId !== defaultPipelineId && !catalog?.pipelines.some(row => row.id === selectedPipelineId)) {
+            throw new RequestError(404, 'Funil não encontrado.');
+          }
+          const leads = [];
+          const counts = new Map();
+          let after = '0';
+          for (;;) {
+            checkAccess();
+            const page = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+              const ids = await authority.listIdsInTransaction(tx, workspaceId, after);
+              const visible = [];
+              for (const id of ids) {
+                const item = await loadLeadInTransaction(tx, id, { commercial: true, canRead, includeLegacy: false });
+                if (!item) continue;
+                const recent = await repository.latestMessageInTransaction(tx, workspaceId, id, { includeHistory });
+                visible.push({ activity: recent?.createdAt ?? '', messageId: BigInt(recent?.id ?? 0),
+                  lead: { ...item, labels: [], channels: [], nativeLabels: [],
+                  ...(recent && includeHistory && {
+                    last_message: (recent.body || recent.metadata?.attachmentName || '').slice(0, 240).toWellFormed(),
+                    last_activity: recent.createdAt
+                  }) } });
+              }
+              return { ids, visible };
+            });
+            for (const item of page.visible) {
+              leads.push(item);
+              const pipeline = item.lead.pipeline_id ?? defaultPipelineId;
+              counts.set(pipeline, (counts.get(pipeline) ?? 0) + 1);
+            }
+            if (!page.ids.length) break;
+            after = page.ids.at(-1);
+          }
+          leads.sort((left, right) => {
+            const activity = right.activity.localeCompare(left.activity);
+            if (activity) return activity;
+            if (left.messageId !== right.messageId) return left.messageId > right.messageId ? -1 : 1;
+            return right.lead.id - left.lead.id;
+          });
+          return { stages: crm.pipeline(selectedPipelineId), selectedPipelineId, defaultPipelineId, leads: leads.map(item => item.lead),
+            pipelines: (catalog?.pipelines ?? []).filter(row => row.active).map(row => ({
+              ...row, stages: crm.pipeline(row.id), leadCount: counts.get(row.id) ?? 0
+            })), nativeLabels: [], channels: [], defaultChannelId: null };
+        },
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
         closeSource: () => source?.close(),
         async importLeadAuthority() {
