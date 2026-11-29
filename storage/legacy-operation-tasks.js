@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { inspectAcceptedLegacyOperations, inventoryLegacyCopy } from './legacy-inventory.js';
-import { hasOperationTable, isOperationsFile, operationsVaultMarker, readLegacyOperationOriginMarkers,
+import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, operationsVaultMarker, readLegacyOperationOriginMarkers,
   reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
@@ -11,6 +11,7 @@ const statuses = ['open', 'in_progress', 'done', 'cancelled'];
 const priorities = ['low', 'normal', 'high', 'urgent'];
 const alertTypes = ['due_soon', 'overdue'];
 const preparedSources = new WeakMap();
+export const operationTaskLeadIssues = Object.freeze(['task_lead_missing', 'task_lead_creation_unknown', 'task_lead_newer_than_link']);
 
 function invalid(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_OPERATION_TASKS_INVALID' });
@@ -99,12 +100,10 @@ function readTasks(database, members, leads, note) {
         || row.alert_minutes < 0n || row.alert_minutes > 10080n))) {
       throw invalid('A tarefa legada tem status, prioridade ou antecedência de alerta inválida.');
     }
-    const leadCreatedAt = leads.get(leadId);
-    const reusedLead = Number.isFinite(leadCreatedAt) && leadCreatedAt > Date.parse(updatedAt);
-    if (leadId !== null && !leads.has(leadId)) note('task_lead_missing', 'tasks', ordinal);
-    else if (reusedLead) note('task_lead_newer_than_link', 'tasks', ordinal);
+    const leadIssue = legacyLeadReferenceIssue(leads, leadId, createdAt);
+    if (leadIssue) note(`task_lead_${leadIssue}`, 'tasks', ordinal);
     const record = { ordinal, ownerUserId: row.owner_user_id, assigneeId: row.assignee_id, ownerActive, assigneeActive, leadId,
-      linkedLeadId: leadId !== null && leads.has(leadId) && !reusedLead ? leadId : null, status, priority, dueAt, createdAt, updatedAt,
+      linkedLeadId: leadIssue ? null : leadId, status, priority, dueAt, createdAt, updatedAt,
       completedAt: row.completed_at === null ? null : instant(row.completed_at), alertMinutes: row.alert_minutes === null ? null : Number(row.alert_minutes),
       version, hasSuggestion: row.has_suggestion === 1n, open: status === 'open' || status === 'in_progress' };
     rememberId(ids, row.id, record);
@@ -293,21 +292,30 @@ export async function prepareLegacyOperationImport(directory, expectedInventory,
   };
 }
 
-export function readPreparedLegacyOperationBatch(source, selection, domain) {
+export function readPreparedLegacyOperationBatch(source, selection, domain, { includeTaskLeads = false } = {}) {
   const opened = preparedSources.get(source);
   if (!opened?.isActive() || !['tasks', 'alerts'].includes(domain)) throw invalid('A página requer uma cópia de operações autenticada e aberta.');
   const { database, plan, workspace } = opened;
   const batch = chosenPage(selection, plan, workspace, domain);
   const project = domain === 'tasks' ? privateTasks : privateAlerts;
-  return { sourceManifestSha256: plan.manifestSha256, [domain]: project(database, batch, workspace, plan.batchSize) };
+  const result = { sourceManifestSha256: plan.manifestSha256, [domain]: project(database, batch, workspace, plan.batchSize) };
+  if (domain === 'alerts' && includeTaskLeads) {
+    const ordinals = new Set(batch.records.map(alert => alert.taskOrdinal));
+    result.taskLeadReferences = [...ordinals].map(ordinal => {
+      const offset = ordinal - 1;
+      const task = workspace.tasks[Math.floor(offset / plan.batchSize)].records[offset % plan.batchSize];
+      return { ordinal, leadId: task.leadId, linkedLeadId: task.linkedLeadId };
+    });
+  }
+  return result;
 }
 
-async function readPrivateOperationBatch(directory, inventory, selection, custody, domain) {
+async function readPrivateOperationBatch(directory, inventory, selection, custody, domain, options) {
   const chosen = { ...selection };
   const prepared = await prepareLegacyOperationImport(directory, inventory, { batchSize: chosen.batchSize });
   prepared.checkPage(chosen, domain);
   return prepared.authorize([chosen.workspaceId], custody,
-    open => open(chosen.workspaceId, source => readPreparedLegacyOperationBatch(source, chosen, domain)));
+    open => open(chosen.workspaceId, source => readPreparedLegacyOperationBatch(source, chosen, domain, options)));
 }
 
 /** Authenticate the accepted copy before selecting one private task page. */
@@ -316,9 +324,9 @@ export function readLegacyOperationTaskBatch(directory, expectedInventory, selec
 }
 
 /** Authenticate the accepted copy before selecting one private alert page. */
-export async function readLegacyOperationAlertBatch(directory, expectedInventory, selection, custody) {
+export async function readLegacyOperationAlertBatch(directory, expectedInventory, selection, custody, options) {
   if (typeof selection?.tasksPlanSha256 !== 'string' || legacyOperationAlertPlanSha256(selection.tasksPlanSha256) !== selection.alertsPlanSha256) {
     throw invalid('Informe o plano aceito de alertas da mesma cópia de operações.');
   }
-  return readPrivateOperationBatch(directory, expectedInventory, selection, custody, 'alerts');
+  return readPrivateOperationBatch(directory, expectedInventory, selection, custody, 'alerts', options);
 }

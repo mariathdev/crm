@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { openLegacyOperationRecord } from '../operations-vault.js';
 import { inspectAcceptedLegacyOperations, inventoryLegacyCopy } from './legacy-inventory.js';
-import { hasOperationTable, isOperationsFile, operationsVaultMarker, readLegacyOperationOriginMarkers,
+import { hasOperationTable, isOperationsFile, legacyLeadReferenceIssue, operationsVaultMarker, readLegacyOperationOriginMarkers,
   reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
@@ -111,13 +111,9 @@ function eventLead(raw, leads, createdAt, note) {
   if (raw === null) return { leadId: null, linkedLeadId: null };
   if (typeof raw !== 'bigint' || raw < 1n) throw invalid('O compromisso tem um identificador de lead inválido.');
   const leadId = legacyId(raw);
-  const leadCreatedAt = leads.get(leadId);
-  if (!leads.has(leadId)) note('event_lead_missing');
-  else if (!Number.isFinite(leadCreatedAt)) note('event_lead_creation_unknown');
-  // A later update may only have changed the title or synchronized the existing appointment.
-  else if (leadCreatedAt > Date.parse(createdAt)) note('event_lead_newer_than_link');
-  else return { leadId, linkedLeadId: leadId };
-  return { leadId, linkedLeadId: null };
+  const issue = legacyLeadReferenceIssue(leads, leadId, createdAt);
+  if (issue) note(`event_lead_${issue}`);
+  return { leadId, linkedLeadId: issue ? null : leadId };
 }
 
 function readEvents(database, calendars, members, leads, note) {

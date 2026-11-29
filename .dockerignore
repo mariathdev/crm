@@ -112,6 +112,7 @@
 !tests/*.test.js
 !tests/private-storage-fixture.js
 !tests/legacy-calendar-fixture.js
+!tests/legacy-task-provenance-fixture.js
 !tests/crm-16-integration-smoke.py
 !tests/crm-mfa-smoke.py
 !tests/team-invitations-smoke.py

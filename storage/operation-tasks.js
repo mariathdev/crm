@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyOperationTaskPlanSha256, readLegacyOperationTaskBatch, readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
+import { legacyOperationTaskPlanSha256, operationTaskLeadIssues, readLegacyOperationTaskBatch, readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
@@ -10,9 +10,29 @@ const domain = 'tarefas-operacionais';
 const version = 1;
 const digestPattern = /^[0-9a-f]{64}$/;
 const identityPurpose = 'operation-task-identity';
+const reportedTaskLeadOrdinals = new WeakMap();
 
 function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de tarefas.'), { code: 'IMPORT_OPERATION_TASKS_MISMATCH' });
+}
+
+export function operationTaskLeadReviewRequired(taskOrdinal) {
+  if (!Number.isSafeInteger(taskOrdinal) || taskOrdinal < 1) throw mismatch();
+  const error = Object.assign(new Error('A referência ao lead de uma tarefa precisa ser conciliada.'), { code: 'OPERATION_TASK_LEAD_REVIEW_REQUIRED', taskOrdinal });
+  reportedTaskLeadOrdinals.set(error, taskOrdinal);
+  return Object.freeze(error);
+}
+
+export function reportedTaskLeadOrdinal(error) {
+  return reportedTaskLeadOrdinals.get(error);
+}
+
+export function assertOperationTaskLeadReferences(expected, saved) {
+  for (const { ordinal, leadId, linkedLeadId } of expected) {
+    const task = saved.get(ordinal);
+    if (!task) throw mismatch();
+    if (task.leadId !== leadId || task.linkedLeadId !== linkedLeadId) throw operationTaskLeadReviewRequired(ordinal);
+  }
 }
 
 export function operationTaskPosition({ workspaceId, sourceManifestSha256, tasksPlanSha256, batchSize = 100, batchNumber } = {}) {
@@ -70,7 +90,7 @@ function prepareTasks(tasks, scope, digest, ordinals) {
     const { id, suggestionKey, ownerUserId, assigneeId, leadId, linkedLeadId, status, version: taskVersion, leadIssue } = task;
     const validLead = leadIssue === null
       ? linkedLeadId === leadId
-      : leadId !== null && linkedLeadId === null && ['task_lead_missing', 'task_lead_newer_than_link'].includes(leadIssue);
+      : leadId !== null && linkedLeadId === null && operationTaskLeadIssues.includes(leadIssue);
     if (!validLead || typeof id !== 'string' || !id || !id.isWellFormed() || id.includes('\0')
       || (suggestionKey !== null && (typeof suggestionKey !== 'string' || !suggestionKey.isWellFormed() || suggestionKey.includes('\0')
         || suggestionKey !== suggestionKey.trim() || suggestionKey.length > 300))
@@ -220,7 +240,11 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
         if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
         throw error;
       }
-      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), tasks)) throw mismatch();
+      if (saved.replayed) {
+        const previous = await readVerified(scope, identity);
+        assertOperationTaskLeadReferences(tasks, new Map(previous.map(task => [task.ordinal, task])));
+        if (!isDeepStrictEqual(previous, tasks)) throw mismatch();
+      }
       return saved;
     });
   }
@@ -245,8 +269,8 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
         const tasks = new Map();
         for (const [batchNumber, ids] of grouped) {
           const batch = await authenticatedBatch(operationTaskPosition({ ...scope, batchNumber }), identity, ids);
-          for (const { ordinal, id, status, version, assigneeId, dueAt } of batch.tasks) {
-            tasks.set(ordinal, { id, status, version, assigneeId, dueAt });
+          for (const { ordinal, id, status, version, assigneeId, dueAt, leadId, linkedLeadId } of batch.tasks) {
+            tasks.set(ordinal, { id, status, version, assigneeId, dueAt, leadId, linkedLeadId });
           }
           batches.push({ rows: batch.rows, actors: batch.actors, scope: batch.scope, ordinals: batch.ordinals });
         }

@@ -55,6 +55,15 @@ export async function reconcileLegacyOperationScope(directory, manifest, invalid
   return { manifestSha256: identity.manifestSha256, members, leads };
 }
 
+/** A title change or synchronization timestamp does not establish when a lead was linked. */
+export function legacyLeadReferenceIssue(leads, leadId, recordCreatedAt) {
+  if (leadId === null) return null;
+  if (!leads.has(leadId)) return 'missing';
+  const leadCreatedAt = leads.get(leadId);
+  if (!Number.isFinite(leadCreatedAt)) return 'creation_unknown';
+  return leadCreatedAt > Date.parse(recordCreatedAt) ? 'newer_than_link' : null;
+}
+
 export async function readLegacyOperationOriginMarkers(directory, manifest, workspaceIds, invalid) {
   const markers = new Map();
   const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId }) => {

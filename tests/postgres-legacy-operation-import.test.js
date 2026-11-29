@@ -15,9 +15,13 @@ import { importLegacyCommercial } from '../storage/legacy-commercial-import.js';
 import { importLegacyInbox } from '../storage/legacy-inbox-import.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { importLegacyOperations } from '../storage/legacy-operation-import.js';
-import { legacyOperationAlertPlanSha256, prepareLegacyOperationImport, readPreparedLegacyOperationBatch } from '../storage/legacy-operation-tasks.js';
+import { legacyOperationAlertPlanSha256, planLegacyOperationTasks, prepareLegacyOperationImport,
+  readLegacyOperationTaskBatch, readPreparedLegacyOperationBatch } from '../storage/legacy-operation-tasks.js';
 import { createFilesystemAttachmentStore } from '../storage/message-attachments.js';
-import { createOperationTaskRepository } from '../storage/operation-tasks.js';
+import { createOperationAlertRepository } from '../storage/operation-alerts.js';
+import { createOperationTaskRepository, operationTaskCheckpoint, operationTaskPosition } from '../storage/operation-tasks.js';
+import { createRecordEncryption, withPinnedImportKey } from '../storage/record-encryption.js';
+import { seedReusedLeadTask } from './legacy-task-provenance-fixture.js';
 import { temporaryDirectory } from './private-storage-fixture.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
@@ -31,7 +35,7 @@ const originInvalid = { code: 'LEGACY_OPERATION_TASKS_INVALID' };
 const rejected = (stage, reason, workspaceId) => ({ code: 'LEGACY_OPERATION_IMPORT_FAILED',
   position: workspaceId ? { stage, workspaceId } : { stage }, reason });
 
-function seed(directory, workspaceId) {
+function seed(directory, workspaceId, withReusedLead) {
   const crm = openCrm(join(directory, 'inbox.sqlite'));
   let time = 1;
   let op;
@@ -52,11 +56,12 @@ function seed(directory, workspaceId) {
     }
     time = 14;
     assert.equal(op.checkDue().created, 1);
-    return { title, id: primary.id };
+    const reused = withReusedLead ? seedReusedLeadTask(crm, op, owner, at, minute => { time = minute; }) : null;
+    return { title, id: primary.id, reused };
   } finally { op?.close(); crm.close(); }
 }
 
-async function fixture(t) {
+async function fixture(t, { withReusedLead = false } = {}) {
   const { directory } = temporaryDirectory(t, 'follow-crm-mig28-');
   const email = 'mig28-owner@example.test';
   const auth = createAuth({ directory, ownerEmail: email });
@@ -75,7 +80,7 @@ async function fixture(t) {
     peerDirectory = auth.workspaceDirectory(peer);
     for (const workspaceId of [peer, absent, markerless]) mkdirSync(auth.workspaceDirectory(workspaceId), { recursive: true });
     openCrm(join(auth.workspaceDirectory(absent), 'inbox.sqlite')).close();
-    root = seed(directory, 'default');
+    root = seed(directory, 'default', withReusedLead);
     seed(peerDirectory, peer);
     const old = auth.workspaceDirectory(markerless);
     seed(old, markerless);
@@ -124,6 +129,42 @@ function intercept(pool, observe) {
       return observe(sql, await client.query(sql, parameters), parameters);
     } };
   } };
+}
+
+async function seedHistoricalTask(pool, keyProvider, scope, task) {
+  const { workspaceId, sourceManifestSha256, tasksPlanSha256, identityBatchId, batchId, batchNumber, batchSize } = scope;
+  const identityScope = { workspaceId, purpose: 'operation-task-identity' };
+  assert.equal(task.suggestionKey, null);
+  return withPinnedImportKey(keyProvider, identityScope, null,
+    ['follow-leadz.crm.operation-task-key-pin', 1, workspaceId, sourceManifestSha256, tasksPlanSha256, identityBatchId], async ({ pin, digest }) => {
+      const original = { ...task, linkedLeadId: task.leadId, leadIssue: null };
+      const idDigest = digest(['follow-leadz.crm.operation-task-identity', 1, workspaceId, sourceManifestSha256, 'task', original.id]);
+      const batchPosition = task.ordinal - (batchNumber - 1) * batchSize;
+      const dueMs = String(Date.parse(task.dueAt));
+      // Persist the authenticated v1 shape that used updated_at to admit this link.
+      const context = { workspaceId, purpose: 'operation-task', recordId: JSON.stringify([
+        sourceManifestSha256, tasksPlanSha256, identityBatchId, batchId, batchNumber, batchSize, pin.id,
+        String(task.ordinal), batchPosition, idDigest, null, task.ownerUserId, task.assigneeId, task.leadId, task.status, task.version, dueMs, true
+      ]) };
+      const envelope = await createRecordEncryption(keyProvider).seal(context, original);
+      const sourceDigest = Buffer.from(sourceManifestSha256, 'hex');
+      const planDigest = Buffer.from(tasksPlanSha256, 'hex');
+      return applyImportBatch(pool, workspaceId, operationTaskCheckpoint(scope, 1), async tx => {
+        await tx.query(`INSERT INTO crm.operation_task_import_keys
+          (workspace_id, source_manifest_sha256, identity_batch_id, tasks_plan_sha256, identity_key_id, verification_tag)
+          VALUES ($1,$2,$3,$4,$5,$6)`,
+        [workspaceId, sourceDigest, identityBatchId, planDigest, pin.id, Buffer.from(pin.verificationTag, 'hex')]);
+        const { rowCount } = await tx.query(`INSERT INTO crm.operation_tasks
+          (workspace_id, source_manifest_sha256, tasks_plan_sha256, identity_batch_id, identity_key_id, batch_id, batch_number, batch_size,
+           task_ordinal, batch_position, task_id_digest, owner_user_id, assignee_user_id, contact_id, status, task_version, due_at_ms,
+           envelope_version, key_id, nonce, tag, ciphertext)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+        [workspaceId, sourceDigest, planDigest, identityBatchId, pin.id, batchId, batchNumber, batchSize,
+          task.ordinal, batchPosition, Buffer.from(idDigest, 'hex'), task.ownerUserId, task.assigneeId, task.leadId,
+          task.status, task.version, dueMs, envelope.version, envelope.keyId, envelope.nonce, envelope.tag, envelope.ciphertext]);
+        return rowCount;
+      });
+    });
 }
 
 test('a origem preparada fixa o plano, reutiliza a cópia e expira ao sair do escopo', async t => {
@@ -296,5 +337,86 @@ test('coordena, retoma e audita as tarefas e alertas cifrados de uma instalaçã
     await assert.rejects(run(), rejected('preflight', 'OPERATION_IMPORT_DESTINATION_MISMATCH', absent));
     await applyImportBatch(pool, randomUUID(), extra, () => 0);
     await assert.rejects(run(), rejected('destination', 'OPERATION_IMPORT_DESTINATION_MISMATCH'));
+  });
+});
+
+test('recusa a associação ambígua já gravada e recompõe a carga em destino isolado', {
+  skip: !(password && backupPassword) && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 100_000
+}, async t => {
+  const connect = (database, user = 'crm_runtime', secret = password) => new pg.Pool({ host: 'postgres-fixture', database, user, password: secret,
+    max: 4, connectionTimeoutMillis: 5000, statement_timeout: 8000 });
+  const historical = 'crm_operation_provenance_fixture';
+  const clean = 'crm_operation_provenance_clean_fixture';
+  const pool = connect(historical);
+  const auditPool = connect(historical, 'crm_backup', backupPassword);
+  const cleanPool = connect(clean);
+  const cleanAudit = connect(clean, 'crm_backup', backupPassword);
+  t.after(async () => { await Promise.all([pool.end(), auditPool.end(), cleanPool.end(), cleanAudit.end()]); });
+  const { directory, inventory, legacyCustody, root, requested } = await fixture(t, { withReusedLead: true });
+  const plan = await planLegacyOperationTasks(directory, inventory, { batchSize: 1 });
+  const workspace = plan.workspaces.find(item => item.workspaceId === 'default');
+  const taskBatch = workspace.tasks.find(batch => batch.records[0].dueAt === root.reused.dueAt);
+  const coordinate = taskBatch.records[0];
+  const alertBatch = workspace.alerts.find(batch => batch.records[0].taskOrdinal === coordinate.ordinal);
+  const selection = { workspaceId: 'default', sourceManifestSha256: plan.manifestSha256, tasksPlanSha256: plan.planSha256,
+    alertsPlanSha256: legacyOperationAlertPlanSha256(plan.planSha256), batchSize: 1, batchNumber: taskBatch.batchNumber };
+  const alertSelection = { ...selection, batchNumber: alertBatch.batchNumber };
+  const { tasks: [task] } = await readLegacyOperationTaskBatch(directory, inventory, selection, legacyCustody);
+  assert.deepEqual([task.id, task.leadId, task.linkedLeadId, task.leadIssue], [root.reused.id, String(root.reused.leadId), null, 'task_lead_newer_than_link']);
+  requested.length = 0;
+
+  const keyProvider = destinationKeys();
+  const ports = { pool, auditPool, keyProvider, legacyCustody };
+  const cleanPorts = { ...ports, pool: cleanPool, auditPool: cleanAudit };
+  const loadPrerequisites = async target => {
+    const batchOptions = { batchSize: sizes.inboxBatchSize, pageSize: sizes.inboxPageSize, historyBatchSize: sizes.historyBatchSize };
+    const store = await createFilesystemAttachmentStore(await mkdtemp('/var/lib/crm-attachment-fixture/mig32-'));
+    await importLegacyInbox({ ...target, readLookupKeyIds: keyProvider.readLookupKeyIds, store }, directory, inventory, batchOptions);
+    await importLegacyCommercial(target, directory, inventory, batchOptions);
+  };
+
+  await t.test('reconhece o lote v1 autêntico e bloqueia retomada e alertas avulsos', async () => {
+    await loadPrerequisites(ports);
+    const checkpoint = await seedHistoricalTask(pool, keyProvider, operationTaskPosition(selection), task);
+    assert.equal(checkpoint.replayed, false);
+    const tasks = createOperationTaskRepository(ports);
+    const alerts = createOperationAlertRepository(ports);
+    const snapshot = await tasks.readBatch(selection);
+    assert.equal(snapshot[0].linkedLeadId, task.leadId);
+    const issue = { code: 'OPERATION_TASK_LEAD_REVIEW_REQUIRED', taskOrdinal: coordinate.ordinal };
+    await assert.rejects(() => importLegacyOperations({
+      ...ports, auditPool: { query() { throw { code: issue.code, taskOrdinal: 88888888 }; } }
+    }, directory, inventory, sizes), rejected('destination', 'IMPORT_FAILED'));
+    await assert.rejects(() => importLegacyOperations(ports, directory, inventory, sizes), {
+      code: 'LEGACY_OPERATION_IMPORT_FAILED', reason: issue.code,
+      position: { workspaceId: 'default', stage: 'preflight', taskOrdinal: coordinate.ordinal }
+    });
+    assert.deepEqual(requested, []);
+    await assert.rejects(() => tasks.importBatch(directory, inventory, selection, legacyCustody), issue);
+    await assert.rejects(() => alerts.importBatch(directory, inventory, alertSelection, legacyCustody), issue);
+    assert.deepEqual(await tasks.readBatch(selection), snapshot);
+    const { rows } = await auditPool.query(`SELECT (SELECT count(*)::int FROM crm.operation_tasks) AS tasks,
+      (SELECT count(*)::int FROM crm.operation_alerts) AS alerts,
+      (SELECT count(*)::int FROM crm.import_batches WHERE domain IN ('tarefas-operacionais','alertas-operacionais')) AS batches`);
+    assert.deepEqual(rows, [{ tasks: 1, alerts: 0, batches: 1 }]);
+  });
+
+  await t.test('registra o ID histórico cifrado, com vínculo pendente e alertas pausados', async () => {
+    await loadPrerequisites(cleanPorts);
+    keyProvider.active = 1;
+    const report = await importLegacyOperations(cleanPorts, directory, inventory, sizes);
+    assert.equal(report.manifestSha256, plan.manifestSha256);
+    assert.equal(report.dispatchPaused, true);
+    assert.equal(report.workspaces.find(item => item.workspaceId === 'default').diagnostics.task_lead_newer_than_link, 1);
+    assert.equal(JSON.stringify(report).includes(root.reused.id), false);
+    const tasks = createOperationTaskRepository(cleanPorts);
+    const alerts = createOperationAlertRepository(cleanPorts);
+    assert.deepEqual(await tasks.readBatch(selection), [task]);
+    const { rows } = await cleanAudit.query('SELECT contact_id, alerts_paused FROM crm.operation_tasks WHERE task_ordinal=$1 AND workspace_id=$2',
+      [coordinate.ordinal, 'default']);
+    assert.deepEqual(rows, [{ contact_id: null, alerts_paused: true }]);
+    assert.equal((await alerts.readBatch(alertSelection))[0].dispatchPaused, true);
+    assert.equal((await alerts.importBatch(directory, inventory, alertSelection, legacyCustody)).replayed, true);
+    assert.equal((await tasks.importBatch(directory, inventory, selection, legacyCustody)).replayed, true);
   });
 });

@@ -365,6 +365,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_alerts_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_alerts_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_provenance_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_provenance_clean_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_settings_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_settings_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_events_fixture TEMPLATE crm_fixture")
@@ -408,6 +410,8 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_operation_alerts_fixture TO crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_operation_import_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_operation_import_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_operation_provenance_fixture, crm_operation_provenance_clean_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_operation_provenance_fixture, crm_operation_provenance_clean_fixture TO crm_runtime, crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_calendar_settings_fixture, crm_calendar_settings_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_calendar_settings_fixture, crm_calendar_settings_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_calendar_settings_fixture TO crm_backup")

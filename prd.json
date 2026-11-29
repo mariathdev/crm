@@ -767,8 +767,21 @@
         "Verificar a retomada dos lotes anteriores e documentar a correção em ensaio isolado."
       ],
       "priority": 59,
+      "passes": true,
+      "notes": "Plano 04-34 aprovado em revisão independente. Em PostgreSQL descartável, recusou lotes v1 com vínculo divergente e recompôs tarefas e alertas pausados em um destino separado."
+    },
+    {
+      "id": "MIG-33",
+      "title": "Inventariar transcrições e materiais de reuniões do legado",
+      "description": "Conciliar sessões, trechos, recibos e solicitações de áudio por empresa e pela cópia autenticada, preservando privacidade e ordem para a futura carga cifrada.",
+      "acceptanceCriteria": [
+        "Conferir o manifesto e relacionar evento, sessão, trecho, recibo e solicitação à mesma empresa.",
+        "Preservar a ordem, as lacunas e os estados e assinalar inconsistências e referências sem evidência de vínculo.",
+        "Verificar duas empresas sintéticas, callbacks repetidos e sessões interrompidas com relatórios e erros livres de conteúdo privado."
+      ],
+      "priority": 60,
       "passes": false,
-      "notes": "Plano 04-34. Prioridade de segurança identificada na revisão dos compromissos. A homologação continua sintética."
+      "notes": "Plano 04-35. A preparação do inventário usa as cópias congeladas e dispensa chamadas aos provedores."
     }
   ]
 }

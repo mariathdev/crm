@@ -4,7 +4,7 @@ import { isLegacyActorId, matchesImportedActivity } from './import-memberships.j
 import { legacyOperationAlertDisposition, legacyOperationAlertPlanSha256, readLegacyOperationAlertBatch,
   readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
-import { createOperationTaskRepository, operationTaskPosition } from './operation-tasks.js';
+import { assertOperationTaskLeadReferences, createOperationTaskRepository, operationTaskPosition } from './operation-tasks.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption } from './record-encryption.js';
 
@@ -136,10 +136,11 @@ export function createOperationAlertRepository({ pool, keyProvider }) {
     return rows;
   }
 
-  async function readVerified(scope) {
+  async function readVerified(scope, taskLeadReferences) {
     const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readSnapshot(tx, scope));
     const alerts = await withBatchRecordEncryption(keyProvider, encryption => openAlerts(encryption, scope, rows));
     const parents = await parentsFor(scope, alerts);
+    if (taskLeadReferences) assertOperationTaskLeadReferences(taskLeadReferences, parents.tasks);
     const entries = prepareAlerts(alerts, scope, parents.tasks);
     if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
     await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
@@ -149,9 +150,10 @@ export function createOperationAlertRepository({ pool, keyProvider }) {
     return entries;
   }
 
-  async function importPage(chosen, { alerts, sourceManifestSha256 }) {
+  async function importPage(chosen, { alerts, sourceManifestSha256, taskLeadReferences }) {
     const scope = operationAlertPosition({ ...chosen, sourceManifestSha256 });
     const parents = await parentsFor(scope, alerts);
+    assertOperationTaskLeadReferences(taskLeadReferences, parents.tasks);
     const entries = prepareAlerts(alerts, scope, parents.tasks);
     const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealAlerts(encryption, scope, entries));
     let saved;
@@ -162,22 +164,22 @@ export function createOperationAlertRepository({ pool, keyProvider }) {
       if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
       throw error;
     }
-    if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), entries)) throw mismatch();
+    if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, taskLeadReferences), entries)) throw mismatch();
     return saved;
   }
 
   return {
-    async readBatch(selection) {
-      const entries = await readVerified(operationAlertPosition(selection));
+    async readBatch(selection, { taskLeadReferences } = {}) {
+      const entries = await readVerified(operationAlertPosition(selection), taskLeadReferences);
       return entries.map(({ data, row }) => ({ ...data, disposition: row.disposition, dispatchPaused: row.dispatchPaused }));
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
-      return importPage(chosen, await readLegacyOperationAlertBatch(directory, inventory, chosen, custody));
+      return importPage(chosen, await readLegacyOperationAlertBatch(directory, inventory, chosen, custody, { includeTaskLeads: true }));
     },
     async importPreparedBatch(source, selection) {
       const chosen = { ...selection };
-      return importPage(chosen, readPreparedLegacyOperationBatch(source, chosen, 'alerts'));
+      return importPage(chosen, readPreparedLegacyOperationBatch(source, chosen, 'alerts', { includeTaskLeads: true }));
     }
   };
 }

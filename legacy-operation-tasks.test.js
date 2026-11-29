@@ -7,7 +7,9 @@ import { createAuth } from './auth.js';
 import { openCrm } from './crm.js';
 import { createOperations } from './operations.js';
 import { inventoryLegacyCopy } from './storage/legacy-inventory.js';
-import { legacyOperationTaskPlanSha256, planLegacyOperationTasks, verifyLegacyOperationTaskSource } from './storage/legacy-operation-tasks.js';
+import { legacyOperationTaskPlanSha256, planLegacyOperationTasks, readLegacyOperationTaskBatch,
+  verifyLegacyOperationTaskSource } from './storage/legacy-operation-tasks.js';
+import { seedReusedLeadTask } from './tests/legacy-task-provenance-fixture.js';
 import { temporaryDirectory } from './tests/private-storage-fixture.js';
 
 const marker = 'MIG25_PRIVADO';
@@ -30,7 +32,7 @@ function withOperations(directory, workspaceId, members, run) {
   try {
     const lead = crm.captureLead({ channel: 'email', address: 'lead@example.test', name: marker, createdAt: at(0) });
     operations = createOperations({ directory, workspaceId, crm, team: () => [owner, ...members], now: () => clock });
-    return run(operations, lead, minute => { clock = Date.parse(at(minute)); });
+    return run(operations, lead, minute => { clock = Date.parse(at(minute)); }, crm);
   } finally {
     operations?.close();
     crm.close();
@@ -167,6 +169,31 @@ test('concilia tarefas, sugestões aceitas e alertas projetados com o runtime e 
   for (const value of [marker, '@example.test', root.suggestion.key, root.primary.id, root.historical.id, second.task.id]) {
     assert.equal(report.includes(value), false);
   }
+});
+
+test('edição após mesclagem e reaproveitamento do ID mantém o vínculo pendente na carga', async t => {
+  const { directory, peer, peerDirectory, root } = fixture(t);
+  const edited = withOperations(directory, 'default', [], (op, _lead, setClock, crm) => seedReusedLeadTask(crm, op, owner, at, setClock));
+  {
+    using db = new DatabaseSync(join(peerDirectory, 'inbox.sqlite'));
+    db.prepare('UPDATE leads SET created_at=NULL').run();
+  }
+  const manifest = await inventoryLegacyCopy(directory);
+  const plan = await planLegacyOperationTasks(directory, manifest, { batchSize: 2 });
+  assert.equal(plan.planSha256, legacyOperationTaskPlanSha256(plan.manifestSha256, 2));
+  const primary = plan.workspaces.find(item => item.workspaceId === 'default');
+  const other = plan.workspaces.find(item => item.workspaceId === peer);
+  const retained = records(primary.tasks).find(task => task.dueAt === edited.dueAt);
+  assert.deepEqual([retained.leadId, retained.linkedLeadId, retained.updatedAt], [String(edited.leadId), null, at(25)]);
+  assert.equal(records(primary.tasks).find(task => task.leadId === String(root.leadId)).linkedLeadId, String(root.leadId));
+  assert.ok(primary.diagnostics.some(item => item.code === 'task_lead_newer_than_link' && item.ordinal === retained.ordinal));
+  assert.equal(records(other.tasks)[0].linkedLeadId, null);
+  assert.ok(other.diagnostics.some(item => item.code === 'task_lead_creation_unknown'));
+  const result = await readLegacyOperationTaskBatch(directory, manifest, { workspaceId: 'default', tasksPlanSha256: plan.planSha256,
+    batchSize: 2, batchNumber: Math.ceil(retained.ordinal / 2) }, { getLegacyKey: () => readFileSync(join(directory, 'operations-vault.key')) });
+  const original = result.tasks.find(task => task.id === edited.id);
+  assert.deepEqual([original.title, original.leadId, original.linkedLeadId, original.leadIssue],
+    [edited.title, String(edited.leadId), null, 'task_lead_newer_than_link']);
 });
 
 test('identifica referências de lead ausentes ou reaproveitadas e versões futuras sem promover o alerta', async t => {

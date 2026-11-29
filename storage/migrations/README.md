@@ -64,6 +64,12 @@ Um checkpoint identifica os lotes confirmados e permite retomar a partir da cóp
 
 A migração 008 registra a projeção de vínculos do legado em `crm.imported_memberships`, com chave composta, referência ao lote, RLS forçada e leitura para backup. A aplicação usa a empresa e o SHA-256 do manifesto para identificar o lote de forma estável. Ela compara a projeção armazenada dentro da transação que confirma o checkpoint e volta a conferir o conteúdo em uma reaplicação. A projeção contém IDs, revisões, estados, papéis e capacidades. A autenticação da homologação continua no armazenamento da instalação legada. [Migração](008-import-memberships.sql) · [Carga](../import-memberships.js)
 
+## Retomada de tarefas com referência de lead pendente
+
+As coordenadas da transformação v1 identificam os checkpoints anteriores. A retomada coordenada e as cargas avulsas de tarefas e alertas conferem o contato registrado contra a cópia autenticada. Um erro `LEGACY_OPERATION_IMPORT_FAILED` com motivo `OPERATION_TASK_LEAD_REVIEW_REQUIRED` identifica a empresa e o ordinal da tarefa cuja referência exige conciliação. Os importadores avulsos retornam diretamente esse motivo. O identificador histórico do lead permanece recuperável no envelope pela via de custódia.
+
+Ao encontrar essa divergência em um ensaio, preserve a base anterior e seus backups como evidência e mantenha os efeitos pausados. Provisione um PostgreSQL isolado, reaplique as migrações e carregue identidade, caixa e dados comerciais a partir da mesma cópia congelada, do mesmo manifesto e da custódia autorizada. Execute `importLegacyOperations` no novo destino e confira as contagens, os checkpoints e o ordinal reportado. Na tarefa conciliada como pendente, confirme que a referência histórica pode ser recuperada do envelope e que a coluna de vínculo de contato fica vazia. O ensaio `python -X utf8 tests/postgres-context-smoke.py` verifica a recusa no destino original e a nova carga com os alertas pausados. [Coordenador](../legacy-operation-import.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

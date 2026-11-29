@@ -5,7 +5,8 @@ import { verifyLegacyCommercialPrerequisites } from './legacy-commercial-import.
 import { legacyOperationAlertDisposition, legacyOperationAlertPlanSha256, prepareLegacyOperationImport,
   readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
 import { createOperationAlertRepository, operationAlertCheckpoint, operationAlertPosition } from './operation-alerts.js';
-import { createOperationTaskRepository, operationTaskCheckpoint, operationTaskPosition } from './operation-tasks.js';
+import { assertOperationTaskLeadReferences, createOperationTaskRepository, operationTaskCheckpoint,
+  operationTaskLeadReviewRequired, operationTaskPosition, reportedTaskLeadOrdinal } from './operation-tasks.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
 const domains = ['tarefas-operacionais', 'alertas-operacionais'];
@@ -17,7 +18,8 @@ const reasons = new Set([
   'COMMERCIAL_AUDIT_REQUIRED', 'COMMERCIAL_AUDIT_DESTINATION_MISMATCH', 'LEGACY_INBOX_DESTINATION_MISMATCH',
   'LEGACY_INBOX_AUDIT_REQUIRED', 'LEGACY_INBOX_AUDIT_DESTINATION_MISMATCH', 'IMPORT_PIPELINE_CATALOG_MISMATCH',
   'IMPORT_COMMERCIAL_EVENTS_MISMATCH', 'IMPORT_COMMERCIAL_TOUCHES_MISMATCH', 'IMPORT_OPERATION_TASKS_MISMATCH',
-  'IMPORT_OPERATION_ALERTS_MISMATCH', 'IMPORT_BATCH_CONFLICT', 'IMPORT_BATCH_COUNT', 'RECORD_ENVELOPE_INVALID', 'RECORD_KEY_UNAVAILABLE',
+  'IMPORT_OPERATION_ALERTS_MISMATCH', 'OPERATION_TASK_LEAD_REVIEW_REQUIRED', 'IMPORT_BATCH_CONFLICT', 'IMPORT_BATCH_COUNT',
+  'RECORD_ENVELOPE_INVALID', 'RECORD_KEY_UNAVAILABLE',
   'EACCES', 'ENOSPC', 'ENOENT', '23503', '23505', '23514', '40001', '40P01', '42501', '57014'
 ]);
 
@@ -38,8 +40,12 @@ function operationPositions() {
       const commercial = error?.code === 'LEGACY_COMMERCIAL_IMPORT_FAILED';
       const candidate = commercial ? error.reason : error?.code;
       const workspaceId = commercial ? error.position?.workspaceId : error?.workspaceId;
-      const reason = reasons.has(candidate) ? candidate : 'IMPORT_FAILED';
+      const provenanceFailure = candidate === 'OPERATION_TASK_LEAD_REVIEW_REQUIRED';
+      const taskOrdinal = provenanceFailure && ['preflight', 'reconcile', 'tasks', 'alerts'].includes(position.stage)
+        ? reportedTaskLeadOrdinal(error) : undefined;
+      const reason = reasons.has(candidate) && (!provenanceFailure || taskOrdinal !== undefined) ? candidate : 'IMPORT_FAILED';
       const coordinate = !position.workspaceId && isPostgresWorkspaceId(workspaceId) ? { ...position, workspaceId } : { ...position };
+      if (taskOrdinal !== undefined) coordinate.taskOrdinal = taskOrdinal;
       const reported = failure('LEGACY_OPERATION_IMPORT_FAILED', 'A migração de operações foi interrompida na posição registrada.');
       Object.assign(reported, { position: Object.freeze(coordinate), reason });
       reportedFailures.add(reported);
@@ -48,7 +54,7 @@ function operationPositions() {
   };
 }
 
-async function auditDestination({ pool, auditPool }, workspaceIds) {
+async function auditDestination({ pool, auditPool }, workspaceIds, reviewTaskOrdinals, sourceManifestSha256) {
   const audit = await readImportAudit(pool, auditPool, workspaceIds[0], `jsonb_build_object(
     'tasks', COALESCE((SELECT jsonb_agg(jsonb_build_array(workspace_id, pg_catalog.encode(source_manifest_sha256,'hex'),
       pg_catalog.encode(tasks_plan_sha256,'hex'), batch_id::text, status, linked, suggestion, total)) FROM (
@@ -63,14 +69,18 @@ async function auditDestination({ pool, auditPool }, workspaceIds) {
       pg_catalog.encode(tasks_plan_sha256,'hex'), identity_batch_id::text)) FROM crm.operation_task_import_keys), '[]'::jsonb),
     'checkpoints', COALESCE((SELECT jsonb_agg(jsonb_build_array(workspace_id, batch_id::text, domain, batch_number, transform_version,
       pg_catalog.encode(manifest_sha256,'hex'), record_count)) FROM crm.import_batches WHERE domain=ANY($2::text[])), '[]'::jsonb),
+    'leadLinksForReview', COALESCE((SELECT jsonb_agg(jsonb_build_array(t.workspace_id, t.task_ordinal::text) ORDER BY t.task_ordinal)
+      FROM pg_catalog.jsonb_to_recordset($3::jsonb) AS review(workspace_id text, task_ordinal bigint)
+      JOIN crm.operation_tasks t ON t.workspace_id=review.workspace_id AND t.task_ordinal=review.task_ordinal
+        AND t.source_manifest_sha256=$4 WHERE t.contact_id IS NOT NULL), '[]'::jsonb),
     'paused', NOT EXISTS (SELECT FROM crm.operation_tasks WHERE NOT alerts_paused)
       AND NOT EXISTS (SELECT FROM crm.operation_alerts WHERE NOT dispatch_paused)
-  )`, [domains]);
+  )`, [domains, JSON.stringify(reviewTaskOrdinals), Buffer.from(sourceManifestSha256, 'hex')]);
   if (!audit?.backup) throw failure('OPERATION_IMPORT_AUDIT_REQUIRED', 'A conciliação de operações requer o papel de backup.');
   if (!audit.same_database) throw failure('OPERATION_IMPORT_AUDIT_DESTINATION_MISMATCH', 'A auditoria e a carga de operações apontam para bases distintas.');
   if (!audit.workspaces.paused) throw mismatch();
 
-  const found = new Map(workspaceIds.map(id => [id, { tasks: new Map(), alerts: new Map(), checkpoints: new Map(), pins: [] }]));
+  const found = new Map(workspaceIds.map(id => [id, { tasks: new Map(), alerts: new Map(), checkpoints: new Map(), pins: [], leadLinksForReview: [] }]));
   function scope(workspaceId) {
     const workspace = found.get(workspaceId);
     if (!workspace) throw mismatch();
@@ -84,6 +94,7 @@ async function auditDestination({ pool, auditPool }, workspaceIds) {
   }
   for (const [workspaceId, ...pin] of audit.workspaces.pins) scope(workspaceId).pins.push(pin);
   for (const [workspaceId, ...checkpoint] of audit.workspaces.checkpoints) scope(workspaceId).checkpoints.set(checkpoint[0], checkpoint);
+  for (const [workspaceId, ordinal] of audit.workspaces.leadLinksForReview) scope(workspaceId).leadLinksForReview.push(Number(ordinal));
   return found;
 }
 
@@ -134,10 +145,12 @@ function planWorkspace(workspace, base) {
   return { workspaceId, status, pages, expected: new Map(pages.map(page => [page.checkpoint[0], page])),
     pin: [base.sourceManifestSha256, base.tasksPlanSha256, identityBatchId(workspaceId, base.sourceManifestSha256)],
     totals: status === 'ready' ? { tasks: allTasks.length, alerts: allAlerts.length } : { tasks: 0, alerts: 0 },
-    sourceTotals: workspace.totals ?? { tasks: 0, alerts: 0 }, taskStates, alertStates, readAlerts, diagnostics: Object.fromEntries(diagnostics) };
+    sourceTotals: workspace.totals ?? { tasks: 0, alerts: 0 }, taskStates, alertStates, readAlerts, diagnostics: Object.fromEntries(diagnostics),
+    reviewTaskOrdinals: allTasks.filter(task => task.leadId !== null && task.linkedLeadId === null).map(task => task.ordinal) };
 }
 
 function verifyAudit(actual, workspace, complete) {
+  if (actual.leadLinksForReview.length) throw operationTaskLeadReviewRequired(actual.leadLinksForReview[0]);
   const expected = { tasks: new Map(), alerts: new Map() };
   for (const [id, checkpoint] of actual.checkpoints) {
     const page = workspace.expected.get(id);
@@ -150,12 +163,14 @@ function verifyAudit(actual, workspace, complete) {
 }
 
 async function verifyExisting(repository, source, { kind, selection }) {
-  const expected = readPreparedLegacyOperationBatch(source, selection, kind)[kind];
-  const saved = await repository.readBatch(selection);
+  const page = readPreparedLegacyOperationBatch(source, selection, kind, { includeTaskLeads: kind === 'alerts' });
+  const expected = page[kind];
+  const saved = await repository.readBatch(selection, { taskLeadReferences: page.taskLeadReferences });
   const comparable = kind === 'tasks' ? saved : saved.map(({ disposition, dispatchPaused, ...alert }) => {
     if (dispatchPaused !== true) throw mismatch();
     return alert;
   });
+  if (kind === 'tasks') assertOperationTaskLeadReferences(expected, new Map(saved.map(task => [task.ordinal, task])));
   if (!isDeepStrictEqual(expected, comparable)) throw mismatch();
 }
 
@@ -175,7 +190,10 @@ export async function importLegacyOperations(ports, directory, acceptedInventory
   const base = { sourceManifestSha256: manifestSha256, tasksPlanSha256, alertsPlanSha256, batchSize };
   const workspaces = prepared.plan.workspaces.map(workspace => planWorkspace(workspace, base));
   const workspaceIds = workspaces.map(workspace => workspace.workspaceId);
-  const audit = () => atPosition({ stage: 'destination' }, () => auditDestination(ports, workspaceIds));
+  const reviewTaskOrdinals = workspaces.flatMap(workspace => workspace.reviewTaskOrdinals.map(taskOrdinal => ({
+    workspace_id: workspace.workspaceId, task_ordinal: taskOrdinal
+  })));
+  const audit = () => atPosition({ stage: 'destination' }, () => auditDestination(ports, workspaceIds, reviewTaskOrdinals, manifestSha256));
   const initial = await audit();
   for (const workspace of workspaces) {
     await atPosition({ workspaceId: workspace.workspaceId, stage: 'preflight' }, () => verifyAudit(initial.get(workspace.workspaceId), workspace, false));
