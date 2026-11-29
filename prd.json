@@ -741,8 +741,21 @@
         "Comprovar rollback, repetição concorrente, rotação e restauro com a sincronização pausada."
       ],
       "priority": 57,
+      "passes": true,
+      "notes": "Plano 04-32 aprovado em revisão independente. Restaurou cinco agendas, duas origens e cinco checkpoints de duas empresas, com paginação vinculada e sincronização pausada."
+    },
+    {
+      "id": "MIG-31",
+      "title": "Importar compromissos cifrados com referências de agenda",
+      "description": "Preservar eventos privados por página, vinculando agenda, autoria e lead opcional à mesma empresa e raiz verificadas.",
+      "acceptanceCriteria": [
+        "Autenticar a origem e a agenda e cifrar participantes, descrições, links e referências de solicitação, ICS e provedor.",
+        "Preservar ordem, fuso, identidade e decisão de conciliação com efeitos pausados.",
+        "Conferir unicidade, rollback, repetição concorrente, rotação e restauro em duas empresas."
+      ],
+      "priority": 58,
       "passes": false,
-      "notes": "Plano 04-32. Depende da projeção de agendas, da identidade e da custódia da empresa. A ativação OAuth segue para verificação própria."
+      "notes": "Plano 04-33. Depende dos checkpoints da agenda cifrada, da identidade e da caixa comercial da mesma raiz."
     }
   ]
 }

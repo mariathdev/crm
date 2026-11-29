@@ -21,6 +21,7 @@ AD_SALES_RESTORE_READY = "PostgreSQL: vendas de conversões prontas para exporta
 AD_DELIVERIES_RESTORE_READY = "PostgreSQL: entregas de conversões prontas para exportação."
 OPERATION_TASKS_RESTORE_READY = "PostgreSQL: tarefas operacionais prontas para exportação."
 OPERATION_ALERTS_RESTORE_READY = "PostgreSQL: alertas operacionais prontos para exportação."
+CALENDAR_SETTINGS_RESTORE_READY = "PostgreSQL: configurações de agenda prontas para exportação."
 
 
 def verify():
@@ -287,6 +288,25 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou seis alertas, quatro tarefas e quatro checkpoints de alertas.")
         run(*psql, "-d", "crm_operation_alerts_restore_fixture", "-c", "NOTIFY crm_test_operation_alerts_restore_complete")
 
+    def restore_calendar_settings():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_calendar_settings_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.calendar_import_sources", "--table=crm.calendar_settings", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG29_PRIVADO", b"calendar.example.com", b"mig29-local-calendar-reference",
+                   b"mig29-provider-calendar-reference", b"mig29-oauth-local-reference", b"Pacific/Auckland",
+                   b"X-Migration-Fixture", b"2026-11-28T22:00:00-03:00")
+        if (dump.count(b"INSERT INTO crm.calendar_settings ") != 5
+                or dump.count(b"INSERT INTO crm.calendar_import_sources ") != 2
+                or dump.count(b"'config-agendas'") != 5
+                or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia de agendas diverge dos lotes ou contém configuração legível.")
+        run(*psql, "-d", "crm_calendar_settings_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou cinco configurações, duas origens e cinco checkpoints de agendas.")
+        run(*psql, "-d", "crm_calendar_settings_restore_fixture", "-c", "NOTIFY crm_test_calendar_settings_restore_complete")
+
     try:
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
         psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
@@ -322,6 +342,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_alerts_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_alerts_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_operation_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_settings_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_calendar_settings_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -361,6 +383,9 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_operation_alerts_fixture TO crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_operation_import_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_operation_import_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_calendar_settings_fixture, crm_calendar_settings_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_calendar_settings_fixture, crm_calendar_settings_restore_fixture TO crm_runtime",
+            "-c", "GRANT CONNECT ON DATABASE crm_calendar_settings_fixture TO crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -497,6 +522,10 @@ def verify():
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-legacy-operation-import.test.js", env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-calendar-settings.test.js"],
+                          CALENDAR_SETTINGS_RESTORE_READY, restore_calendar_settings,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 

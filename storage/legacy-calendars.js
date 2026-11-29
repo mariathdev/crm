@@ -262,7 +262,7 @@ export async function planLegacyCalendars(directory, inventory, { batchSize = 10
 function calendarSettings(row, calendar, scope, key, accounts) {
   let config;
   try {
-    if (typeof row.encrypted !== 'string' || row.encrypted.length > 1024 * 1024) throw new TypeError();
+    if (typeof row.encrypted !== 'string') throw new TypeError();
     config = openLegacyOperationRecord(key, scope.workspaceId, row.encrypted);
   } catch { throw invalid('A configuração protegida da agenda não pôde ser autenticada.'); }
   if (!config || typeof config !== 'object' || Array.isArray(config)
@@ -289,11 +289,10 @@ function calendarSettings(row, calendar, scope, key, accounts) {
     }
     settings.oauth = !account ? 'account_missing' : account.status === 'connected' ? 'candidate_requires_oauth_verification' : account.status;
   }
-  return settings;
+  return { settings, config };
 }
 
-/** Open only the selected settings page with operations custody and return its technical fields. */
-export async function readLegacyCalendarSettingsBatch(directory, inventory, selection, { getLegacyKey } = {}) {
+async function readCalendarSettingsPage(directory, inventory, selection, { getLegacyKey } = {}, project) {
   const { workspaceId, calendarPlanSha256, batchNumber, batchSize = 100 } = selection ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647) {
     throw new TypeError('Informe a empresa e a página do plano aceito de agendas.');
@@ -310,10 +309,23 @@ export async function readLegacyCalendarSettingsBatch(directory, inventory, sele
   const accepted = manifest.workspaces.find(item => item.id === workspaceId).databases.find(({ file }) => isOperationsFile(file));
   const calendars = await withLegacyOperationKey(markers.get(workspaceId), scope, getLegacyKey, invalid,
     key => inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => {
-      const found = database.prepare('SELECT id, encrypted FROM main.op_calendars ORDER BY created_at, id COLLATE BINARY LIMIT ? OFFSET ?')
-        .all(batchSize, (batchNumber - 1) * batchSize);
+      const statement = database.prepare('SELECT id, encrypted, created_at, updated_at FROM main.op_calendars ORDER BY created_at, id COLLATE BINARY LIMIT ? OFFSET ?');
+      const found = Array.from(statement.iterate(batchSize, (batchNumber - 1) * batchSize),
+        (row, index) => project(row, calendarSettings(row, batch.records[index], scope, key, accounts.get(workspaceId))));
       if (found.length !== batch.records.length) throw invalid('A página de configurações diverge do plano aceito.');
-      return found.map((row, index) => calendarSettings(row, batch.records[index], scope, key, accounts.get(workspaceId)));
+      return found;
     }));
   return { sourceManifestSha256, calendars };
+}
+
+/** Open only the selected settings page with operations custody and return its technical fields. */
+export function readLegacyCalendarSettingsBatch(directory, inventory, selection, custody) {
+  return readCalendarSettingsPage(directory, inventory, selection, custody, (_row, { settings }) => settings);
+}
+
+/** Private port for the encrypted import. The technical plan and its report stay free of these fields. */
+export function readLegacyPrivateCalendarSettingsBatch(directory, inventory, selection, custody) {
+  return readCalendarSettingsPage(directory, inventory, selection, custody, (row, { settings, config }) => ({
+    ...settings, id: row.id, sourceCreatedAt: row.created_at, sourceUpdatedAt: row.updated_at, config
+  }));
 }

@@ -1,0 +1,175 @@
+import { isDeepStrictEqual } from 'node:util';
+import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
+import { identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
+import { legacyCalendarPlanSha256, readLegacyPrivateCalendarSettingsBatch } from './legacy-calendars.js';
+import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
+import { openImportRecord, sealImportRecord, withBatchRecordEncryption } from './record-encryption.js';
+
+const domain = 'config-agendas';
+const version = 1;
+const digest = /^[0-9a-f]{64}$/;
+const oauthStates = ['account_missing', 'candidate_requires_oauth_verification', 'reconnect_required', 'disconnected', 'requires_review'];
+
+function mismatch() {
+  return Object.assign(new Error('O destino diverge da página aceita de configurações de agenda.'), { code: 'IMPORT_CALENDAR_SETTINGS_MISMATCH' });
+}
+
+export function calendarSettingsPosition({ workspaceId, sourceManifestSha256, calendarPlanSha256, batchSize = 100, batchNumber } = {}) {
+  if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100
+    || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
+    || [sourceManifestSha256, calendarPlanSha256].some(value => typeof value !== 'string' || !digest.test(value))) {
+    throw new TypeError('Informe a empresa, a raiz e a página do plano aceito de agendas.');
+  }
+  if (legacyCalendarPlanSha256(sourceManifestSha256, batchSize) !== calendarPlanSha256) throw mismatch();
+  const batchId = deterministicImportBatchId(['follow-leadz.crm.calendar-settings-batch', version, workspaceId, calendarPlanSha256, batchNumber]);
+  return { workspaceId, sourceManifestSha256, calendarPlanSha256, batchSize, batchNumber, batchId,
+    identityBatchId: identityBatchId(workspaceId, sourceManifestSha256) };
+}
+
+export function calendarSettingsCheckpoint(scope, expectedCount) {
+  return { batchId: scope.batchId, domain, manifestSha256: scope.calendarPlanSha256, batchNumber: scope.batchNumber,
+    transformVersion: version, expectedCount };
+}
+
+function coordinates({ ordinal, batchPosition, ownerUserId, shared, active, provider, syncEnabled, writable, oauthState, syncPaused }) {
+  return { ordinal, batchPosition, ownerUserId, shared, active, provider, syncEnabled, writable, oauthState, syncPaused };
+}
+
+function context({ workspaceId, sourceManifestSha256, calendarPlanSha256, identityBatchId, batchNumber, batchSize, batchId }, row) {
+  return { workspaceId, purpose: 'calendar-settings',
+    recordId: JSON.stringify([sourceManifestSha256, calendarPlanSha256, identityBatchId, batchId, batchNumber, batchSize,
+      ...Object.values(coordinates(row))]) };
+}
+
+function validatedDates(data) {
+  try {
+    return new Date(legacyUtcMillis(data.sourceCreatedAt)).toISOString() === data.createdAt
+      && new Date(legacyUtcMillis(data.sourceUpdatedAt)).toISOString() === data.updatedAt;
+  } catch { return false; }
+}
+
+function prepareCalendars(calendars, { batchSize, batchNumber }) {
+  if (!Array.isArray(calendars) || !calendars.length || calendars.length > batchSize) throw mismatch();
+  const offset = (batchNumber - 1) * batchSize;
+  return calendars.map((data, index) => {
+    const batchPosition = index + 1;
+    const ordinal = offset + batchPosition;
+    if (data?.ordinal !== ordinal) throw mismatch();
+    const { id, ownerUserId, ownerActive, shared, active, provider, syncEnabled, writable, oauth, config } = data;
+    const oauthState = oauth ?? null;
+    const native = provider === 'google' || provider === 'microsoft';
+    if (typeof id !== 'string' || !id || !id.isWellFormed() || id.includes('\0')
+      || !ownerUserId || !isLegacyActorId(ownerUserId) || !['local', 'connector', 'google', 'microsoft'].includes(provider)
+      || [ownerActive, shared, active, syncEnabled].some(value => typeof value !== 'boolean')
+      || (writable !== null && typeof writable !== 'boolean') || (native ? !oauthStates.includes(oauthState) : oauthState !== null)
+      || data.configuration !== 'verified' || !config || typeof config !== 'object' || Array.isArray(config) || !validatedDates(data)) {
+      throw mismatch();
+    }
+    return { data, row: { ordinal: String(ordinal), batchPosition, ownerUserId, shared, active, provider, syncEnabled, writable, oauthState, syncPaused: true } };
+  });
+}
+
+const rootParameters = ({ workspaceId, sourceManifestSha256, calendarPlanSha256, batchSize, identityBatchId }) =>
+  [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(calendarPlanSha256, 'hex'), batchSize, identityBatchId];
+
+async function checkAcceptedSource(tx, scope) {
+  const { rows: [source] } = await tx.query(`SELECT 1 FROM crm.calendar_import_sources
+    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3 AND batch_size=$4 AND identity_batch_id=$5`,
+  rootParameters(scope));
+  if (!source) throw mismatch();
+}
+
+function readRows(tx, scope) {
+  return tx.query(`SELECT calendar_ordinal::text AS ordinal, batch_position AS "batchPosition", owner_user_id AS "ownerUserId",
+    shared, original_active AS active, provider, original_sync_enabled AS "syncEnabled", original_writable AS writable, oauth_state AS "oauthState",
+    sync_paused AS "syncPaused", envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce,'hex') AS nonce,
+    pg_catalog.encode(tag,'hex') AS tag, pg_catalog.encode(ciphertext,'hex') AS ciphertext
+    FROM crm.calendar_settings WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3
+      AND batch_size=$4 AND identity_batch_id=$5 AND batch_id=$6 AND batch_number=$7 ORDER BY batch_position`,
+  [...rootParameters(scope), scope.batchId, scope.batchNumber]);
+}
+
+async function checkOwners(tx, scope, entries) {
+  if (!await matchesImportedActivity(tx, scope, entries.map(({ data }) => [data.ownerUserId, data.ownerActive]))) throw mismatch();
+}
+
+async function writeCalendars(tx, scope, entries, sealed) {
+  await checkOwners(tx, scope, entries);
+  await tx.query(`INSERT INTO crm.calendar_import_sources (workspace_id, source_manifest_sha256, calendar_plan_sha256, batch_size, identity_batch_id)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (workspace_id, source_manifest_sha256) DO NOTHING`, rootParameters(scope));
+  await checkAcceptedSource(tx, scope);
+  const { rowCount } = await tx.query(`INSERT INTO crm.calendar_settings (workspace_id, source_manifest_sha256, calendar_plan_sha256,
+    batch_size, identity_batch_id, batch_id, batch_number, batch_position, calendar_ordinal, owner_user_id, shared, original_active, provider,
+    original_sync_enabled, original_writable, oauth_state, sync_paused, envelope_version, key_id, nonce, tag, ciphertext)
+    SELECT $1,$2,$3,$4,$5,$6,$7,"batchPosition",ordinal,"ownerUserId",shared,active,provider,"syncEnabled",writable,"oauthState","syncPaused",
+      version,"keyId",pg_catalog.decode(nonce,'hex'),pg_catalog.decode(tag,'hex'),pg_catalog.decode(ciphertext,'hex')
+    FROM pg_catalog.jsonb_to_recordset($8::jsonb) AS row("batchPosition" integer, ordinal bigint, "ownerUserId" text, shared boolean,
+      active boolean, provider text, "syncEnabled" boolean, writable boolean, "oauthState" text, "syncPaused" boolean,
+      version smallint, "keyId" text, nonce text, tag text, ciphertext text)`,
+  [...rootParameters(scope), scope.batchId, scope.batchNumber, JSON.stringify(sealed)]);
+  if (!isDeepStrictEqual((await readRows(tx, scope)).rows, sealed)) throw mismatch();
+  return rowCount;
+}
+
+async function sealCalendars(encryption, scope, entries) {
+  const rows = [];
+  for (const { row, data } of entries) rows.push({ ...row, ...await sealImportRecord(encryption, context(scope, row), data) });
+  return rows;
+}
+
+async function openCalendars(encryption, scope, rows) {
+  const calendars = [];
+  for (const row of rows) calendars.push(await openImportRecord(encryption, context(scope, row), row));
+  return calendars;
+}
+
+/** Offline persistence and authorized recovery for immutable imported calendar settings. */
+export function createCalendarSettingsRepository({ pool, keyProvider }) {
+  async function snapshot(tx, scope) {
+    const { workspaceId, batchId, calendarPlanSha256, batchNumber } = scope;
+    const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
+      WHERE workspace_id=$1 AND batch_id=$2 AND domain=$3 AND manifest_sha256=$4 AND transform_version=$5 AND batch_number=$6`,
+    [workspaceId, batchId, domain, Buffer.from(calendarPlanSha256, 'hex'), version, batchNumber]);
+    const { rows } = await readRows(tx, scope);
+    if (!rows.length || checkpoint?.record_count !== rows.length) throw mismatch();
+    return rows;
+  }
+
+  async function readVerified(scope) {
+    const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
+    const calendars = await withBatchRecordEncryption(keyProvider, encryption => openCalendars(encryption, scope, rows));
+    const entries = prepareCalendars(calendars, scope);
+    if (!isDeepStrictEqual(rows.map(coordinates), entries.map(({ row }) => row))) throw mismatch();
+    await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
+      await checkAcceptedSource(tx, scope);
+      await checkOwners(tx, scope, entries);
+      if (!isDeepStrictEqual(await snapshot(tx, scope), rows)) throw mismatch();
+    });
+    return calendars;
+  }
+
+  return {
+    async readBatch(selection) {
+      const calendars = await readVerified(calendarSettingsPosition(selection));
+      return calendars.map(calendar => ({ ...calendar, syncPaused: true }));
+    },
+    async importBatch(directory, inventory, selection, custody) {
+      const chosen = { ...selection };
+      const { sourceManifestSha256, calendars } = await readLegacyPrivateCalendarSettingsBatch(directory, inventory, chosen, custody);
+      const scope = calendarSettingsPosition({ ...chosen, sourceManifestSha256 });
+      const entries = prepareCalendars(calendars, scope);
+      const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCalendars(encryption, scope, entries));
+      let saved;
+      try {
+        saved = await applyImportBatch(pool, scope.workspaceId, calendarSettingsCheckpoint(scope, entries.length),
+          tx => writeCalendars(tx, scope, entries, sealed));
+      } catch (error) {
+        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+        throw error;
+      }
+      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), calendars)) throw mismatch();
+      return saved;
+    }
+  };
+}
