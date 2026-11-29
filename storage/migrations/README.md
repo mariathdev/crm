@@ -88,6 +88,12 @@ Use a mesma raiz e o tamanho de página do plano de sessões e trechos. A carga 
 
 O envelope conserva a chave, o horário e a referência histórica. Recibos órfãos ou divergentes ficam pendentes e com efeitos pausados. Ao exportar, inclua `crm.meeting_transcript_receipts` e seus checkpoints junto às tabelas do arquivo de reuniões. Confira a leitura de amostras confirmadas e pendentes sob custódia após restaurar o mesmo ponto de recuperação. [Migração](023-meeting-transcript-receipts.sql) · [Repositório](../meeting-transcript-receipts.js)
 
+## Carga e restauro do cache de solicitações de áudio
+
+Use a mesma raiz e o tamanho de página do plano de transcrições. Com o arquivo de operações presente, o leitor exige seu marcador autenticado pela custódia. Para uma fonte com somente o cache, a função `getCacheCollectionAttestation` consulta um atestado emitido pelo responsável no momento da coleta. Ele registra a empresa, o manifesto, o SHA-256 do cache e um identificador estável da coleta. A carga compara esses campos com a cópia verificada e mantém os registros dessa fonte pendentes. Conserve os atestados no sistema de custódia do ensaio de corte.
+
+O destino cifra texto, erros, hashes de áudio, identidade legada e evidência de coleta. O resultado arquivado exige igualdade de texto e provedor com o trecho autenticado. Respostas vazias, resultados confirmados ainda sem arquivo e solicitações interrompidas ou falhas conservam seus estados, com novas tentativas pausadas. Inclua `crm.meeting_transcript_requests` e seus checkpoints no mesmo backup que a identidade, as agendas e o arquivo de reuniões. Confira as amostras sob as chaves históricas e a ausência de chamadas aos provedores durante o restauro. [Migração](024-meeting-transcript-requests.sql) · [Repositório](../meeting-transcript-requests.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

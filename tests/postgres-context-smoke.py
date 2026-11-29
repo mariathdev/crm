@@ -25,6 +25,7 @@ CALENDAR_SETTINGS_RESTORE_READY = "PostgreSQL: configurações de agenda prontas
 CALENDAR_EVENTS_RESTORE_READY = "PostgreSQL: compromissos de agenda prontos para exportação."
 MEETING_TRANSCRIPTS_RESTORE_READY = "PostgreSQL: transcrições e trechos prontos para exportação."
 MEETING_RECEIPTS_RESTORE_READY = "PostgreSQL: recibos de transcrição prontos para exportação."
+MEETING_REQUESTS_RESTORE_READY = "PostgreSQL: solicitações de transcrição prontas para exportação."
 
 
 def verify():
@@ -332,12 +333,14 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou onze compromissos, cinco agendas, duas chaves de índice e seis checkpoints de compromissos.")
         run(*psql, "-d", "crm_calendar_events_restore_fixture", "-c", "NOTIFY crm_test_calendar_events_restore_complete")
 
-    def restore_meeting_archive(database, destination, *, sessions, chunks, sources, receipts=0):
+    def restore_meeting_archive(database, destination, *, sessions, chunks, sources, receipts=0, requests=0):
         tables = ["contacts", "pipeline_catalog", "pipeline_catalog_stages", "lead_pipeline_links", "import_batches", "imported_memberships",
                   "calendar_import_sources", "calendar_settings", "calendar_event_import_keys", "calendar_events",
                   "meeting_transcript_import_sources", "meeting_transcript_records"]
         if receipts:
             tables.append("meeting_transcript_receipts")
+        if requests:
+            tables.append("meeting_transcript_requests")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", f"--dbname={database}",
@@ -345,7 +348,8 @@ def verify():
             stdout=subprocess.PIPE,
         ).stdout
         markers = (b"MIG33_CONTEUDO_PRIVADO", b"audio@example.test", b"mig33-shared-legacy-event-id", b"mig33-shared-legacy-session-id",
-                   b"meeting-orphan-session", b"meeting-fixture-unreconciled-author", b"-unlinked-archive", "漢漢漢漢".encode())
+                   b"meeting-orphan-session", b"meeting-fixture-unreconciled-author", b"-unlinked-archive", "漢漢漢漢".encode(),
+                   b"fixture-meeting-cache-collection", b"transcription_quota")
         record_prefix = b"INSERT INTO crm.meeting_transcript_records "
         lines = dump.splitlines(keepends=True)
         records = [line for line in lines if line.startswith(record_prefix)]
@@ -356,6 +360,8 @@ def verify():
                 or dump.count(b"'trechos-transcricao'") != chunks
                 or dump.count(b"INSERT INTO crm.meeting_transcript_receipts ") != receipts
                 or dump.count(b"'recibos-transcricao'") != receipts
+                or dump.count(b"INSERT INTO crm.meeting_transcript_requests ") != requests
+                or dump.count(b"'solicitacoes-transcricao'") != requests
                 or any(marker.lower() in lowered or marker.hex().encode("ascii") in lowered for marker in markers)):
             raise RuntimeError("A cópia das transcrições diverge dos lotes ou contém conteúdo legível.")
         # Restore in reverse row order to exercise the deferred session dependency.
@@ -374,6 +380,11 @@ def verify():
         restore_meeting_archive("crm_meeting_receipt_fixture", "crm_meeting_receipt_restore_fixture", sessions=6, chunks=7, sources=3, receipts=6)
         print("PostgreSQL: cópia cifrada confirmou seis recibos e seis checkpoints de três empresas.")
         run(*psql, "-d", "crm_meeting_receipt_restore_fixture", "-c", "NOTIFY crm_test_meeting_receipt_restore_complete")
+
+    def restore_meeting_requests():
+        restore_meeting_archive("crm_meeting_request_fixture", "crm_meeting_request_restore_fixture", sessions=3, chunks=4, sources=3, requests=11)
+        print("PostgreSQL: cópia cifrada confirmou onze solicitações e onze checkpoints de três empresas.")
+        run(*psql, "-d", "crm_meeting_request_restore_fixture", "-c", "NOTIFY crm_test_meeting_request_restore_complete")
 
     try:
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
@@ -420,6 +431,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_transcript_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_receipt_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_receipt_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_request_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_request_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -473,6 +486,9 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_meeting_receipt_fixture, crm_meeting_receipt_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_receipt_fixture, crm_meeting_receipt_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_receipt_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_meeting_request_fixture, crm_meeting_request_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_meeting_request_fixture, crm_meeting_request_restore_fixture TO crm_runtime",
+            "-c", "GRANT CONNECT ON DATABASE crm_meeting_request_fixture TO crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -624,6 +640,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcript-receipts.test.js"],
                           MEETING_RECEIPTS_RESTORE_READY, restore_meeting_receipts,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-transcript-requests.test.js"],
+                          MEETING_REQUESTS_RESTORE_READY, restore_meeting_requests,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")

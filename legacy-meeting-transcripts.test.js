@@ -4,14 +4,79 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { legacyCalendarEventsPlanSha256, legacyCalendarPlanSha256, planLegacyCalendars } from './storage/legacy-calendars.js';
 import { inspectAcceptedLegacyMeetingSources, inventoryLegacyCopy } from './storage/legacy-inventory.js';
-import { legacyMeetingReceiptPlanSha256, legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts,
+import { legacyMeetingReceiptPlanSha256, legacyMeetingRequestPlanSha256, legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts,
   readLegacyPrivateMeetingTranscriptBatch } from './storage/legacy-meeting-transcripts.js';
 import { at, edit } from './tests/legacy-calendar-fixture.js';
-import { meetingFixture as fixture, privateMarker, requestsFile, sameEvent, sameSession, secretReceipt } from './tests/legacy-meeting-fixture.js';
+import { cacheAttestationId, divergentRequestText, meetingFixture as fixture, meetingRequestFixture, privateMarker,
+  requestsFile, sameEvent, sameSession, secretReceipt } from './tests/legacy-meeting-fixture.js';
 
 const invalid = { code: 'LEGACY_MEETING_TRANSCRIPTS_INVALID' };
 
 const byWorkspace = report => new Map(report.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+
+test('lê cache privado por página e exige atestado da coleta para fonte sem operações', async t => {
+  const { directory, manifest, absent, peer, peerDirectory, keys, custody, attestation, main } = await meetingRequestFixture(t);
+  const report = await planLegacyMeetingTranscripts(directory, manifest);
+  const eventsPlan = legacyCalendarEventsPlanSha256(legacyCalendarPlanSha256(report.manifestSha256, 2));
+  const transcriptPlanSha256 = legacyMeetingTranscriptPlanSha256(report.manifestSha256, eventsPlan, 2);
+  const requestPlanSha256 = legacyMeetingRequestPlanSha256(transcriptPlanSha256);
+  const position = { workspaceId: 'default', type: 'request', batchSize: 2, batchNumber: 1,
+    calendarBatchSize: 2, transcriptPlanSha256, requestPlanSha256 };
+  const read = (overrides = {}, access = custody) => readLegacyPrivateMeetingTranscriptBatch(directory, manifest, { ...position, ...overrides }, access);
+  const { records: [archived, divergent] } = await read();
+  assert.deepEqual([archived.sequence, archived.text, archived.audioHash, archived.outcome, archived.linkedSessionOrdinal, archived.linkedEventOrdinal],
+    [0, privateMarker, main.hash, 'archived', 1, 2]);
+  assert.equal(archived.collection.kind, 'operations_marker');
+  assert.equal(archived.collection.collectionId, null);
+  assert.deepEqual([divergent.sourceSequence, divergent.text, divergent.outcome, divergent.linkedSessionOrdinal, divergent.linkedChunkOrdinal],
+    ['2', divergentRequestText, 'requires_reconciliation', null, null]);
+  const { records: [empty, failed] } = await read({ batchNumber: 2 });
+  assert.deepEqual([empty.text, empty.outcome, failed.sourceError, failed.outcome],
+    ['', 'confirmed_empty', 'transcription_quota', 'failed']);
+  const fakeCustody = t.mock.fn();
+  await assert.rejects(() => read({}, { getLegacyKey: () => keys.get(peer), getCacheCollectionAttestation: fakeCustody }), invalid);
+  assert.equal(fakeCustody.mock.callCount(), 0);
+  const onlyCache = { workspaceId: absent };
+  const absentAttestation = { code: 'LEGACY_MEETING_CACHE_ATTESTATION_REQUIRED' };
+  await assert.rejects(() => read(onlyCache, { getLegacyKey: custody.getLegacyKey }), absentAttestation);
+  for (const evidence of [{ workspaceId: peer }, { cacheSha256: '0'.repeat(64) }, { sourceManifestSha256: '0'.repeat(64) },
+    { collectionId: cacheAttestationId + '\n' }]) {
+    await assert.rejects(() => read(onlyCache, { getCacheCollectionAttestation: () => ({ ...attestation, ...evidence }) }), absentAttestation);
+  }
+  await assert.rejects(() => read(onlyCache, { getCacheCollectionAttestation() { throw new Error(privateMarker); } }),
+    error => error.code === absentAttestation.code && !error.message.includes(privateMarker) && !error.cause);
+  const lookup = t.mock.fn(custody.getCacheCollectionAttestation);
+  const { records: [orphan] } = await read(onlyCache, { getCacheCollectionAttestation: lookup });
+  assert.deepEqual(lookup.mock.calls[0].arguments, [{ workspaceId: absent, sourceManifestSha256: report.manifestSha256 }]);
+  assert.deepEqual(orphan.collection, { kind: 'collection_attested', cacheSha256: attestation.cacheSha256, collectionId: cacheAttestationId });
+  assert.deepEqual([orphan.sessionId, orphan.outcome, orphan.linkedSessionOrdinal, orphan.linkedChunkOrdinal],
+    [sameSession, 'requires_reconciliation', null, null]);
+  const publicProjection = JSON.stringify(report);
+  for (const marker of [main.hash, divergentRequestText, cacheAttestationId, 'transcription_quota', sameSession]) {
+    assert.equal(publicProjection.includes(marker), false);
+  }
+  copyFileSync(join(peerDirectory, requestsFile), join(directory, requestsFile));
+  await assert.rejects(() => read(), { code: 'LEGACY_INVENTORY_MISMATCH' });
+});
+
+test('usa o mesmo limite UTF-16 do cache no inventário e na página privada, inclusive com NUL', async t => {
+  const { directory, custody } = await fixture(t);
+  for (const [text, outcome] of [['😀'.repeat(25_000), 'confirmed_unarchived'], ['😀'.repeat(25_001), 'requires_reconciliation'],
+    ['\0' + 'x'.repeat(49_999), 'confirmed_unarchived'], ['\0' + 'x'.repeat(50_000), 'requires_reconciliation']]) {
+    edit(directory, requestsFile, db => db.prepare('UPDATE transcript_requests SET text=? WHERE sequence=5001').run(text));
+    const manifest = await inventoryLegacyCopy(directory);
+    const report = await planLegacyMeetingTranscripts(directory, manifest);
+    const projected = byWorkspace(report).get('default').requests.find(request => request.sequence === 5001);
+    assert.equal(projected.outcome, outcome);
+    const eventsPlan = legacyCalendarEventsPlanSha256(legacyCalendarPlanSha256(report.manifestSha256, 2));
+    const transcriptPlanSha256 = legacyMeetingTranscriptPlanSha256(report.manifestSha256, eventsPlan, 1);
+    const requestPlanSha256 = legacyMeetingRequestPlanSha256(transcriptPlanSha256);
+    const { records: [request] } = await readLegacyPrivateMeetingTranscriptBatch(directory, manifest, {
+      workspaceId: 'default', type: 'request', batchSize: 1, batchNumber: projected.ordinal, calendarBatchSize: 2, transcriptPlanSha256, requestPlanSha256
+    }, custody);
+    assert.deepEqual([request.text === text, request.outcome], [true, outcome]);
+  }
+});
 
 test('abre a página de recibos somente sob custódia e mantém os vínculos pendentes fora do destino', async t => {
   const { directory, manifest, peer, absent, main, other, keys, custody } = await fixture(t, { callbackCases: true });

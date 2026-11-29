@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { copyFileSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAuth } from '../auth.js';
 import { openCrm } from '../crm.js';
@@ -165,6 +165,30 @@ export function interceptMeetingQueries(pool, query) {
     const client = await pool.connect();
     return { release: error => client.release(error), query: (sql, args) => query(client, sql, args) };
   } };
+}
+
+export const cacheAttestationId = 'fixture-meeting-cache-collection';
+export const divergentRequestText = privateMarker + '-resultado-divergente';
+export const invalidRequestHash = privateMarker + '-hash-invalido';
+
+export async function meetingRequestFixture(t) {
+  const input = await fixture(t);
+  const { directory, peerDirectory, absentDirectory, absent } = input;
+  edit(directory, requestsFile, db => {
+    db.prepare('UPDATE transcript_requests SET text=? WHERE sequence=2').run(divergentRequestText);
+    db.prepare("INSERT INTO transcript_requests VALUES (?,7,?,'openai','interrupted',NULL,NULL)").run(sameSession, invalidRequestHash);
+  });
+  edit(peerDirectory, requestsFile, db => {
+    db.prepare("INSERT INTO transcript_requests VALUES (?,0,?,'openai','interrupted',NULL,NULL)").run(sameSession, input.other.hash);
+  });
+  copyFileSync(join(peerDirectory, requestsFile), join(absentDirectory, requestsFile));
+  edit(absentDirectory, requestsFile, db => db.prepare('DELETE FROM transcript_requests WHERE sequence=0').run());
+  const manifest = await inventoryLegacyCopy(directory);
+  const cacheSha256 = manifest.workspaces.find(item => item.id === absent).databases.find(item => item.file.endsWith(requestsFile)).sha256;
+  const sourceManifestSha256 = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+  const attestation = { workspaceId: absent, sourceManifestSha256, cacheSha256, collectionId: cacheAttestationId };
+  const custody = { ...input.custody, getCacheCollectionAttestation: ({ workspaceId }) => workspaceId === absent ? { ...attestation } : null };
+  return { ...input, manifest, attestation, custody };
 }
 
 export { fixture as meetingFixture, privateMarker, requestsFile, sameEvent, sameSession, secretReceipt };

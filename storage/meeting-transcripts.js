@@ -263,6 +263,52 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   }
 
   return {
+    /** Check the archived or absent chunk and the exact capture session named by each request. */
+    async verifyAudioRequestArchives(selection, links) {
+      const scope = meetingTranscriptPosition({ ...selection, type: 'session' });
+      if (!links.length || links.length > scope.batchSize || links.some(({ sessionOrdinal, chunkOrdinal }) =>
+        !optionalOrdinal(sessionOrdinal) || sessionOrdinal === null || !optionalOrdinal(chunkOrdinal))) throw mismatch();
+      return withIdentity(scope, false, async identity => {
+        const chunkOrdinals = [...new Set(links.map(item => item.chunkOrdinal).filter(ordinal => ordinal !== null))].sort((a, b) => a - b);
+        const chunks = new Map();
+        const sessions = new Map();
+        const chunkPages = await referencedPages(scope, identity, chunkOrdinals, 'chunk');
+        for (const page of chunkPages.pages) {
+          for (const chunk of page.records) {
+            chunks.set(chunk.ordinal, chunk);
+            sessions.set(chunk.sessionOrdinal, page.parents.items.get(chunk.sessionOrdinal));
+          }
+        }
+        const sessionOrdinals = [...new Set(links.map(item => item.sessionOrdinal).filter(ordinal => !sessions.get(ordinal)))].sort((a, b) => a - b);
+        const sessionPages = await referencedPages(scope, identity, sessionOrdinals, 'session');
+        for (const page of sessionPages.pages) for (const session of page.records) sessions.set(session.ordinal, session);
+        const absentChunks = [];
+        for (const link of links) {
+          const session = sessions.get(link.sessionOrdinal);
+          if (!session || session.origin !== 'capture' || session.author === 'outside_scope' || session.id !== link.sessionId
+            || session.eventOrdinal === null || session.eventOrdinal !== link.eventOrdinal) throw mismatch();
+          if (link.chunkOrdinal === null) {
+            absentChunks.push({ session_ordinal: link.sessionOrdinal, sequence: link.sequence });
+            continue;
+          }
+          const chunk = chunks.get(link.chunkOrdinal);
+          if (!chunk || chunk.sessionOrdinal !== session.ordinal || chunk.transcriptId !== session.id || chunk.sequence !== link.sequence
+            || chunk.sourceProvider !== link.provider || chunk.text !== link.text) throw mismatch();
+        }
+        return { async assertUnchanged(tx) {
+          await sessionPages.assertUnchanged(tx);
+          await chunkPages.assertUnchanged(tx);
+          if (absentChunks.length) {
+            const { rowCount } = await tx.query(`SELECT 1 FROM crm.meeting_transcript_records r
+              JOIN pg_catalog.jsonb_to_recordset($3::jsonb) AS p(session_ordinal bigint, sequence integer)
+                ON r.session_ordinal=p.session_ordinal AND r.sequence=p.sequence
+              WHERE r.workspace_id=$1 AND r.source_manifest_sha256=$2 AND r.record_type='chunk' LIMIT 1`,
+            [scope.workspaceId, Buffer.from(scope.sourceManifestSha256, 'hex'), JSON.stringify(absentChunks)]);
+            if (rowCount) throw mismatch();
+          }
+        } };
+      });
+    },
     /** Provide minimal callback proof from the selected chunks and their authenticated parents. */
     async verifyCallbackArchives(selection, ordinals) {
       const scope = meetingTranscriptPosition({ ...selection, type: 'chunk' });

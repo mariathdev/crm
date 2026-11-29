@@ -819,8 +819,21 @@
         "Ensaiar cache órfão, lacunas, resposta vazia, rollback, reexecução concorrente, rotação e restauro sem chamadas externas."
       ],
       "priority": 63,
+      "passes": true,
+      "notes": "Plano 04-38 aprovado em revisão independente. Restaurou onze solicitações em três empresas e preservou estados, atestado, registros pendentes e tentativas pausadas."
+    },
+    {
+      "id": "MIG-37",
+      "title": "Coordenar carga e conciliação de agendas e compromissos",
+      "description": "Executar e retomar a carga pausada das agendas e dos eventos, com auditoria de dependências e checkpoints por empresa.",
+      "acceptanceCriteria": [
+        "Verificar manifesto, custódia e dependências da mesma base antes de gravar lotes de cada empresa.",
+        "Carregar configurações antes dos eventos e autenticar lotes existentes na retomada, com sincronização pausada.",
+        "Conciliar contagens, vínculos e checkpoints em duas empresas após falha e rotação, com diagnósticos técnicos."
+      ],
+      "priority": 64,
       "passes": false,
-      "notes": "Plano 04-38. A coleta por empresa e o manifesto aceito estabelecem a origem do cache legado."
+      "notes": "Plano 04-39. A coordenação de agendas prepara a conciliação da carga completa das reuniões."
     }
   ]
 }

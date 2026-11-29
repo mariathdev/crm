@@ -11,8 +11,9 @@ export const legacyMeetingTranscriptMaxBatch = 16;
 export const legacyMeetingChunkOrder = 'transcript_id COLLATE BINARY, sequence';
 const sessionOrder = 'created_at, id COLLATE BINARY';
 const receiptOrder = 'r.created_at, r.event_key COLLATE BINARY';
-const requestStates = ['processing', 'interrupted', 'complete', 'failed'];
-const audioProviders = ['openai', 'gemini'];
+const requestOrder = 'r.session_id COLLATE BINARY, r.sequence';
+export const legacyMeetingRequestStates = Object.freeze(['processing', 'interrupted', 'complete', 'failed']);
+export const legacyMeetingAudioProviders = Object.freeze(['openai', 'gemini']);
 const requestFile = file => file === 'meeting-transcriptions.sqlite' || file.endsWith('/meeting-transcriptions.sqlite');
 
 function invalid() {
@@ -52,7 +53,7 @@ function originalSequence(raw, maximum, note) {
 }
 
 function providerCategory(provider) {
-  if (audioProviders.includes(provider)) return provider;
+  if (legacyMeetingAudioProviders.includes(provider)) return provider;
   return provider === '' ? 'unspecified' : 'other';
 }
 
@@ -238,16 +239,36 @@ function readRequests(database, hasRequests, hasChunks, sessions, diagnose) {
     ? `EXISTS (SELECT 1 FROM main.op_transcript_chunks c WHERE c.transcript_id COLLATE BINARY = r.session_id
         AND c.sequence = r.sequence AND typeof(c.text) = 'text' AND CAST(c.text AS BLOB) = CAST(r.text AS BLOB)
         AND c.provider COLLATE BINARY = r.provider)` : '0';
+  const bytes = 'CAST(r.text AS BLOB)';
+  const size = `length(${bytes})`;
+  const firstByte = `substr(${bytes}, position, 1)`;
+  // The cache files use UTF-8. Walk bytes only when length cannot decide the runtime's UTF-16 limit.
+  const resultFits = `CASE WHEN ${size} <= 50000 THEN 1
+    WHEN ${size} > 150000 OR length(r.text) > 50000 THEN 0
+    WHEN instr(r.text, char(0)) = 0 AND (length(r.text) <= 25000
+      OR r.text NOT GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*')) THEN 1
+    ELSE (WITH RECURSIVE utf16(position, units) AS (
+      VALUES (1, 0)
+      UNION ALL
+      SELECT position + CASE WHEN ${firstByte} < X'C0' THEN 1 WHEN ${firstByte} < X'E0' THEN 2
+        WHEN ${firstByte} < X'F0' THEN 3 ELSE 4 END,
+        units + 1 + (${firstByte} >= X'F0')
+      FROM utf16 WHERE position <= ${size} AND units <= 50000
+    ) SELECT units <= 50000 FROM utf16 WHERE position > ${size} OR units > 50000 LIMIT 1) END`;
   const sql = `SELECT r.session_id, r.sequence, r.status, r.provider,
       CASE WHEN r.text IS NULL THEN 'absent'
         WHEN typeof(r.text) <> 'text' THEN 'invalid'
         WHEN length(CAST(r.text AS BLOB)) = 0 THEN 'empty'
+        WHEN NOT (${resultFits}) OR r.text COLLATE BINARY <> trim(r.text, ${legacyTrimCharactersSql}) THEN 'outside_runtime'
         WHEN length(CAST(trim(r.text, ${legacyTrimCharactersSql}) AS BLOB)) > 0 THEN 'present'
         ELSE 'invalid' END AS text_state,
-      r.error IS NOT NULL AS has_error, ${archive} AS archive_matches,
+      CASE WHEN r.error IS NULL THEN 'absent'
+        WHEN typeof(r.error) = 'text' AND instr(r.error, char(0)) = 0
+          AND length(CAST(trim(r.error, ${legacyTrimCharactersSql}) AS BLOB)) > 0 THEN 'present'
+        ELSE 'invalid' END AS error_state, ${archive} AS archive_matches,
       typeof(r.audio_hash) = 'text' AND length(CAST(r.audio_hash AS BLOB)) = 64
         AND instr(r.audio_hash, char(0)) = 0 AND r.audio_hash NOT GLOB '*[^0-9a-f]*' AS valid_audio_hash
-    FROM meeting_requests.transcript_requests r ORDER BY r.session_id COLLATE BINARY, r.sequence`;
+    FROM meeting_requests.transcript_requests r ORDER BY ${requestOrder}`;
   return Array.from(rows(database, sql), (row, index) => {
     const ordinal = index + 1;
     const note = code => diagnose(code, 'requests', ordinal);
@@ -256,17 +277,18 @@ function readRequests(database, hasRequests, hasChunks, sessions, diagnose) {
     if (session?.record.origin === 'callback') note('request_session_is_callback');
     const sequence = originalSequence(row.sequence, 10000, note);
     if (sequence > 5000) note('request_sequence_outside_archive');
-    if (!audioProviders.includes(row.provider)) note('request_provider_unknown');
+    if (!legacyMeetingAudioProviders.includes(row.provider)) note('request_provider_unknown');
     if (row.valid_audio_hash !== 1n) note('request_audio_fingerprint_invalid');
-    const status = requestStates.includes(row.status) ? row.status : 'unknown';
+    const status = legacyMeetingRequestStates.includes(row.status) ? row.status : 'unknown';
     if (status === 'unknown') note('request_state_unknown');
-    const errorStateMismatch = status !== 'unknown' && (row.has_error === 1n) !== (status === 'failed');
+    const errorStateMismatch = status !== 'unknown' && row.error_state !== (status === 'failed' ? 'present' : 'absent');
     if (errorStateMismatch) note('request_error_state_mismatch');
     const chunk = session?.chunks.get(sequence);
     const chunkOrdinal = chunk?.ordinal ?? null;
     let outcome = 'requires_reconciliation';
     if (status === 'complete') {
       if (row.text_state === 'empty' && chunkOrdinal === null) outcome = 'confirmed_empty';
+      else if (row.text_state === 'outside_runtime') note('request_result_outside_runtime');
       else if (row.text_state !== 'present') note('request_completion_content_invalid');
       else if (chunkOrdinal === null) {
         note('request_archive_missing');
@@ -278,7 +300,7 @@ function readRequests(database, hasRequests, hasChunks, sessions, diagnose) {
       else outcome = status === 'failed' ? 'failed' : 'interrupted';
     }
     if (!session || session.record.origin !== 'capture' || session.record.eventOrdinal === null || session.record.author === 'outside_scope'
-      || sequence === null || !audioProviders.includes(row.provider) || row.valid_audio_hash !== 1n || errorStateMismatch) {
+      || sequence === null || !legacyMeetingAudioProviders.includes(row.provider) || row.valid_audio_hash !== 1n || errorStateMismatch) {
       outcome = 'requires_reconciliation';
     }
     return { ordinal, sessionOrdinal: session?.record.ordinal ?? null, chunkOrdinal, sequence, status,
@@ -356,6 +378,12 @@ export function legacyMeetingReceiptPlanSha256(transcriptPlanSha256) {
   ])).digest('hex');
 }
 
+export function legacyMeetingRequestPlanSha256(transcriptPlanSha256) {
+  return createHash('sha256').update(JSON.stringify([
+    'follow-leadz.crm.meeting-transcript-requests', 1, transcriptPlanSha256
+  ])).digest('hex');
+}
+
 function privateText(value, maximum, optional = false) {
   if (value === null && optional) return value;
   if (typeof value !== 'string' || !value.isWellFormed() || value.length > maximum) throw invalid();
@@ -393,6 +421,23 @@ function receiptPayload(row, record, archive) {
     linkedChunkOrdinal: matched ? session.chunks.get(0).ordinal : null };
 }
 
+function requestPayload(row, record, archive) {
+  const session = archive.sessions.get(row.session_id);
+  const text = privateText(row.text, 1_000_000, true);
+  const issues = [];
+  let { outcome } = record;
+  if (outcome !== 'requires_reconciliation' && record.status === 'complete' && text !== null && (text.length > 50_000 || text !== text.trim())) {
+    issues.push('request_result_outside_runtime');
+    outcome = 'requires_reconciliation';
+  }
+  const linked = outcome !== 'requires_reconciliation';
+  return { ...record, outcome, issues, sessionId: privateText(row.session_id, 1024), sourceSequence: privateNumber(row.sequence),
+    audioHash: privateText(row.audio_hash, 1024), sourceProvider: privateText(row.provider, 1024),
+    sourceStatus: privateText(row.status, 1024), text, sourceError: privateText(row.error, 50_000, true),
+    collection: archive.collection, linkedSessionOrdinal: linked ? session.record.ordinal : null,
+    linkedEventOrdinal: linked ? session.record.eventOrdinal : null, linkedChunkOrdinal: outcome === 'archived' ? record.chunkOrdinal : null };
+}
+
 const archivePages = {
   session: {
     domain: 'sessions', records: archive => Array.from(archive.sessions.values(), ({ record }) => record),
@@ -410,6 +455,12 @@ const archivePages = {
     domain: 'receipts', records: archive => archive.receipts,
     sql: `SELECT event_key,transcript_id,created_at FROM main.op_meeting_receipts r ORDER BY ${receiptOrder} LIMIT ? OFFSET ?`,
     project: receiptPayload
+  },
+  request: {
+    domain: 'requests', records: archive => archive.requests,
+    sql: `SELECT session_id,sequence,audio_hash,provider,status,text,error
+      FROM meeting_requests.transcript_requests r ORDER BY ${requestOrder} LIMIT ? OFFSET ?`,
+    project: requestPayload
   }
 };
 
@@ -427,14 +478,29 @@ function privatePage(database, archive, diagnostics, { type, batchSize, batchNum
   const selected = Array.from(statement.iterate(batchSize, offset), (row, index) => {
     const record = page[index];
     if (!record) throw invalid();
-    return { ...project(row, record, archive), issues: lookup.get(record.ordinal) };
+    const payload = project(row, record, archive);
+    return { ...payload, issues: [...lookup.get(record.ordinal), ...(payload.issues ?? [])] };
   });
   if (selected.length !== page.length) throw invalid();
   return selected;
 }
 
-/** Only the selected archive page may leave the checked SQLite copy after operations custody. */
-export async function readLegacyPrivateMeetingTranscriptBatch(directory, inventory, selection, { getLegacyKey } = {}) {
+async function cacheCollectionAttestation(scope, cacheSha256, getCacheCollectionAttestation) {
+  try {
+    const { workspaceId, sourceManifestSha256, cacheSha256: acceptedSha256, collectionId } = await getCacheCollectionAttestation?.({ ...scope }) ?? {};
+    if (workspaceId === scope.workspaceId && sourceManifestSha256 === scope.sourceManifestSha256 && acceptedSha256 === cacheSha256
+      && typeof collectionId === 'string' && collectionId === collectionId.trim() && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(collectionId)) {
+      return { kind: 'collection_attested', cacheSha256, collectionId };
+    }
+  } catch { /* Custody dependencies may carry private context. */ }
+  throw Object.assign(new Error('A cópia exclusiva do cache exige atestado de coleta e custódia da empresa.'),
+    { code: 'LEGACY_MEETING_CACHE_ATTESTATION_REQUIRED' });
+}
+
+/** Only the selected private page leaves the authenticated copy. */
+export async function readLegacyPrivateMeetingTranscriptBatch(directory, inventory, selection, {
+  getLegacyKey, getCacheCollectionAttestation
+} = {}) {
   const chosen = { ...selection };
   const { workspaceId, type, batchSize = 16, batchNumber, transcriptPlanSha256, calendarBatchSize = 100 } = chosen;
   if (!isPostgresWorkspaceId(workspaceId) || typeof type !== 'string' || !Object.hasOwn(archivePages, type)
@@ -447,13 +513,18 @@ export async function readLegacyPrivateMeetingTranscriptBatch(directory, invento
   const { manifestSha256: sourceManifestSha256, members, leads } = await reconcileLegacyOperationScope(directory, manifest, invalid);
   const calendarPlanSha256 = legacyCalendarPlanSha256(sourceManifestSha256, calendarBatchSize);
   const eventsPlanSha256 = legacyCalendarEventsPlanSha256(calendarPlanSha256);
-  const operations = manifest.workspaces.find(item => item.id === workspaceId)?.databases.find(({ file }) => isOperationsFile(file));
-  if (operations?.status !== 'present' || transcriptPlanSha256 !== legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize)
+  const databases = manifest.workspaces.find(item => item.id === workspaceId)?.databases;
+  const operations = databases?.find(({ file }) => isOperationsFile(file));
+  const requests = databases?.find(({ file }) => requestFile(file));
+  const isRequest = type === 'request';
+  if ((isRequest ? requests?.status !== 'present' : operations?.status !== 'present')
+    || transcriptPlanSha256 !== legacyMeetingTranscriptPlanSha256(sourceManifestSha256, eventsPlanSha256, batchSize)
     || (type === 'receipt' && chosen.receiptPlanSha256 !== legacyMeetingReceiptPlanSha256(transcriptPlanSha256))
+    || (isRequest && chosen.requestPlanSha256 !== legacyMeetingRequestPlanSha256(transcriptPlanSha256))
     || (chosen.sourceManifestSha256 !== undefined && chosen.sourceManifestSha256 !== sourceManifestSha256)) throw invalid();
   const scope = { workspaceId, sourceManifestSha256 };
-  const records = await inspectAcceptedLegacyOperations(directory, workspaceId, operations, async database => {
-    const tables = new Set(operations.tables.map(({ name }) => name));
+  const inspect = async database => {
+    const tables = new Set(operations?.tables?.map(({ name }) => name));
     const diagnostics = [];
     const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
     let archive, marker;
@@ -461,14 +532,24 @@ export async function readLegacyPrivateMeetingTranscriptBatch(directory, invento
       archive = projectArchive(database, tables, members.get(workspaceId), leads.get(workspaceId), diagnose);
       if (type === 'receipt') archive.receipts = readReceipts(database, hasOperationTable(database, tables, 'op_meeting_receipts', invalid),
         archive.hasSessions, archive.hasChunks, archive.sessions, diagnose);
+      if (isRequest) archive.requests = readRequests(database, true, archive.hasChunks, archive.sessions, diagnose);
       marker = operationsVaultMarker(database, tables, invalid, { includeValue: true });
       const count = type === 'session' ? archive.sessions.size : archivePages[type].records(archive).length;
       if ((batchNumber - 1) * batchSize >= count) throw invalid();
     } catch { throw invalid(); }
-    return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, () => {
+    const readPage = () => {
       try { return privatePage(database, archive, diagnostics, { type, batchSize, batchNumber }); }
       catch { throw invalid(); }
-    });
-  });
+    };
+    if (isRequest && operations?.status !== 'present') {
+      archive.collection = await cacheCollectionAttestation(scope, requests.sha256, getCacheCollectionAttestation);
+      return readPage();
+    }
+    if (isRequest) archive.collection = { kind: 'operations_marker', cacheSha256: requests.sha256, collectionId: null };
+    return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, readPage);
+  };
+  const records = isRequest
+    ? await inspectAcceptedLegacyMeetingSources(directory, workspaceId, { operations, requests }, inspect)
+    : await inspectAcceptedLegacyOperations(directory, workspaceId, operations, inspect);
   return { sourceManifestSha256, records };
 }
