@@ -136,6 +136,12 @@ A conciliação do logotipo compara a referência original do perfil com o ident
 
 Proteja e restaure `crm.company_logo_links` junto com os perfis, materiais, checkpoints e identidades. Para retomar ou validar a cópia restaurada, execute a mesma carga com o manifesto aceito e as chaves históricas disponíveis. [Coordenador](../legacy-company-import.js) · [Migração](027-company-logo-links.sql)
 
+## Inventário da integração OAuth
+
+Execute `planLegacyIntegrationOAuth(directory, manifest)` com o manifesto da cópia SQLite congelada. O plano distingue o cofre central da instalação e os cofres das empresas. Mostra provedores, revisões, instantes, estados de autorização e titularidade por ordinal. O plano marca as concessões para carga com renovação pausada. O campo de aplicativo indica as configurações candidatas encontradas na instalação e na empresa. A origem exata e a revisão usadas pela concessão exigem leitura sob custódia.
+
+A verificação do envelope confere o formato Base64 da origem e o tamanho mínimo da cifra autenticada. A chave da instalação ou da empresa é necessária para autenticar o conteúdo na carga privada. Os estados temporários aparecem em contagens por fase com descarte previsto no corte. Tokens, segredos, identificadores de contas, códigos, sessões e conteúdo cifrado ficam sob custódia. [Inventário](../legacy-integration-oauth.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

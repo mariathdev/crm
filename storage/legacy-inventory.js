@@ -211,14 +211,16 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
 
 const operationsSource = 'operations.sqlite';
 const meetingRequestSource = 'meeting-transcriptions.sqlite';
+const oauthSource = 'integration-oauth.sqlite';
 
-async function inspectAcceptedWorkspaceSources(directory, workspaceId, sources, inspect) {
-  if (!isPostgresWorkspaceId(workspaceId) || typeof inspect !== 'function') throw invalidPath();
+async function inspectAcceptedSources(directory, workspaceId, sources, inspect, { installation = false, primary = operationsSource } = {}) {
+  if ((!installation && !isPostgresWorkspaceId(workspaceId)) || typeof inspect !== 'function') throw invalidPath();
   const root = canonicalRoot(directory);
   const guard = createCopyGuard();
   guard.watch(root, { directory: true });
-  const base = workspaceId === 'default' ? root : join(root, 'workspaces', workspaceId);
-  if (base !== root) {
+  const base = installation ? join(root, 'platform-oauth') : workspaceId === 'default' ? root : join(root, 'workspaces', workspaceId);
+  if (installation) guard.watch(base, { directory: true });
+  else if (base !== root) {
     guard.watch(join(root, 'workspaces'), { directory: true });
     guard.watch(base, { directory: true });
   }
@@ -234,14 +236,14 @@ async function inspectAcceptedWorkspaceSources(directory, workspaceId, sources, 
     return { name, path, entry, sha256: accepted.sha256 };
   });
 
-  const scratch = await mkdtemp(join(tmpdir(), 'follow-crm-operation-read-'));
+  const scratch = await mkdtemp(join(tmpdir(), primary === oauthSource ? 'follow-crm-oauth-read-' : 'follow-crm-operation-read-'));
   try {
     for (const { name, path, entry, sha256 } of files) {
       if (await checksum(path, entry, join(scratch, name)) !== sha256) throw changed();
     }
     guard.verify();
     const names = new Set(files.map(({ name }) => name));
-    const database = names.has(operationsSource) ? openImmutable(join(scratch, operationsSource)) : new DatabaseSync(':memory:');
+    const database = names.has(primary) ? openImmutable(join(scratch, primary)) : new DatabaseSync(':memory:');
     try {
       database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
       if (names.has(meetingRequestSource)) {
@@ -260,11 +262,17 @@ async function inspectAcceptedWorkspaceSources(directory, workspaceId, sources, 
 
 /** Give a private page reader a local snapshot whose bytes match the accepted operations file. */
 export function inspectAcceptedLegacyOperations(directory, workspaceId, accepted, inspect) {
-  return inspectAcceptedWorkspaceSources(directory, workspaceId, [[operationsSource, accepted]], inspect);
+  return inspectAcceptedSources(directory, workspaceId, [[operationsSource, accepted]], inspect);
 }
 
 /** Attach only verified snapshots. Request and archive text can be compared within SQLite. */
 export function inspectAcceptedLegacyMeetingSources(directory, workspaceId, { operations, requests }, inspect) {
   const sources = [[operationsSource, operations], [meetingRequestSource, requests]].filter(([, source]) => source?.status === 'present');
-  return inspectAcceptedWorkspaceSources(directory, workspaceId, sources, inspect);
+  return inspectAcceptedSources(directory, workspaceId, sources, inspect);
+}
+
+/** A null workspace selects the installation vault rather than a workspace vault. */
+export function inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[oauthSource, accepted]], inspect,
+    { installation: workspaceId === null, primary: oauthSource });
 }

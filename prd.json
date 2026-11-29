@@ -910,8 +910,21 @@
         "Ensaiar origens divergentes e omissão de segredos, tokens, e-mails, IDs externos e material temporário."
       ],
       "priority": 70,
+      "passes": true,
+      "notes": "Plano 04-45 aprovado em revisão independente. Conferiu quatro aplicativos, quatro concessões e cinco estados temporários de três provedores, com configuração central e legada identificadas."
+    },
+    {
+      "id": "MIG-44",
+      "title": "Importar aplicativos OAuth sob custódia cifrada",
+      "description": "Autenticar aplicativos centrais e legados pela origem e cifrar sua configuração com o escopo correspondente.",
+      "acceptanceCriteria": [
+        "Conferir manifesto, ordinal e chave do cofre central ou da empresa sem divulgar credenciais.",
+        "Preservar revisão e origem em envelopes autenticados com isolamento de papéis e configuração pausada.",
+        "Ensaiar falha transacional, idempotência, rotação e restauro sem chamadas aos provedores."
+      ],
+      "priority": 71,
       "passes": false,
-      "notes": "Plano 04-45. O inventário prepara a carga cifrada com renovação pausada."
+      "notes": "Plano 04-46. Os aplicativos restaurados serão referência para as concessões pessoais."
     }
   ]
 }
