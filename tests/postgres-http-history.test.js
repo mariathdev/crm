@@ -18,6 +18,7 @@ import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createDurableManualSend } from '../storage/durable-manual-send.js';
 import { createManualSendAuthorization } from '../storage/manual-send-worker.js';
 import { createSendIntentRepository } from '../storage/send-intents.js';
+import { createRecordEncryption } from '../storage/record-encryption.js';
 import { withLegacyHistorySnapshot } from '../storage/legacy-history.js';
 import { importLegacyHistory } from '../storage/legacy-history-import.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from '../storage/message-attachments.js';
@@ -398,6 +399,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     } finally { crm.close(); }
   }
   const frozen = sourceDigests();
+  const contactName = 'Nome presente somente no PostgreSQL';
+  const { id: contactId, ...contact } = await repository.getContact('default', 2);
+  const encryption = createRecordEncryption(fixtureKeys(configuration.secret, configuration.directory));
+  const envelope = await encryption.seal({ workspaceId: 'default', purpose: 'contact', recordId: contactId }, { ...contact, name: contactName });
+  await withWorkspaceTransaction(pool, 'default', tx => tx.query(`UPDATE crm.contacts SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
+    WHERE workspace_id=$1 AND id=$2`, ['default', contactId, envelope.version, envelope.keyId, envelope.nonce, envelope.tag, envelope.ciphertext]));
   for (const [imported, replayed] of [[2, 0], [0, 2]]) {
     const report = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
     assert.equal(report.code, 0, report.stderr);
@@ -435,6 +442,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(JSON.parse(repeated.body).externalId, receipts[index]);
       const opened = await api('/api/leads/2', undefined, cookie);
       assert.equal(opened.status, 200, opened.body);
+      assert.equal(JSON.parse(opened.body).lead.name, index ? 'Empresa 2' : contactName);
       const history = JSON.parse(opened.body).messages;
       const linked = JSON.parse(opened.body).schedules.filter(row => row.id === legacyIds[index]);
       assert.equal(linked.length, 1);

@@ -331,7 +331,15 @@ const server=createServer(async(request,response)=>{
     const snapshot=crm.analyticsSnapshot(),visible=new Set(snapshot.leads.filter(lead=>canAccessLead(user,lead)).map(lead=>lead.id));
     return json(response,200,{rows:adRanking(snapshot,visible)});
   }
-  if(objectLead)requireLeadAccess(user,crm.get(Number(objectLead[1])));
+  let postgresLead;
+  if(objectLead) {
+    const id = Number(objectLead[1]);
+    const allowed = requireLeadAccess(user, crm.get(id));
+    if (runtime.loadLead) {
+      postgresLead = requireLeadAccess(user, await runtime.loadLead(allowed.id));
+      requireLeadAccess(currentMember(), postgresLead);
+    }
+  }
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
   if(await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
   if(await handleAdsConversionRoutes({runtime,user,path,method,params,request,response,readJson:readWorkspaceJson}))return;
@@ -713,7 +721,7 @@ const server=createServer(async(request,response)=>{
           if (typeof data.dueAt !== 'string' || !Number.isFinite(date.getTime())) {
             throw new RequestError(400, 'Escolha uma data e hora futuras.');
           }
-          const job = await acceptDurableSend(data, assertCurrent(), date.toISOString());
+          const job = await acceptDurableSend(data, postgresLead ?? assertCurrent(), date.toISOString());
           publishUpdate();
           return json(response, 201, job);
         }
@@ -746,7 +754,7 @@ const server=createServer(async(request,response)=>{
     const metricsMatch=/^\/api\/leads\/(\d+)\/metrics$/.exec(path);
     if(metricsMatch&&method==='GET'){const result=analytics.leadMetrics(Number(metricsMatch[1]),Object.fromEntries(params));if(!result)throw new RequestError(404,'Lead não encontrado.');return json(response,200,result);}
     const match = path.match(/^\/api\/leads\/(\d+)$/);
-    const lead = match && crm.get(Number(match[1]));
+    const lead = match && (postgresLead ?? crm.get(Number(match[1])));
     if (lead) {
       if (method === 'GET') {
         const before = Number(params.get('before'));
@@ -756,8 +764,9 @@ const server=createServer(async(request,response)=>{
         const viewInbox=hasPermission(user,'inbox.view');
         const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
         const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
+        const refreshed = runtime.loadLead ? await runtime.loadLead(lead.id) : crm.get(lead.id);
         const member=currentMember();
-        const currentLead=requireLeadAccess(member,crm.get(lead.id));
+        const currentLead=requireLeadAccess(member,refreshed);
         const catalog=pool.listChannels({includeArchived:true});
         const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));
         return json(response, 200, {

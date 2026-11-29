@@ -233,7 +233,22 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     });
   }
 
+  async function readContactInTransaction(tx, workspaceId, id, { lock = false } = {}) {
+    const contactId = postgresRecordId(id);
+    const { rows: [row] } = await tx.query(`SELECT envelope_version AS contact_version, key_id AS contact_key_id,
+        nonce AS contact_nonce, tag AS contact_tag, ciphertext AS contact_ciphertext
+      FROM crm.contacts WHERE workspace_id=$1 AND id=$2 ${lock ? 'FOR SHARE' : ''}`, [workspaceId, contactId]);
+    if (!row) return null;
+    const { name, channel, address, email } = await openContact(encryption, workspaceId, contactId, row);
+    return { id: contactId, name, channel, address, email };
+  }
+
   return {
+    readContactInTransaction,
+    getContact(workspaceId, id) {
+      return withWorkspaceTransaction(pool, workspaceId, tx => readContactInTransaction(tx, workspaceId, id));
+    },
+
     async createContactWithMessage(workspaceId, { contact, message }) {
       const { contactId, contactData } = prepareContact(contact);
       const { context, content } = prepareMessage(workspaceId, contactId, message);

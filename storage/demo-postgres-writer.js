@@ -137,6 +137,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const mediaReferences = source.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
         JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
       const occupiedMedia = source.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
+      function combineLead(legacy, contact) {
+        if (!legacy || contact?.channel !== 'demo') return null;
+        return { ...legacy, name: contact.name, channel: contact.channel, address: contact.address, email: contact.email };
+      }
+      async function loadLead(id) {
+        if (!Number.isSafeInteger(id) || id < 1) return null;
+        const legacy = lead.get(id);
+        if (!legacy) return null;
+        return combineLead(legacy, await repository.getContact(workspaceId, id));
+      }
       const crm = {
         get: leadId => lead.get(Number(leadId)),
         canonicalId: record => record.id,
@@ -159,7 +169,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           for (const { messageId, leadId } of references) {
             if (!canReadLead(leadId)) continue;
             const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
-            if (!pair) continue;
+            if (pair?.contact.channel !== 'demo') continue;
             const metadata = pair.message.metadata;
             const attachmentId = targetAttachmentId(workspaceId, String(messageId), String(mediaId));
             if (metadata?.legacyAttachmentId !== String(mediaId) || metadata.attachmentId !== attachmentId) return null;
@@ -195,9 +205,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return actor && { ...actor, active: true };
         },
         async findLead({ tx, leadId }) {
-          const found = await tx.query('SELECT 1 FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId, leadId]);
-          const lead = crm.get(Number(leadId));
-          return found.rowCount && lead?.channel === 'demo' ? lead : null;
+          const legacy = crm.get(Number(leadId));
+          if (!legacy) return null;
+          return combineLead(legacy, await repository.readContactInTransaction(tx, workspaceId, leadId, { lock: true }));
         },
         findDestination: () => ({ channelId: 'demo', accountId: 'demo', ready: true }),
         isSuppressed: ({ leadId }) => Boolean(suppression.get(Number(leadId)))
@@ -233,7 +243,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       });
       let ticking = false;
       return {
-        crm, workspaceId, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
         closeSource: () => source.close(),
         importLegacySchedule({ legacyScheduleId, upload, ...command }) {

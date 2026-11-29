@@ -26,7 +26,7 @@ Last activity: 2026-11-29 — reverteu também os agendamentos criados no Postgr
 
 ## Próxima sessão
 
-O ensaio integrado continua como critério de fechamento da fase, com foco na transição das rotas e dos efeitos ativos. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O foco é colocar o runtime sobre o PostgreSQL. A migração deve transferir as fontes operacionais de autorização, contatos e filas. SQLite é origem legada para a migração. A próxima prova precisa confirmar que o runtime atende o fluxo migrado com a cópia SQLite do domínio indisponível. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
