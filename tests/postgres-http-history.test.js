@@ -413,6 +413,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, imported, replayed });
     assert.deepEqual(sourceDigests(), authoritySource);
   }
+  await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
+  for (const [indexed, replayed] of [[6, 0], [0, 6]]) {
+    const report = await runConfiguredRollback(dataDirectory, '--index-demo-inbox-media');
+    assert.equal(report.code, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, indexed, replayed, unindexed: 0 });
+    assert.deepEqual(sourceDigests(), authoritySource);
+  }
   const accounts = createAuth({ directory: dataDirectory, ownerEmail });
   try {
     const readerId = accounts.team('default').find(item => item.email === readerEmail).id;
@@ -622,6 +629,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(lead.name, contactName);
       assert.equal(messages.filter(row => row.body === postgresOnlyBody).length, 1);
       assert.equal((await api('/api/media/' + restoredMediaIds[0], undefined, owner.cookie)).body, pdf);
+      const imported = await api('/api/leads/3', undefined, owner.cookie);
+      assert.equal(imported.status, 200, imported.body);
+      const legacyMediaId = JSON.parse(imported.body).messages.find(row => row.attachment?.kind === 'document').audio_id;
+      const historic = await api('/api/media/' + legacyMediaId, undefined, owner.cookie);
+      assert.equal(historic.status, 200, historic.body);
+      assert.equal(historic.body, '%PDF-demo-Empresa 1');
+      assert.equal((await api('/api/media/' + legacyMediaId, undefined, reader.cookie)).status, 404);
       assert.equal(existsSync(defaultInbox), false);
     }, { demoWriter: true });
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }

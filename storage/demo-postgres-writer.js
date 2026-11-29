@@ -7,11 +7,12 @@ import pg from 'pg';
 import { RequestError } from '../server-utils.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
+import { createInboxMediaRefs } from './inbox-media-refs.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
 import { createManualSendAuthorization } from './manual-send-worker.js';
 import { createSendIntentRepository } from './send-intents.js';
-import { demoMediaId, demoMediaOffset, demoProviderReference, restoreDemoHistory } from './demo-history-rollback.js';
+import { demoMediaId, demoProviderReference, restoreDemoHistory } from './demo-history-rollback.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from './message-attachments.js';
 import { isLegacyAttachmentMetadata, targetAttachmentId } from './legacy-history.js';
 import { createSendMediaStore } from './send-media.js';
@@ -72,6 +73,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
     await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
   } catch {
     holder?.release(true);
     await pool.end();
@@ -105,10 +107,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
+  const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const attachments = store && createMessageAttachmentRepository({ pool: writerPool, keyProvider, store });
   const mediaStore = stagingStore && createSendMediaStore({ store: stagingStore, keyProvider });
 
   return {
+    indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
+    assertMediaIndexed: workspaceId => mediaRefs.assertIndexed(workspaceId),
     restoreHistory(workspaces) {
       const intents = createSendIntentRepository({ pool: writerPool, keyProvider });
       return restoreDemoHistory({ pool: writerPool, messages: repository, intents, attachments, mediaStore }, workspaces);
@@ -138,8 +143,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const schedules = source?.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
         FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
         WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
-      const mediaReferences = source?.prepare(`SELECT m.id AS messageId,m.lead_id AS leadId FROM messages m
-        JOIN leads l ON l.id=m.lead_id WHERE m.audio_id=? AND l.channel='demo' ORDER BY m.id`);
       const occupiedMedia = source?.prepare('SELECT 1 FROM audio_clips WHERE id=? UNION SELECT 1 FROM attachment_details WHERE id=?');
       async function loadLeadInTransaction(tx, id, { lock = false } = {}) {
         const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
@@ -166,20 +169,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         },
         async attachment(mediaId, { canReadLead }) {
           if (!Number.isSafeInteger(mediaId) || mediaId < 1) return null;
-          const references = mediaReferences?.all(mediaId) ?? [];
-          if (mediaId > demoMediaOffset && !references.length) {
-            const messageId = String(mediaId - demoMediaOffset);
-            const leadId = await repository.contactIdForMessage(workspaceId, messageId);
-            if (leadId) references.push({ messageId, leadId: Number(leadId) });
-          }
-          for (const { messageId, leadId } of references) {
+          for await (const { id: attachmentId, messageId, leadId: contactId } of mediaRefs.references(workspaceId, mediaId)) {
+            const leadId = Number(contactId);
             const access = await loadLead(leadId);
             if (!canReadLead(leadId, access)) continue;
             const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
             if (pair?.contact.channel !== 'demo') continue;
             const metadata = pair.message.metadata;
-            const attachmentId = targetAttachmentId(workspaceId, String(messageId), String(mediaId));
             if (metadata?.legacyAttachmentId !== String(mediaId) || metadata.attachmentId !== attachmentId) return null;
+            if (targetAttachmentId(workspaceId, messageId, String(mediaId)) !== attachmentId) return null;
             if (!isLegacyAttachmentMetadata({ kind: metadata.attachmentKind, name: metadata.attachmentName, mime: metadata.attachmentMime })) return null;
             if (!canReadLead(leadId, access)) return null;
             const object = await attachments.get(workspaceId, { id: attachmentId, messageId }, { canOpen: () => canReadLead(leadId, access) });
@@ -231,14 +229,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 const mediaId = demoMediaId(messageId);
                 if (occupiedMedia?.get(Number(mediaId), Number(mediaId))) throw new Error('Identificador de anexo ocupado na origem.');
                 const id = targetAttachmentId(workspaceId, messageId, mediaId);
-                attachment = { id, messageId, name: media.name, mime: media.mime, bytes };
+                attachment = { id, messageId, mediaId, name: media.name, mime: media.mime, bytes };
                 Object.assign(metadata, { legacyAttachmentId: mediaId, attachmentId: id, attachmentKind: media.kind,
                   attachmentName: media.name, attachmentMime: media.mime });
               }
               return { direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(), metadata };
             });
             if (!saved) throw new Error('O histórico confirmado não foi gravado.');
-            if (attachment) await attachments.createInTransaction(tx, workspaceId, attachment);
+            if (attachment) {
+              if (await mediaRefs.hasInTransaction(tx, workspaceId, attachment.mediaId)) throw new Error('Identificador de anexo ocupado no destino.');
+              await attachments.createInTransaction(tx, workspaceId, attachment);
+              await mediaRefs.bindInTransaction(tx, workspaceId, attachment);
+            }
             return saved;
           };
           return media ? mediaStore.use(workspaceId, jobId, media, save) : save();

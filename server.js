@@ -48,8 +48,10 @@ if(demoWriter){
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoSchedules = process.argv.includes('--import-demo-schedules');
 const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority');
-if(revertDemo || importDemoSchedules || importDemoAuthority) {
-  if (!demoWriter || [revertDemo, importDemoSchedules, importDemoAuthority].filter(Boolean).length !== 1) throw new Error('Informe uma operação em modo de demonstração.');
+const indexDemoMedia = process.argv.includes('--index-demo-inbox-media');
+const demoOperations = [revertDemo, importDemoSchedules, importDemoAuthority, indexDemoMedia].filter(Boolean).length;
+if(demoOperations) {
+  if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const workspaces = auth.allWorkspaces().map(({ id }) => ({ id, directory: auth.workspaceDirectory(id) }));
   const opened = new Map();
   const runtimeFor = workspaceId => {
@@ -60,7 +62,15 @@ if(revertDemo || importDemoSchedules || importDemoAuthority) {
     let report;
     if (revertDemo) report = await demoWriter.restoreHistory(workspaces);
     else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
-    else {
+    else if (indexDemoMedia) {
+      report = { workspaces: workspaces.length, indexed: 0, replayed: 0, unindexed: 0 };
+      for (const { id } of workspaces) {
+        const counts = await demoWriter.indexInboxMedia(id);
+        report.indexed += counts.indexed;
+        report.replayed += counts.replayed;
+        report.unindexed += counts.unindexed;
+      }
+    } else {
       report = { workspaces: workspaces.length, imported: 0, replayed: 0 };
       for (const { id, directory: workspaceDirectory } of workspaces) {
         if (!existsSync(resolve(workspaceDirectory, 'inbox.sqlite'))) continue;
@@ -80,6 +90,9 @@ if(revertDemo || importDemoSchedules || importDemoAuthority) {
     releaseRuntimeWriter();
   }
   process.exit(process.exitCode ?? 0);
+}
+if (demoWriter) {
+  for (const { id } of auth.allWorkspaces()) await demoWriter.assertMediaIndexed(id);
 }
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;

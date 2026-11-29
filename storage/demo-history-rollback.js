@@ -14,7 +14,7 @@ export const demoProviderReference = id => receiptPrefix + id;
 const pending = () => Object.assign(new Error('Existem envios sem conciliação no escritor PostgreSQL.'), { code: 'DEMO_ROLLBACK_PENDING' });
 const mismatch = () => Object.assign(new Error('O histórico local diverge dos envios confirmados.'), { code: 'DEMO_ROLLBACK_MISMATCH' });
 
-export const demoMediaOffset = 2 ** 52;
+const demoMediaOffset = 2 ** 52;
 export function demoMediaId(messageId) {
   const id = Number(messageId);
   if (!Number.isSafeInteger(id) || id < 1 || id >= demoMediaOffset) throw mismatch();

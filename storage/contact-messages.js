@@ -381,12 +381,6 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       return insertMessage(tx, context, envelope);
     },
 
-    async contactIdForMessage(workspaceId, messageId) {
-      const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(
-        'SELECT contact_id::text FROM crm.messages WHERE workspace_id=$1 AND id=$2', [workspaceId, postgresRecordId(messageId)]));
-      return row?.contact_id ?? null;
-    },
-
     async applyMessageImportBatch(workspaceId, { batch, contactSource, contact, messages }) {
       if (!isPostgresWorkspaceId(workspaceId) || !Array.isArray(messages) || messages.length < 1 || messages.length > historyPageSize
         || batch?.domain !== 'mensagens' || batch.expectedCount !== messages.length

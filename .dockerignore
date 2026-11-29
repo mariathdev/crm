@@ -57,6 +57,7 @@
 !storage/transit-key-provider.js
 !storage/contact-messages.js
 !storage/inbox-contact-authority.js
+!storage/inbox-media-refs.js
 !storage/contact-identifiers.js
 !storage/legacy-snapshot.js
 !storage/legacy-history.js
