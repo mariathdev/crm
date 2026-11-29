@@ -28,6 +28,7 @@ MEETING_RECEIPTS_RESTORE_READY = "PostgreSQL: recibos de transcrição prontos p
 MEETING_REQUESTS_RESTORE_READY = "PostgreSQL: solicitações de transcrição prontas para exportação."
 COMPANY_PROFILES_RESTORE_READY = "PostgreSQL: perfis de empresa prontos para exportação."
 COMPANY_MATERIALS_RESTORE_READY = "PostgreSQL: materiais de empresa prontos para exportação."
+COMPANY_IMPORT_RESTORE_READY = "PostgreSQL: perfis, materiais e vínculos prontos para exportação."
 
 
 def verify():
@@ -329,6 +330,26 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou cinco materiais e seus checkpoints.")
         run(*psql, "-d", "crm_company_material_restore_fixture", "-c", "NOTIFY crm_test_company_material_restore_complete")
 
+    def restore_company_import():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_company_import_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.company_profiles", "--table=crm.company_materials", "--table=crm.company_logo_links", stdout=subprocess.PIPE,
+        ).stdout
+        lower_dump = dump.lower()
+        markers = (b"MIG39_PERFIL_PRIVADO", b"MIG39_DOCUMENTO_PRIVADO", b"MIG42_PRIVADO_SEM_MARCADOR",
+                   b"mig39-private-selected-id", b"mig39-private-document-id")
+        if (dump.count(b"INSERT INTO crm.company_profiles ") != 2
+                or dump.count(b"INSERT INTO crm.company_materials ") != 6
+                or dump.count(b"INSERT INTO crm.company_logo_links ") != 1
+                or dump.count(b"'perfis-empresa'") != 2 or dump.count(b"'materiais-empresa'") != 6
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia coordenada diverge dos checkpoints ou contém conteúdo legível.")
+        run(*psql, "-d", "crm_company_import_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou dois perfis, seis materiais e um vínculo de logotipo.")
+        run(*psql, "-d", "crm_company_import_restore_fixture", "-c", "NOTIFY crm_test_company_import_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -477,6 +498,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_profile_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_material_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_material_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_import_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -544,6 +567,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_company_material_fixture, crm_company_material_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_company_material_fixture, crm_company_material_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_company_material_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_company_import_fixture, crm_company_import_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_company_import_fixture, crm_company_import_restore_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -713,6 +738,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-company-materials.test.js"],
                           COMPANY_MATERIALS_RESTORE_READY, restore_company_materials,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-company-import.test.js"],
+                          COMPANY_IMPORT_RESTORE_READY, restore_company_import,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")

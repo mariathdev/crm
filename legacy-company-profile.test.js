@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { legacyCompanyMaterialMaxBytes, legacyCompanyProfilePlanSha256, planLegacyCompanyProfile, readLegacyPrivateCompanyMaterial,
-  readLegacyPrivateCompanyProfile } from './storage/legacy-company-profile.js';
+import { legacyCompanyMaterialMaxBytes, legacyCompanyProfilePlanSha256, planLegacyCompanyProfile, prepareLegacyCompanyImport,
+  readLegacyPrivateCompanyMaterial, readLegacyPrivateCompanyProfile, readPreparedLegacyCompanyLogoId, readPreparedLegacyCompanyProfile,
+  withPreparedLegacyCompanyMaterial } from './storage/legacy-company-profile.js';
 import { inventoryLegacyCopy } from './storage/legacy-inventory.js';
 import { at } from './tests/legacy-calendar-fixture.js';
 import { companyProfileFixture as fixture, document, documentId, marker, operationEdit, operationsFile, png, selectedId, selectMaterial,
@@ -317,4 +318,65 @@ test('private material read archives an ambiguous logo without making it a verif
   assert.equal(result.status, 'ready');
   assert.equal(result.material.role, 'unresolved_logo');
   assert.deepEqual(result.material.bytes, png);
+});
+
+test('prepared company reads reuse narrow custody and clear material bytes when the callback ends', async t => {
+  const { directory, peer, custody } = await fixture(t);
+  const manifest = await inventoryLegacyCopy(directory);
+  const prepared = await prepareLegacyCompanyImport(directory, manifest);
+  const chosen = selectMaterial('default', prepared.plan, 3);
+  const invalid = { code: 'LEGACY_COMPANY_PROFILE_INVALID' };
+  const getLegacyKey = t.mock.fn(custody.getLegacyKey);
+  let expired, source, buffer;
+  await prepared.authorize(['default'], { getLegacyKey }, async open => {
+    expired = open;
+    await assert.rejects(open(peer, () => assert.fail('A empresa sem autorização foi aberta.')), invalid);
+    await open('default', async current => {
+      source = current;
+      assert.equal(readPreparedLegacyCompanyProfile(source, chosen).profile.shareWithAgents, true);
+      assert.throws(() => readPreparedLegacyCompanyProfile(source, { ...chosen, workspaceId: peer }), invalid);
+      await withPreparedLegacyCompanyMaterial(source, chosen, async result => {
+        buffer = result.material.bytes;
+        assert.deepEqual(buffer, document);
+        await assert.rejects(withPreparedLegacyCompanyMaterial(source, chosen, () => assert.fail('Foi aberta uma segunda leitura.')), invalid);
+        result.material.bytes = Buffer.from('outra referência');
+      });
+      assert.ok(buffer.every(byte => byte === 0));
+    });
+    await open('default', second => assert.equal(readPreparedLegacyCompanyProfile(second, chosen).profile.logoOrdinal, 4));
+    assert.throws(() => readPreparedLegacyCompanyProfile(source, chosen), invalid);
+  });
+  await assert.rejects(expired('default', () => assert.fail('A origem expirada foi aberta.')), invalid);
+  await assert.rejects(withPreparedLegacyCompanyMaterial(source, chosen, () => assert.fail('A origem expirada foi lida.')), invalid);
+  await assert.rejects(prepared.authorize(['MIG42_FORA_DO_ESCOPO'], { getLegacyKey }, () => assert.fail('Foi autorizada outra empresa.')),
+    error => error.code === invalid.code && prepared.reportedOriginWorkspace(error) === undefined);
+  assert.equal(getLegacyKey.mock.callCount(), 1);
+});
+
+test('prepared diagnostics stay immutable across readers and the original logo can be verified independently', async t => {
+  const { directory, custody } = await fixture(t);
+  const malformed = Buffer.concat([Buffer.from('{"name":"'), Buffer.from([0xff]),
+    Buffer.from(`","shareWithAgents":"ambiguous","logoId":"${selectedId}"}`)]);
+  profile(directory, 'UPDATE op_company SET payload=CAST(? AS TEXT)', malformed);
+  profile(directory, "UPDATE op_company_files SET name='invalid/file.txt' WHERE id=?", documentId);
+  const manifest = await inventoryLegacyCopy(directory);
+  const prepared = await prepareLegacyCompanyImport(directory, manifest);
+  const selection = selectMaterial('default', prepared.plan, 3);
+  await prepared.authorize(['default'], custody, open => open('default', async source => {
+    assert.equal(readPreparedLegacyCompanyLogoId(source, selection), selectedId);
+    const first = readPreparedLegacyCompanyProfile(source, selection);
+    first.profile.diagnostics[0].domain = 'changed';
+    const second = readPreparedLegacyCompanyProfile(source, selection);
+    assert.equal(second.profile.diagnostics[0].domain, 'profile');
+    assert.equal(second.profile.source.payload.base64, malformed.toString('base64'));
+    await withPreparedLegacyCompanyMaterial(source, selection, result => {
+      assert.equal(result.status, 'requires_review');
+      result.diagnostics[0].domain = 'changed';
+    });
+    await withPreparedLegacyCompanyMaterial(source, selection, result => {
+      assert.equal(result.status, 'requires_review');
+      assert.equal(result.material, null);
+      assert.equal(result.diagnostics[0].domain, 'files');
+    });
+  }));
 });

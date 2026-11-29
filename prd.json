@@ -897,8 +897,21 @@
         "Conciliar totais, ausências e pendências com publicação pausada após falha e restauro."
       ],
       "priority": 69,
+      "passes": true,
+      "notes": "Plano 04-44 aprovado em revisão independente. Conciliou dois perfis, seis materiais, um vínculo de logotipo e oito checkpoints em três empresas com publicação pausada."
+    },
+    {
+      "id": "MIG-43",
+      "title": "Inventariar aplicativos e autorizações OAuth",
+      "description": "Classificar a configuração de instalação e os vínculos pessoais por empresa, sem material privado no relatório.",
+      "acceptanceCriteria": [
+        "Distinguir aplicativos centrais, configurações locais legadas, autorizações pessoais e estados transitórios.",
+        "Verificar provedor, titularidade e integridade estrutural em cópia congelada e registrar pendências por ordinal.",
+        "Ensaiar origens divergentes e omissão de segredos, tokens, e-mails, IDs externos e material temporário."
+      ],
+      "priority": 70,
       "passes": false,
-      "notes": "Plano 04-44. A etapa atua no destino isolado e mantém a exposição a agentes pausada."
+      "notes": "Plano 04-45. O inventário prepara a carga cifrada com renovação pausada."
     }
   ]
 }

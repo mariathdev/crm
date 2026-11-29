@@ -128,6 +128,14 @@ O repositório guarda nome, hash, identificador, datas, extração e bytes em en
 
 Inclua `crm.company_materials`, `crm.import_batches` e `crm.imported_memberships` no mesmo backup. Use `readMaterial` com a mesma seleção e as chaves históricas para conferir os bytes, o SHA-256 e a extração. A recuperação é restrita ao processo autorizado. O chamador é responsável por liberar o buffer recuperado depois de usá-lo. [Migração](026-company-materials.sql) · [Repositório](../company-materials.js)
 
+## Carga coordenada de perfis e materiais
+
+Execute `importLegacyCompanies({ pool, auditPool, keyProvider, legacyCustody }, directory, manifest)` no destino isolado, após migrar a identidade da mesma raiz. O auditor deve usar o papel de backup da mesma base. A carga autentica as origens e confere os checkpoints e envelopes existentes de todas as empresas antes das novas gravações. Cada passagem reutiliza uma cópia de operações autenticada por empresa e abre um material por vez.
+
+A conciliação do logotipo compara a referência original do perfil com o identificador e o ordinal do material autenticado. A mesma instrução que grava o vínculo confirma a identidade dos envelopes arquivados. Se o material precisar de revisão, a referência fica sob custódia até a resolução. O relatório usa estados, contagens e ordinais. A publicação para agentes permanece pausada.
+
+Proteja e restaure `crm.company_logo_links` junto com os perfis, materiais, checkpoints e identidades. Para retomar ou validar a cópia restaurada, execute a mesma carga com o manifesto aceito e as chaves históricas disponíveis. [Coordenador](../legacy-company-import.js) · [Migração](027-company-logo-links.sql)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

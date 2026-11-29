@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyCompanyProfilePlanSha256, readLegacyPrivateCompanyProfile } from './legacy-company-profile.js';
+import { legacyCompanyProfilePlanSha256, readLegacyPrivateCompanyProfile, readPreparedLegacyCompanyProfile } from './legacy-company-profile.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
-import { openImportRecord, sealImportRecord, withBatchRecordEncryption } from './record-encryption.js';
+import { importEnvelopeProof, openImportRecord, sealImportRecord, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'perfis-empresa';
 const version = 1;
@@ -18,7 +18,7 @@ function mismatch() {
     { code: 'IMPORT_COMPANY_PROFILE_MISMATCH' });
 }
 
-function position({ workspaceId, sourceManifestSha256, companyProfilePlanSha256 } = {}) {
+export function companyProfilePosition({ workspaceId, sourceManifestSha256, companyProfilePlanSha256 } = {}) {
   if (!isPostgresWorkspaceId(workspaceId)
     || [sourceManifestSha256, companyProfilePlanSha256].some(value => typeof value !== 'string' || !digest.test(value))) {
     throw new TypeError('Informe a empresa e o plano aceito de perfis.');
@@ -29,7 +29,7 @@ function position({ workspaceId, sourceManifestSha256, companyProfilePlanSha256 
     batchId: deterministicImportBatchId(['follow-leadz.crm.company-profile-batch', version, workspaceId, companyProfilePlanSha256]) };
 }
 
-function checkpoint(scope) {
+export function companyProfileCheckpoint(scope) {
   return { batchId: scope.batchId, domain, manifestSha256: scope.companyProfilePlanSha256, batchNumber, transformVersion: version, expectedCount };
 }
 
@@ -72,39 +72,56 @@ async function writeProfile(tx, scope, profile, sealed) {
 
 /** Offline archive and custody-based recovery of the company profile for a verified source root. */
 export function createCompanyProfileRepository({ pool, keyProvider }) {
-  async function readVerified(scope) {
+  async function authenticate(scope) {
     const row = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
     const profile = await withBatchRecordEncryption(keyProvider,
       encryption => openImportRecord(encryption, context(scope, row.publicationPaused), row));
     if (!profile || profile.ordinal !== 1 || row.publicationPaused !== true) throw mismatch();
-    await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
+    const assertUnchanged = async tx => {
       if (!isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
       await verifyAuthor(tx, scope, profile);
-    });
-    return profile;
+    };
+    await withWorkspaceTransaction(pool, scope.workspaceId, assertUnchanged);
+    return { profile, assertUnchanged, row };
+  }
+
+  async function importResult(scope, { profile, status }) {
+    if (!profile) return { status, checkpoint: null };
+    const publicationPaused = true;
+    const envelope = await withBatchRecordEncryption(keyProvider,
+      encryption => sealImportRecord(encryption, context(scope, publicationPaused), profile));
+    let saved;
+    try {
+      saved = await applyImportBatch(pool, scope.workspaceId, companyProfileCheckpoint(scope),
+        tx => writeProfile(tx, scope, profile, { publicationPaused, ...envelope }));
+    } catch (error) {
+      if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+      throw error;
+    }
+    if (saved.replayed && !isDeepStrictEqual((await authenticate(scope)).profile, profile)) throw mismatch();
+    return { status, publicationPaused, checkpoint: saved };
   }
 
   return {
     async importProfile(directory, inventory, selection, custody) {
-      const scope = position(selection);
-      const { profile, status } = await readLegacyPrivateCompanyProfile(directory, inventory, scope, custody);
-      if (!profile) return { status, checkpoint: null };
-      const publicationPaused = true;
-      const envelope = await withBatchRecordEncryption(keyProvider,
-        encryption => sealImportRecord(encryption, context(scope, publicationPaused), profile));
-      let saved;
-      try {
-        saved = await applyImportBatch(pool, scope.workspaceId, checkpoint(scope),
-          tx => writeProfile(tx, scope, profile, { publicationPaused, ...envelope }));
-      } catch (error) {
-        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-        throw error;
-      }
-      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), profile)) throw mismatch();
-      return { status, publicationPaused, checkpoint: saved };
+      const scope = companyProfilePosition(selection);
+      return importResult(scope, await readLegacyPrivateCompanyProfile(directory, inventory, scope, custody));
+    },
+    async importPreparedProfile(source, selection) {
+      const scope = companyProfilePosition(selection);
+      return importResult(scope, readPreparedLegacyCompanyProfile(source, scope));
+    },
+    async verifySourceAuthor(selection, profile) {
+      const scope = companyProfilePosition(selection);
+      return withWorkspaceTransaction(pool, scope.workspaceId, tx => verifyAuthor(tx, scope, profile));
+    },
+    async verifyProfile(selection, expected) {
+      const { profile, assertUnchanged, row } = await authenticate(companyProfilePosition(selection));
+      if (!isDeepStrictEqual(profile, expected)) throw mismatch();
+      return { assertUnchanged, proof: importEnvelopeProof(row) };
     },
     async readProfile(selection) {
-      const profile = await readVerified(position(selection));
+      const { profile } = await authenticate(companyProfilePosition(selection));
       return { ...profile, publicationPaused: true };
     }
   };

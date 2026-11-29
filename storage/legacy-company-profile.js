@@ -14,6 +14,7 @@ const documentMimes = new Set(['text/plain', 'text/csv', 'application/json', 'ap
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
 const logoMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const storedHashSql = "typeof(hash) = 'text' AND length(hash) = 64 AND instr(hash, char(0)) = 0 AND hash NOT GLOB '*[^0-9a-f]*'";
+const preparedSources = new WeakMap();
 
 function invalid() {
   return Object.assign(new Error('A cópia contém estrutura ou contagens incompatíveis com o inventário de perfis e materiais.'),
@@ -195,11 +196,11 @@ export function legacyCompanyProfilePlanSha256(sourceManifestSha256) {
   return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.company-profile', 1, sourceManifestSha256])).digest('hex');
 }
 
-/** Plan the profile and material migration from checked snapshots without returning private payload or file data. */
-export async function planLegacyCompanyProfile(directory, acceptedInventory) {
+async function inspectCompanyPlan(directory, acceptedInventory, includeMarkers = false) {
   const manifest = structuredClone(acceptedInventory);
   const { manifestSha256, members } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads: false });
   const workspaces = [];
+  const sources = new Map();
   for (const { id: workspaceId, provisioned, databases } of manifest.workspaces) {
     const accepted = databases.find(({ file }) => isOperationsFile(file));
     if (!provisioned || accepted?.status !== 'present') {
@@ -207,12 +208,23 @@ export async function planLegacyCompanyProfile(directory, acceptedInventory) {
       continue;
     }
     const projection = await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => {
-      try { return projectWorkspace(database, accepted, members.get(workspaceId)).projection; }
-      catch { throw invalid(); }
+      try {
+        const { projection } = projectWorkspace(database, accepted, members.get(workspaceId));
+        if (includeMarkers && projection.origin === 'custody_required' && (projection.totals.profiles || projection.totals.files)) {
+          const tables = new Set(accepted.tables.map(({ name }) => name));
+          sources.set(workspaceId, { accepted, marker: operationsVaultMarker(database, tables, invalid, { includeValue: true }) });
+        }
+        return projection;
+      } catch { throw invalid(); }
     });
     workspaces.push({ workspaceId, ...projection });
   }
-  return { formatVersion: 1, manifestSha256, planSha256: legacyCompanyProfilePlanSha256(manifestSha256), workspaces };
+  return { plan: { formatVersion: 1, manifestSha256, planSha256: legacyCompanyProfilePlanSha256(manifestSha256), workspaces }, sources, members };
+}
+
+/** Plan the profile and material migration from checked snapshots without returning private payload or file data. */
+export async function planLegacyCompanyProfile(directory, acceptedInventory) {
+  return (await inspectCompanyPlan(directory, acceptedInventory)).plan;
 }
 
 function privateSource(database) {
@@ -260,21 +272,23 @@ async function inspectPrivateCompanySource(directory, acceptedInventory, selecti
   });
 }
 
+function readProfileSource(database, { projection, authorId }) {
+  if (!projection.profile) return { status: 'absent', profile: null };
+  const diagnostics = projection.diagnostics.filter(({ domain }) => domain === 'profile').map(issue => ({ ...issue }));
+  const status = diagnostics.length ? 'requires_review' : 'ready';
+  return { status, profile: { ...projection.profile, authorId, diagnostics, source: privateSource(database) } };
+}
+
 /** Read a single workspace profile, preserving malformed legacy data only after checking custody. */
 export async function readLegacyPrivateCompanyProfile(directory, inventory, selection, { getLegacyKey } = {}) {
-  const result = await inspectPrivateCompanySource(directory, inventory, selection, 'op_company', getLegacyKey,
-    (database, { projection, authorId }) => {
-      const diagnostics = projection.diagnostics.filter(({ domain }) => domain === 'profile');
-      const status = diagnostics.length ? 'requires_review' : 'ready';
-      return { status, profile: { ...projection.profile, authorId, diagnostics, source: privateSource(database) } };
-    });
+  const result = await inspectPrivateCompanySource(directory, inventory, selection, 'op_company', getLegacyKey, readProfileSource);
   return { profile: null, ...result };
 }
 
 function readMaterial(database, { projection, ids }, ordinal) {
   const file = projection.files[ordinal - 1];
   if (!file) throw invalid();
-  const diagnostics = projection.diagnostics.filter(issue => issue.domain === 'files' && issue.ordinal === ordinal);
+  const diagnostics = projection.diagnostics.filter(issue => issue.domain === 'files' && issue.ordinal === ordinal).map(issue => ({ ...issue }));
   const note = code => diagnostics.push({ code, domain: 'files', ordinal });
   if (ordinal > maxFiles) note('file_ordinal_outside_runtime');
   const pending = { status: 'requires_review', diagnostics };
@@ -312,12 +326,114 @@ function readMaterial(database, { projection, ids }, ordinal) {
   }
 }
 
+function materialOrdinal(ordinal) {
+  if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647) throw new TypeError('Informe o ordinal do material legado.');
+  return ordinal;
+}
+
 /** Verify one material and its digest under custody. The authorized caller owns the returned byte buffer. */
 export async function readLegacyPrivateCompanyMaterial(directory, inventory, selection, { getLegacyKey } = {}) {
   const chosen = { ...selection };
-  const { ordinal } = chosen;
-  if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647) throw new TypeError('Informe o ordinal do material legado.');
+  const ordinal = materialOrdinal(chosen.ordinal);
   const result = await inspectPrivateCompanySource(directory, inventory, chosen, 'op_company_files', getLegacyKey,
     (database, projection) => readMaterial(database, projection, ordinal));
   return { ordinal, material: null, diagnostics: [], ...result };
+}
+
+function preparedSource(source, selection) {
+  const current = preparedSources.get(source);
+  if (!current?.isActive() || current.workspaceId !== selection?.workspaceId || current.plan.manifestSha256 !== selection.sourceManifestSha256
+    || current.plan.planSha256 !== selection.companyProfilePlanSha256) throw invalid();
+  return current;
+}
+
+export function readPreparedLegacyCompanyProfile(source, selection) {
+  const { database, projection } = preparedSource(source, selection);
+  try { return readProfileSource(database, projection); }
+  catch { throw invalid(); }
+}
+
+/** Read the original logo reference independently from unrelated profile fields. */
+export function readPreparedLegacyCompanyLogoId(source, selection) {
+  const { database, projection } = preparedSource(source, selection);
+  if (projection.projection.profile?.logo !== 'linked') return null;
+  let original;
+  try {
+    const { encoding } = database.prepare('PRAGMA main.encoding').get();
+    ({ original } = database.prepare(`SELECT CAST(json_extract(payload,'$.logoId') AS BLOB) AS original
+      FROM main.op_company WHERE id=1`).get());
+    return new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(original);
+  } catch { return null; }
+  finally { original?.fill(0); }
+}
+
+/** Limit the plaintext bytes to the callback and the authorized workspace. */
+export async function withPreparedLegacyCompanyMaterial(source, selection, use) {
+  const current = preparedSource(source, selection);
+  if (current.clearMaterial) throw invalid();
+  const { database, projection } = current;
+  const ordinal = materialOrdinal(selection.ordinal);
+  let result;
+  try { result = readMaterial(database, projection, ordinal); }
+  catch { throw invalid(); }
+  const bytes = result.material?.bytes;
+  current.clearMaterial = () => bytes?.fill(0);
+  try { return await use({ ordinal, material: null, diagnostics: [], ...result }); }
+  finally {
+    current.clearMaterial();
+    current.clearMaterial = null;
+  }
+}
+
+/** Authenticate all selected origins before opening any workspace for import. */
+export async function prepareLegacyCompanyImport(directory, inventory) {
+  const { plan, sources, members } = await inspectCompanyPlan(directory, inventory, true);
+  const originFailures = new WeakMap();
+  return {
+    plan: structuredClone(plan),
+    reportedOriginWorkspace(error) { return originFailures.get(error); },
+    async authorize(workspaceIds, { getLegacyKey } = {}, run) {
+      const authorized = new Set(workspaceIds);
+      for (const workspaceId of authorized) {
+        const origin = sources.get(workspaceId);
+        if (!origin) throw invalid();
+        const scope = { workspaceId, sourceManifestSha256: plan.manifestSha256 };
+        try { await withLegacyOperationKey(origin.marker, scope, getLegacyKey, invalid, () => {}); }
+        catch (error) { originFailures.set(error, workspaceId); throw error; }
+      }
+      let active = true;
+      let opened = false;
+      let current;
+      try {
+        return await run(async (workspaceId, use) => {
+          if (!active || opened || !authorized.has(workspaceId)) throw invalid();
+          opened = true;
+          const { accepted, marker } = sources.get(workspaceId);
+          try {
+            return await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, async database => {
+              if (!active) throw invalid();
+              let projection;
+              try {
+                const tables = new Set(accepted.tables.map(({ name }) => name));
+                if (operationsVaultMarker(database, tables, invalid, { includeValue: true })?.value !== marker.value) throw invalid();
+                projection = projectWorkspace(database, accepted, members.get(workspaceId));
+              } catch { throw invalid(); }
+              const source = Object.freeze({});
+              current = { workspaceId, database, projection, plan, isActive: () => active, clearMaterial: null };
+              preparedSources.set(source, current);
+              try { return await use(source); }
+              finally {
+                current.clearMaterial?.();
+                current = null;
+                preparedSources.delete(source);
+              }
+            });
+          } finally { opened = false; }
+        });
+      } finally {
+        active = false;
+        current?.clearMaterial?.();
+      }
+    }
+  };
 }

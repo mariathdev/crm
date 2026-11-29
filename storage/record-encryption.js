@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 const version = 1;
@@ -179,4 +179,10 @@ export async function sealImportRecord(encryption, context, value) {
 export function openImportRecord(encryption, context, { version, keyId, nonce, tag, ciphertext }) {
   return encryption.open(context, { version, keyId, nonce: Buffer.from(nonce, 'hex'),
     tag: Buffer.from(tag, 'hex'), ciphertext: Buffer.from(ciphertext, 'hex') });
+}
+
+/** SQL parameters that identify a previously authenticated archive envelope without its content. */
+export function importEnvelopeProof({ version, keyId, nonce, tag, ciphertext }) {
+  const bytes = value => typeof value === 'string' ? Buffer.from(value, 'hex') : value;
+  return [version, keyId, bytes(nonce), bytes(tag), createHash('sha256').update(bytes(ciphertext)).digest()];
 }

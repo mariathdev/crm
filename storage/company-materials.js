@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId } from './import-memberships.js';
-import { legacyCompanyMaterialMaxBytes, legacyCompanyProfilePlanSha256, readLegacyPrivateCompanyMaterial } from './legacy-company-profile.js';
+import { legacyCompanyMaterialMaxBytes, legacyCompanyProfilePlanSha256, readLegacyPrivateCompanyMaterial,
+  withPreparedLegacyCompanyMaterial } from './legacy-company-profile.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
-import { withBatchRecordEncryption } from './record-encryption.js';
+import { importEnvelopeProof, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'materiais-empresa';
 const version = 1;
@@ -19,7 +20,7 @@ function mismatch() {
     { code: 'IMPORT_COMPANY_MATERIAL_MISMATCH' });
 }
 
-function position({ workspaceId, sourceManifestSha256, companyProfilePlanSha256, ordinal } = {}) {
+export function companyMaterialPosition({ workspaceId, sourceManifestSha256, companyProfilePlanSha256, ordinal } = {}) {
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(ordinal) || ordinal < 1 || ordinal > 2_147_483_647
     || [sourceManifestSha256, companyProfilePlanSha256].some(value => typeof value !== 'string' || !digest.test(value))) {
     throw new TypeError('Informe a empresa, o plano aceito e o ordinal do material.');
@@ -36,7 +37,7 @@ function context(scope, publicationPaused) {
       scope.batchId, scope.ordinal, expectedCount, publicationPaused]) };
 }
 
-function checkpoint(scope) {
+export function companyMaterialCheckpoint(scope) {
   return { batchId: scope.batchId, domain, manifestSha256: scope.companyProfilePlanSha256, batchNumber: scope.ordinal, transformVersion: version, expectedCount };
 }
 
@@ -96,48 +97,67 @@ export function createCompanyMaterialRepository({ pool, keyProvider }) {
     const row = await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope));
     const plaintext = await withBatchRecordEncryption(keyProvider,
       encryption => encryption.openBytes(context(scope, row.publicationPaused), row));
+    const assertUnchanged = async tx => {
+      if (row.publicationPaused !== true || !isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
+    };
     try {
-      if (!row.publicationPaused || !isDeepStrictEqual(await withWorkspaceTransaction(pool, scope.workspaceId, tx => snapshot(tx, scope)), row)) {
-        throw mismatch();
+      await withWorkspaceTransaction(pool, scope.workspaceId, assertUnchanged);
+      return use(plaintext, row);
+    } finally { plaintext.fill(0); }
+  }
+
+  async function compareMaterial(scope, material) {
+    const expected = encode(material);
+    try {
+      return await withVerifiedMaterial(scope, (stored, row) => {
+        if (!stored.equals(expected)) throw mismatch();
+        return importEnvelopeProof(row);
+      });
+    } finally { expected.fill(0); }
+  }
+
+  async function importResult(scope, { status, ordinal, diagnostics, material }) {
+    if (!material) return { status, ordinal, diagnostics, checkpoint: null };
+    const plaintext = encode(material);
+    try {
+      const publicationPaused = true;
+      const aad = context(scope, publicationPaused);
+      const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
+        const sealed = await encryption.sealBytes(aad, plaintext);
+        const opened = await encryption.openBytes(aad, sealed);
+        try { if (!opened.equals(plaintext)) throw mismatch(); }
+        finally { opened.fill(0); }
+        return sealed;
+      });
+      let saved;
+      try {
+        saved = await applyImportBatch(pool, scope.workspaceId, companyMaterialCheckpoint(scope),
+          tx => writeMaterial(tx, scope, { publicationPaused, ...envelope }));
+      } catch (error) {
+        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+        throw error;
       }
-      return use(plaintext);
+      if (saved.replayed) await withVerifiedMaterial(scope, stored => { if (!stored.equals(plaintext)) throw mismatch(); });
+      return { status, ordinal, publicationPaused, checkpoint: saved };
     } finally { plaintext.fill(0); }
   }
 
   return {
     async importMaterial(directory, inventory, selection, custody) {
-      const scope = position(selection);
-      const { status, ordinal, diagnostics, material } = await readLegacyPrivateCompanyMaterial(directory, inventory, scope, custody);
-      if (!material) return { status, ordinal, diagnostics, checkpoint: null };
-      let plaintext;
-      try {
-        plaintext = encode(material);
-        const publicationPaused = true;
-        const aad = context(scope, publicationPaused);
-        const envelope = await withBatchRecordEncryption(keyProvider, async encryption => {
-          const sealed = await encryption.sealBytes(aad, plaintext);
-          const opened = await encryption.openBytes(aad, sealed);
-          try { if (!opened.equals(plaintext)) throw mismatch(); }
-          finally { opened.fill(0); }
-          return sealed;
-        });
-        let saved;
-        try {
-          saved = await applyImportBatch(pool, scope.workspaceId, checkpoint(scope),
-            tx => writeMaterial(tx, scope, { publicationPaused, ...envelope }));
-        } catch (error) {
-          if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-          throw error;
-        }
-        if (saved.replayed) await withVerifiedMaterial(scope, stored => { if (!stored.equals(plaintext)) throw mismatch(); });
-        return { status, ordinal, publicationPaused, checkpoint: saved };
-      } finally {
-        plaintext?.fill(0);
-        material.bytes.fill(0);
-      }
+      const scope = companyMaterialPosition(selection);
+      const result = await readLegacyPrivateCompanyMaterial(directory, inventory, scope, custody);
+      try { return await importResult(scope, result); }
+      finally { result.material?.bytes.fill(0); }
+    },
+    async importPreparedMaterial(source, selection) {
+      const scope = companyMaterialPosition(selection);
+      return withPreparedLegacyCompanyMaterial(source, scope, result => importResult(scope, result));
+    },
+    async verifyMaterial(selection, expected) {
+      return compareMaterial(companyMaterialPosition(selection), expected);
     },
     async readMaterial(selection) {
-      const scope = position(selection);
+      const scope = companyMaterialPosition(selection);
       return withVerifiedMaterial(scope, plaintext => decode(plaintext, scope.ordinal));
     }
   };
