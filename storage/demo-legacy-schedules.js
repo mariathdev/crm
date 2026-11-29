@@ -20,6 +20,23 @@ const originScope = `FROM scheduled_messages s
 const invalid = () => Object.assign(new Error('O agendamento de origem não possui evidência suficiente.'), { code: 'DEMO_LEGACY_SCHEDULE_INVALID' });
 const actorPattern = /^(?:owner|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
+export function legacyDemoScheduleHistory(source) {
+  const recovered = source.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovered_manual_sends' AND type='table'").get();
+  const optional = ['run_id','step_no','delay_seconds','campaign_id','automation_kind','channel_id','sender_user_id','blocked_reason'];
+  const columns = new Set(source.prepare('PRAGMA table_info(scheduled_messages)').all().map(row => row.name));
+  const select = optional.map(field => columns.has(field) ? 's.' + field : 'NULL AS ' + field);
+  const records = source.prepare(`SELECT s.id,s.lead_id,s.due_at,s.body,s.audio_id,s.account,s.status,${select.join(',')},l.address AS source_address,
+    ${recovered ? 'r.intent_id' : 'NULL'} AS recovered_intent
+    FROM scheduled_messages s JOIN leads l ON l.id=s.lead_id AND l.channel='demo'
+    ${recovered ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
+    ORDER BY s.lead_id,s.due_at DESC,s.id`);
+  return function* iterate() {
+    for (const { id, recovered_intent, source_address, ...data } of records.iterate()) {
+      yield { sourceId: id, sourceAddress: source_address, record: { id: recovered_intent ?? id, ...data } };
+    }
+  };
+}
+
 export function legacyDemoScheduleReaders(source) {
   const readJob = source.prepare(`SELECT ${originFields} ${originScope} AND s.id=?`);
   const outstanding = source.prepare(`SELECT ${originFields} ${originScope} AND s.status IN ('pending','sending','uncertain') ORDER BY s.id`);

@@ -445,3 +445,11 @@ SELECT NOT EXISTS (
   \ir 054-inbox-legacy-media-inventory.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (54, 'inbox-legacy-media-inventory');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 55
+) AS apply_055 \gset
+\if :apply_055
+  \ir 055-inbox-schedule-history.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (55, 'inbox-schedule-history');
+\endif

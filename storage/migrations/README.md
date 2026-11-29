@@ -433,6 +433,12 @@ Com o CRM parado, repita `node server.js --index-demo-inbox-media` sobre a cópi
 
 Inclua `crm.inbox_legacy_media_ids` e seu checkpoint em `crm.import_batches` no backup. Se houver colisão na confirmação, a transação preserva o envio em conciliação com a tentativa já registrada.
 
+### 055 · Histórico de agendamentos
+
+Com o CRM parado, repita `node server.js --import-demo-schedules`. O comando autentica os contatos da cópia, grava os agendamentos históricos cifrados e confere o checkpoint em uma repetição. A fila operacional só recebe os agendamentos elegíveis selecionados pelo importador já existente. Revise ocorrências relatadas em `requiresReview` antes de promover a instalação.
+
+O escritor consulta os estados vivos primeiro e completa a lista com a ordem histórica por data decrescente e ID crescente. A tela identifica os registros históricos e desabilita cancelamento nesses registros. Inclua `crm.inbox_schedule_history`, o checkpoint e a chave `inbox-schedule-history` no backup. As cópias SQLite são necessárias para a carga inicial ou o procedimento offline de conciliação.
+
 A migração 050 permite consultar, cadastrar e revogar chaves pela Central de Contas do ensaio. O cadastro de reserva exige senha, sessão autenticada e uma prova nova de uma chave ativa antes de abrir o desafio de registro. A revogação exige senha e uma prova nova e conserva pelo menos uma chave ativa. A confirmação grava uma revogação permanente e a auditoria. Todas as sessões e os desafios anteriores do titular deixam de autorizar no PostgreSQL. A gestão de identidades conectadas e a recuperação de acesso continuam em migração. [Revogação WebAuthn](050-auth-webauthn-revocation.sql)
 
 A intenção mantém os metadados e o SHA-256 no envelope SQL. Os bytes da intenção ocupam o subdiretório privado `outgoing` do volume, cifrados com autenticação por empresa, intenção e descritor. A chave de repetição do áudio compara o arquivo recebido, preservando a versão preparada na primeira tentativa. O objeto confirmado fica no volume principal e a referência é gravada com a mensagem e o recibo. No ensaio, a cópia cifrada em `outgoing` é mantida inclusive após a confirmação. A coleta segura de cópias confirmadas e órfãs exige comprovar o objeto definitivo e conservar operações incertas antes da promoção.

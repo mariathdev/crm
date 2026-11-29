@@ -1271,7 +1271,7 @@ const blockedScheduleLabels = {
 };
 
 function renderSchedules() {
-  const count = currentSchedules.filter(job => job.status === 'pending').length;
+  const count = currentSchedules.filter(job => !job.historical && job.status === 'pending').length;
   byId('open-schedules').textContent = count ? 'Agendar (' + count + ')' : 'Agendar';
   if (!scheduleDialog.open) return;
   const list = byId('schedule-list');
@@ -1284,11 +1284,12 @@ function renderSchedules() {
     const details = make('div');
     const label = job.run_id ? 'Roteiro · Passo ' + job.step_no : '';
     const date = job.run_id && ['waiting', 'blocked'].includes(job.status) ? '' : new Date(job.due_at).toLocaleString('pt-BR');
-    const status = job.status === 'blocked' ? blockedScheduleLabels[job.blocked_reason] || scheduleLabels.blocked : scheduleLabels[job.status];
+    const state = job.status === 'blocked' ? blockedScheduleLabels[job.blocked_reason] || scheduleLabels.blocked : scheduleLabels[job.status];
+    const status = job.historical ? 'Histórico · ' + state : state;
     details.append(make('strong', [label, date].filter(Boolean).join(' · ')),
       make('p', job.body || job.attachment?.name || ''), make('small', status));
     row.append(details);
-    if (['pending', 'blocked'].includes(job.status) || (job.run_id && job.status === 'waiting')) {
+    if (!job.historical && (['pending', 'blocked'].includes(job.status) || (job.run_id && job.status === 'waiting'))) {
       const cancel = make('button', job.run_id ? 'Cancelar roteiro' : 'Cancelar');
       cancel.type = 'button';
       cancel.onclick = async () => {

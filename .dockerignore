@@ -60,6 +60,7 @@
 !storage/inbox-contact-authority.js
 !storage/inbox-contact-display.js
 !storage/inbox-media-refs.js
+!storage/inbox-schedule-history.js
 !storage/contact-identifiers.js
 !storage/legacy-snapshot.js
 !storage/legacy-history.js

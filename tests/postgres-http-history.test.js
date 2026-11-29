@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -129,7 +129,14 @@ function asExportMessage(row) {
   };
 }
 
-if (childFixture) {
+if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
+  process.getBuiltinModule('node:sqlite').DatabaseSync = class UnexpectedSqliteAccess {
+    constructor() {
+      throw new Error('O processo PostgreSQL acessou SQLite durante o runtime.');
+    }
+  };
+  syncBuiltinESMExports();
+} else if (childFixture) {
   const configuration = JSON.parse(childFixture);
   const online = fixturePool();
   const offline = fixturePool(55432);
@@ -735,18 +742,23 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const defaultInbox = join(workspaces[0].directory, 'inbox.sqlite');
   const editDefault = operation => {
     const database = new DatabaseSync(defaultInbox);
-    try { operation(database); }
+    try { return operation(database); }
     finally { database.close(); }
   };
   const protectedDraft = 'Rascunho sintético protegido do lead';
   const protectedLabel = 'Acompanhamento sintético';
   const historicalMediaId = Number.MAX_SAFE_INTEGER - 50_000;
+  const pastSchedule = 'Agendamento terminal do legado';
+  let pastScheduleId;
   editDefault(db => {
     db.prepare('INSERT INTO opt_out(lead_id) VALUES(3)').run();
     db.prepare('UPDATE leads SET draft=? WHERE id=2').run(protectedDraft);
     db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('acompanhamento sintetico', protectedLabel);
     db.prepare('UPDATE leads SET handoff=1 WHERE id=3').run();
     db.prepare('INSERT INTO audio_clips (id,bytes) VALUES (?,?)').run(historicalMediaId, Buffer.from('Reserva sintética'));
+    const past = db.prepare("INSERT INTO scheduled_messages (lead_id,due_at,body,account,status) VALUES (2,?,?,'demo','sent')")
+      .run(timestamp, pastSchedule);
+    pastScheduleId = Number(past.lastInsertRowid);
   });
   const authoritySource = sourceDigests();
   for (const [imported, replayed] of [[4, 0], [0, 4]]) {
@@ -797,6 +809,26 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       db.prepare('DELETE FROM opt_out WHERE lead_id=3').run();
     });
   } finally { accounts.close(); }
+  const sourceAddress = editDefault(db => db.prepare('SELECT address FROM leads WHERE id=2').get().address);
+  editDefault(db => db.prepare('UPDATE leads SET address=? WHERE id=2').run('contato-de-uma-copia-divergente'));
+  try {
+    const rejectedHistory = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
+    assert.equal(rejectedHistory.code, 1);
+    assert.ok(rejectedHistory.stderr.includes('INBOX_SCHEDULE_HISTORY_MISMATCH'));
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      assert.equal((await tx.query('SELECT 1 FROM crm.inbox_schedule_history')).rowCount, 0);
+    });
+  } finally { editDefault(db => db.prepare('UPDATE leads SET address=? WHERE id=2').run(sourceAddress)); }
+  const invalidRestoredIntent = randomUUID();
+  editDefault(db => db.prepare('INSERT INTO recovered_manual_sends (intent_id,schedule_id) VALUES (?,?)')
+    .run(invalidRestoredIntent, legacyIds[0]));
+  try {
+    const rejectedRestored = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
+    assert.equal(rejectedRestored.code, 1);
+    assert.ok(rejectedRestored.stderr.includes('INBOX_SCHEDULE_HISTORY_MISMATCH'));
+  } finally {
+    editDefault(db => db.prepare('DELETE FROM recovered_manual_sends WHERE intent_id=?').run(invalidRestoredIntent));
+  }
   const frozen = sourceDigests();
   const keyProvider = fixtureKeys(configuration.secret, configuration.directory);
   const catalog = createPipelineCatalogRepository({ pool, keyProvider });
@@ -845,6 +877,17 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.ok(!readFileSync(staged).includes(Buffer.from(legacyAttachment)));
     if (imported) rmSync(staged);
   }
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    const { rows: [row] } = await tx.query('SELECT ciphertext FROM crm.inbox_schedule_history WHERE schedule_id=$1', [pastScheduleId]);
+    assert.ok(row);
+    assert.ok(!row.ciphertext.includes(pastSchedule));
+  });
+  renameSync(defaultInbox, defaultInbox + '.hold');
+  try {
+    const preserved = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
+    assert.equal(preserved.code, 0, preserved.stderr);
+    assert.deepEqual(JSON.parse(preserved.stdout), { workspaces: 2, imported: 0, replayed: 1, requiresReview: 0 });
+  } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   await assert.rejects(withServer(dataDirectory, null, disabled), bootFailure);
   await repository.addMessage('default', 1, { id: '12000', direction: 'in', createdAt: timestamp,
     body: 'Sequência temporária do ensaio', externalId: 'fixture-gap' });
@@ -1147,6 +1190,10 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(lead.name, contactName);
       assert.equal(lead.draft, protectedDraft);
       assert.deepEqual(lead.labels, [protectedLabel]);
+      const historical = JSON.parse(response.body).schedules.find(row => row.id === pastScheduleId);
+      assert.equal(historical?.body, pastSchedule);
+      assert.equal(historical.status, 'sent');
+      assert.equal(historical.historical, true);
       assert.deepEqual(lead.pipelineStages, [['pgsql-test-stage', pipelineName]]);
       assert.equal(messages.filter(row => row.body === postgresOnlyBody).length, 1);
       const board = await api('/api/board', undefined, owner.cookie);
@@ -1364,9 +1411,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     externalId: randomUUID(), body: 'Histórico sintético anterior à colisão', createdAt: new Date().toISOString() });
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
+    const invalidDatabase = 'O escritor PostgreSQL não abre este arquivo.';
+    writeFileSync(defaultInbox, invalidDatabase, { flag: 'wx', mode: 0o600 });
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       assert.equal(owner.status, 200, owner.body);
+      const view = await api('/api/leads/2', undefined, owner.cookie);
+      assert.equal(view.status, 200, view.body);
+      assert.ok(JSON.parse(view.body).schedules.some(row => row.id === pastScheduleId && row.status === 'sent'));
       const commandId = randomUUID();
       const input = { ...payloads[0], body: 'Envio sintético com ID de mídia ocupado' };
       for (const attempt of [1, 2]) {
@@ -1383,7 +1435,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
         assert.equal((await tx.query('SELECT 1 FROM crm.inbox_media_refs WHERE media_id=$1', [historicalMediaId])).rowCount, 0);
       });
     }, { demoWriter: true }));
-  } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
+    assert.equal(readFileSync(defaultInbox, 'utf8'), invalidDatabase);
+  } finally {
+    rmSync(defaultInbox, { force: true });
+    renameSync(defaultInbox + '.hold', defaultInbox);
+  }
   const origin = 'https://crm.example.test';
   await withoutLegacyAuth(() => exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
@@ -1680,10 +1736,11 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
   await once(probe, 'listening');
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
-  const args = encrypted ? ['--import', fileURLToPath(import.meta.url), fileURLToPath(serverModule)] : [fileURLToPath(serverModule)];
+  const args = encrypted || demoWriter
+    ? ['--import', fileURLToPath(import.meta.url), fileURLToPath(serverModule)] : [fileURLToPath(serverModule)];
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
-      ...(demoWriter && demoEnvironment()),
+      ...(demoWriter && { ...demoEnvironment(), CRM_TEST_REJECT_SQLITE: '1' }),
       ...mfaEnvironment(mfaOrigin),
       ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },

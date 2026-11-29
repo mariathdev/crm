@@ -3,7 +3,6 @@ import {normalizeContact,adRanking} from './lead-tools.js';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createPlatformOAuthApps } from './platform-oauth-apps.js';
@@ -57,7 +56,7 @@ if(demoOperations) {
     const identity = importDemoIdentity ? null : await demoWriter.openAuth();
     const workspaces = identity?.allWorkspaces().map(({ id }) => ({ id, directory: identity.workspaceDirectory(id) }));
     const runtimeFor = workspaceId => {
-      if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, directory: identity.workspaceDirectory(workspaceId), auth: identity }));
+      if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, auth: identity }));
       return opened.get(workspaceId);
     };
     let report;
@@ -75,7 +74,12 @@ if(demoOperations) {
       const restoredMemberships = demoWriter.applyReturnIdentity(identityReturn);
       if (restoredMemberships) report.restoredMemberships = restoredMemberships;
     }
-    else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
+    else if (importDemoSchedules) {
+      for (const { id, directory: workspaceDirectory } of workspaces) {
+        await demoWriter.importInboxScheduleHistory(id, workspaceDirectory);
+      }
+      report = await importDemoLegacySchedules(workspaces, runtimeFor);
+    }
     else if (indexDemoMedia) {
       report = { workspaces: workspaces.length, indexed: 0, replayed: 0, unindexed: 0 };
       for (const { id, directory: workspaceDirectory } of workspaces) {
@@ -87,8 +91,7 @@ if(demoOperations) {
     } else {
       report = { workspaces: workspaces.length, imported: 0, replayed: 0 };
       for (const { id, directory: workspaceDirectory } of workspaces) {
-        if (!existsSync(resolve(workspaceDirectory, 'inbox.sqlite'))) continue;
-        const counts = await runtimeFor(id).importLeadAuthority();
+        const counts = await demoWriter.importLeadAuthority(id, workspaceDirectory);
         report.imported += counts.imported;
         report.replayed += counts.replayed;
       }
@@ -98,7 +101,6 @@ if(demoOperations) {
     console.error(error.code || (prepareDemoRecovery ? 'DEMO_AUTH_RECOVERY_FAILED' : revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_IMPORT_FAILED'));
     process.exitCode=1;
   } finally {
-    for (const runtime of opened.values()) runtime.closeSource();
     await demoWriter.close();
     releaseRuntimeWriter();
   }

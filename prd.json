@@ -1301,7 +1301,7 @@
       ],
       "priority": 100,
       "passes": false,
-      "notes": "Plano 04-75 priorizado na retomada para orientar o aceite da fase 4."
+      "notes": "Plano 04-75. O escritor de demonstração passou as jornadas já migradas com abertura SQLite bloqueada. A história permanece aberta até cobrir os demais fluxos e filas do PRD e demonstrar o corte no ambiente de homologação."
     }
   ]
 }

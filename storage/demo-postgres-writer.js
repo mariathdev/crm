@@ -9,6 +9,8 @@ import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
+import { createInboxScheduleHistory } from './inbox-schedule-history.js';
+import { legacyDemoScheduleHistory } from './demo-legacy-schedules.js';
 import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
 import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
@@ -125,6 +127,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
+  const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
   const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
   const operationalCatalogs = new Map();
@@ -175,10 +178,50 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       await mediaRefs.importLegacyReservations(workspaceId, ids);
       return mediaRefs.indexExisting(workspaceId);
     },
+    async importInboxScheduleHistory(workspaceId, workspaceDirectory) {
+      const filename = join(workspaceDirectory, 'inbox.sqlite');
+      const source = existsSync(filename) ? new DatabaseSync(filename, { readOnly: true }) : null;
+      try {
+        source?.exec('BEGIN');
+        await scheduleHistory.importSnapshot(workspaceId, source && legacyDemoScheduleHistory(source), async (tx, contactId, address) => {
+          const contact = await repository.readContactInTransaction(tx, workspaceId, contactId, { lock: true });
+          return contact?.channel === 'demo' && contact.address === address;
+        });
+      } finally { source?.close(); }
+    },
+    async importLeadAuthority(workspaceId, workspaceDirectory) {
+      const filename = join(workspaceDirectory, 'inbox.sqlite');
+      if (!existsSync(filename)) return { imported: 0, replayed: 0 };
+      const source = new DatabaseSync(filename, { readOnly: true });
+      try {
+        source.exec('BEGIN');
+        let imported = 0, replayed = 0;
+        const labels = source.prepare('SELECT label FROM lead_labels WHERE lead_id=? ORDER BY label_key');
+        for (const row of source.prepare(`SELECT l.id,l.address,l.assigned_user_id,l.assigned_user_name,o.lead_id IS NOT NULL AS suppressed,
+            l.handoff,l.draft,l.created_at,l.created_source
+          FROM leads l LEFT JOIN opt_out o ON o.lead_id=l.id WHERE l.channel='demo' ORDER BY l.id`).iterate()) {
+          const presentation = { handoff: row.handoff === 1 ? true : row.handoff === 0 ? false : null,
+            draft: row.draft, created_at: row.created_at, created_source: row.created_source,
+            labels: labels.all(row.id).map(item => item.label) };
+          const fresh = await authority.importFrozen(workspaceId, row.id, {
+            assignedUserId: row.assigned_user_id, assignedUserName: row.assigned_user_name, suppressed: Boolean(row.suppressed)
+          }, async tx => {
+            const contact = await repository.readContactInTransaction(tx, workspaceId, row.id, { lock: true });
+            if (contact?.channel !== 'demo' || contact.address !== row.address) return false;
+            await display.importInTransaction(tx, workspaceId, row.id, presentation);
+            return true;
+          });
+          if (fresh) imported += 1;
+          else replayed += 1;
+        }
+        return { imported, replayed };
+      } finally { source.close(); }
+    },
     async prepareWorkspace(workspaceId) {
       await mediaRefs.assertIndexed(workspaceId);
       if (attachments) await mediaRefs.assertLegacyReservations(workspaceId);
       await display.assertImported(workspaceId);
+      await scheduleHistory.assertImported(workspaceId);
       const baseline = await catalogs.readOperationalCatalog(workspaceId);
       operationalCatalogs.set(workspaceId, baseline);
       stageHistories.set(workspaceId, await catalogs.readStageHistory(workspaceId, baseline));
@@ -208,13 +251,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'DELETE' && /^\/api\/leads\/\d+\/scheduled\/(?:[1-9]\d{0,15}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(path)) return;
       throw unavailable();
     },
-    attach({ workspaceId, directory: workspaceDirectory, auth }) {
-      const legacyInbox = join(workspaceDirectory, 'inbox.sqlite');
-      const source = existsSync(legacyInbox) ? new DatabaseSync(legacyInbox, { readOnly: true }) : null;
-      const recoveredSchedules = source?.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovered_manual_sends' AND type='table'").get();
-      const schedules = source?.prepare(`SELECT s.*, ${recoveredSchedules ? 'r.intent_id' : 'NULL'} AS recovered_intent
-        FROM scheduled_messages s ${recoveredSchedules ? 'LEFT JOIN recovered_manual_sends r ON r.schedule_id=s.id' : ''}
-        WHERE s.lead_id=? ORDER BY s.due_at DESC,s.id LIMIT 100`);
+    attach({ workspaceId, auth }) {
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true } = {}) {
         const numericId = Number(id);
         if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
@@ -256,7 +293,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         async schedules(leadId) {
           const current = await durable.schedules(leadId);
           const transferred = new Set(current.map(job => job.id));
-          const frozen = (schedules?.all(leadId) ?? []).map(({ recovered_intent: intentId, ...row }) => ({ ...row, id: intentId ?? row.id }));
+          const frozen = await scheduleHistory.read(workspaceId, leadId);
           return current.concat(frozen.filter(job => !transferred.has(job.id))).slice(0, 100);
         },
         async attachment(mediaId, { canReadLead }) {
@@ -400,29 +437,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             }), nativeLabels: [], channels: [], defaultChannelId: null, canManageCatalog: false, canManageRouting: false };
         },
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
-        closeSource: () => source?.close(),
-        async importLeadAuthority() {
-          let imported = 0, replayed = 0;
-          const labels = source.prepare('SELECT label FROM lead_labels WHERE lead_id=? ORDER BY label_key');
-          for (const row of source.prepare(`SELECT l.id,l.address,l.assigned_user_id,l.assigned_user_name,o.lead_id IS NOT NULL AS suppressed,
-              l.handoff,l.draft,l.created_at,l.created_source
-            FROM leads l LEFT JOIN opt_out o ON o.lead_id=l.id WHERE l.channel='demo' ORDER BY l.id`).iterate()) {
-            const presentation = { handoff: row.handoff === 1 ? true : row.handoff === 0 ? false : null,
-              draft: row.draft, created_at: row.created_at, created_source: row.created_source,
-              labels: labels.all(row.id).map(item => item.label) };
-            const fresh = await authority.importFrozen(workspaceId, row.id, {
-              assignedUserId: row.assigned_user_id, assignedUserName: row.assigned_user_name, suppressed: Boolean(row.suppressed)
-            }, async tx => {
-              const contact = await repository.readContactInTransaction(tx, workspaceId, row.id, { lock: true });
-              if (contact?.channel !== 'demo' || contact.address !== row.address) return false;
-              await display.importInTransaction(tx, workspaceId, row.id, presentation);
-              return true;
-            });
-            if (fresh) imported += 1;
-            else replayed += 1;
-          }
-          return { imported, replayed };
-        },
         importLegacySchedule({ legacyScheduleId, upload, ...command }) {
           if (upload && !mediaStore) {
             throw Object.assign(new Error('Provisione o volume privado antes de importar mídia agendada.'), { code: 'DEMO_LEGACY_SCHEDULE_INVALID' });
