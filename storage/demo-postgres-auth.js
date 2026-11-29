@@ -1,6 +1,6 @@
 import { AuthError, assertWorkspaceIdentity } from '../auth.js';
 import { formatAuthCookie, hashAuthToken, readAuthCookie, sessionTtlMs } from '../auth-session.js';
-import { isPostgresWorkspaceId } from './postgres.js';
+import { isPostgresWorkspaceId, withPostgresTransaction } from './postgres.js';
 import { hasPermission, permissionMetadata } from '../permissions.js';
 
 const tokenHashFor = request => {
@@ -10,16 +10,15 @@ const tokenHashFor = request => {
 const sessionRequired = () => new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
-export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.now }) {
+export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
     const scope = hash && await sessions.read(hash, tx);
     if (!scope) return null;
     const member = await identity.browserIdentity(scope.workspaceId, scope.userId, tx);
-    if (member?.accessVersion !== scope.accessVersion
-      || (mfa?.requiresProof(member.user) && !await mfa.proofValid(member.user, scope.proof, tx))) return null;
-    return { user: member.user, hash, expiresAt: scope.expiresAt, proof: scope.proof };
+    if (member?.accessVersion !== scope.accessVersion || (mfa && !await mfa.sessionValid(member.user, scope, tx))) return null;
+    return { user: member.user, hash, expiresAt: scope.expiresAt, proof: scope.proof, credentialEpoch: scope.credentialEpoch };
   }
 
   async function requireContext(request, tx) {
@@ -41,8 +40,9 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.n
   async function issueLogin(member, request, proof, transaction) {
     const { user, accessVersion } = member;
     const expiresAt = clock() + sessionTtlMs;
+    const credentialEpoch = await mfa?.sessionEpoch(user.id, transaction);
     const token = await sessions.issue({ workspaceId: user.workspaceId, userId: user.id, accessVersion, expiresAt,
-      previousHash: tokenHashFor(request), proof }, transaction);
+      previousHash: tokenHashFor(request), proof, credentialEpoch }, transaction);
     if (!token) throw sessionRequired();
     return { user, cookie: formatAuthCookie(request, { token }) };
   }
@@ -57,18 +57,20 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.n
 
   async function switchWorkspace(workspaceId, request) {
     if (!isPostgresWorkspaceId(workspaceId)) throw new AuthError(400, 'Escolha uma conta de trabalho válida.');
-    const { user: active, hash, expiresAt, proof } = await requireContext(request);
-    assertWorkspaceIdentity(request, active);
-    const member = await identity.browserIdentity(workspaceId, active.id);
-    if (!member) throw new AuthError(403, 'Você não tem acesso a esta conta de trabalho.');
-    const { user, accessVersion } = member;
-    if (mfa?.requiresProof(user) && !await mfa.proofValid(user, proof)) {
-      throw new AuthError(409, 'Entre com sua senha e sua chave de acesso nesta conta de trabalho.', 'mfa_reauthentication_required');
-    }
-    const token = await sessions.issue({ workspaceId, userId: user.id, accessVersion, expiresAt,
-      previousHash: hash, requirePrevious: true, proof });
-    if (!token) throw sessionRequired();
-    return { user, cookie: formatAuthCookie(request, { token, ttl: Math.max(0, expiresAt - clock()) }) };
+    return withPostgresTransaction(writePool, async tx => {
+      const { user: active, hash, expiresAt, proof, credentialEpoch } = await requireContext(request, tx);
+      assertWorkspaceIdentity(request, active);
+      const member = await identity.browserIdentity(workspaceId, active.id, tx);
+      if (!member) throw new AuthError(403, 'Você não tem acesso a esta conta de trabalho.');
+      const { user, accessVersion } = member;
+      if (mfa && !await mfa.sessionValid(user, { credentialEpoch, proof }, tx)) {
+        throw new AuthError(409, 'Entre com sua senha e sua chave de acesso nesta conta de trabalho.', 'mfa_reauthentication_required');
+      }
+      const token = await sessions.issue({ workspaceId, userId: user.id, accessVersion, expiresAt,
+        previousHash: hash, requirePrevious: true, proof, credentialEpoch }, tx);
+      if (!token) throw sessionRequired();
+      return { user, cookie: formatAuthCookie(request, { token, ttl: Math.max(0, expiresAt - clock()) }) };
+    });
   }
 
   async function logout(request) {
@@ -90,6 +92,23 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.n
     return formatAuthCookie(request, { clear: true });
   }
 
+  async function readManagement(request, tx) {
+    const session = await readSessionContext(request, tx);
+    if (!session || !await mfa.hasProof(session.user.id, session.proof, tx)) return null;
+    assertWorkspaceIdentity(request, session.user);
+    return session;
+  }
+
+  async function requireManagement(request) {
+    mfa.requireHttps(request);
+    const { user, proof } = await requireContext(request);
+    assertWorkspaceIdentity(request, user);
+    if (!await mfa.hasProof(user.id, proof)) {
+      throw new AuthError(409, 'Entre com senha e chave de acesso para gerenciar seus dispositivos.', 'mfa_reauthentication_required');
+    }
+    return user;
+  }
+
   return {
     status: identity.status,
     getWorkspace: identity.getWorkspace,
@@ -102,6 +121,19 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.n
       try {
         if (method === 'GET' && path === '/api/auth/status') json(response, 200, identity.status());
         else if (method === 'GET' && path === '/api/auth/me') json(response, 200, { user: (await requireContext(request)).user });
+        else if (method === 'GET' && path === '/api/auth/connected') {
+          const { user, expiresAt, proof } = await requireContext(request);
+          const mfaAvailable = Boolean(mfa && await mfa.hasProof(user.id, proof));
+          await requireWorkspace(request, user.workspaceId);
+          json(response, 200, { currentUserId: user.id, canConnect: false, mfaAvailable,
+            accounts: [{ id: user.id, email: user.email, name: user.name, workspaceId: user.workspaceId,
+              workspaceName: user.workspace.name, expiresAt, active: true }] });
+        } else if (method === 'GET' && path === '/api/accounts') {
+          const user = await requireWorkspace(request);
+          const workspaces = await identity.listWorkspaces(user.id);
+          const active = await requireWorkspace(request, user.workspaceId);
+          json(response, 200, { user: active, currentWorkspaceId: user.workspaceId, workspaces, canCreate: false });
+        }
         else if (method === 'GET' && path === '/api/permissions') {
           await requireWorkspace(request);
           json(response, 200, permissionMetadata());
@@ -134,12 +166,38 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.n
           const result = path === '/api/auth/login' ? await login(data, request) : await switchWorkspace(data.workspaceId, request);
           response.setHeader('Set-Cookie', result.cookie);
           json(response, result.mfa ? 202 : 200, result.mfa ? { mfa: result.mfa } : { user: result.user });
+        } else if (method === 'GET' && path === '/api/auth/mfa/credentials' && mfa) {
+          const user = await requireManagement(request);
+          const credentials = await mfa.inventory(user.id);
+          await requireManagement(request);
+          json(response, 200, { credentials });
+        } else if (method === 'POST' && mfa && ['/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) {
+          mfa.requireHttps(request, true);
+          const user = await requireManagement(request);
+          const data = await readJson(request, 8192);
+          const member = await identity.verifyPasswordIdentity({ email: user.email, password: data?.password, workspaceId: user.workspaceId },
+            request, { strictWorkspace: true });
+          if (!member) throw sessionRequired();
+          const result = await mfa.startManagement(member, request, {
+            operation: path.endsWith('/register') ? 'backup_authentication' : 'revoke',
+            reference: path.endsWith('/revoke') ? data?.id : undefined, readManagement: tx => readManagement(request, tx)
+          });
+          response.setHeader('Set-Cookie', result.cookie);
+          json(response, 202, { mfa: result.mfa });
         } else if (method === 'POST' && path === '/api/auth/mfa/finish' && mfa) {
-          const result = await mfa.finish(await readJson(request, 24 * 1024), request, tokenHashFor(request),
-            (member, proof, tx) => issueLogin(member, request, proof, tx));
+          const result = await mfa.finish(await readJson(request, 24 * 1024), request, tokenHashFor(request), {
+            issue: (member, proof, tx) => issueLogin(member, request, proof, tx),
+            readManagement: tx => readManagement(request, tx)
+          });
           if (!result) throw new AuthError(400, 'Não foi possível verificar a chave de acesso. Entre novamente e confirme com seu dispositivo.', 'mfa_invalid');
-          response.setHeader('Set-Cookie', [result.cookie, mfa.clearCookie(request)]);
-          json(response, 200, { user: result.user });
+          if (result.mfa) {
+            response.setHeader('Set-Cookie', result.cookie);
+            json(response, 202, { mfa: result.mfa });
+          } else {
+            response.setHeader('Set-Cookie', [...(result.cookie ? [result.cookie] : []), mfa.clearCookie(request)]);
+            const { cookie, ...payload } = result;
+            json(response, 200, payload);
+          }
         } else if (method === 'POST' && path === '/api/auth/logout') {
           const cookie = await logout(request);
           response.setHeader('Set-Cookie', mfa ? [cookie, mfa.clearCookie(request)] : cookie);

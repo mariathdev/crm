@@ -448,9 +448,9 @@ async function exerciseImportedWebAuthn() {
         webAuthnReplayed: replayed, replayed });
       assert.equal(digest(), acceptedSource);
     }
+    let switchedCookie;
     renameSync(source, source + '.hold');
     try {
-      let switchedCookie;
       await withServer(dataDirectory, null, async api => {
         assert.equal((await api('/api/auth/me', undefined, previousCookie, headers)).status, 401);
         const missing = await api('/api/auth/login', { email: unenrolledEmail, password }, undefined, headers);
@@ -493,6 +493,15 @@ async function exerciseImportedWebAuthn() {
     assert.equal(actual.createdAt, original.created_at);
     assert.ok(actual.lastUsedAt >= original.last_used_at);
 
+    renameSync(source, source + '.hold');
+    try {
+      await exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie: switchedCookie });
+    } finally { renameSync(source + '.hold', source); }
+    assert.equal(digest(), acceptedSource);
+    const modifiedDestination = await importKeys();
+    assert.equal(modifiedDestination.code, 1);
+    assert.ok(modifiedDestination.stderr.includes('DEMO_WEBAUTHN_IMPORT_MISMATCH'));
+
     inspect(sqlite => sqlite.prepare('UPDATE auth_mfa_credentials SET counter=9 WHERE id=?').run(original.id));
     const changed = await importKeys();
     assert.equal(changed.code, 1);
@@ -505,6 +514,76 @@ async function exerciseImportedWebAuthn() {
     await pool.end();
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+async function exerciseWebAuthnManagement({ dataDirectory, pool, origin, password, original, device, signedCookie }) {
+  const reserve = syntheticWebAuthnDevice(origin);
+  const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
+  const options = { demoWriter: true, mfaOrigin: origin };
+  const post = (api, path, data, cookie) => api('/api/auth/' + path, data, cookie, headers);
+  const keys = (api, cookie) => api('/api/auth/mfa/credentials', undefined, cookie, headers);
+  const finish = (api, pending, authenticate, counter) => {
+    const challenge = JSON.parse(pending.body).mfa;
+    return post(api, 'mfa/finish', { id: challenge.id, credential: authenticate(challenge, { counter }) }, pending.cookie);
+  };
+  const login = api => post(api, 'login', { email: ownerEmail, password });
+  let reserveReference;
+  await withServer(dataDirectory, null, async api => {
+    const connected = await api('/api/auth/connected', undefined, signedCookie, headers);
+    assert.equal(connected.status, 200, connected.body);
+    const sessionDirectory = JSON.parse(connected.body);
+    assert.equal(sessionDirectory.currentUserId, 'owner');
+    assert.equal(sessionDirectory.canConnect, false);
+    assert.equal(sessionDirectory.mfaAvailable, true);
+    const workspaces = await api('/api/accounts', undefined, signedCookie, headers);
+    assert.equal(workspaces.status, 200, workspaces.body);
+    assert.deepEqual(JSON.parse(workspaces.body).workspaces.map(row => row.id), ['default']);
+    assert.equal(JSON.parse(workspaces.body).canCreate, false);
+    const listed = await keys(api, signedCookie);
+    assert.equal(listed.status, 200, listed.body);
+    assert.deepEqual(JSON.parse(listed.body).credentials.map(key => key.id), [original.reference]);
+    assert.equal((await post(api, 'mfa/revoke', { id: original.reference, password }, signedCookie)).status, 409);
+    assert.equal((await post(api, 'mfa/register', { password: randomBytes(24).toString('base64url') }, signedCookie)).status, 401);
+    const begin = await post(api, 'mfa/register', { password, id: 'campo-ignorado'.repeat(400) }, signedCookie);
+    assert.equal(begin.status, 202, begin.body);
+    assert.equal(JSON.parse(begin.body).mfa.type, 'authenticate');
+    const second = await finish(api, begin, device, 9);
+    assert.equal(second.status, 202, second.body);
+    assert.equal(JSON.parse(second.body).mfa.type, 'register');
+    const added = await finish(api, second, reserve, 0);
+    assert.equal(added.status, 200, added.body);
+    const { credentials } = JSON.parse(added.body);
+    assert.equal(credentials.length, 2);
+    reserveReference = credentials.find(key => key.id !== original.reference).id;
+    assert.ok(credentials.every(key => Object.keys(key).sort().join(',') === 'createdAt,id,lastUsedAt'));
+    assert.equal((await finish(api, second, reserve, 0)).status, 400);
+  }, options);
+  await withServer(dataDirectory, null, async api => {
+    const secondSession = await finish(api, await login(api), reserve, 1);
+    assert.equal(secondSession.status, 200, secondSession.body);
+    const pendingBackup = await post(api, 'mfa/register', { password }, secondSession.cookie);
+    assert.equal(pendingBackup.status, 202, pendingBackup.body);
+    const request = await post(api, 'mfa/revoke', { id: original.reference, password }, signedCookie);
+    assert.equal(request.status, 202, request.body);
+    const revoked = await finish(api, request, reserve, 2);
+    assert.equal(revoked.status, 200, revoked.body);
+    assert.deepEqual(JSON.parse(revoked.body), { revoked: true });
+    for (const previous of [signedCookie, secondSession.cookie]) {
+      assert.equal((await api('/api/auth/me', undefined, previous, headers)).status, 401);
+    }
+    assert.equal((await api('/api/auth/connected', undefined, secondSession.cookie, headers)).status, 401);
+    assert.equal((await finish(api, pendingBackup, reserve, 3)).status, 400);
+    assert.equal((await finish(api, await login(api), device, 10)).status, 400);
+    const renewed = await finish(api, await login(api), reserve, 3);
+    assert.equal(renewed.status, 200, renewed.body);
+    assert.deepEqual(JSON.parse((await keys(api, renewed.cookie)).body).credentials.map(key => key.id), [reserveReference]);
+    assert.equal((await post(api, 'mfa/revoke', { id: reserveReference, password }, renewed.cookie)).status, 409);
+    await assert.rejects(withPostgresTransaction(pool, async tx => {
+      await tx.query("SELECT pg_catalog.set_config('crm.auth_actor', 'owner', true)");
+      await tx.query('UPDATE crm.auth_webauthn_credentials SET revoked_at=NULL WHERE credential_hash=$1', [hashAuthToken(original.id)]);
+    }), { code: '23514' });
+    assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
+  }, options);
 }
 
 async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces }) {
@@ -709,6 +788,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await assert.rejects(pool.query('SELECT crm.reset_auth_sessions()'), { code: '42501' });
     assert.equal((await api('/api/auth/me', undefined, owner.cookie)).status, 200);
     assert.equal((await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, restricted.cookie)).status, 403);
+    const otherWorkspaces = await api('/api/accounts', undefined, restricted.cookie);
+    assert.equal(otherWorkspaces.status, 200, otherWorkspaces.body);
+    assert.deepEqual(JSON.parse(otherWorkspaces.body).workspaces.map(workspace => workspace.id), ['default']);
     assert.equal((await api('/api/team', undefined, restricted.cookie)).status, 403);
     assert.equal((await patchScheduler(api, restricted.cookie, { active: false })).status, 403);
     assert.equal((await api('/api/team/owner', { active: false }, owner.cookie, {}, 'PATCH')).status, 409);

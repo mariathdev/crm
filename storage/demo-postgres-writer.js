@@ -25,7 +25,7 @@ import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-le
 import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/permissions', '/api/team']);
+const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions', '/api/team']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
@@ -136,7 +136,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
         identity, sessions, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
-      return createDemoPostgresAuth({ identity, sessions, mfa });
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool });
     },
     activateWebAuthn: () => withPostgresTransaction(writerPool, tx => prepareDemoWebAuthnPolicy(tx, mfaOrigin?.origin,
       { activate: true, syntheticEnrollment: webAuthnEnrollment === 'synthetic' })),
@@ -168,7 +168,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
-      if (mfaOrigin && method === 'POST' && path === '/api/auth/mfa/finish') return;
+      if (mfaOrigin && method === 'GET' && path === '/api/auth/mfa/credentials') return;
+      if (mfaOrigin && method === 'POST' && ['/api/auth/mfa/finish', '/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) return;
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;

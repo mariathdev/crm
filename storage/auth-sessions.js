@@ -43,14 +43,14 @@ export function createAuthSessionRepository({ pool, keyProvider }) {
       return readToken(tx, tokenHash);
     },
 
-    async issue({ workspaceId, userId, accessVersion, expiresAt, previousHash, requirePrevious = false, proof }, transaction) {
+    async issue({ workspaceId, userId, accessVersion, expiresAt, previousHash, requirePrevious = false, proof, credentialEpoch }, transaction) {
       if (!isPostgresWorkspaceId(workspaceId) || !userId || !isLegacyActorId(userId) || !Number.isSafeInteger(expiresAt)
         || typeof accessVersion !== 'string' || !versionPattern.test(accessVersion)
         || (requirePrevious && !previousHash)) throw new TypeError('Informe o escopo válido da sessão.');
       const token = randomBytes(32).toString('base64url');
       const tokenHash = hashAuthToken(token);
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(tokenHash),
-        { workspaceId, userId, accessVersion, expiresAt, ...(proof && { proof }) });
+        { workspaceId, userId, accessVersion, expiresAt, ...(proof && { proof }), ...(credentialEpoch && { credentialEpoch }) });
       async function issueInTransaction(tx) {
         if (previousHash && !await deleteToken(tx, previousHash, { activeOnly: requirePrevious }) && requirePrevious) return null;
         await scopeToken(tx, tokenHash);

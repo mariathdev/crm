@@ -311,10 +311,20 @@ def check_transitions(browser, origin, directory, env, owner, page, cdp, device,
 def check_factor_management(origin, directory, owner, page, cdp, device, password):
     original = api(owner, origin, '/auth/mfa/credentials')['credentials'][0]['id']
     api(owner, origin, '/auth/mfa/revoke', 409, data={'id': original, 'password': password})
+    connected_without_aliases = {**api(owner, origin, '/auth/connected'), 'canConnect': False}
+
+    def only_current_identity(route):
+        route.fulfill(status=200, json=connected_without_aliases)
+
+    page.route('**/api/auth/connected', only_current_identity)
     page.goto(origin + '/', wait_until='domcontentloaded')
     page.locator('#workspace-menu').click()
     page.locator('[data-account-tab=users]').click()
     section = page.locator('#account-center form').filter(has_text='Chaves de acesso')
+    expect(section).to_be_visible()
+    expect(page.get_by_role('button', name='Conectar usuário', exact=True)).to_have_count(0)
+    expect(page.get_by_role('button', name='Sair de todos os usuários', exact=True)).to_have_count(0)
+    page.unroute('**/api/auth/connected', only_current_identity)
     section.get_by_label('Sua senha').fill(password)
     section.get_by_role('button', name='Cadastrar outra chave').click()
     authenticate = page.get_by_role('button', name='Confirmar chave de acesso')

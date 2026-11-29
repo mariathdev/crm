@@ -307,6 +307,13 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
         return { member: memberDto(after, profile) };
       }),
       verifyPasswordIdentity,
+      listWorkspaces: userId => withPostgresTransaction(pool, async tx => {
+        const memberships = new Map((await readMemberships(tx, { userId })).filter(row => row.active).map(row => [row.workspaceId, row]));
+        return workspaces.filter(workspace => memberships.has(workspace.id)).map(workspace => {
+          const { role, jobRole, name } = memberships.get(workspace.id);
+          return { id: workspace.id, name: workspace.name, role, jobRole, memberName: name };
+        });
+      }),
       guardAttempts
     };
   }

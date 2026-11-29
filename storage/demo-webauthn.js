@@ -17,6 +17,14 @@ const credentialContext = (userId, hash) => ({ workspaceId: 'default', purpose: 
 const challengeContext = (hash, id) => ({ workspaceId: 'default', purpose: 'auth-webauthn-challenge', recordId: JSON.stringify([hash, id]) });
 const importDomain = 'webauthn-credenciais';
 const importBatchId = deterministicImportBatchId([importDomain, 1]);
+const referencePattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const managementOperations = new Set(['backup_authentication', 'backup', 'revoke']);
+const credentialReference = (userId, record) => record.reference ?? deterministicImportBatchId(['webauthn-reference', userId, record.id]);
+const activeCredentials = records => records.filter(record => !record.revokedAt);
+const credentialEpoch = records => {
+  const revoked = records.filter(record => record.revokedAt).map(record => record.id).sort();
+  return revoked.length ? hashAuthToken(JSON.stringify(revoked)) : undefined;
+};
 
 async function hasCredentialImport(tx) {
   await scope(tx, 'crm.workspace_id', 'default');
@@ -44,13 +52,14 @@ function createCredentialStore(keyProvider, origin) {
   const encryption = createRecordEncryption(keyProvider);
   async function read(tx, userId) {
     await scope(tx, 'crm.auth_actor', userId);
-    const { rows } = await tx.query(`SELECT credential_hash,sign_count,${fields} FROM crm.auth_webauthn_credentials
+    const { rows } = await tx.query(`SELECT credential_hash,sign_count,revoked_at,${fields} FROM crm.auth_webauthn_credentials
       WHERE user_id = $1 ORDER BY credential_hash`, [userId]);
     const result = [];
     for (const row of rows) {
       const record = await encryption.open(credentialContext(userId, row.credential_hash), row);
       if (record.origin !== origin || hashAuthToken(record.id) !== row.credential_hash
-        || String(record.counter) !== row.sign_count) throw new Error('Credencial WebAuthn inválida.');
+        || String(record.counter) !== row.sign_count
+        || (record.revokedAt ? String(record.revokedAt) : null) !== row.revoked_at) throw new Error('Credencial WebAuthn inválida.');
       result.push(record);
     }
     return result;
@@ -63,14 +72,15 @@ function createCredentialStore(keyProvider, origin) {
     const result = await tx.query(insert
       ? `INSERT INTO crm.auth_webauthn_credentials (user_id,credential_hash,envelope_version,key_id,nonce,tag,ciphertext,sign_count)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (credential_hash) DO NOTHING`
-      : `UPDATE crm.auth_webauthn_credentials SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7,sign_count=$8
-        WHERE user_id=$1 AND credential_hash=$2`, [userId, hash, ...values(record), credential.counter]);
+      : `UPDATE crm.auth_webauthn_credentials SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7,sign_count=$8,revoked_at=$9
+        WHERE user_id=$1 AND credential_hash=$2`,
+    [userId, hash, ...values(record), credential.counter, ...(insert ? [] : [credential.revokedAt ?? null])]);
     return result.rowCount === 1 ? hash : null;
   }
   return { read, write };
 }
 
-function immutableCredential({ counter, lastUsedAt, backedUp, ...identity }) {
+function immutableCredential({ counter, lastUsedAt, backedUp, revokedAt, ...identity }) {
   return identity;
 }
 
@@ -126,14 +136,15 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
     }
   }
 
-  async function credentials(tx, userId) {
-    return (await store.read(tx, userId)).map(record => ({ ...record, public_key: Buffer.from(record.public_key, 'base64url') }));
+  function inventory(userId, active) {
+    return active.map(row => ({ id: credentialReference(userId, row), createdAt: row.createdAt, lastUsedAt: row.lastUsedAt }))
+      .sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
   }
 
-  async function audit(tx, { userId, workspaceId, challengeId, mode }, event, { completed = false, allowExisting = false } = {}) {
+  async function audit(tx, { userId, workspaceId, challengeId, mode, operation = 'login', reference }, event, { completed = false, allowExisting = false } = {}) {
     const id = completed ? challengeId : randomUUID();
     const record = await encryption.seal({ workspaceId, purpose: 'auth-webauthn-audit', recordId: id },
-      { userId, challengeId, mode, event, at: clock() });
+      { userId, challengeId, mode, operation, reference, event, at: clock() });
     await scope(tx, 'crm.workspace_id', workspaceId);
     await tx.query(`INSERT INTO crm.auth_webauthn_audit (workspace_id,id,envelope_version,key_id,nonce,tag,ciphertext)
       VALUES ($1,$2,$3,$4,$5,$6,$7)${allowExisting ? ' ON CONFLICT (workspace_id, id) DO NOTHING' : ''}`,
@@ -142,8 +153,10 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
 
   async function openChallenge(hash, id, row) {
     const binding = await encryption.open(challengeContext(hash, id), row);
-    if (binding.challengeId !== id || String(binding.expiresAt) !== row.expires_at
-      || !['register', 'authenticate'].includes(binding.mode)) throw new Error('Desafio WebAuthn inválido.');
+    if (binding.challengeId !== id || String(binding.expiresAt) !== row.expires_at || !['register', 'authenticate'].includes(binding.mode)
+      || (binding.operation !== undefined && binding.operation !== 'login' && !managementOperations.has(binding.operation))) {
+      throw new Error('Desafio WebAuthn inválido.');
+    }
     return binding;
   }
 
@@ -158,30 +171,67 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
     return true;
   }
 
-  async function applyProof(tx, userId, stored, mode, proof) {
-    if (!proof || (mode === 'register' && stored.length !== 0)) return null;
+  async function applyProof(tx, userId, active, mode, operation, proof) {
+    if (!proof) return null;
     const registered = mode === 'register';
-    const prior = stored.find(row => row.id === proof.credentialID);
+    if (registered && (operation === 'backup' ? active.length < 1 || active.length >= 5 : active.length !== 0)) return null;
+    const prior = active.find(row => row.id === proof.credentialID);
     if (!registered && !prior) return null;
     const credential = registered ? { origin: originUrl.origin, id: proof.credential.id,
+      reference: randomUUID(),
       public_key: Buffer.from(proof.credential.publicKey).toString('base64url'), counter: proof.credential.counter,
       device_type: proof.credentialDeviceType, backedUp: proof.credentialBackedUp, createdAt: clock(), lastUsedAt: null }
-      : { ...prior, public_key: prior.public_key.toString('base64url'), counter: proof.newCounter, backedUp: proof.credentialBackedUp,
+      : { ...prior, counter: proof.newCounter, backedUp: proof.credentialBackedUp,
         lastUsedAt: Math.max(clock(), prior.lastUsedAt ?? prior.createdAt) };
     const credentialHash = await store.write(tx, userId, credential, { insert: registered });
     return credentialHash ? { credentialHash, verifiedAt: clock() } : null;
   }
 
+  function proofValid(records, proof) {
+    const now = clock();
+    return Boolean(proof && /^[a-f0-9]{64}$/.test(proof.credentialHash) && Number.isSafeInteger(proof.verifiedAt)
+      && proof.verifiedAt <= now && now - proof.verifiedAt < proofLifetime
+      && activeCredentials(records).some(row => hashAuthToken(row.id) === proof.credentialHash));
+  }
+
+  function readForUser(userId, tx, select) {
+    const load = async connection => select(await store.read(connection, userId));
+    return tx ? load(tx) : withPostgresTransaction(pool, load);
+  }
+
+  async function issueChallenge(tx, { member, active, records, operation, mode, previousHash, sourceActive, reference }, request) {
+    const { user, accessVersion } = member;
+    const bytes = randomBytes(32);
+    const publicKey = await ceremony.options({ mode, bytes, user, credentials: active });
+    const token = randomBytes(32).toString('base64url');
+    const hash = hashAuthToken(token);
+    const challengeId = randomUUID();
+    const expiresAt = clock() + challengeLifetime;
+    const binding = { challengeId, userId: user.id, workspaceId: user.workspaceId, mode, operation, reference,
+      challenge: bytes.toString('base64url'), accessVersion, previousHash, sourceActive, expiresAt, credentialEpoch: credentialEpoch(records) };
+    const record = await encryption.seal(challengeContext(hash, challengeId), binding);
+    await discard(tx, readAuthCookie(request, cookieName), 'challenge_replaced');
+    await scope(tx, 'crm.webauthn_cookie', hash);
+    await tx.query(`INSERT INTO crm.auth_webauthn_challenges (cookie_hash,id,expires_at,envelope_version,key_id,nonce,tag,ciphertext)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [hash, challengeId, expiresAt, ...values(record)]);
+    await audit(tx, binding, mode + '_started');
+    return { mfa: { id: challengeId, type: mode, publicKey },
+      cookie: formatAuthCookie(request, { token, name: cookieName, ttl: challengeLifetime }) };
+  }
+
   return {
     requiresProof: requiresMfaProof,
     requireHttps,
-    async proofValid(user, proof, tx) {
-      const now = clock();
-      if (!proof || !/^[a-f0-9]{64}$/.test(proof.credentialHash) || !Number.isSafeInteger(proof.verifiedAt)
-        || proof.verifiedAt > now || now - proof.verifiedAt >= proofLifetime) return false;
-      const exists = async connection => (await credentials(connection, user.id))
-        .some(row => hashAuthToken(row.id) === proof.credentialHash);
-      return tx ? exists(tx) : withPostgresTransaction(pool, exists);
+    sessionEpoch: (userId, tx) => readForUser(userId, tx, credentialEpoch),
+    sessionValid(user, { credentialEpoch: expectedEpoch, proof }, tx) {
+      return readForUser(user.id, tx, records => credentialEpoch(records) === expectedEpoch
+        && (!requiresMfaProof(user) || proofValid(records, proof)));
+    },
+    hasProof(userId, proof, tx) {
+      return readForUser(userId, tx, records => proofValid(records, proof));
+    },
+    inventory(userId) {
+      return readForUser(userId, null, records => inventory(userId, activeCredentials(records)));
     },
     start(member, request, previousHash) {
       return withPostgresTransaction(writePool, async tx => {
@@ -189,32 +239,44 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         const fresh = await identity.browserIdentity(user.workspaceId, user.id, tx);
         if (fresh?.accessVersion !== accessVersion) throw new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
         const attempt = await identity.guardAttempts(tx, request, 'mfa-start', user.id);
-        const stored = await credentials(tx, user.id);
-        if (!stored.length && !await canEnroll(tx)) {
+        const records = await store.read(tx, user.id);
+        const active = activeCredentials(records);
+        if (!active.length && !await canEnroll(tx)) {
           throw new AuthError(409, 'A chave WebAuthn precisa estar cadastrada antes do acesso.', 'mfa_credentials_unavailable');
         }
-        const mode = stored.length ? 'authenticate' : 'register';
-        const bytes = randomBytes(32);
-        const publicKey = await ceremony.options({ mode, bytes, user, credentials: stored });
-        const token = randomBytes(32).toString('base64url');
-        const hash = hashAuthToken(token);
-        const challengeId = randomUUID();
-        const expiresAt = clock() + challengeLifetime;
         const sourceActive = Boolean(previousHash && await sessions.read(previousHash, tx));
-        const binding = { challengeId, userId: user.id, workspaceId: user.workspaceId, mode,
-          challenge: bytes.toString('base64url'), accessVersion, previousHash, sourceActive, expiresAt };
-        const record = await encryption.seal(challengeContext(hash, challengeId), binding);
-        await discard(tx, readAuthCookie(request, cookieName), 'challenge_replaced');
-        await scope(tx, 'crm.webauthn_cookie', hash);
-        await tx.query(`INSERT INTO crm.auth_webauthn_challenges (cookie_hash,id,expires_at,envelope_version,key_id,nonce,tag,ciphertext)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [hash, challengeId, expiresAt, ...values(record)]);
-        await audit(tx, binding, mode + '_started');
+        const result = await issueChallenge(tx, { member, active, records, operation: 'login',
+          mode: active.length ? 'authenticate' : 'register', previousHash, sourceActive }, request);
         await attempt.count();
-        return { mfa: { id: challengeId, type: mode, publicKey },
-          cookie: formatAuthCookie(request, { token, name: cookieName, ttl: challengeLifetime }) };
+        return result;
       });
     },
-    async finish(data, request, previousHash, issue) {
+    startManagement(member, request, { operation, reference, readManagement }) {
+      return withPostgresTransaction(writePool, async tx => {
+        const current = await readManagement(tx);
+        if (!current || current.user.id !== member.user.id || current.user.workspaceId !== member.user.workspaceId
+          || current.user.permissionRevision !== member.user.permissionRevision) {
+          throw new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
+        }
+        const fresh = await identity.browserIdentity(member.user.workspaceId, member.user.id, tx);
+        if (fresh?.accessVersion !== member.accessVersion) throw new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
+        const records = await store.read(tx, member.user.id);
+        const active = activeCredentials(records);
+        if (operation === 'backup_authentication' && active.length >= 5) throw new AuthError(409, 'Use até cinco chaves de acesso por pessoa.');
+        if (operation === 'revoke') {
+          if (typeof reference !== 'string' || !referencePattern.test(reference)) throw new AuthError(400, 'Escolha uma chave de acesso válida.');
+          if (active.length <= 1) throw new AuthError(409, 'Cadastre uma segunda chave de acesso antes de revogar a última.');
+          if (!active.some(row => credentialReference(member.user.id, row) === reference)) throw new AuthError(404, 'Chave de acesso indisponível.');
+        }
+        const attempt = await identity.guardAttempts(tx, request, 'mfa-start', member.user.id);
+        const result = await issueChallenge(tx, { member, active, records, operation,
+          reference: operation === 'revoke' ? reference : undefined,
+          mode: 'authenticate', previousHash: current.hash, sourceActive: true }, request);
+        await attempt.count();
+        return result;
+      });
+    },
+    async finish(data, request, previousHash, { issue, readManagement }) {
       requireHttps(request, true);
       const token = readAuthCookie(request, cookieName);
       const id = data?.id;
@@ -231,6 +293,7 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         }
         const binding = await openChallenge(hash, id, row);
         const { userId, workspaceId, mode, expiresAt } = binding;
+        const operation = binding.operation ?? 'login';
         const attempt = await identity.guardAttempts(tx, request, 'mfa-proof', userId);
         await scope(tx, 'crm.workspace_id', workspaceId);
         const completed = await tx.query('SELECT 1 FROM crm.auth_webauthn_audit WHERE workspace_id=$1 AND id=$2', [workspaceId, id]);
@@ -246,18 +309,42 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         if (expiresAt <= clock() || binding.previousHash !== previousHash
           || (binding.sourceActive && !await sessions.read(previousHash, tx))) return reject();
         const member = await identity.browserIdentity(workspaceId, userId, tx);
-        if (!member || member.accessVersion !== binding.accessVersion || !requiresMfaProof(member.user)) return reject();
-        if (mode === 'register' && !await canEnroll(tx)) return reject();
-        const stored = await credentials(tx, userId);
-        const proof = await ceremony.verify({ ...binding, user_id: userId }, data.credential, stored.find(record => record.id === data.credential?.id));
+        if (!member || member.accessVersion !== binding.accessVersion) return reject();
+        if (operation === 'login') {
+          if (!requiresMfaProof(member.user) || (mode === 'register' && !await canEnroll(tx))) return reject();
+        } else {
+          const session = await readManagement(tx);
+          if (!session || session.hash !== binding.previousHash || session.user.id !== userId || session.user.workspaceId !== workspaceId
+            || (operation === 'backup') !== (mode === 'register')) return reject();
+        }
+        const records = await store.read(tx, userId);
+        if (credentialEpoch(records) !== binding.credentialEpoch) return reject();
+        const active = activeCredentials(records);
+        const revoking = operation === 'revoke' && active.find(item => credentialReference(userId, item) === binding.reference);
+        if (operation === 'revoke' && (!revoking || active.length <= 1)) return reject();
+        const candidate = active.find(record => record.id === data.credential?.id);
+        const credential = candidate && { ...candidate, public_key: Buffer.from(candidate.public_key, 'base64url') };
+        const proof = await ceremony.verify({ ...binding, user_id: userId }, data.credential, credential);
         if (expiresAt <= clock()) return reject();
-        const verified = await applyProof(tx, userId, stored, mode, proof);
+        const verified = await applyProof(tx, userId, active, mode, operation, proof);
         if (!verified) return reject();
-        const result = await issue(member, verified, tx);
         await audit(tx, binding, mode + '_succeeded', { completed: true });
         await attempt.clear();
         await attempt.clear('mfa-start');
-        return result;
+        if (operation === 'login') return issue(member, verified, tx);
+        const updated = await store.read(tx, userId);
+        const current = activeCredentials(updated);
+        if (operation === 'backup_authentication') {
+          return issueChallenge(tx, { member, active: current, records: updated, operation: 'backup', mode: 'register',
+            previousHash, sourceActive: true }, request);
+        }
+        if (operation === 'backup') return { credentials: inventory(userId, current) };
+        const target = current.find(item => item.id === revoking.id);
+        if (!await store.write(tx, userId, { ...target, revokedAt: clock() }, { insert: false })) {
+          throw new Error('A chave WebAuthn deixou de estar disponível.');
+        }
+        await audit(tx, binding, 'credential_revoked');
+        return { revoked: true, cookie: formatAuthCookie(request, { clear: true }) };
       });
     },
     clearCookie: request => formatAuthCookie(request, { name: cookieName, clear: true }),

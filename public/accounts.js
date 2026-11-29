@@ -29,7 +29,7 @@ async function switchAccount(path, data, workspaceId) {
     location.assign(workspaceLoginUrl(workspaceId));
   }
 }
-function renderWorkspaces(){const data=state.accounts;const current=data.currentWorkspaceId||state.me.workspaceId;const list=make('div',undefined,'ac-list');for(const workspace of data.workspaces||[]){const active=workspace.id===current;const e=row(workspace.name,[workspace.memberName||workspace.userName||(active?state.me.name:''),roleLabel(active?{...state.me,...workspace}:workspace)].filter(Boolean).join(' · '),{active});e.append(active?make('span','Conta atual','ac-badge'):button('Acessar conta',event=>mutate(()=>switchAccount('/accounts/switch',{workspaceId:workspace.id},workspace.id),'',event.currentTarget),'ac-secondary'));list.append(e);}body.append(list);const note=make('div',undefined,'ac-note');note.append(icon('shield'),make('p','Os números e leads ficam unificados dentro da conta de trabalho. Contas diferentes mantêm dados, agentes e fluxos separados.'));body.append(note);const form=make('form',undefined,'ac-create-form');form.append(make('h3','Criar uma conta de trabalho'));const name=input('text','Ex.: Minha empresa');name.required=true;name.maxLength=80;const submit=make('button','Criar conta','primary');submit.type='submit';form.append(field('Nome da conta',name),submit);form.onsubmit=async event=>{event.preventDefault();const ok=await mutate(()=>api('/accounts','POST',{name:name.value.trim()}),'Conta criada. Use “Acessar conta” para abrir.',submit);if(ok){name.value='';await load();report('Conta criada. Escolha “Acessar conta” para entrar.');}};body.append(form);}
+function renderWorkspaces(){const data=state.accounts;const current=data.currentWorkspaceId||state.me.workspaceId;const list=make('div',undefined,'ac-list');for(const workspace of data.workspaces||[]){const active=workspace.id===current;const e=row(workspace.name,[workspace.memberName||workspace.userName||(active?state.me.name:''),roleLabel(active?{...state.me,...workspace}:workspace)].filter(Boolean).join(' · '),{active});e.append(active?make('span','Conta atual','ac-badge'):button('Acessar conta',event=>mutate(()=>switchAccount('/accounts/switch',{workspaceId:workspace.id},workspace.id),'',event.currentTarget),'ac-secondary'));list.append(e);}body.append(list);const note=make('div',undefined,'ac-note');note.append(icon('shield'),make('p','Os números e leads ficam unificados dentro da conta de trabalho. Contas diferentes mantêm dados, agentes e fluxos separados.'));body.append(note);if(data.canCreate===false)return;const form=make('form',undefined,'ac-create-form');form.append(make('h3','Criar uma conta de trabalho'));const name=input('text','Ex.: Minha empresa');name.required=true;name.maxLength=80;const submit=make('button','Criar conta','primary');submit.type='submit';form.append(field('Nome da conta',name),submit);form.onsubmit=async event=>{event.preventDefault();const ok=await mutate(()=>api('/accounts','POST',{name:name.value.trim()}),'Conta criada. Use “Acessar conta” para abrir.',submit);if(ok){name.value='';await load();report('Conta criada. Escolha “Acessar conta” para entrar.');}};body.append(form);}
 function accountMfaPrompt(form, challenge, completed) {
   const parent = form.parentElement;
   if (!parent) return;
@@ -45,6 +45,7 @@ function accountMfaPrompt(form, challenge, completed) {
 }
 function renderUsers() {
   const connected = state.connected;
+  const canConnect = connected.canConnect !== false;
   const list = make('div', undefined, 'ac-list');
   for (const user of connected.accounts || []) {
     const active = user.id === connected.currentUserId;
@@ -55,6 +56,14 @@ function renderUsers() {
   }
   if (!list.children.length) list.append(make('p', 'Nenhuma outra identidade conectada.', 'ac-muted'));
   body.append(list);
+  if (canConnect) renderConnectForm();
+  if (state.mfa) renderMfaCredentials();
+  const footer = make('div', undefined, 'ac-signout');
+  footer.append(button('Sair deste usuário', () => signOut(false), 'ac-danger'));
+  if (canConnect) footer.append(button('Sair de todos os usuários', () => signOut(true), 'ac-text'));
+  body.append(footer);
+}
+function renderConnectForm() {
   const form = make('form', undefined, 'ac-create-form');
   const email = input('email', 'nome@empresa.com');
   email.autocomplete = 'username';
@@ -81,10 +90,6 @@ function renderUsers() {
     }, '', submit);
   };
   body.append(form);
-  if (state.mfa) renderMfaCredentials();
-  const footer = make('div', undefined, 'ac-signout');
-  footer.append(button('Sair deste usuário', () => signOut(false), 'ac-danger'), button('Sair de todos os usuários', () => signOut(true), 'ac-text'));
-  body.append(footer);
 }
 function renderMfaCredentials() {
   const form = make('form', undefined, 'ac-create-form');
