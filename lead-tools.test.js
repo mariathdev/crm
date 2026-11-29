@@ -6,6 +6,15 @@ test('normalizes phone or email imports and rejects incomplete identifiers',()=>
  assert.equal(normalizeContact({email:'A@example.com'}).address,'a@example.com');
  assert.throws(()=>normalizeContact({nome:'Ana'}));
 });
+test('valida endereços e nomes novos sem alterar o leitor de contatos legados', () => {
+  const strict = { strict: true };
+  for (const email of ['dois@enderecos@example.test', 'controle\u0000@example.test']) {
+    assert.throws(() => normalizeContact({ email }, strict), { status: 400, message: 'Informe um e-mail válido.' });
+  }
+  assert.throws(() => normalizeContact({ nome: { toString: 'inválido' }, email: 'a@example.test' }, strict),
+    { status: 400, message: 'Registro inválido.' });
+  assert.equal(normalizeContact({ email: 'A@example.test' }, strict).address, 'a@example.test');
+});
 test('CTWA metadata identifies the ad; later clicks cannot claim an earlier sale',()=>{
  const ref=adReferral({extendedTextMessage:{contextInfo:{externalAdReply:{sourceType:'ad',sourceId:'123',ctwaClid:'click',title:'Campanha A'}}}});
  assert.equal(ref.ctwa_clid,'click');assert.equal(adReferral({conversation:'click'}),undefined);

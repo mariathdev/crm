@@ -10,7 +10,7 @@ import { canAccessLead, hasPermission } from '../permissions.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
-import { createInboxDemoContactAddresses, nativeDemoContactSource } from './inbox-demo-contact-addresses.js';
+import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSource, supportsContactAddress } from './inbox-contact-addresses.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -91,7 +91,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.inbox_demo_contact_addresses LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
@@ -135,7 +135,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const stageMoves = createInboxContactStageMoves({ pool: writerPool, keyProvider });
-  const demoAddresses = createInboxDemoContactAddresses(keyProvider);
+  const contactAddresses = createInboxContactAddresses(keyProvider);
+  const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
@@ -164,15 +165,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
         const changedContacts = await withWorkspaceTransaction(writerPool, id, async tx => {
-          if (await demoAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)) return true;
+          if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)) return true;
           let after = '0';
           for (;;) {
-            const ids = await demoAddresses.unindexedIds(tx, id, after);
+            const ids = await contactAddresses.unindexedIds(tx, id, after);
             for (const contact of ids) {
-              if ((await display.readInTransaction(tx, id, contact)).created_source === nativeDemoContactSource) return true;
+              if (contact.hasAuthority && isNativeContactSource((await display.readInTransaction(tx, id, contact.id)).created_source)) return true;
             }
             if (ids.length < 100) return false;
-            after = ids.at(-1);
+            after = ids.at(-1).id;
           }
         });
         if (changedContacts) {
@@ -261,24 +262,28 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     },
     async prepareWorkspace(workspaceId) {
       await mediaRefs.assertIndexed(workspaceId);
-      if (attachments) await mediaRefs.assertLegacyReservations(workspaceId);
+      const mediaArchive = attachments && await mediaRefs.assertLegacyReservations(workspaceId);
       await display.assertImported(workspaceId);
-      await scheduleHistory.assertImported(workspaceId);
-      await withWorkspaceTransaction(writerPool, workspaceId, tx => demoAddresses.assertActiveLookupKey(tx, workspaceId));
+      const scheduleArchive = await scheduleHistory.assertImported(workspaceId);
+      if (mediaArchive && scheduleArchive) verifiedInboxArchives.add(workspaceId);
+      await withWorkspaceTransaction(writerPool, workspaceId, tx => contactAddresses.assertActiveLookupKey(tx, workspaceId));
+      let after = '0';
       for (;;) {
-        const count = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-          const ids = await demoAddresses.unindexedIds(tx, workspaceId);
-          for (const id of ids) {
+        const page = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+          const rows = await contactAddresses.unindexedIds(tx, workspaceId, after);
+          for (const { id, hasAuthority } of rows) {
             const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock: true });
-            const metadata = await display.readInTransaction(tx, workspaceId, id);
-            if (contact?.channel !== 'demo' || metadata.created_source === nativeDemoContactSource) {
+            const metadata = hasAuthority && await display.readInTransaction(tx, workspaceId, id);
+            if (!contact || isNativeContactSource(metadata?.created_source)
+              || (hasAuthority && !supportsContactAddress(contact))) {
               throw Object.assign(new Error('O contato não possui evidência de origem para o índice.'), { code: 'DEMO_CONTACT_INDEX_INVALID' });
             }
-            await demoAddresses.insert(tx, workspaceId, id, contact.address);
+            if (supportsContactAddress(contact)) await contactAddresses.insert(tx, workspaceId, id, contact.channel, contact.address);
           }
-          return ids.length;
+          return rows;
         });
-        if (count < 100) break;
+        if (page.length < 100) break;
+        after = page.at(-1).id;
       }
       const baseline = await catalogs.readOperationalCatalog(workspaceId);
       operationalCatalogs.set(workspaceId, baseline);
@@ -306,7 +311,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
       if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
-      if (method === 'POST' && path === '/api/demo/inbound') return;
+      if (method === 'POST' && (path === '/api/demo/inbound' || path === '/api/contact-tools')) return;
       if (method === 'POST' && /^\/api\/leads\/\d+\/scheduled$/.test(path)) return;
       if (method === 'DELETE' && /^\/api\/leads\/\d+\/scheduled\/(?:[1-9]\d{0,15}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(path)) return;
       throw unavailable();
@@ -315,17 +320,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let leadAccessVersion = 0;
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
-          ?? demoAddresses.link(tx, workspaceId, id, catalog);
+          ?? contactAddresses.link(tx, workspaceId, id, catalog);
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true } = {}) {
         const numericId = Number(id);
         if (!Number.isSafeInteger(numericId) || numericId < 1) return null;
         const access = await authority.getInTransaction(tx, workspaceId, id);
         if (!access) return null;
-        const scoped = { id: numericId, channel: 'demo', assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
-        if (canRead && !await canRead(scoped)) return null;
+        const authorityScope = { id: numericId, assigned_user_id: access.assignedUserId, optedOut: access.suppressed };
+        if (canRead && !await canRead(authorityScope)) return null;
         const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock });
-        if (contact?.channel !== 'demo') return null;
+        if (!['demo', 'email', 'whatsapp'].includes(contact?.channel)) return null;
+        const scoped = { ...authorityScope, channel: contact.channel };
         if (!commercial) return scoped;
         const catalog = currentCatalog();
         const link = await stageMoves.read(tx, workspaceId, await initialLink(tx, id, catalog), catalog);
@@ -345,6 +351,35 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       const baseline = operationalCatalogs.get(workspaceId);
       const currentCatalog = () => operationalPipelineCatalog(baseline, stageHistories.get(workspaceId));
+      async function createInboxContact(tx, actor, input, source, receivedAt) {
+        const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
+        const catalog = operationalPipelineCatalog(baseline, history);
+        const ordinal = (catalog?.pipelines.findIndex(item => item.isDefault && item.active) ?? -1) + 1;
+        const pipelineId = catalog?.pipelines[ordinal - 1]?.id;
+        const stage = catalog?.stages.filter(item => item.pipelineId === pipelineId).sort((a, b) => a.position - b.position)[0];
+        if (!pipelineId || !stage) throw new RequestError(409, 'Provisione o funil padrão da empresa para receber contatos.');
+        if (!verifiedInboxArchives.has(workspaceId)) {
+          const nativeWorkspace = Boolean(auth.getWorkspace(workspaceId)?.catalogBatchId);
+          await mediaRefs.prepareForNewContact(tx, workspaceId, nativeWorkspace);
+          await scheduleHistory.prepareForNewContact(tx, workspaceId, nativeWorkspace);
+        }
+        const { rows: [next] } = await tx.query(`SELECT (COALESCE(max(id), 0)::numeric+1)::text AS id
+          FROM crm.contacts WHERE workspace_id=$1 AND id>0`, [workspaceId]);
+        if (!Number.isSafeInteger(Number(next.id))) throw new RequestError(409, 'A empresa atingiu o limite de identificadores de contatos.');
+        const contactId = next.id;
+        await repository.createContactInTransaction(tx, workspaceId, { ...input, id: contactId });
+        await authority.registerInTransaction(tx, workspaceId, contactId, {
+          assignedUserId: actor.id, assignedUserName: actor.name || actor.email, suppressed: false
+        });
+        await display.importInTransaction(tx, workspaceId, contactId, {
+          created_at: receivedAt.toISOString(), created_source: source, handoff: false, draft: null, labels: []
+        });
+        await contactAddresses.insert(tx, workspaceId, contactId, input.channel, input.address, {
+          ordinal, catalogRevision: history?.get(pipelineId)?.revision ?? null, pipelineId, stageId: stage.id, actorId: actor.id,
+          createdAt: receivedAt.getTime(), source
+        });
+        return contactId;
+      }
       const stageDetails = (catalog, id) => (catalog?.stages ?? []).filter(row => row.pipelineId === id).sort((a, b) => a.position - b.position)
         .map(({ id, name, position, outcome }) => ({ id, name, position, outcome }));
       const stagePairs = rows => rows.map(({ id, name }) => [id, name]);
@@ -406,7 +441,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return actor && { ...actor, active: true };
         },
         findLead: ({ tx, leadId }) => loadLeadInTransaction(tx, leadId, { lock: true }),
-        findDestination: () => ({ channelId: 'demo', accountId: 'demo', ready: true }),
+        findDestination: ({ lead }) => lead.channel === 'demo' ? { channelId: 'demo', accountId: 'demo', ready: true } : null,
         isSuppressed: ({ lead }) => lead.optedOut
       });
       const durable = createDurableManualSend({
@@ -463,10 +498,27 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         assertLeadAccessVersion(version) {
           if (version !== leadAccessVersion) throw new RequestError(409, 'Os responsáveis foram alterados. Atualize o painel.');
         },
+        async captureContact(input, source, authorizeActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const actor = await authorizeActor(tx);
+            const existing = await contactAddresses.find(tx, workspaceId, input.channel, input.address);
+            if (!existing) {
+              const id = await createInboxContact(tx, actor, input, source, new Date());
+              return { id: Number(id), status: 'criado' };
+            }
+            const visible = await loadLeadInTransaction(tx, existing, { canRead: lead => canAccessLead(actor, lead) });
+            if (!visible) throw new RequestError(404, 'Contato indisponível para este acesso.');
+            const contact = await repository.readContactInTransaction(tx, workspaceId, existing);
+            if (contact?.channel !== input.channel || contact.address.trim().toLowerCase() !== input.address) {
+              throw new Error('O endereço do contato diverge do índice.');
+            }
+            return { id: visible.id, status: 'existente' };
+          });
+        },
         async receiveDemoContact({ address, name, body }, authorizeActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const actor = await authorizeActor(tx);
-            const candidate = await demoAddresses.find(tx, workspaceId, address);
+            const candidate = await contactAddresses.find(tx, workspaceId, 'demo', address);
             let contactId = candidate;
             const receivedAt = new Date();
             const createdAt = receivedAt.toISOString();
@@ -476,30 +528,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const contact = await repository.readContactInTransaction(tx, workspaceId, candidate);
               if (contact?.address !== address) throw new Error('O endereço do contato diverge do índice.');
             } else {
-              const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
-              const catalog = operationalPipelineCatalog(baseline, history);
-              const ordinal = (catalog?.pipelines.findIndex(item => item.isDefault && item.active) ?? -1) + 1;
-              const pipelineId = catalog?.pipelines[ordinal - 1]?.id;
-              const stage = catalog?.stages.filter(item => item.pipelineId === pipelineId).sort((a, b) => a.position - b.position)[0];
-              if (!pipelineId || !stage) throw new RequestError(409, 'Provisione o funil padrão da empresa para receber contatos.');
-              const nativeWorkspace = Boolean(auth.getWorkspace(workspaceId)?.catalogBatchId);
-              await mediaRefs.prepareForNewContact(tx, workspaceId, nativeWorkspace);
-              await scheduleHistory.prepareForNewContact(tx, workspaceId, nativeWorkspace);
-              const { rows: [next] } = await tx.query(`SELECT (COALESCE(max(id), 0)::numeric+1)::text AS id
-                FROM crm.contacts WHERE workspace_id=$1 AND id>0`, [workspaceId]);
-              if (!Number.isSafeInteger(Number(next.id))) throw new RequestError(409, 'A empresa atingiu o limite de identificadores de contatos.');
-              contactId = next.id;
-              await repository.createContactInTransaction(tx, workspaceId, { id: contactId, channel: 'demo', address, name });
-              await authority.registerInTransaction(tx, workspaceId, contactId, {
-                assignedUserId: actor.id, assignedUserName: actor.name || actor.email, suppressed: false
-              });
-              await display.importInTransaction(tx, workspaceId, contactId, {
-                created_at: createdAt, created_source: nativeDemoContactSource, handoff: false, draft: null, labels: []
-              });
-              await demoAddresses.insert(tx, workspaceId, contactId, address, {
-                ordinal, catalogRevision: history?.get(pipelineId)?.revision ?? null, pipelineId, stageId: stage.id, actorId: actor.id,
-                createdAt: receivedAt.getTime()
-              });
+              contactId = await createInboxContact(tx, actor, { channel: 'demo', address, name }, nativeDemoContactSource, receivedAt);
             }
             const message = await repository.appendMessageInTransaction(tx, workspaceId, contactId, {
               createdAt, body, externalId: randomUUID(), direction: 'in',

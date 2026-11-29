@@ -1,12 +1,14 @@
 import {RequestError} from './server-utils.js';
-import { InvalidContactIdentifier, normalizeContactEmail, normalizeContactPhone } from './contact-normalization.js';
+import { checkedContactProfile, InvalidContactIdentifier, normalizeContactEmail, normalizeContactPhone } from './contact-normalization.js';
 
 export const adClickKeys = Object.freeze(['gclid', 'gbraid', 'wbraid', 'fbclid', 'fbc', 'fbp']);
 export const trafficKeys = Object.freeze(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id',
   ...adClickKeys, 'wa_ad_id', 'wa_ad_title', 'ctwa_clid', 'referrer', 'landing_url']);
 
-export function normalizeContact(row) {
+export function normalizeContact(row, { strict = false } = {}) {
   if (!row || typeof row !== 'object') throw new RequestError(400,'Registro inválido.');
+  if (strict && (Array.isArray(row) || [row.nome ?? row.name, row.telefone ?? row.phone, row.email]
+    .some(value => value !== null && typeof value === 'object'))) throw new RequestError(400, 'Registro inválido.');
   const name=String(row.nome??row.name??'').trim();
   let phone, email;
   try {
@@ -18,7 +20,17 @@ export function normalizeContact(row) {
   }
   if(!phone&&!email)throw new RequestError(400,'Informe telefone ou e-mail.');
   if(name.length>100)throw new RequestError(400,'Nome muito longo.');
-  return {name:name||phone||email,channel:phone?'whatsapp':'email',address:phone?phone+'@s.whatsapp.net':email,email:email||undefined};
+  const contactName = name || phone || email;
+  if (strict) {
+    if (/[\u0000-\u001f\u007f]/.test(email)) throw new RequestError(400, 'Informe um e-mail válido.');
+    if (/[\u0000-\u001f\u007f]/.test(contactName)) throw new RequestError(400, 'Informe um nome de contato válido.');
+    try { checkedContactProfile({ name: contactName, email: email || null }, {}); }
+    catch (error) {
+      if (error instanceof InvalidContactIdentifier) throw new RequestError(400, error.message);
+      throw error;
+    }
+  }
+  return {name:contactName,channel:phone?'whatsapp':'email',address:phone?phone+'@s.whatsapp.net':email,email:email||undefined};
 }
 
 export function adReferral(content) {

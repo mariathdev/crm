@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isContactOptOutMessage } from '../contact-normalization.js';
 import { openMessage } from './contact-messages.js';
-import { nativeDemoContactSource } from './inbox-demo-contact-addresses.js';
+import { nativeDemoContactSource } from './inbox-contact-addresses.js';
 import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 

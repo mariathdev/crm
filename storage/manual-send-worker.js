@@ -14,7 +14,7 @@ export function createManualSendAuthorization({ findActor, findLead, findDestina
     const lead = await findLead({ ...scope, leadId });
     if (String(lead?.id) !== leadId || !canAccessLead(actor, lead)) return 'lead_out_of_scope';
 
-    const destination = await findDestination({ ...scope, leadId, channelId, accountId });
+    const destination = await findDestination({ ...scope, lead, leadId, channelId, accountId });
     if (destination?.channelId !== channelId || destination.accountId !== accountId || destination.ready !== true) {
       return 'destination_unavailable';
     }

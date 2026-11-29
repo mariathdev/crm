@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — validou recebimento, criação de contatos e opt-out cifrado no PostgreSQL.
+Last activity: 2026-11-29 — validou o cadastro manual e em lote de contatos no PostgreSQL.
 
 ## Próxima sessão
 
-O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. O recebimento no canal de demonstração usa índice cego por empresa e conserva o opt-out cifrado. A próxima sessão estende o cadastro ao formulário e à importação de contatos com telefone e e-mail. Os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração passou as jornadas cobertas com abertura de SQLite bloqueada. O segundo PostgreSQL recuperou estado e objetos, preservou a autorização por empresa e exigiu novo login com a chave WebAuthn existente. O formulário e o lote gravam contatos com telefone ou e-mail e deduplicam por canal e empresa. A próxima sessão porta a leitura autorizada dos contatos arquivados desses canais. Os provedores, os demais fluxos operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
@@ -36,7 +36,7 @@ A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volum
 |---|---|
 | Plano e diário no navegador | `uv run doc/acompanhar.py` e abrir [o roteiro local](http://localhost:4182/roteiro). |
 | Prévia da aplicação em Linux | `docker compose up -d --build preview` e abrir [o CRM local](http://127.0.0.1:4183/login). A prévia tem seu próprio volume. |
-| Prévia local do escritor PostgreSQL | [CRM local na porta 4184](http://127.0.0.1:4184/login). Usa o projeto Docker `follow-leadz-pg-preview` com contatos fictícios. O acesso temporário está em `%LOCALAPPDATA%/FollowLeadz/PostgreSQL-Preview/preview-login.txt`. |
+| Prévia local do escritor PostgreSQL | [CRM local na porta 4185](http://127.0.0.1:4185/login). Usa o projeto Docker `follow-leadz-pg-preview-062` com dados fictícios. Depois do login, selecione `Validação PostgreSQL` para abrir o contato criado no destino. O acesso está em `%LOCALAPPDATA%/FollowLeadz/PostgreSQL-Preview/preview-062-login.txt`. |
 | Suíte Node isolada | `docker compose --profile test run --rm --build test`. A imagem de testes não usa o volume da prévia. |
 | Teste integrado de Chromium em Linux | `docker compose --profile test run --rm --build test-browser`. O navegador e o servidor usam o loopback do contêiner, com a rede externa desativada. |
 | Teste integrado de Chromium em Windows | `python tests/crm-16-integration-smoke.py`, com Playwright e Chromium instalados. Para selecionar um binário, use `--chromium CAMINHO`. |

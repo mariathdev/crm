@@ -361,6 +361,30 @@ const server=createServer(async(request,response)=>{
     const member=await currentMember();
     enforceRoutePermissions({user:member,path,method,params});
     if(!Array.isArray(rows)||!rows.length||rows.length>2000)throw new RequestError(400,'Selecione entre 1 e 2.000 contatos.');
+    if (runtime.captureContact) {
+      const results = [];
+      const leadAccessVersion = runtime.leadAccessVersion();
+      const source = rows.length === 1 ? 'postgres:manual' : 'postgres:import';
+      const authorize = async tx => {
+        const active = await currentMember(request, tx);
+        enforceRoutePermissions({ user: active, path, method, params });
+        return active;
+      };
+      for (const [index, row] of rows.entries()) {
+        try {
+          const input = normalizeContact(row, { strict: true });
+          const result = await runtime.captureContact(input, source, authorize);
+          results.push(result);
+          if (result.status === 'criado') publishUpdate();
+        } catch (error) {
+          if (![400, 404, 409].includes(error.status)) throw error;
+          results.push({ linha: index + 1, erro: error.status === 404 ? 'Contato indisponível.' : error.message });
+        }
+      }
+      await currentMember();
+      runtime.assertLeadAccessVersion(leadAccessVersion);
+      return json(response, 200, { results });
+    }
     const assignee={id:member.id,name:member.name||member.email};
     const results=rows.map((row,index)=>{
       try{

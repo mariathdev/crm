@@ -1607,6 +1607,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     renameSync(defaultInbox + '.hold', defaultInbox);
   }
   const inboundProof = await withoutLegacyAuth(() => exerciseNativeDemoInbox({ dataDirectory, pool, password, peer: provisioned.id }));
+  const captureProof = await withoutLegacyAuth(() => exercisePostgresContactCapture({ dataDirectory, pool, password, peer: provisioned.id }));
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1620,12 +1621,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
-      mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft, inboundProof });
+      mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft, inboundProof, captureProof });
   }
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
-  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof }) {
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -1641,7 +1642,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const jobs = (await tx.query('SELECT state,count(*)::integer AS total FROM crm.send_intents GROUP BY state ORDER BY state')).rows;
     const assignments = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_assignments ORDER BY contact_id,revision')).rows;
     const stageMoves = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision')).rows;
-    const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_demo_contact_addresses ORDER BY contact_id')).rows;
+    const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
     return { jobs, assignments, stageMoves, addresses, inbound };
   })));
@@ -1685,6 +1686,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(created.optedOut, true);
       assert.equal(created.outcome, 'won');
       assert.ok(newHistory.some(item => item.body === inboundProof.stopText));
+      const restoredCapture = await api('/api/leads/' + captureProof.id, undefined, signed.cookie, headers);
+      assert.equal(restoredCapture.status, 200, restoredCapture.body);
+      assert.equal(JSON.parse(restoredCapture.body).lead.address, captureProof.address);
       const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, signed.cookie, headers);
       assert.equal(switched.status, 200, switched.body);
       const peer = await api('/api/leads/2', undefined, switched.cookie, headers);
@@ -2223,7 +2227,7 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     assert.deepEqual(JSON.parse((await api('/api/leads/' + otherLead.id, undefined, workspace.cookie)).body)
       .messages.map(message => message.body), ['Histórico da outra empresa']);
     await withWorkspaceTransaction(pool, 'default', async tx => {
-      const index = await tx.query(`SELECT address_digest,ciphertext FROM crm.inbox_demo_contact_addresses
+      const index = await tx.query(`SELECT address_digest,ciphertext FROM crm.inbox_contact_addresses
         WHERE contact_id=$1 AND originated_in_postgres`, [id]);
       assert.equal(index.rowCount, 1);
       assert.equal(index.rows[0].address_digest.length, 32);
@@ -2235,6 +2239,72 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
       assert.ok(inbound.rows.every(row => !row.ciphertext.includes(firstBody) && !row.ciphertext.includes(stopText)));
     });
     return { id, name, stopText };
+  }, { demoWriter: true });
+}
+
+async function exercisePostgresContactCapture({ dataDirectory, pool, password, peer }) {
+  const email = 'cadastro-postgres@example.test';
+  const name = 'Cadastro manual PostgreSQL';
+  const entry = { nome: name, email };
+  return withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    const reader = await api('/api/auth/login', { email: readerEmail, password });
+    const capture = (cookie, rows) => api('/api/contact-tools', { rows }, cookie);
+    assert.equal((await capture(reader.cookie, [entry])).status, 403);
+    const submitted = await Promise.all([capture(owner.cookie, [entry]), capture(owner.cookie, [{ ...entry, email: email.toUpperCase() }])]);
+    const results = submitted.map(response => {
+      assert.equal(response.status, 200, response.body);
+      return JSON.parse(response.body).results[0];
+    });
+    const id = results[0].id;
+    assert.ok(id);
+    assert.equal(results[1].id, id);
+    assert.deepEqual(results.map(row => row.status).sort(), ['criado', 'existente']);
+    const mixed = await capture(owner.cookie, [
+      { nome: 'Telefone sintético', telefone: '+55 (11) 5555-0100', email },
+      { nome: 'Telefone repetido', telefone: '551155550100' },
+      { email: 'import-http@example.test' },
+      { nome: 'Sem endereço' },
+      { email: 'repetido@local@dominio.example.test' },
+      { email: 'controle\u0000@dominio.example.test' }
+    ]);
+    assert.equal(mixed.status, 200, mixed.body);
+    const [phone, duplicate, frozen, invalid, invalidEmail, controlEmail] = JSON.parse(mixed.body).results;
+    assert.equal(phone.status, 'criado');
+    assert.deepEqual(duplicate, { id: phone.id, status: 'existente' });
+    assert.deepEqual(frozen, { linha: 3, erro: 'Contato indisponível.' });
+    assert.deepEqual(invalid, { linha: 4, erro: 'Informe telefone ou e-mail.' });
+    assert.deepEqual(invalidEmail, { linha: 5, erro: 'Informe um e-mail válido.' });
+    assert.deepEqual(controlEmail, { linha: 6, erro: 'Informe um e-mail válido.' });
+    const snapshot = JSON.parse((await api('/api/board', undefined, owner.cookie)).body);
+    const manual = snapshot.leads.find(lead => lead.id === id);
+    const imported = snapshot.leads.find(lead => lead.id === phone.id);
+    assert.equal(manual.name, name);
+    assert.equal(manual.channel, 'email');
+    assert.equal(manual.created_source, 'postgres:manual');
+    assert.equal(imported.channel, 'whatsapp');
+    assert.equal(imported.created_source, 'postgres:import');
+    assert.equal(imported.assigned_user_id, 'owner');
+    assert.equal((await api('/api/leads/' + phone.id, { body: 'Envio não provisionado' }, owner.cookie,
+      { 'Idempotency-Key': randomUUID() })).status, 409);
+    const { user } = JSON.parse((await api('/api/auth/me', undefined, reader.cookie)).body);
+    const permissions = values => api('/api/team/' + user.id, { permissions: values }, owner.cookie, {}, 'PATCH');
+    assert.equal((await permissions(['inbox.view', 'leads.view', 'leads.create'])).status, 200);
+    const creator = await api('/api/auth/login', { email: readerEmail, password });
+    assert.deepEqual(JSON.parse((await capture(creator.cookie, [entry])).body).results, [{ linha: 1, erro: 'Contato indisponível.' }]);
+    assert.equal((await permissions(['inbox.view', 'leads.view'])).status, 200);
+    const second = await api('/api/auth/login', { email: ownerEmail, password });
+    const workspace = await api('/api/accounts/switch', { workspaceId: peer }, second.cookie);
+    const peerResult = JSON.parse((await capture(workspace.cookie, [{ ...entry, nome: 'Cadastro em outra empresa' }])).body).results[0];
+    assert.equal(peerResult.status, 'criado');
+    const peerLead = JSON.parse((await api('/api/leads/' + peerResult.id, undefined, workspace.cookie)).body).lead;
+    assert.equal(peerLead.name, 'Cadastro em outra empresa');
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      const { rows } = await tx.query('SELECT ciphertext FROM crm.inbox_contact_addresses WHERE contact_id IN ($1,$2)', [id, phone.id]);
+      assert.equal(rows.length, 2);
+      assert.ok(rows.every(row => !row.ciphertext.includes(email) && !row.ciphertext.includes(name)));
+    });
+    return { id, address: email };
   }, { demoWriter: true });
 }
 
