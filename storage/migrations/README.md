@@ -255,6 +255,14 @@ Nas caixas nativas, a referência exata é vinculada ao provedor, ao cursor e à
 
 Restaure os arquivos de e-mail e OAuth, os checkpoints e os vínculos de identidade para reproduzir o relatório com as chaves históricas. Pastas, identificadores e valores de continuação permanecem dentro da leitura privada. [Conciliação](../legacy-email-remote.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-remote.test.js)
 
+## Conciliação do envio histórico de e-mail
+
+Execute `reconcileLegacyEmailDelivery` com as mesmas portas e seleção da conciliação das coordenadas remotas. O relatório distingue o estado gravado na origem em `recordedDelivery`, o estado corroborado após autenticar o arquivo em `delivery` e o registro de cópia do aplicativo em `recordedCopy`. `sending` vira `interrupted` no relatório, com revisão pendente. A ocorrência de cópia ou de posição remota com falha, interrupção ou incerteza fica pendente por divergência.
+
+Uma cópia distinta precisa de coordenadas corroboradas, saída pelo endereço da caixa, identificador exato e único entre os candidatos da mesma caixa, destinatários, assunto, texto e referência de resposta equivalentes e cronologia compatível. Leads explícitos diferentes e anexos em registros distintos exigem revisão. A posição aplicada à própria linha de aceite é registrada como pendência porque a sincronização legada podia atualizar pasta e UID preservando o conteúdo local. Uma cópia registrada como `stored` pode ser relatada como registro histórico do aplicativo, com alcance distinto de uma observação remota corroborada.
+
+O estado `sent_observed` descreve um registro histórico de saída com posição remota corroborada. O campo `historicalSentFolder: 'unrecorded'` indica que o papel histórico da pasta continua desconhecido. A parte de recuperação deve tratar o resultado como evidência de arquivo, com entrega ao destinatário ainda sem prova. O relatório usa ordinais e códigos técnicos. Restaure os mesmos arquivos e use as chaves históricas e o mesmo `asOf`. Envio, publicação, sincronização e ativação nativa permanecem pausados. [Conciliação](../legacy-email-remote.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-delivery.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

@@ -228,6 +228,12 @@ function messageOrigin(columns) {
     ELSE 'unknown' END`;
 }
 
+const messageDirection = named('m.direction', ['in', 'out']);
+const messageDelivery = named('m.status', deliveryStates.slice(0, -1));
+const messageSentCopy = columns => columns.has('sent_copy_status')
+  ? `CASE WHEN m.sent_copy_status IS NULL THEN 'none' ELSE ${named('m.sent_copy_status', ['stored', 'failed', 'unavailable', 'pending'])} END`
+  : "'unrecorded'";
+
 const replyIndex = `reply_index AS MATERIALIZED (
   SELECT account_id COLLATE BINARY AS account_id, lead_id, message_id COLLATE BINARY AS reference, count(*) AS total
   FROM main.email_messages WHERE ${boundedText('message_id', 1000)} AND ${uuid('id')}
@@ -276,9 +282,7 @@ const attachmentTable = (database, counts) => table(database, counts, 'email_att
 function messageQuery(schema, attachments) {
   const { columns } = schema;
   const content = columns.has('import_status') ? named('m.import_status', ['ready', 'oversized']) : "'unrecorded'";
-  const sentCopy = columns.has('sent_copy_status')
-    ? `CASE WHEN m.sent_copy_status IS NULL THEN 'none' ELSE ${named('m.sent_copy_status', ['stored', 'failed', 'unavailable', 'pending'])} END`
-    : "'unrecorded'";
+  const sentCopy = messageSentCopy(columns);
   const author = columns.has('actor_user_id') ? boundedActor('m.actor_user_id') : 'NULL';
   const noAuthor = columns.has('actor_user_id') ? 'm.actor_user_id IS NULL' : '1';
   const replyRecorded = columns.has('in_reply_to') && columns.has('message_id');
@@ -297,8 +301,7 @@ function messageQuery(schema, attachments) {
   return `WITH ${accountIndex}${replyRecorded ? `, ${replyIndex}` : ''}
     SELECT ${uuid('m.id')} AS valid_id, CASE WHEN ${uuid('m.id')} THEN m.id END AS lookup_id,
       a.ordinal AS account_ordinal, a.owner AS mailbox_owner,
-      ${named('m.direction', ['in', 'out'])} AS direction,
-      ${named('m.status', deliveryStates.slice(0, -1))} AS delivery, ${content} AS content, ${sentCopy} AS sent_copy,
+      ${messageDirection} AS direction, ${messageDelivery} AS delivery, ${content} AS content, ${sentCopy} AS sent_copy,
       ${origin} AS origin, ${replyRecorded ? selectReply : "'unrecorded'"} AS reply, (${coordinateConflict}) AS coordinate_conflict,
       CASE WHEN typeof(m.lead_id)='integer' AND m.lead_id>0 THEN m.lead_id END AS lead, (m.lead_id IS NULL) AS no_lead,
       ${author} AS author, (${noAuthor}) AS no_author, (${sameAttachments}) AS attachments_match, ${attachmentCount} AS attachment_count,
@@ -924,7 +927,7 @@ function coordinateText(bytes, decoder) {
 }
 
 /** Read all positions, including those omitted from the encrypted archive. */
-export function readPreparedEmailRemoteCoordinates(token, selection) {
+export function readPreparedEmailRemoteCoordinates(token, selection, { includeDelivery = false } = {}) {
   const { database, totals, prepared: { schemas } } = preparedCoordinateVault(token, selection);
   const { encoding } = database.prepare('PRAGMA main.encoding').get();
   const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
@@ -939,14 +942,20 @@ export function readPreparedEmailRemoteCoordinates(token, selection) {
     return records;
   };
   const recorded = schemas.message?.columns.has('uid');
+  const hasMessageId = schemas.message?.columns.has('message_id');
   const messages = schemas.message ? scanCoordinates('message', `WITH ${accountIndex}
     SELECT a.ordinal AS box, ${messageOrigin(schemas.message.columns)} AS origin,
       CASE WHEN ${boundedText('m.created_at', 40)} THEN m.created_at END AS stored_at,
       ${recorded ? `${field('m.folder', 16384)} AS folder, ${field('m.uidvalidity', 2010)} AS validity,
         CASE WHEN typeof(m.uid)='integer' AND m.uid BETWEEN 1 AND 4294967295 THEN m.uid END AS uid`
-        : 'NULL AS folder, NULL AS validity, NULL AS uid'}
+        : 'NULL AS folder, NULL AS validity, NULL AS uid'}${includeDelivery ? `,
+        ${messageDirection} AS direction, ${messageDelivery} AS delivery, ${messageSentCopy(schemas.message.columns)} AS sent_copy,
+        ${hasMessageId ? `${field('m.message_id', 1000)} AS message_id, m.message_id IS NOT NULL AS has_message_id`
+          : 'NULL AS message_id, 0 AS has_message_id'}` : ''}
     FROM main.email_messages m LEFT JOIN accounts a ON a.valid=1 AND a.id COLLATE BINARY=m.account_id ORDER BY m.id COLLATE BINARY`,
-  row => ({ origin: row.origin, uid: row.uid === null ? null : Number(row.uid), storedAt: row.stored_at })) : [];
+  row => ({ origin: row.origin, uid: row.uid === null ? null : Number(row.uid), storedAt: row.stored_at,
+    ...(includeDelivery ? { direction: row.direction, delivery: row.delivery, sentCopy: row.sent_copy,
+      messageId: coordinateText(row.message_id, decoder), hasMessageId: row.has_message_id === 1n } : {}) })) : [];
   const cursors = schemas.cursor ? scanCoordinates('cursor', `WITH ${accountIndex}
     SELECT a.ordinal AS box, ${cursorFields}, ${field('c.folder', 16384)} AS folder,
       ${field('c.uidvalidity', 10)} AS validity, c.last_uid AS last_uid

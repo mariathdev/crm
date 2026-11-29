@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createEmailCursorRepository, emailCursorCheckpoint, emailCursorPosition } from './email-cursors.js';
+import { corroborateEmailDelivery, emailDeliveryProof } from './email-delivery-evidence.js';
 import { emailMailboxCheckpoint, emailMailboxPosition, proveEmailMailbox } from './email-mailboxes.js';
 import { createEmailMessageRepository, emailMessageCheckpoint, emailMessagePosition } from './email-messages.js';
 import { corroborateEmailRemoteCoordinates } from './email-remote-evidence.js';
@@ -39,7 +40,7 @@ function failure(code = 'EMAIL_REMOTE_ARCHIVE_MISMATCH') {
   return Object.assign(new Error('As coordenadas remotas do e-mail não puderam ser conciliadas.'), { code });
 }
 
-function positions() {
+function positions(delivery) {
   const sanitized = new WeakSet();
   return async (position, use) => {
     try { return await use(); }
@@ -50,7 +51,9 @@ function positions() {
         const code = error?.code;
         if (reasons.has(code)) reason = code;
       } catch { /* Dependencies may carry private data. */ }
-      const safe = Object.freeze(Object.assign(failure('EMAIL_REMOTE_RECONCILIATION_FAILED'), { position: Object.freeze(position), reason }));
+      const safe = Object.freeze(Object.assign(
+        delivery ? new Error('O envio histórico de e-mail não pôde ser conciliado.') : failure(),
+        { code: delivery ? 'EMAIL_DELIVERY_RECONCILIATION_FAILED' : 'EMAIL_REMOTE_RECONCILIATION_FAILED', position: Object.freeze(position), reason }));
       sanitized.add(safe);
       throw safe;
     }
@@ -102,21 +105,21 @@ function archiveScope({ selection, mail }, initial) {
   return { messages, cursors, mailboxes };
 }
 
-async function verifyMailboxes(dependencies, selection, archives, at) {
+async function verifyMailboxes(dependencies, selection, archives, at, includeAddress) {
   const mailboxes = new Map();
   for (const [ordinal, audited] of archives.mailboxes) {
     await at({ workspaceId: selection.workspaceId, stage: 'mailbox', ordinal }, async () => {
       const proof = await proveEmailMailbox(dependencies.pool, dependencies.keyProvider, { ...selection, ordinal },
-        { includeSourceUpdatedAt: true });
+        { includeSourceUpdatedAt: true, includeAddress });
       if (!proof || !isDeepStrictEqual(audited.proof, [proof.ordinal, proof.envelopeVersion, proof.keyId, proof.archiveSha256])) throw failure();
       mailboxes.set(ordinal, { provider: proof.provider, connectionKind: proof.connectionKind, lifecycle: proof.lifecycle,
-        sourceUpdatedAt: proof.sourceUpdatedAt });
+        sourceUpdatedAt: proof.sourceUpdatedAt, ...(includeAddress ? { address: proof.address } : {}) });
     });
   }
   return mailboxes;
 }
 
-async function verifyArchives(selection, token, archives, dependencies, at) {
+async function verifyArchives(selection, token, archives, dependencies, at, verifyMessage) {
   const cases = [
     ['message', archives.messages, createEmailMessageRepository(dependencies)],
     ['cursor', archives.cursors, createEmailCursorRepository(dependencies)]
@@ -130,31 +133,35 @@ async function verifyArchives(selection, token, archives, dependencies, at) {
           const mailbox = archives.mailboxes.get(expected.mailboxOrdinal);
           if (!isDeepStrictEqual(expected.envelope, proof.envelope) || !isDeepStrictEqual(mailbox?.proof, proof.mailboxProof)
             || expected.mailboxHash !== proof.mailboxProof[3]) throw failure();
+          if (kind === 'message') verifyMessage?.(ordinal, record.message);
         }));
     }
   }
 }
 
-async function examineSource({ selection, prepared, mail }, archives, dependencies, at, mailboxes, grants) {
+async function examineSource({ selection, prepared, mail }, archives, dependencies, at, mailboxes, grants, delivery) {
   if (mail.status !== 'ready') return [];
   return prepared.authorize(null, open => open(selection.workspaceId, async token => {
-    const coordinates = readPreparedEmailRemoteCoordinates(token, selection);
-    await verifyArchives(selection, token, archives, dependencies, at);
-    return corroborateEmailRemoteCoordinates(coordinates, archives, mailboxes, grants);
+    const coordinates = readPreparedEmailRemoteCoordinates(token, selection, { includeDelivery: delivery });
+    const proofs = new Map();
+    await verifyArchives(selection, token, archives, dependencies, at, delivery
+      ? (ordinal, message) => proofs.set(ordinal, emailDeliveryProof(message, mailboxes.get(message.mailboxOrdinal))) : undefined);
+    const remote = corroborateEmailRemoteCoordinates(coordinates, archives, mailboxes, grants);
+    return delivery ? corroborateEmailDelivery(coordinates.messages, remote, proofs) : remote;
   }));
 }
 
-function report(scope, messages, archives) {
+function report(scope, messages, archives, delivery) {
   const totals = { source: messages.length, archived: archives.messages.size, cursors: scope.mail.totals.cursor,
     cursorsArchived: archives.cursors.size, corroborated: 0, pending: 0, not_applicable: 0 };
+  if (delivery) totals.recorded = 0;
   for (const { status } of messages) totals[status] += 1;
   return { ...scope.selection, asOf: scope.native.asOf, totals, messages, synchronizationPaused: true,
-    sendPaused: true, nativeActivationPaused: true };
+    sendPaused: true, nativeActivationPaused: true, ...(delivery ? { publicationPaused: true } : {}) };
 }
 
-/** Check historical remote positions with all transport effects paused. */
-export async function reconcileLegacyEmailRemoteCoordinates(ports, directory, inventory, options) {
-  const at = positions();
+async function reconcile(ports, directory, inventory, options, delivery) {
+  const at = positions(delivery);
   const scope = await at({ stage: 'source' }, () => prepareSource(directory, inventory, options));
   const { workspaceId, sourceManifestSha256, emailPlanSha256, oauthPlanSha256 } = scope.selection;
   return at({ workspaceId, stage: 'destination' }, () => {
@@ -169,13 +176,23 @@ export async function reconcileLegacyEmailRemoteCoordinates(ports, directory, in
       const read = async () => (await audit(projection, params)).rows[0].workspaces;
       const initial = await read();
       const archives = archiveScope(scope, initial);
-      const mailboxes = await verifyMailboxes(dependencies, scope.selection, archives, at);
+      const mailboxes = await verifyMailboxes(dependencies, scope.selection, archives, at, delivery);
       const needsGrants = initial.nativeMailboxes.some(ordinal => mailboxes.get(ordinal)?.lifecycle === 'active');
       const binding = needsGrants ? await verifyNativeMailboxGrantSnapshot(scope.native, initial.bindings, dependencies, at) : null;
       const grants = new Map(binding?.mailboxes.map(row => [row.ordinal, row]));
-      const messages = await at({ workspaceId, stage: 'source' }, () => examineSource(scope, archives, dependencies, at, mailboxes, grants));
+      const messages = await at({ workspaceId, stage: 'source' }, () => examineSource(scope, archives, dependencies, at, mailboxes, grants, delivery));
       if (!isDeepStrictEqual(initial, await read())) throw failure();
-      return report(scope, messages, archives);
+      return report(scope, messages, archives, delivery);
     });
   });
+}
+
+/** Check historical remote positions with all transport effects paused. */
+export function reconcileLegacyEmailRemoteCoordinates(ports, directory, inventory, options) {
+  return reconcile(ports, directory, inventory, options, false);
+}
+
+/** Check historical send and copy evidence against the same pinned mailbox audit and frozen source. */
+export function reconcileLegacyEmailDelivery(ports, directory, inventory, options) {
+  return reconcile(ports, directory, inventory, options, true);
 }

@@ -1092,8 +1092,21 @@
         "Ensaiar restauro com chaves históricas e efeitos pausados."
       ],
       "priority": 84,
+      "passes": true,
+      "notes": "Plano 04-59 aprovado em revisão independente. Restaurou 28 mensagens, seis cursores, quatro caixas e três anexos de duas empresas. Preservou o aceite registrado, as incertezas e as pausas."
+    },
+    {
+      "id": "MIG-58",
+      "title": "Ensaiar a decisão de recuperação do e-mail após restauro",
+      "description": "Reunir as provas do arquivo de e-mail da mesma empresa e origem para registrar a recuperação verificável e os itens retidos.",
+      "acceptanceCriteria": [
+        "Conferir a mesma base e versão auditada ao reunir arquivo, concessão, lead, resposta, posição remota e envio.",
+        "Registrar dependência ausente, evidência divergente e resultado inconclusivo por ordinal, com efeitos pausados.",
+        "Reproduzir a decisão em duas empresas após restauro com chaves históricas e confirmar a ausência de escritas e chamadas externas."
+      ],
+      "priority": 85,
       "passes": false,
-      "notes": "Plano 04-59. Depende dos arquivos de e-mail e das provas das respostas e coordenadas remotas."
+      "notes": "Plano 04-60. Depende dos arquivos de e-mail e das provas de concessão, lead, resposta, posição remota e envio."
     }
   ]
 }
