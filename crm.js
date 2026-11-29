@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, initialPipeline, routingContext } from './pipeline-routing.js';
+import { adClickKeys, trafficKeys } from './lead-tools.js';
 
 const quotePattern = /\b(pre[cç]o|valor|or[cç]amento)\b/i;
 const humanPattern = /\b(atendente|humano|consultor)\b/i;
@@ -474,8 +475,6 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     if(outcome!==lead.outcome)addEvent(id,'outcome',{...metadata,userId:metadata.userId??lead.assigned_user_id,userName:metadata.userName??lead.assigned_user_name},{fromStage:lead.stage,toStage:lead.stage,outcome,details:{reason:outcome==='lost'?reason:null,value}});
     if(outcome!=='open')closeHandling(id,metadata);
   }
-  const adClickKeys=['gclid','gbraid','wbraid','fbclid','fbc','fbp'];
-  const trafficKeys=['utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_id',...adClickKeys,'wa_ad_id','wa_ad_title','ctwa_clid','referrer','landing_url'];
   function recordTouchValue(id,input={}) {
     if(!get.get(id))throw Object.assign(new Error('Contato não encontrado.'),{status:404});
     if(!input||typeof input!=='object'||Array.isArray(input))throw Object.assign(new Error('Informe os campos de origem do contato.'),{status:400});

@@ -101,3 +101,11 @@ SELECT NOT EXISTS (
   \ir 011-lead-pipeline-links.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (11, 'lead-pipeline-links');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 12
+) AS apply_012 \gset
+\if :apply_012
+  \ir 012-commercial-touches.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (12, 'commercial-touches');
+\endif

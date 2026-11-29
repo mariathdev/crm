@@ -1,11 +1,20 @@
 import { createHash } from 'node:crypto';
+import { trafficKeys } from '../lead-tools.js';
 import { inspectLegacyCommercialWorkspaces } from './legacy-pipelines.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const batchKinds = ['events', 'touches', 'sessions'];
 const sourceTables = ['lead_events', 'lead_touches', 'handling_sessions'];
 const eventTypes = new Set(['created', 'pipeline', 'stage', 'routing', 'outcome', 'contact', 'handoff', 'attribution', 'assignment']);
 const formatVersion = 1;
+export const commercialTouchFields = Object.freeze([...trafficKeys, 'channel_id', 'event_id']);
+
+export function legacyCommercialPlanSha256(catalogPlanSha256, batchSize) {
+  return createHash('sha256').update(JSON.stringify([
+    'follow-leadz.crm.commercial-events', formatVersion, catalogPlanSha256, batchSize
+  ])).digest('hex');
+}
 
 function invalidHistory(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_COMMERCIAL_INVALID' });
@@ -177,15 +186,16 @@ function pages(entries, batchSize) {
   return result;
 }
 
-/** Confere o histórico com o catálogo e o manifesto. A saída contém somente coordenadas e contagens. */
-export async function planLegacyCommercialEvents(directory, expectedInventory, { catalogPlanSha256, batchSize = 100 } = {}) {
+async function inspectHistoryPlan(directory, expectedInventory, { catalogPlanSha256, batchSize = 100 } = {}, inspect) {
   if (typeof catalogPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(catalogPlanSha256)
     || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new TypeError('Informe o plano de funis e um tamanho de lote de 1 a 100.');
 
   const manifest = structuredClone(expectedInventory);
   const projected = new Map();
   const catalog = await inspectLegacyCommercialWorkspaces(directory, manifest, (database, workspaceId, projection, tables) => {
-    projected.set(workspaceId, projectHistory(database, tables, projection));
+    const history = projectHistory(database, tables, projection);
+    projected.set(workspaceId, history);
+    inspect?.(database, workspaceId, history);
   });
   if (catalog.planSha256 !== catalogPlanSha256) throw invalidHistory('O histórico diverge do plano aceito de funis.');
   const workspaces = manifest.workspaces.map(({ id, provisioned, databases }) => {
@@ -202,8 +212,46 @@ export async function planLegacyCommercialEvents(directory, expectedInventory, {
     }
     return { workspaceId: id, status: 'ready', totals, reversedSessions: String(history.reversedSessions), ...batches };
   });
-  const planSha256 = createHash('sha256').update(JSON.stringify([
-    'follow-leadz.crm.commercial-events', formatVersion, catalogPlanSha256, batchSize
-  ])).digest('hex');
+  const planSha256 = legacyCommercialPlanSha256(catalogPlanSha256, batchSize);
   return { formatVersion, manifestSha256: catalog.manifestSha256, catalogPlanSha256, batchSize, planSha256, workspaces };
+}
+
+/** Confere o histórico com o catálogo e o manifesto. A saída contém somente coordenadas e contagens. */
+export function planLegacyCommercialEvents(directory, expectedInventory, options) {
+  return inspectHistoryPlan(directory, expectedInventory, options);
+}
+
+function selectedTouches(database, records) {
+  const columns = new Set(database.prepare('PRAGMA main.table_info(lead_touches)').all().map(row => row.name));
+  const fields = commercialTouchFields.map(field => columns.has(field) ? field : `NULL AS ${field}`);
+  const query = database.prepare(`SELECT id, lead_id, occurred_at, ${fields.join(', ')}
+    FROM main.lead_touches WHERE id IN (${records.map(() => '?').join(', ')})`);
+  query.setReadBigInts(true);
+  const rows = new Map(query.all(...records.map(record => BigInt(record.id))).map(row => [String(row.id), row]));
+  return records.map(({ id, leadId, at }) => {
+    const { lead_id, occurred_at, id: _id, ...signals } = rows.get(id) ?? {};
+    if (String(lead_id) !== leadId || utcTime(occurred_at) !== Date.parse(at)
+      || Object.values(signals).some(value => value !== null && typeof value !== 'string')) {
+      throw invalidHistory('O conteúdo do toque diverge da posição no plano aceito.');
+    }
+    return { id, leadId, at, sourceOccurredAt: occurred_at, signals };
+  });
+}
+
+/** Lê sinais somente para a página escolhida e só os devolve após conferir toda a cópia. */
+export async function readLegacyCommercialTouchBatch(directory, expectedInventory, {
+  workspaceId, catalogPlanSha256, commercialPlanSha256, batchNumber, batchSize = 100
+} = {}) {
+  if (!isPostgresWorkspaceId(workspaceId) || !Number.isSafeInteger(batchNumber) || batchNumber < 1
+    || typeof commercialPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(commercialPlanSha256)) {
+    throw new TypeError('Informe a empresa e a posição no plano aceito dos toques.');
+  }
+  let touches;
+  const start = (batchNumber - 1) * batchSize;
+  const plan = await inspectHistoryPlan(directory, expectedInventory, { catalogPlanSha256, batchSize }, (database, workspace, history) => {
+    if (workspace !== workspaceId || start >= history.touches.length) return;
+    touches = selectedTouches(database, history.touches.slice(start, start + batchSize));
+  });
+  if (!touches || plan.planSha256 !== commercialPlanSha256) throw invalidHistory('O lote de toques diverge do plano aceito.');
+  return { touches, sourceManifestSha256: plan.manifestSha256 };
 }

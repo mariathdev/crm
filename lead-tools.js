@@ -1,6 +1,10 @@
 import {RequestError} from './server-utils.js';
 import { InvalidContactIdentifier, normalizeContactEmail, normalizeContactPhone } from './contact-normalization.js';
 
+export const adClickKeys = Object.freeze(['gclid', 'gbraid', 'wbraid', 'fbclid', 'fbc', 'fbp']);
+export const trafficKeys = Object.freeze(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id',
+  ...adClickKeys, 'wa_ad_id', 'wa_ad_title', 'ctwa_clid', 'referrer', 'landing_url']);
+
 export function normalizeContact(row) {
   if (!row || typeof row !== 'object') throw new RequestError(400,'Registro inválido.');
   const name=String(row.nome??row.name??'').trim();
