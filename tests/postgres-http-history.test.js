@@ -1685,6 +1685,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal((await api('/api/workflows?drafts=1', undefined, denied.cookie)).status, 403);
       assert.equal((await api('/api/workflows/'+emailArchive.workflowWithRun.id+'/logs?ordinal=1',
         undefined, denied.cookie)).status, 403);
+      assert.equal((await api('/api/workflows/'+emailArchive.workflow.id+'/test', {}, denied.cookie)).status, 403);
       const privateEvent = await api('/api/calendar-events/' + emailArchive.calendar.event.id, undefined, denied.cookie);
       assert.ok([403, 404].includes(privateEvent.status), privateEvent.body);
       assert.equal((await api('/api/company-profile', undefined, denied.cookie)).status, 403);
@@ -1929,7 +1930,7 @@ async function verifyHttpWorkflowArchive(api, cookie, { workflow: expected, work
 
 async function exerciseWorkflowDrafts(api, cookie) {
   const title = 'Rascunho PostgreSQL com revisão cifrada';
-  const requestBody = 'Dados privados do rascunho nativo';
+  const requestBody = JSON.stringify({text:'Dados privados do rascunho nativo'});
   const input = { name: title, trigger: { type: 'webhook' }, graph: { start: 'out', nodes: [
     { id: 'out', type: 'http', title: 'Configuração sintética', url: 'https://drafts.example.com/fixture',
       headers: { Authorization: 'synthetic-native-draft-only' }, body: requestBody, next: 'end' },
@@ -1990,6 +1991,30 @@ async function verifyWorkflowDrafts(api, cookie, { saved, removedId }) {
   assert.equal(opened.status, 200, opened.body);
   assert.deepEqual(JSON.parse(opened.body).flow, saved);
   assert.equal((await api('/api/workflows/'+removedId+'?drafts=1', undefined, cookie)).status, 404);
+  const simulationPath = '/api/workflows/'+saved.id+'/test';
+  const trial = await api(simulationPath, {message:'Conversa sintética isolada',lead:{name:'Contato de teste'}}, cookie);
+  assert.equal(trial.status, 200, trial.body);
+  const {steps, finished} = JSON.parse(trial.body);
+  assert.equal(finished, true);
+  assert.deepEqual(steps.map(({type,status})=>[type,status]), [['http','skipped'],['stop','simulated']]);
+  assert.doesNotMatch(trial.body, /Authorization|synthetic-native-draft-only|drafts\.example|Dados privados do rascunho/);
+  assert.equal((await api(simulationPath, {lead:{id:1}}, cookie)).status, 400);
+  const malformed = {start:'menu',nodes:[{id:'menu',type:'choice',body:'Responda',options:[null]}]};
+  assert.equal((await api(simulationPath, {graph:malformed}, cookie)).status, 400);
+  const expansion = {start:'text',nodes:[{id:'text',type:'message',body:'{{message}}'.repeat(20)}]};
+  const tooLarge = await api(simulationPath, {message:'a'.repeat(4000),graph:expansion},cookie);
+  assert.equal(tooLarge.status,400,tooLarge.body);
+  assert.match(tooLarge.body,/limite da prévia/);
+  const oversizedPage = {start:'text0',nodes:Array.from({length:18},(_,index)=>({
+    id:'text'+index,type:'message',body:'{{message}}'.repeat(4),next:index<17?'text'+(index+1):null
+  }))};
+  const totalLimit = await api(simulationPath, {message:'a'.repeat(4000),graph:oversizedPage},cookie);
+  assert.equal(totalLimit.status,400,totalLimit.body);
+  assert.match(totalLimit.body,/resultado excedeu o limite da prévia/);
+  assert.equal((await api('/api/workflows/'+removedId+'/test', {}, cookie)).status, 404);
+  assert.equal((await api('/api/workflows/'+('-'.repeat(36))+'/test', {}, cookie)).status, 409);
+  const unchanged = await api('/api/workflows/'+saved.id+'?drafts=1', undefined, cookie);
+  assert.deepEqual(JSON.parse(unchanged.body).flow, saved);
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){

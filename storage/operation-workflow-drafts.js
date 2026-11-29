@@ -4,12 +4,13 @@ import { operationText } from '../operations-validation.js';
 import { hasPermission } from '../permissions.js';
 import { RequestError } from '../server-utils.js';
 import { prepareWorkflowInput, visibleWorkflow } from '../workflow-access.js';
-import { validateGraph, validateWorkflowTrigger } from '../workflow.js';
+import { simulateWorkflowGraph, validateGraph, validateWorkflowTrigger } from '../workflow.js';
 import { createRecordEncryption } from './record-encryption.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const expectedFields = ['name', 'graph', 'trigger', 'enabled', 'version'];
 const triggerTypes = new Set(['first', 'keyword', 'webhook', 'manual']);
+const simulationBudget = { maximumMessageChars: 16_000, maximumOutputBytes: 256 * 1024 };
 const common = `d.id,r.revision::text,r.command_id AS "commandId",r.actor_user_id AS "actorId",r.retired,r.envelope_version AS version`;
 const contents = `${common},r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext`;
 const summary = `${common},r.summary_key_id AS "keyId",r.summary_nonce AS nonce,r.summary_tag AS tag,r.summary_ciphertext AS ciphertext`;
@@ -52,6 +53,28 @@ function normalizeDraft(member, input, previous) {
     graph: validateGraph(prepared.graph === undefined ? previous?.graph : prepared.graph, { strict: false }) };
 }
 
+function normalizeSimulation(input) {
+  const { message, answers, lead, fields, graph } = input;
+  const keys = ['message', 'answers', 'lead', 'fields', 'graph'];
+  const leadKeys = ['name', 'address', 'stage', 'pipeline_id', 'labels'];
+  const string = (value, maximum) => typeof value === 'string' && value.length <= maximum && value.isWellFormed();
+  if (Object.keys(input).some(key => !keys.includes(key)) || (message !== undefined && !string(message, 4000))
+    || (answers !== undefined && (!Array.isArray(answers) || answers.length > 100 || answers.some(answer => !string(answer, 4000))))) {
+    throw new RequestError(400, 'Confira os dados do contato usado na prévia.');
+  }
+  if (lead !== undefined) {
+    if (!lead || Array.isArray(lead) || typeof lead !== 'object') {
+      throw new RequestError(400, 'Informe um contato válido para a prévia.');
+    }
+    const { labels, ...profile } = lead;
+    if (Object.keys(profile).some(key => !leadKeys.includes(key) || !string(profile[key], 120))
+      || (labels !== undefined && (!Array.isArray(labels) || labels.length > 20 || labels.some(label => !string(label, 120))))) {
+      throw new RequestError(400, 'Confira os campos e as etiquetas do contato usado na prévia.');
+    }
+  }
+  return { message, answers, lead, fields, graph };
+}
+
 function decodeDetails(value) {
   const { createdAt, updatedAt, name, graph, trigger, fingerprint } = value;
   if (Object.keys(value).length !== 6 || !name || typeof name !== 'string' || name.length > 100 || !name.isWellFormed()
@@ -81,6 +104,13 @@ export function createOperationWorkflowDrafts(keyProvider) {
     async readInTransaction(tx, workspaceId, member, id) {
       const row = await read(tx, workspaceId, id);
       return row && !row.retired ? decode(workspaceId, member, row) : null;
+    },
+    async simulateInTransaction(tx, workspaceId, member, id, input) {
+      if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite simular automações.');
+      const row = await read(tx, workspaceId, id);
+      if (!row || row.retired) throw unavailable();
+      const draft = decodeDetails(await open(workspaceId, row));
+      return simulateWorkflowGraph(draft.graph, prepareWorkflowInput(member, normalizeSimulation(input), draft), undefined, simulationBudget);
     },
     async listInTransaction(tx, workspaceId, after = null) {
       const size = 50;

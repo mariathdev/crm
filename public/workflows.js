@@ -457,7 +457,7 @@ function renderEditor() {
  header.append(headLeft, actions); section.append(header);
  const sub = make('div', undefined, 'wf-editor-subbar'); statusLine = make('p', dirty ? 'Alterações ainda não salvas' : 'Todas as alterações salvas', 'wf-status'); statusLine.setAttribute('role', 'status');
  const subActions = make('div');
- if(!flow.nativeDraft)subActions.append(button('Prévia dos caminhos',staticPreviewDialog));
+ if(!flow.nativeDraft||canEditFlow())subActions.append(button('Prévia dos caminhos',staticPreviewDialog));
  subActions.append(button('Tela cheia', async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await section.requestFullscreen(); } catch { notify('O navegador não permitiu a tela cheia. Você pode usar o canvas normalmente.'); } }), button('Gatilho de entrada', () => { selectionPanel = 'trigger'; selectedId = undefined; renderInspector(); drawScene(); }));
  if(!flow.nativeDraft)subActions.append(button('Histórico',logsDialog));
  sub.append(statusLine, subActions); section.append(sub);
@@ -814,11 +814,13 @@ function previewDialog() {
 document.addEventListener('crm:workspace-open',event=>{
  if(event.detail?.id===section.id)return;
  activeInteractiveTestDialog?.close();
+ activeStaticPreviewDialog?.close();
  archiveDialog?.close();
  createFlowDialog?.close();
 });
 document.addEventListener('crm:permissions-changed',()=>{
  activeInteractiveTestDialog?.close();
+ activeStaticPreviewDialog?.close();
  archiveDialog?.close();
  createFlowDialog?.close();
  pendingDraftWrites.clear();
@@ -835,19 +837,87 @@ document.addEventListener('crm:permissions-changed',()=>{
  }
 });
 
+let activeStaticPreviewDialog;
 function staticPreviewDialog() {
- const dialog = modal('Prévia dos caminhos', 'wf-preview-dialog'); dialog.append(make('p', 'Simulação local: não envia mensagens, não chama a IA e não executa webhooks externos.', 'wf-simulation-note'));
- const message = textInput(flow.trigger.keyword || 'Olá! Quero saber mais.', 'Mensagem recebida'), tags = textInput('', 'Ex.: Interessado, Cliente');
- const initialPipeline=(pipelines.find(item=>item.isDefault)||pipelines[0])?.id||'default',pipeline=selectInput(pipelines.length?pipelines.map(item=>[item.id,item.name]):[['default','Funil padrão']],initialPipeline),stage=selectInput(stageCatalog(initialPipeline).length?stageCatalog(initialPipeline):[['novo','Novo lead']],stageCatalog(initialPipeline)[0]?.[0]||'novo');
- pipeline.onchange=()=>{stage.replaceChildren();for(const [id,name]of stageCatalog(pipeline.value)){const option=make('option',name);option.value=id;stage.append(option);}};
- const row=make('div',undefined,'wf-preview-settings');row.append(field('Mensagem do contato',message),field('Etiquetas do teste',tags),field('Funil atual',pipeline),field('Etapa atual',stage));dialog.append(row);
- const transcript = make('div', undefined, 'wf-test-transcript'); transcript.setAttribute('role', 'log'); const status = make('p', '', 'wf-status'); status.setAttribute('role', 'status'); let answers = [];
- const run = async () => { start.disabled = true; transcript.replaceChildren(); status.textContent = 'Simulando os caminhos…'; try { const result = await api('/workflows/' + flow.id + '/test', 'POST', { message: message.value, answers, lead: { name: 'Contato de teste', address: 'teste',pipeline_id:pipeline.value, stage: stage.value, labels: tags.value.split(',').map(value => value.trim()).filter(Boolean) }, graph: serializeFlow().graph }); status.textContent = ''; const steps = result.steps || result.trace || []; for (const step of steps) { const item = make('div', undefined, 'wf-test-step'); item.dataset.type = step.type || ''; const heading = make('div'); heading.append(ico(types[step.type]?.icon || 'workflow'), make('strong', step.title || types[step.type]?.name || 'Etapa'), make('small', step.status === 'waiting' ? 'Aguardando resposta' : step.status === 'skipped' ? 'Não executado' : 'Simulado')); item.append(heading); if (step.message || step.body) item.append(make('p', step.message || step.body)); transcript.append(item); }
-  if (result.waiting) { answers = answers.slice(0, Math.max(0, steps.filter(step => step.type === 'choice').length - 1)); const waitingNode = getNode(typeof result.waiting === 'string' ? result.waiting : result.waiting.nodeId) || allNodes().find(node => node.type === 'choice' && steps.at(-1)?.nodeId === node.id); const options = waitingNode?.options || []; const responses = make('div', undefined, 'wf-test-responses'); for (const option of options) responses.append(button(option.label, () => { answers.push(option.value || option.label); run(); }, 'wf-outline-button')); const answer = textInput('', 'Resposta do contato'); const send = button('Responder', () => { if (!answer.value.trim()) return; answers.push(answer.value.trim()); run(); }, 'wf-primary'); responses.append(answer, send); transcript.append(responses); }
-  else transcript.append(make('p', result.finished === false ? 'Simulação concluída até o próximo evento.' : 'Fim desta jornada.', 'wf-test-finished'));
- } catch (error) { status.textContent = error.message; status.dataset.error = 'true'; } finally { start.disabled = false; } };
- const start = button('Executar simulação', () => { answers = []; run(); }, 'wf-primary'); start.prepend(ico('play')); dialog.append(start, status, transcript); dialog.showModal();
+ activeStaticPreviewDialog?.close();
+ const dialog=modal('Prévia dos caminhos','wf-preview-dialog');
+ dialog.setAttribute('aria-label','Prévia dos caminhos');
+ activeStaticPreviewDialog=dialog;
+ const id=flow.id,revision=renderRequest;
+ const current=()=>dialog.open&&activeStaticPreviewDialog===dialog&&renderRequest===revision&&flow?.id===id;
+ dialog.addEventListener('close',()=>{if(activeStaticPreviewDialog===dialog)activeStaticPreviewDialog=undefined;},{once:true});
+ dialog.append(make('p','Simulação local com um contato de teste. Mensagens, IA e webhooks externos ficam pausados.','wf-simulation-note'));
+ const message=textInput(flow.trigger.keyword||'Olá! Quero saber mais.','Mensagem recebida');
+ const tags=textInput('','Ex.: Interessado, Cliente');
+ const initial=(pipelines.find(item=>item.isDefault)||pipelines[0])?.id||'default';
+ const pipeline=selectInput(pipelines.length?pipelines.map(item=>[item.id,item.name]):[['default','Funil padrão']],initial);
+ const choices=stageCatalog(initial);
+ const stage=selectInput(choices.length?choices.map(item=>[item[0],item[1]]):[['novo','Novo lead']],choices[0]?.[0]||'novo');
+ pipeline.onchange=()=>{
+  stage.replaceChildren();
+  for(const [id,name] of stageCatalog(pipeline.value)){
+   const option=make('option',name);
+   option.value=id;
+   stage.append(option);
+  }
+ };
+ const row=make('div',undefined,'wf-preview-settings');
+ row.append(field('Mensagem do contato',message),field('Etiquetas do teste',tags),field('Funil atual',pipeline),field('Etapa atual',stage));
+ const transcript=make('div',undefined,'wf-test-transcript');
+ transcript.setAttribute('role','log');
+ const status=make('p','','wf-status');
+ status.setAttribute('role','status');
+ let answers=[];
+ const run=async()=>{
+  if(!current()||start.disabled)return;
+  start.disabled=true;
+  transcript.replaceChildren();
+  status.textContent='Simulando os caminhos…';
+  status.dataset.error='false';
+  try{
+   const result=await api('/workflows/'+encodeURIComponent(id)+'/test','POST',{
+    message:message.value,answers,lead:{name:'Contato de teste',address:'teste',pipeline_id:pipeline.value,stage:stage.value,
+     labels:tags.value.split(',').map(value=>value.trim()).filter(Boolean)},graph:serializeFlow().graph
+   });
+   if(!current())return;
+   status.textContent='';
+   const steps=result.steps||result.trace||[];
+   for(const step of steps){
+    const item=make('div',undefined,'wf-test-step');
+    item.dataset.type=step.type||'';
+    const heading=make('div');
+    heading.append(ico(types[step.type]?.icon||'workflow'),make('strong',step.title||types[step.type]?.name||'Etapa'),
+     make('small',step.status==='waiting'?'Aguardando resposta':step.status==='skipped'?'Não executado':'Simulado'));
+    item.append(heading);
+    if(step.message||step.body)item.append(make('p',step.message||step.body));
+    transcript.append(item);
+   }
+   if(result.waiting){
+    answers=answers.slice(0,Math.max(0,steps.filter(step=>step.type==='choice').length-1));
+    const responses=make('div',undefined,'wf-test-responses');
+    const respond=value=>{
+     if(!current()||start.disabled||!value)return;
+     answers.push(value);
+     void run();
+    };
+    for(const option of steps.at(-1)?.options||[])responses.append(button(option.label,
+     ()=>respond(option.value||option.label),'wf-outline-button'));
+    const answer=textInput('','Resposta do contato');
+    responses.append(answer,button('Responder',()=>respond(answer.value.trim()),'wf-primary'));
+    transcript.append(responses);
+   }else transcript.append(make('p',result.finished===false?'Simulação concluída até o próximo evento.':'Fim desta jornada.','wf-test-finished'));
+  }catch(error){
+   if(current()){status.textContent=error.message;status.dataset.error='true';}
+  }finally{
+   if(current())start.disabled=false;
+  }
+ };
+ const start=button('Executar simulação',()=>{answers=[];void run();},'wf-primary');
+ start.prepend(ico('play'));
+ dialog.append(row,start,status,transcript);
+ dialog.showModal();
 }
+
 async function logsDialog() {
  const dialog = modal('Histórico de execuções', 'wf-logs-dialog'); dialog.append(make('p', 'Acompanhe o que aconteceu em cada etapa deste fluxo.', 'wf-muted')); const list = make('div', 'Carregando histórico…', 'wf-log-list'); dialog.append(list); dialog.showModal();
  try { const result = await api('/workflows/' + flow.id + '/logs'); if (!list.isConnected) return; const rows = result.logs || result; list.replaceChildren(); if (!rows.length) { list.append(make('p', 'Ainda não há execuções. Simulações locais não criam envios nem histórico de execução real.', 'wf-inspector-help')); return; } for (const row of rows) { const item = make('div', undefined, 'wf-log-row'), heading = make('div'); heading.append(ico(types[row.type]?.icon || 'workflow'), make('strong', row.title || types[row.type]?.name || 'Execução'), make('span', row.status || '')); item.append(heading, make('p', row.message || ''), make('small', row.createdAt ? new Date(row.createdAt).toLocaleString('pt-BR') : '')); list.append(item); } }

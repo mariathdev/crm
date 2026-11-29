@@ -377,9 +377,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'PUT' && path === '/api/company-profile') return;
       if (method === 'POST' && path === '/api/company-files') return;
       if (method === 'DELETE' && /^\/api\/company-files\/[^/]{1,12288}$/.test(path)) return;
-      if (method === 'GET' && /^\/api\/workflows(?:\/[a-f0-9-]{36}(?:\/logs)?)?$/.test(path)) return;
-      if (method === 'POST' && path === '/api/workflows') return;
-      if (['PUT','DELETE'].includes(method) && /^\/api\/workflows\/[a-f0-9-]{36}$/.test(path)) return;
+      const workflowRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(logs|test))?)?$/.exec(path);
+      if (workflowRoute) {
+        const [, id, action] = workflowRoute;
+        if (method === 'GET' && action !== 'test') return;
+        if (method === 'POST' && (!id || action === 'test')) return;
+        if (['PUT','DELETE'].includes(method) && id && !action) return;
+      }
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -654,6 +658,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const member = await requireEditor(tx);
             return workflowDrafts.mutateInTransaction(tx, workspaceId, member, command);
           });
+        },
+        simulateWorkflowDraft(id, input, requireEditor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
+            workflowDrafts.simulateInTransaction(tx, workspaceId, await requireEditor(tx), id, input));
         },
         readCompanyArchive(options,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
