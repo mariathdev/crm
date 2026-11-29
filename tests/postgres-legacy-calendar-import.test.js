@@ -122,6 +122,16 @@ test('coordena, retoma e concilia agendas e compromissos cifrados com sincroniza
     assert.deepEqual(await counts(), empty);
   });
 
+  await t.test('verifica a chave de diretório de todas as empresas antes de gravar a primeira página', async () => {
+    const missingDirectoryKey = { ...keyProvider, getActiveKey(scope) {
+      if (scope.workspaceId === peer && scope.purpose === 'calendar-directory') return null;
+      return keyProvider.getActiveKey(scope);
+    } };
+    await assert.rejects(() => run({ keyProvider: missingDirectoryKey }),
+      rejected('calendars', 'RECORD_KEY_UNAVAILABLE', { workspaceId: peer, batchNumber: 1 }));
+    assert.deepEqual(await counts(), empty);
+  });
+
   await t.test('autentica páginas já gravadas em outra empresa antes da primeira nova escrita', async () => {
     const settings = createCalendarSettingsRepository(options);
     await settings.importBatch(directory, manifest, { ...select(peer, plan, 1), sourceManifestSha256: plan.manifestSha256 }, legacyCustody);

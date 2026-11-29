@@ -557,3 +557,11 @@ SELECT NOT EXISTS (
   \ir 068-operation-task-notifications.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (68, 'operation-task-notifications');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 69
+) AS apply_069 \gset
+\if :apply_069
+  \ir 069-calendar-directory.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (69, 'calendar-directory');
+\endif

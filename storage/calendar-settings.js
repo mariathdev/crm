@@ -5,11 +5,13 @@ import { legacyCalendarPlanSha256, readLegacyPrivateCalendarSettingsBatch, readP
 import { legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption } from './record-encryption.js';
+import { createCalendarDirectory } from './calendar-directory.js';
 
 const domain = 'config-agendas';
 const version = 1;
 const digest = /^[0-9a-f]{64}$/;
 const oauthStates = ['account_missing', 'candidate_requires_oauth_verification', 'reconnect_required', 'disconnected', 'requires_review'];
+const directoryReplayed = Symbol('calendar directory replayed');
 
 function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de configurações de agenda.'), { code: 'IMPORT_CALENDAR_SETTINGS_MISMATCH' });
@@ -130,6 +132,7 @@ async function openCalendars(encryption, scope, rows) {
 
 /** Offline persistence and authorized recovery for immutable imported calendar settings. */
 export function createCalendarSettingsRepository({ pool, keyProvider }) {
+  const directory = createCalendarDirectory(keyProvider);
   async function snapshot(tx, scope, ordinals) {
     const { workspaceId, batchId, calendarPlanSha256, batchNumber } = scope;
     const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
@@ -168,23 +171,97 @@ export function createCalendarSettingsRepository({ pool, keyProvider }) {
     return page.data;
   }
 
+  async function prepareDirectory(scope, calendars, { allowBackfill }) {
+    const page = await authenticatedPage(scope);
+    if (!isDeepStrictEqual(page.data, calendars)) throw mismatch();
+    const owners = page.data.map(({ ownerUserId, ownerActive }) => [ownerUserId, ownerActive]);
+    const entries = prepareCalendars(page.data, scope);
+    const lookup = tx => Promise.all(entries.map(({ row }) => directory.readInTransaction(tx, scope, row.ordinal)));
+    const trustedRows = await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
+      await assertPagesUnchanged(tx, scope, [{ ...page, owners }]);
+      return lookup(tx);
+    });
+    const missing = [];
+    for (const [index, { row, data }] of entries.entries()) {
+      if (trustedRows[index]) await directory.verify(scope, trustedRows[index], data);
+      else if (allowBackfill) missing.push(await directory.seal(scope, row, data));
+      else throw mismatch();
+    }
+    return { page: { ...page, owners }, lookup, trustedRows, missing };
+  }
+
+  async function backfillDirectory(scope, calendars, initial) {
+    let pending = initial;
+    // A concurrent transaction can fill some or all of the same projection. Re-open the winning records.
+    while (pending.missing.length) {
+      const { page, lookup, trustedRows, missing } = pending;
+      const applied = await withWorkspaceTransaction(pool, scope.workspaceId, async tx => {
+        await assertPagesUnchanged(tx, scope, [page]);
+        if (!isDeepStrictEqual(await lookup(tx), trustedRows)) throw directoryReplayed;
+        for (const envelope of missing) {
+          if (!await directory.recordInTransaction(tx, scope, envelope)) throw directoryReplayed;
+        }
+        return true;
+      }).catch(error => {
+        if (error !== directoryReplayed) throw error;
+        return false;
+      });
+      if (applied) return;
+      pending = await prepareDirectory(scope, calendars, { allowBackfill: true });
+      if (pending.missing.length >= missing.length) throw mismatch();
+    }
+  }
+
+  async function reconcileDirectory(scope, calendars) {
+    return backfillDirectory(scope, calendars, await prepareDirectory(scope, calendars, { allowBackfill: true }));
+  }
+
+  async function sealDirectory(scope, entries) {
+    const envelopes = [];
+    for (const { row, data } of entries) envelopes.push(await directory.seal(scope, row, data));
+    return envelopes;
+  }
+
   async function importPage(chosen, { sourceManifestSha256, calendars }) {
     const scope = calendarSettingsPosition({ ...chosen, sourceManifestSha256 });
     const entries = prepareCalendars(calendars, scope);
+    const candidates = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readRows(tx, scope));
+    if (candidates.rowCount) {
+      await reconcileDirectory(scope, calendars);
+      return applyImportBatch(pool, scope.workspaceId, calendarSettingsCheckpoint(scope, entries.length), () => { throw mismatch(); });
+    }
     const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealCalendars(encryption, scope, entries));
+    const directoryEnvelopes = await sealDirectory(scope, entries);
     let saved;
     try {
-      saved = await applyImportBatch(pool, scope.workspaceId, calendarSettingsCheckpoint(scope, entries.length),
-        tx => writeCalendars(tx, scope, entries, sealed));
+      saved = await applyImportBatch(pool, scope.workspaceId, calendarSettingsCheckpoint(scope, entries.length), async tx => {
+        const count = await writeCalendars(tx, scope, entries, sealed);
+        for (const envelope of directoryEnvelopes) {
+          if (!await directory.recordInTransaction(tx, scope, envelope)) throw mismatch();
+        }
+        return count;
+      });
     } catch (error) {
       if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
       throw error;
     }
-    if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), calendars)) throw mismatch();
+    if (saved.replayed) await reconcileDirectory(scope, calendars);
     return saved;
   }
 
   return {
+    async preflightPreparedDirectory(source, selection) {
+      const { sourceManifestSha256, calendars } = readPreparedLegacyCalendarBatch(source, selection, 'calendars');
+      const scope = calendarSettingsPosition({ ...selection, sourceManifestSha256 });
+      await sealDirectory(scope, prepareCalendars(calendars, scope));
+    },
+    async checkPreparedDirectory(source, selection, { allowBackfill, repair = false }) {
+      const { sourceManifestSha256, calendars } = readPreparedLegacyCalendarBatch(source, selection, 'calendars');
+      const scope = calendarSettingsPosition({ ...selection, sourceManifestSha256 });
+      const prepared = await prepareDirectory(scope, calendars, { allowBackfill });
+      if (repair) await backfillDirectory(scope, calendars, prepared);
+      return prepared.missing.length > 0;
+    },
     async readBatch(selection) {
       const calendars = await readVerified(calendarSettingsPosition(selection));
       return calendars.map(calendar => ({ ...calendar, syncPaused: true }));

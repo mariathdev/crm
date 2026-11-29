@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou geração e leitura dos alertas de tarefas no PostgreSQL e na restauração.
+Last activity: 2026-11-29 — verificou as agendas e os compromissos importados pelo HTTP e no PostgreSQL restaurado.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. A migração 068 grava alertas cifrados das revisões vigentes e registra a leitura pelo destinatário. A próxima ação é consultar agendas e compromissos importados com a mesma autorização de equipe e carteira. Os transportes de e-mail, os demais provedores, as outras gravações dos domínios operacionais e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. A migração 069 disponibiliza agendas e compromissos arquivados para consulta e mantém a autorização de equipe e carteira. A próxima ação é disponibilizar as transcrições arquivadas após validar o compromisso, a carteira e os checkpoints dos trechos. Escrita de agendas e compromissos, transportes de e-mail, demais provedores e corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
@@ -36,7 +36,7 @@ A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volum
 |---|---|
 | Plano e diário no navegador | `uv run doc/acompanhar.py` e abrir [o roteiro local](http://localhost:4182/roteiro). |
 | Prévia da aplicação em Linux | `docker compose up -d --build preview` e abrir [o CRM local](http://127.0.0.1:4183/login). A prévia tem seu próprio volume. |
-| Prévia local do escritor PostgreSQL | [CRM local na porta 4186](http://127.0.0.1:4186/login). Usa uma base de validação separada com as 65 migrações. Abra E-mails na empresa padrão para ler a mensagem fictícia arquivada. O acesso está em `%LOCALAPPDATA%/FollowLeadz/PostgreSQL-Preview/preview-065-login.txt`. A prévia anterior continua na porta 4185. |
+| Prévia local do escritor PostgreSQL | [CRM local na porta 4187](http://127.0.0.1:4187/login). Usa uma base de validação separada com as 69 migrações. A empresa padrão tem agenda e e-mail sintéticos arquivados, além de uma tarefa criada pelo PostgreSQL com alerta. O acesso está em `%LOCALAPPDATA%/FollowLeadz/PostgreSQL-Preview/preview-069-login.txt`. |
 | Suíte Node isolada | `docker compose --profile test run --rm --build test`. A imagem de testes não usa o volume da prévia. |
 | Teste integrado de Chromium em Linux | `docker compose --profile test run --rm --build test-browser`. O navegador e o servidor usam o loopback do contêiner, com a rede externa desativada. |
 | Teste integrado de Chromium em Windows | `python tests/crm-16-integration-smoke.py`, com Playwright e Chromium instalados. Para selecionar um binário, use `--chromium CAMINHO`. |

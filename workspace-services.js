@@ -80,7 +80,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    const team=await members();
    await checkAccess();
    return respond({members:team,leads:board.leads.map(leadOption),pipelines:board.pipelines,taskArchive:true,
-    taskAlertsArchived:Boolean(runtime.readTaskAlerts),taskWrite:Boolean(runtime.mutateTask)});
+    taskAlertsArchived:Boolean(runtime.readTaskAlerts),taskWrite:Boolean(runtime.mutateTask),calendarArchive:Boolean(runtime.readCalendarArchive)});
   }
   return respond({members:await members(),leads:crm.leads().filter(value=>canAccessLead(user,value)).map(leadOption),pipelines:pipelines()});
  }
@@ -275,6 +275,25 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  if(found&&['PATCH','POST'].includes(method)){const value=ops.notifications(actor).find(row=>row.id===found[1]);if(!value)unavailable();task(value.taskId);return respond(ops.acknowledgeNotification(value.id,actor));}
 
+ const calendarArchiveRoute=match(path,'/api/calendar-events(?:/([^/]{1,6144}))?');
+ if(runtime.readCalendarArchive&&method==='GET'&&(path==='/api/calendars'||calendarArchiveRoute)){
+  const version=runtime.leadAccessVersion();
+  let id;
+  if(calendarArchiveRoute?.[1]){
+   try{id=decodeURIComponent(calendarArchiveRoute[1]);}catch{throw new RequestError(400,'Informe um compromisso válido.');}
+  }
+  const values=await runtime.readCalendarArchive(calendarArchiveRoute?(id?{id}:query):null,async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  runtime.assertLeadAccessVersion(version);
+  if(!calendarArchiveRoute)return respond({calendars:values,archiveOnly:true});
+  if(!id)return respond({events:values,archiveOnly:true});
+  if(!values.length)unavailable();
+  return respond({event:values[0],archiveOnly:true});
+ }
  if(path==='/api/calendars'){
   if(method==='GET')return respond({calendars:ops.calendars(actor).filter(value=>canReadCalendar(user,value)).map(value=>safeCalendar(user,value))});
   if(method==='POST'){const input=await read();if(input.connector||input.provider&&input.provider!=='local')requireCapability(user,'integrations.manage');return respond({calendar:safeCalendar(user,ops.createCalendar(input,actor))},201);}

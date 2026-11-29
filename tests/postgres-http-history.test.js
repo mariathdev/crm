@@ -20,6 +20,9 @@ import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createEmailService } from '../email-service.js';
 import { createOperations } from '../operations.js';
+import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
+import { createCalendarEventRepository } from '../storage/calendar-events.js';
+import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
 import { createOperationTaskRepository } from '../storage/operation-tasks.js';
 import { createOperationAlertRepository } from '../storage/operation-alerts.js';
 import { legacyOperationAlertPlanSha256, planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
@@ -1661,8 +1664,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
       await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
+      await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
+      const privateEvent = await api('/api/calendar-events/' + emailArchive.calendar.event.id, undefined, denied.cookie);
+      assert.ok([403, 404].includes(privateEvent.status), privateEvent.body);
     }, { demoWriter: true }));
   } finally {
     renameSync(emailSource + '.hold', emailSource);
@@ -1717,8 +1723,12 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const archiveOwner = { id: 'owner', name: 'Responsável do ensaio', permissions: ['tasks.manage'] };
   let operationTime = Date.parse('2027-02-01T16:00:00.000Z');
   const operations = createOperations({ directory: sourceDirectory, team: [archiveOwner], now: () => operationTime });
-  let task;
+  let task, calendar;
   try {
+    calendar = operations.createCalendar({ name: 'Agenda sintética restaurada pelo PostgreSQL' }, archiveOwner);
+    calendar.event = await operations.createEvent({ calendarId: calendar.id, title: 'Compromisso sintético restaurado pelo PostgreSQL',
+      start: '2027-02-02T16:00:00.000Z', end: '2027-02-02T17:00:00.000Z', attendees: ['pessoa-agenda@example.test'],
+      description: 'Conteúdo do compromisso sintético de migração.' }, archiveOwner);
     task = operations.createTask({ title: 'Retorno comercial arquivado', description: 'Tarefa sintética migrada com o e-mail.',
       dueAt: '2027-02-01T17:00:00.000Z' }, archiveOwner);
     task.archivedSecond = operations.createTask({ title: 'Tarefa arquivada para reabrir', status: 'cancelled', suggestionKey: 'arquivo:reabrir',
@@ -1753,8 +1763,33 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       ...taskScope, alertsPlanSha256: legacyOperationAlertPlanSha256(taskPlan.planSha256)
     }, taskKeys);
     assert.equal(alertCheckpoint.expectedCount, 1);
+    const calendarPlan = await planLegacyCalendars(sourceDirectory, manifest);
+    const calendarScope = { workspaceId: 'default', sourceManifestSha256: calendarPlan.manifestSha256,
+      calendarPlanSha256: calendarPlan.planSha256, batchNumber: 1 };
+    assert.equal((await createCalendarSettingsRepository({ pool, keyProvider })
+      .importBatch(sourceDirectory, manifest, calendarScope, taskKeys)).expectedCount, 1);
+    assert.equal((await createCalendarEventRepository({ pool, keyProvider }).importBatch(sourceDirectory, manifest, {
+      ...calendarScope, eventsPlanSha256: legacyCalendarEventsPlanSha256(calendarPlan.planSha256)
+    }, taskKeys)).expectedCount, 1);
   } finally { taskCustody.fill(0); }
-  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task };
+  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText, task, calendar };
+}
+
+async function verifyHttpCalendarArchive(api, cookie, expected) {
+  const directory = await api('/api/calendars', undefined, cookie);
+  assert.equal(directory.status, 200, directory.body);
+  const { archiveOnly, calendars } = JSON.parse(directory.body);
+  assert.equal(archiveOnly, true);
+  assert.deepEqual(calendars.map(calendar => [calendar.id, calendar.name, calendar.writable]), [[expected.id, expected.name, false]]);
+  const query = new URLSearchParams({ calendarId: expected.id, from: expected.event.start, to: expected.event.end });
+  const list = await api('/api/calendar-events?' + query, undefined, cookie);
+  assert.equal(list.status, 200, list.body);
+  const payload = JSON.parse(list.body);
+  assert.deepEqual(payload.events.map(event => [event.id, event.title, event.description, event.attendees]),
+    [[expected.event.id, expected.event.title, expected.event.description, expected.event.attendees]]);
+  const detail = await api('/api/calendar-events/' + expected.event.id, undefined, cookie);
+  assert.equal(detail.status, 200, detail.body);
+  assert.deepEqual(JSON.parse(detail.body).event, payload.events[0]);
 }
 
 async function verifyHttpTaskArchive(api, cookie, expected) {
@@ -1946,6 +1981,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
+      await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
       for (const expected of taskWrites.tasks) {
         const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
         assert.equal(opened.status, 200, opened.body);

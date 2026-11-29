@@ -19,6 +19,7 @@ import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
 import { createOperationTaskRecords } from './operation-task-records.js';
 import { createOperationTaskNotifications } from './operation-task-notifications.js';
+import { createCalendarEventRepository } from './calendar-events.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -159,6 +160,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const archivedAlerts = createOperationAlertRepository({ pool: writerPool, keyProvider });
   const taskRecords = createOperationTaskRecords(keyProvider);
   const taskNotifications = createOperationTaskNotifications(keyProvider, taskRecords);
+  const calendarArchive = createCalendarEventRepository({ pool: writerPool, keyProvider });
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -331,6 +333,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
+      if (method === 'GET' && (path === '/api/calendars' || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -542,6 +545,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       return {
         crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        readCalendarArchive(query, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            return query ? calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member))
+              : calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
+          });
+        },
         listEmailDirectory(accountId, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
             emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId, includeArchived: true }));

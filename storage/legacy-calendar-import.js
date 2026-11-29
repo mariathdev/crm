@@ -183,23 +183,34 @@ async function runCalendarImport(ports, directory, acceptedInventory, {
   const active = workspaces.filter(workspace => workspace.pages.length);
   const replayed = new Map();
   await atPosition({ stage: 'origin' }, () => prepared.authorize(active.map(workspace => workspace.workspaceId), dependencies.legacyCustody, async open => {
+    const repairs = new Set();
     // Authenticate every saved page before adding any new page to the destination.
     for (const { workspaceId, pages } of active) {
       const completed = initial.get(workspaceId).checkpoints;
       replayed.set(workspaceId, completed.size);
-      if (!completed.size) continue;
       await atPosition({ workspaceId, stage: 'source' }, () => open(workspaceId, async source => {
         for (const page of pages) {
-          if (completed.has(page.checkpoint[0])) await atPosition(page.position, () => verifyExisting(repositories[page.kind], source, page));
+          await atPosition(page.position, async () => {
+            if (!completed.has(page.checkpoint[0])) {
+              if (page.kind === 'calendars') await repositories.calendars.preflightPreparedDirectory(source, page.selection);
+              return;
+            }
+            if (page.kind === 'calendars') {
+              if (await repositories.calendars.checkPreparedDirectory(source, page.selection, { allowBackfill: !verifyOnly })) repairs.add(page);
+            }
+            else await verifyExisting(repositories[page.kind], source, page);
+          });
         }
       }));
     }
     if (verifyOnly) return;
     for (const { workspaceId, pages } of active) {
       const completed = initial.get(workspaceId).checkpoints;
-      if (completed.size === pages.length) continue;
+      if (completed.size === pages.length && !pages.some(page => repairs.has(page))) continue;
       await atPosition({ workspaceId, stage: 'source' }, () => open(workspaceId, async source => {
         for (const page of pages) {
+          if (repairs.has(page)) await atPosition(page.position,
+            () => repositories.calendars.checkPreparedDirectory(source, page.selection, { allowBackfill: true, repair: true }));
           if (completed.has(page.checkpoint[0])) continue;
           await atPosition(page.position, async () => {
             const result = await repositories[page.kind].importPreparedBatch(source, page.selection);

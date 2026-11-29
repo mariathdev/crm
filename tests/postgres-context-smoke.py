@@ -53,7 +53,7 @@ AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores d
 AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA prontas para exportação."
 
 
-def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False):
+def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False, calendar_archive_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -137,14 +137,16 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
-                    "operation_task_notification_reads")
+                    "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
                             "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
                             "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.",
                             "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.",
-                            "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo")
+                            "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo",
+                            "Agenda sintética restaurada pelo PostgreSQL", "Compromisso sintético restaurado pelo PostgreSQL",
+                            "Conteúdo do compromisso sintético de migração.", "pessoa-agenda@example.test")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -927,17 +929,21 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_calendar_settings_fixture",
             "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
-            "--table=crm.calendar_import_sources", "--table=crm.calendar_settings", stdout=subprocess.PIPE,
+            "--table=crm.calendar_import_sources", "--table=crm.calendar_settings", "--table=crm.calendar_directory", stdout=subprocess.PIPE,
         ).stdout
         markers = (b"MIG29_PRIVADO", b"calendar.example.com", b"mig29-local-calendar-reference",
                    b"mig29-provider-calendar-reference", b"mig29-oauth-local-reference", b"Pacific/Auckland",
                    b"X-Migration-Fixture", b"2026-11-28T22:00:00-03:00")
         if (dump.count(b"INSERT INTO crm.calendar_settings ") != 5
+                or dump.count(b"INSERT INTO crm.calendar_directory ") != 5
                 or dump.count(b"INSERT INTO crm.calendar_import_sources ") != 2
                 or dump.count(b"'config-agendas'") != 5
                 or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
             raise RuntimeError("A cópia de agendas diverge dos lotes ou contém configuração legível.")
-        run(*psql, "-d", "crm_calendar_settings_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        # Simulate a backup made before installing migration 069.
+        previous = b"".join(line for line in dump.splitlines(keepends=True)
+                            if not line.startswith(b"INSERT INTO crm.calendar_directory "))
+        run(*psql, "-d", "crm_calendar_settings_restore_fixture", "--single-transaction", "-f", "-", input=previous, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada confirmou cinco configurações, duas origens e cinco checkpoints de agendas.")
         run(*psql, "-d", "crm_calendar_settings_restore_fixture", "-c", "NOTIFY crm_test_calendar_settings_restore_complete")
 
@@ -948,13 +954,14 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "--data-only", "--inserts", "--table=crm.contacts", "--table=crm.pipeline_catalog", "--table=crm.pipeline_catalog_stages",
             "--table=crm.lead_pipeline_links", "--table=crm.import_batches", "--table=crm.imported_memberships",
             "--table=crm.calendar_import_sources", "--table=crm.calendar_settings", "--table=crm.calendar_event_import_keys",
-            "--table=crm.calendar_events", stdout=subprocess.PIPE,
+            "--table=crm.calendar_events", "--table=crm.calendar_directory", stdout=subprocess.PIPE,
         ).stdout
         markers = (b"MIG29_PRIVADO", b"participant@example.test", b"mig29-provider-event-reference", b"mig29-local-event-reference",
                    b"mig29-local-calendar-reference", b"https://meet.example.test/private", b"Pacific/Auckland",
                    b"2026-11-29T07:00:00-03:00", b"mig31-reaproveitado@example.test")
         if (dump.count(b"INSERT INTO crm.calendar_events ") != 11
                 or dump.count(b"INSERT INTO crm.calendar_settings ") != 5
+                or dump.count(b"INSERT INTO crm.calendar_directory ") != 5
                 or dump.count(b"INSERT INTO crm.calendar_event_import_keys ") != 2
                 or dump.count(b"'compromissos-agenda'") != 6
                 or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
@@ -963,9 +970,23 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         print("PostgreSQL: cópia cifrada confirmou onze compromissos, cinco agendas, duas chaves de índice e seis checkpoints de compromissos.")
         run(*psql, "-d", "crm_calendar_events_restore_fixture", "-c", "NOTIFY crm_test_calendar_events_restore_complete")
 
+    def run_calendar_archive(*, build=False):
+        test_env = {**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password}
+        for domain, ready, restore in (
+            ("settings", CALENDAR_SETTINGS_RESTORE_READY, restore_calendar_settings),
+            ("events", CALENDAR_EVENTS_RESTORE_READY, restore_calendar_events),
+        ):
+            run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []),
+                               "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                               "node", "--test", "--test-reporter=spec", f"tests/postgres-legacy-calendar-{domain}.test.js"],
+                              ready, restore, env=test_env)
+            build = False
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-legacy-calendar-import.test.js", env=test_env)
+
     def restore_meeting_archive(database, destination, *, sessions, chunks, sources, receipts=0, requests=0):
         tables = ["contacts", "pipeline_catalog", "pipeline_catalog_stages", "lead_pipeline_links", "import_batches", "imported_memberships",
-                  "calendar_import_sources", "calendar_settings", "calendar_event_import_keys", "calendar_events",
+                  "calendar_import_sources", "calendar_settings", "calendar_directory", "calendar_event_import_keys", "calendar_events",
                   "meeting_transcript_import_sources", "meeting_transcript_records"]
         if receipts:
             tables.append("meeting_transcript_receipts")
@@ -1037,6 +1058,12 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
             run_operation_task_archive(build=True)
             run_operation_alert_archive()
+            return
+        if calendar_archive_only:
+            for database in ("crm_calendar_settings_fixture", "crm_calendar_settings_restore_fixture", "crm_calendar_events_fixture",
+                             "crm_calendar_events_restore_fixture", "crm_calendar_import_fixture", "crm_calendar_import_other_fixture"):
+                run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            run_calendar_archive(build=True)
             return
         if email_mailbox_only:
             prepare_email_mailbox_archive()
@@ -1540,6 +1567,8 @@ if __name__ == "__main__":
     profile.add_argument("--email-archive-only", "--email-mailbox-only", dest="email_mailbox_only", action="store_true",
                          help="executa o restauro de caixas, cadastro cifrado e histórico de e-mail")
     profile.add_argument("--task-archive-only", action="store_true", help="executa a carga e o restauro de tarefas e alertas arquivados")
+    profile.add_argument("--calendar-archive-only", action="store_true", help="executa a carga e o restauro de agendas e compromissos")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
-           email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only)
+           email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
+           calendar_archive_only=args.calendar_archive_only)

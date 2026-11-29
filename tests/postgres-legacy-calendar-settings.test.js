@@ -198,6 +198,12 @@ test('carrega e restaura configurações cifradas de agendas em duas empresas', 
       console.log('PostgreSQL: configurações de agenda prontas para exportação.');
       await ready;
     } finally { listener.release(); }
+    const directoryCount = () => withWorkspaceTransaction(restored, positions[0].workspaceId, async tx =>
+      (await tx.query('SELECT count(*)::int AS count FROM crm.calendar_directory')).rows[0].count);
+    assert.equal(await directoryCount(), 0);
+    const parallel = await Promise.all([importPage(positions[0], restored), importPage(positions[0], restored)]);
+    assert.deepEqual(parallel, Array(2).fill({ ...checkpoints[0], replayed: true }));
+    assert.equal(await directoryCount(), 1);
     for (const [index, position] of positions.entries()) {
       const { calendars } = await readLegacyPrivateCalendarSettingsBatch(directory, manifest, position, custody);
       assert.deepEqual(await repository(restored).readBatch(position), calendars.map(calendar => ({ ...calendar, syncPaused: true })));

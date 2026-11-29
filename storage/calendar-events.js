@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { RequestError } from '../server-utils.js';
+import { createCalendarDirectory } from './calendar-directory.js';
 import { calendarSettingsPosition, createCalendarSettingsRepository } from './calendar-settings.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
@@ -11,6 +13,7 @@ import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinn
 const domain = 'compromissos-agenda';
 const version = 1;
 const identityPurpose = 'calendar-event-identity';
+const statuses = ['scheduled', 'tentative', 'cancelled'];
 
 function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de compromissos de agenda.'), { code: 'IMPORT_CALENDAR_EVENTS_MISMATCH' });
@@ -45,6 +48,11 @@ function validId(value) {
   return typeof value === 'string' && value.length > 0 && value.isWellFormed();
 }
 
+function calendarEventDigest(scope, digest, type, ...values) {
+  return digest(['follow-leadz.crm.calendar-event-identity', version, scope.workspaceId,
+    scope.sourceManifestSha256, type, ...values]);
+}
+
 function originKind({ externalId, payload }) {
   if (typeof payload.icsUid === 'string' && externalId === 'ics:' + payload.icsUid) return 'ics';
   return externalId?.trim() && !externalId.includes('\0') ? 'external' : 'local';
@@ -65,8 +73,8 @@ function interval(data) {
 
 function prepareEvents(events, scope, references, digest, ordinals) {
   if (!Array.isArray(events) || !events.length || events.length > scope.batchSize) throw mismatch();
-  const { workspaceId, sourceManifestSha256, batchSize, batchNumber } = scope;
-  const identityDigest = (type, ...values) => digest(['follow-leadz.crm.calendar-event-identity', version, workspaceId, sourceManifestSha256, type, ...values]);
+  const { batchSize, batchNumber } = scope;
+  const identityDigest = (type, ...values) => calendarEventDigest(scope, digest, type, ...values);
   return events.map((data, index) => {
     const offset = (batchNumber - 1) * batchSize;
     const ordinal = ordinals ? ordinals[index] : offset + index + 1;
@@ -78,7 +86,7 @@ function prepareEvents(events, scope, references, digest, ordinals) {
     if (!validLead || !validId(id) || id.includes('\0') || !validId(calendarId) || references.get(calendarOrdinal) !== calendarId
       || !ownerUserId || !isLegacyActorId(ownerUserId) || typeof data.ownerActive !== 'boolean'
       || (requestId !== null && !validId(requestId)) || (externalId !== null && !validId(externalId)) || data.hasRequest !== (requestId !== null)
-      || !['scheduled', 'tentative', 'cancelled'].includes(status)
+      || !statuses.includes(status)
       || (syncStatus !== null && !['local', 'synced', 'pending', 'uncertain', 'failed'].includes(syncStatus))
       || !payload || typeof payload !== 'object' || Array.isArray(payload) || (payload.syncStatus ?? null) !== syncStatus
       || (payload.timezone ?? null) !== data.timezone || originKind(data) !== source) throw mismatch();
@@ -164,17 +172,57 @@ async function openEvents(encryption, scope, pin, rows) {
   return events;
 }
 
+function readFilters({ id = null, calendarId = null, leadId = null, from, to, status = null }) {
+  const start = from ? Date.parse(from) : null;
+  const end = to ? Date.parse(to) : null;
+  let lead = null;
+  if (leadId !== null && leadId !== '') {
+    try { lead = legacyId(leadId); }
+    catch { throw new RequestError(400, 'Informe um lead válido.'); }
+  }
+  if ([id, calendarId].some(value => value && (!validId(value) || value.length > 512 || /[\x00-\x1f\x7f]/.test(value)))
+    || (start !== null && !Number.isFinite(start)) || (end !== null && !Number.isFinite(end))
+    || (start !== null && end !== null && end <= start) || (status && !statuses.includes(status))) {
+    throw new RequestError(400, 'Confira os filtros da agenda.');
+  }
+  return { id, calendarId, lead, start, end, status: status || null };
+}
+
+function readableMeetingUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch { /* An archived event can be used without a meeting link. */ }
+  return '';
+}
+
+function publicEvent(data, calendar) {
+  const { id, calendarId, ownerUserId, linkedLeadId, start, end, timezone, status, syncStatus, createdAt, updatedAt, payload } = data;
+  const text = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
+  const attendees = Array.isArray(payload.attendees) ? payload.attendees.slice(0, 50).flatMap(attendee =>
+    typeof attendee?.email === 'string' ? [{ name: text(attendee.name, 100), email: text(attendee.email, 320) }] : []) : [];
+  return { id, calendarId, ownerUserId, leadId: linkedLeadId, start, end, timezone: timezone ?? calendar.timezone,
+    status, syncStatus, createdAt, updatedAt, title: text(payload.title, 200) || 'Compromisso arquivado',
+    description: text(payload.description, 10000), location: text(payload.location, 500), attendees,
+    meetingUrl: readableMeetingUrl(text(payload.meetingUrl, 2048)), archived: true };
+}
+
 /** Offline persistence for appointments, with immutable paused synchronization. */
 export function createCalendarEventRepository({ pool, keyProvider }) {
   const calendars = createCalendarSettingsRepository({ pool, keyProvider });
+  const directory = createCalendarDirectory(keyProvider);
   const referencesFor = (scope, events) => calendars.verifyCalendarReferences(scope, events.map(event => event.calendarOrdinal));
 
-  async function withIdentity(scope, allowNew, operation) {
-    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+  function withStoredIdentity(scope, stored, allowNew, operation) {
     if (stored ? !isDeepStrictEqual(stored, pinForScope({ id: stored.id, verificationTag: stored.verificationTag }, scope)) : !allowNew) throw mismatch();
     const { workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId } = scope;
     return withPinnedImportKey(keyProvider, { workspaceId, purpose: identityPurpose }, stored,
       ['follow-leadz.crm.calendar-event-key-pin', version, workspaceId, sourceManifestSha256, calendarPlanSha256, eventsPlanSha256, identityBatchId], operation);
+  }
+
+  async function withIdentity(scope, allowNew, operation) {
+    const stored = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readPin(tx, scope));
+    return withStoredIdentity(scope, stored, allowNew, operation);
   }
 
   async function snapshot(tx, scope, pin, ordinals) {
@@ -236,7 +284,78 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
     });
   }
 
+  async function archivedScope(tx, workspaceId) {
+    const { rows } = await tx.query(`SELECT pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256",
+      pg_catalog.encode(calendar_plan_sha256,'hex') AS "calendarPlanSha256",batch_size AS "batchSize"
+      FROM crm.calendar_import_sources WHERE workspace_id=$1 LIMIT 2`, [workspaceId]);
+    if (rows.length > 1) throw new RequestError(409, 'A origem das agendas precisa ser reconciliada.');
+    if (!rows.length) return null;
+    const { calendarPlanSha256 } = rows[0];
+    return calendarEventsPosition({ workspaceId, ...rows[0], batchNumber: 1,
+      eventsPlanSha256: legacyCalendarEventsPlanSha256(calendarPlanSha256) });
+  }
+
+  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead) {
+    const references = new Map([...directoryEntries].filter(([, calendar]) => !filters.calendarId || calendar.id === filters.calendarId));
+    if (!references.size) return [];
+    const stored = await readPin(tx, scope);
+    if (!stored) return [];
+    return withStoredIdentity(scope, stored, false, async ({ pin, digest }) => {
+      const idDigest = filters.id ? Buffer.from(calendarEventDigest(scope, digest, 'id', filters.id), 'hex') : null;
+      const { rows } = await tx.query(`SELECT event_ordinal::text AS ordinal,batch_number AS "batchNumber",
+        contact_id::text AS "leadId",pg_catalog.octet_length(ciphertext) AS bytes
+        FROM crm.calendar_events WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND calendar_plan_sha256=$3
+          AND events_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7
+          AND calendar_ordinal=ANY($8::bigint[])
+          AND ($9::bytea IS NULL OR event_id_digest=$9) AND ($10::bigint IS NULL OR contact_id=$10)
+          AND ($11::bigint IS NULL OR end_at_ms>$11) AND ($12::bigint IS NULL OR start_at_ms<$12)
+          AND ($13::text IS NULL OR original_status=$13)
+        ORDER BY start_at_ms,event_ordinal LIMIT 2001`, [...rootParameters(scope), pin.id, [...references.keys()], idDigest,
+        filters.lead, filters.start, filters.end, filters.status]);
+      if (rows.length > 2000) throw new RequestError(409, 'Reduza o período para consultar os compromissos arquivados.');
+      const pages = new Map(), leadAccess = new Map(), result = new Map();
+      let bytes = 0;
+      for (const row of rows) {
+        if (row.leadId && !leadAccess.has(row.leadId)) leadAccess.set(row.leadId, await canReadLead(row.leadId));
+        if (row.leadId && !leadAccess.get(row.leadId)) continue;
+        bytes += row.bytes;
+        if (bytes > 8 * 1024 * 1024) throw new RequestError(409, 'Reduza o período para consultar os compromissos arquivados.');
+        if (!pages.has(row.batchNumber)) pages.set(row.batchNumber, []);
+        pages.get(row.batchNumber).push(Number(row.ordinal));
+      }
+      const calendarIds = new Map([...references].map(([ordinal, calendar]) => [ordinal, calendar.id]));
+      await withBatchRecordEncryption(keyProvider, async encryption => {
+        for (const [batchNumber, ids] of pages) {
+          const page = calendarEventsPosition({ ...scope, batchNumber });
+          const ordinals = ids.sort((first, second) => first - second);
+          const envelopes = await snapshot(tx, page, pin, ordinals);
+          const events = await openEvents(encryption, page, pin, envelopes);
+          const entries = prepareEvents(events, page, calendarIds, digest, ordinals);
+          if (!isDeepStrictEqual(envelopes.map(coordinates), entries.map(({ row }) => row))
+            || !await matchesImportedActivity(tx, page, events.map(({ ownerUserId, ownerActive }) => [ownerUserId, ownerActive]))) throw mismatch();
+          for (const data of events) {
+            if (data.leadIssue || (data.linkedLeadId && !leadAccess.get(data.linkedLeadId))) continue;
+            if (filters.id && data.id !== filters.id) throw mismatch();
+            result.set(String(data.ordinal), publicEvent(data, references.get(data.calendarOrdinal)));
+          }
+        }
+      });
+      return rows.flatMap(({ ordinal }) => result.has(ordinal) ? [result.get(ordinal)] : []).slice(0, 1000);
+    });
+  }
+
   return {
+    async listCalendarsInTransaction(tx, workspaceId, member) {
+      const scope = await archivedScope(tx, workspaceId);
+      return scope ? [...(await directory.listInTransaction(tx, scope, member)).values()] : [];
+    },
+    async readArchivedInTransaction(tx, workspaceId, member, input, canReadLead) {
+      const filters = readFilters(input);
+      if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
+      const scope = await archivedScope(tx, workspaceId);
+      if (!scope) return [];
+      return readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead);
+    },
     /** Authenticate just the appointments cited by the dependent batch. */
     async verifyCalendarEventReferences(selection, ordinals) {
       const scope = calendarEventsPosition(selection);

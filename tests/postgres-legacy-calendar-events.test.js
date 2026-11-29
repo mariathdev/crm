@@ -15,7 +15,7 @@ import { importLegacyInbox } from '../storage/legacy-inbox-import.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { createFilesystemAttachmentStore } from '../storage/message-attachments.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
-import { at, calendarFixture, edit, marker, remoteId, sameCalendar, sameEvent, select } from './legacy-calendar-fixture.js';
+import { at, calendarFixture, edit, marker, owner, remoteId, sameCalendar, sameEvent, select } from './legacy-calendar-fixture.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
@@ -249,6 +249,43 @@ test('carrega e restaura compromissos cifrados por agenda, autor e lead', {
     assert.deepEqual([...selected], ['1']);
   });
 
+  async function verifyOnlineArchive(db) {
+    const repo = repository(db);
+    const viewer = { id: 'reader', permissions: ['calendar.view'] };
+    const list = (member, workspace = 'default') => withWorkspaceTransaction(db, workspace, tx =>
+      repo.listCalendarsInTransaction(tx, workspace, member));
+    const read = (member, filters, allowed, workspace = 'default') => withWorkspaceTransaction(db, workspace, tx =>
+      repo.readArchivedInTransaction(tx, workspace, member, filters, async id => allowed.has(id)));
+    const calendars = await list(owner);
+    assert.equal(calendars.length, 4);
+    assert.equal(calendars.find(item => item.id === sameCalendar).name, marker);
+    assert.ok(calendars.every(item => item.archived && !item.writable && !item.syncEnabled));
+    assert.doesNotMatch(JSON.stringify(calendars), /calendar\.example\.com|oauthAccountId|remoteCalendarId|Authorization|X-Migration/);
+    const shared = await list(viewer);
+    assert.equal(shared.length, 1);
+    assert.equal(shared[0].shared, true);
+    const allowed = new Set(['1']);
+    const [first] = await read(owner, { id: sameEvent }, allowed);
+    assert.deepEqual([first.id, first.calendarId, first.leadId, first.start, first.end], [sameEvent, sameCalendar, '1', at(10), at(11)]);
+    assert.equal(first.description, marker);
+    assert.deepEqual(first.attendees, [{ name: '', email: 'participant@example.test' }]);
+    assert.doesNotMatch(JSON.stringify(first), /_requestFingerprint|externalId|syncError|requestId/);
+    assert.deepEqual(await read(owner, { id: sameEvent }, new Set()), []);
+    assert.deepEqual(await read(viewer, { id: sameEvent }, allowed), []);
+    assert.deepEqual(await read(owner, { calendarId: sameCalendar, from: at(9), to: at(11), status: 'scheduled' }, allowed), [first]);
+    assert.deepEqual(await read(owner, { id: root.confirmed.id }, allowed), []);
+    assert.deepEqual(await list(viewer, peer), []);
+    assert.equal((await read(owner, { id: sameEvent }, allowed, peer))[0].id, sameEvent);
+    await assert.rejects(() => read(owner, { leadId: '1' }, new Set()), { status: 404 });
+    await assert.rejects(() => read(owner, { from: at(12), to: at(11) }, allowed), { status: 400 });
+    return first;
+  }
+
+  let original;
+  await t.test('consulta calendários e compromissos autorizados por agenda, carteira e período', async () => {
+    original = await verifyOnlineArchive(pool);
+  });
+
   await t.test('restaura conteúdo, deduplicação, ordem e checkpoints com as chaves históricas', async () => {
     const listener = await restored.connect();
     try {
@@ -257,6 +294,7 @@ test('carrega e restaura compromissos cifrados por agenda, autor e lead', {
       console.log('PostgreSQL: compromissos de agenda prontos para exportação.');
       await ready;
     } finally { listener.release(); }
+    assert.deepEqual(await verifyOnlineArchive(restored), original);
     for (const [index, position] of positions.entries()) {
       const { events } = await readLegacyPrivateCalendarEventBatch(directory, manifest, position, custody);
       assert.deepEqual(await repository(restored).readBatch(position), events.map(event => ({ ...event, syncPaused: true })));
