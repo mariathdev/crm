@@ -140,7 +140,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
                     "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
                     "meeting_transcript_import_sources", "meeting_transcript_records",
-                    "operation_calendars", "operation_calendar_revisions")
+                    "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -151,7 +151,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Agenda sintética restaurada pelo PostgreSQL", "Compromisso sintético restaurado pelo PostgreSQL",
                             "Conteúdo do compromisso sintético de migração.", "pessoa-agenda@example.test",
                             "Transcrição sintética da agenda", "Trecho sintético da reunião restaurado no PostgreSQL.",
-                            "Agenda nativa cifrada do CRM")
+                            "Agenda nativa cifrada do CRM", "Hora nativa protegida do CRM",
+                            "Pauta sintética protegida do compromisso.", "agenda-nativa@example.test")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -165,6 +166,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
               "O histórico inicial da tarefa deve conter todas as revisões".encode())),
             ((b"operation_task_notifications",), (b"operation_task_notification_read_fk",)),
             ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
+            ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))
@@ -175,9 +177,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError("O restauro parcial falhou antes de validar a referência esperada.") from failure
             else:
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
-        first_calendar_revision = [line for line in dump.splitlines(keepends=True)
-                                   if line.startswith(b"INSERT INTO crm.operation_calendar_revisions ")
-                                   and line.split(b", ", 3)[2] == b"1"]
+        calendar_revisions = [line for line in dump.splitlines(keepends=True)
+                              if line.startswith(b"INSERT INTO crm.operation_calendar_revisions ")]
+        last_calendar_revision = [line for line in calendar_revisions if line.split(b", ", 3)[2] == b"3"]
+        if len(last_calendar_revision) != 1:
+            raise RuntimeError("A cópia precisaria conter a terceira revisão da agenda sintética.")
+        revised_calendar = last_calendar_revision[0].split(b", ", 3)[1]
+        first_calendar_revision = [line for line in calendar_revisions if line.split(b", ", 3)[1:3] == [revised_calendar, b"1"]]
         if len(first_calendar_revision) != 1:
             raise RuntimeError("A cópia precisaria conter a primeira revisão da agenda sintética.")
         try:

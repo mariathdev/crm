@@ -22,6 +22,7 @@ import { createOperationTaskNotifications } from './operation-task-notifications
 import { createCalendarEventRepository } from './calendar-events.js';
 import { createMeetingTranscriptRepository } from './meeting-transcripts.js';
 import { createOperationCalendarRecords } from './operation-calendar-records.js';
+import { createOperationCalendarEvents } from './operation-calendar-events.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -165,6 +166,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarArchive = createCalendarEventRepository({ pool: writerPool, keyProvider });
   const meetingArchive = createMeetingTranscriptRepository({ pool: writerPool, keyProvider });
   const calendarRecords = createOperationCalendarRecords(keyProvider);
+  const calendarEvents = createOperationCalendarEvents(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
@@ -341,9 +343,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
-      if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36})?$/.test(path) || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
+      if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path) || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
       if (method === 'POST' && path === '/api/calendars') return;
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendars\/[a-f0-9-]{36}$/.test(path)) return;
+      if (method === 'POST' && path === '/api/calendar-events') return;
+      if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendar-events\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
@@ -533,6 +537,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return Boolean(access && canAccessLead(member, { assigned_user_id: access.assignedUserId }));
         };
       }
+      function calendarEventRights(tx, member) {
+        return {
+          readCalendar: id => calendarRecords.readInTransaction(tx, workspaceId, member, id),
+          listCalendars: () => calendarRecords.listInTransaction(tx, workspaceId, member),
+          canReadLead: canReadArchivedLead(tx, member),
+          canEditEvent: (calendar, event) => hasPermission(member,'calendar.manage') && calendar.writable &&
+            (event.ownerUserId===member.id || hasPermission(member,'calendar.view_team')),
+          lockCalendars: ids => tx.query('SELECT id FROM crm.operation_calendars WHERE workspace_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE',
+            [workspaceId, ids]),
+          lockLeads: ids => tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=ANY($2::bigint[]) ORDER BY id FOR SHARE',
+            [workspaceId, ids])
+        };
+      }
       function readEmailArchive(tx, member, query, messageBatchId) {
         return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
           loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
@@ -565,8 +582,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readCalendarArchive(query, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
-            return query ? calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member))
-              : calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
+            if (!query) return calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
+            const rights = calendarEventRights(tx, member);
+            if (query.id) {
+              const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights);
+              if (event) return [event];
+            }
+            const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead);
+            if (query.id) return historical;
+            const native = await calendarEvents.listInTransaction(tx, workspaceId, query, rights);
+            return native.concat(historical).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start)||a.id.localeCompare(b.id)).slice(0,1000);
           });
         },
         readCalendarCatalog(id, requireViewer) {
@@ -591,6 +616,21 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               id => auth.workspaceUser(workspaceId, id, tx));
             calendarAccessVersion += 1;
             return result;
+          });
+        },
+        mutateCalendarEvent(command, requireActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireActor(tx);
+            const { event, visibilityChanged } = await calendarEvents.mutateInTransaction(tx, workspaceId, member, command,
+              calendarEventRights(tx, member));
+            if (visibilityChanged) calendarAccessVersion += 1;
+            return event;
+          });
+        },
+        readCalendarAvailability(id, query, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            return calendarEvents.availabilityInTransaction(tx, workspaceId, id, query, calendarEventRights(tx, member));
           });
         },
         calendarAccessVersion: () => calendarAccessVersion,

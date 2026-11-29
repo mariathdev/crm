@@ -143,7 +143,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 71 ]]
+[[ ${#applied_versions[@]} == 72 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -215,8 +215,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[68]}" == 69\|calendar-directory\|* ]]
 [[ "${applied_versions[69]}" == 70\|meeting-transcript-archive-indexes\|* ]]
 [[ "${applied_versions[70]}" == 71\|operation-calendar-records\|* ]]
+[[ "${applied_versions[71]}" == 72\|operation-calendar-events\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 071 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 072 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -264,9 +265,10 @@ BEGIN
                       'crm.email_attachment_directory'::regclass, 'crm.operation_task_records'::regclass,
                       'crm.operation_task_revisions'::regclass, 'crm.operation_task_notifications'::regclass,
                       'crm.operation_task_notification_reads'::regclass, 'crm.calendar_directory'::regclass,
-                      'crm.operation_calendars'::regclass,'crm.operation_calendar_revisions'::regclass)
+                      'crm.operation_calendars'::regclass,'crm.operation_calendar_revisions'::regclass,
+                      'crm.operation_calendar_events'::regclass,'crm.operation_calendar_event_revisions'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 88 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 90 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

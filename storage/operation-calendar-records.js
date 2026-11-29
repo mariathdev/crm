@@ -47,7 +47,8 @@ function publicCalendar(member, row, { name, color, timezone, createdAt, updated
     || !Number.isFinite(Date.parse(updatedAt))) throw invalid();
   const revision = Number(row.revision);
   return { id: row.id, ownerUserId: row.ownerUserId, name, color, timezone, shared: row.shared, active: row.active,
-    createdAt, updatedAt, provider: 'local', native: false, writable: canEditCalendar(member, row), syncEnabled: false,
+    createdAt, updatedAt, provider: 'local', native: false,
+    writable: hasPermission(member, 'calendar.manage') && canEditCalendar(member, row), syncEnabled: false,
     lastSyncAt: null, version: Number.isSafeInteger(revision) ? revision : row.revision };
 }
 

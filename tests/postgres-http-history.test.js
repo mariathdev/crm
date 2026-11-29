@@ -1684,6 +1684,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedCalendarReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedCalendarReturn.code, 1);
   assert.match(blockedCalendarReturn.stderr, /DEMO_CALENDAR_RETURN_UNAVAILABLE/);
+  const eventWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
+    exerciseNativeEventWrites(api, pool, password, provisioned.id), { demoWriter: true }));
   const taskWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeTaskWrites(api, pool, password, emailArchive.task), { demoWriter: true }));
   const blockedTaskReturn = await runConfiguredRollback(dataDirectory);
@@ -1700,7 +1702,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites });
   }
 }
 
@@ -1897,6 +1899,103 @@ async function exerciseNativeCalendarWrites(api, pool, password, archived, peerI
   } finally { assert.equal((await updateReader(reader.permissions)).status, 200); }
 }
 
+async function exerciseNativeEventWrites(api, pool, password, peerId) {
+  const owner=await api('/api/auth/login',{email:ownerEmail,password});
+  assert.equal(owner.status,200,owner.body);
+  const command=(path,input,method='POST',key=randomUUID(),cookie=owner.cookie)=>
+    api(path,input,cookie,{'Idempotency-Key':key},method);
+  const calendar=await command('/api/calendars',{name:'Agenda nativa de intervalos cifrados',shared:true});
+  assert.equal(calendar.status,201,calendar.body);
+  const calendarId=JSON.parse(calendar.body).calendar.id;
+  const draft={calendarId,leadId:'2',title:'Hora nativa protegida do CRM',description:'Pauta sintética protegida do compromisso.',
+    timezone:'America/Sao_Paulo',start:'2027-03-02T15:00:00.000Z',end:'2027-03-02T16:00:00.000Z',
+    attendees:[{name:'Pessoa sintética',email:'agenda-nativa@example.test'}],meetingUrl:'https://meet.example.test/validacao'};
+  const keys=[randomUUID(),randomUUID()];
+  const create=(input,key)=>command('/api/calendar-events',input,'POST',key);
+  const simultaneous=await Promise.all(keys.map(key=>create(draft,key)));
+  assert.deepEqual(simultaneous.map(result=>result.status).sort(),[201,409]);
+  assert.equal(JSON.parse(simultaneous.find(result=>result.status===409).body).code,'calendar_conflict');
+  const winner=simultaneous.findIndex(result=>result.status===201);
+  const event=JSON.parse(simultaneous[winner].body).event;
+  const replay=await create(draft,keys[winner]);
+  assert.deepEqual(JSON.parse(replay.body).event,event);
+  assert.equal(event.version,1);
+  assert.equal(event.leadId,2);
+  assert.equal(event.writable,true);
+  const separate=await create({...draft,leadId:null,title:'Compromisso adjacente no PostgreSQL',
+    start:draft.end,end:'2027-03-02T17:00:00.000Z'});
+  assert.equal(separate.status,201,separate.body);
+  const eventPath='/api/calendar-events/'+event.id;
+  const revised=await command(eventPath,{version:1,location:'Sala de validação PostgreSQL'},'PATCH');
+  assert.equal(revised.status,200,revised.body);
+  assert.equal(JSON.parse(revised.body).event.version,2);
+  const stale=await command(eventPath,{version:1,title:'Revisão fora da ordem'},'PATCH');
+  assert.equal(stale.status,409,stale.body);
+  const listPath='/api/calendar-events?'+new URLSearchParams({calendarId,from:draft.start,to:draft.end});
+  const list=await api(listPath,undefined,owner.cookie);
+  assert.equal(list.status,200,list.body);
+  assert.deepEqual(JSON.parse(list.body).events,[JSON.parse(revised.body).event]);
+  const peer=await api('/api/auth/login',{email:ownerEmail,password,workspaceId:peerId});
+  assert.equal(peer.status,200,peer.body);
+  assert.equal((await api(eventPath,undefined,peer.cookie)).status,404);
+  const team=JSON.parse((await api('/api/team',undefined,owner.cookie)).body).members;
+  const reader=team.find(member=>member.email===readerEmail);
+  const editPermissions=permissions=>api('/api/team/'+reader.id,{permissions},owner.cookie,{},'PATCH');
+  assert.equal((await editPermissions([...new Set([...reader.permissions,'calendar.view','calendar.manage'])])).status,200);
+  const availability='/api/calendars/'+calendarId+'/availability?'+new URLSearchParams({start:draft.start,end:draft.end});
+  try{
+    const restricted=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal(restricted.status,200,restricted.body);
+    assert.equal((await api(eventPath,undefined,restricted.cookie)).status,404);
+    const filtered=await api(listPath,undefined,restricted.cookie);
+    assert.equal(filtered.status,200,filtered.body);
+    assert.deepEqual(JSON.parse(filtered.body).events,[]);
+    const busy=await api(availability,undefined,restricted.cookie);
+    assert.equal(busy.status,200,busy.body);
+    assert.deepEqual(JSON.parse(busy.body),{available:false,conflicts:[{start:draft.start,end:draft.end,title:'Ocupado'}]});
+    assert.equal((await api(availability+'&excludeId='+event.id,undefined,restricted.cookie)).status,404);
+    const personal=await command('/api/calendars',{name:'Agenda pessoal de validação'},'POST',randomUUID(),restricted.cookie);
+    assert.equal(personal.status,201,personal.body);
+    const delegated=await create({...draft,calendarId:JSON.parse(personal.body).calendar.id,leadId:null,title:'Compromisso inserido pelo gestor'});
+    assert.equal(delegated.status,201,delegated.body);
+    const delegatedPath='/api/calendar-events/'+JSON.parse(delegated.body).event.id;
+    const visible=await api(delegatedPath,undefined,restricted.cookie);
+    assert.equal(visible.status,200,visible.body);
+    assert.equal(JSON.parse(visible.body).event.writable,false);
+    assert.equal((await command(delegatedPath,{version:1},'DELETE',randomUUID(),restricted.cookie)).status,404);
+    const personalId=JSON.parse(personal.body).calendar.id;
+    const ownDraft={...draft,calendarId:personalId,leadId:null,title:'Compromisso de integrante da equipe',
+      start:'2027-03-03T15:00:00.000Z',end:'2027-03-03T16:00:00.000Z'};
+    const own=await command('/api/calendar-events',ownDraft,'POST',randomUUID(),restricted.cookie);
+    assert.equal(own.status,201,own.body);
+    const ownId=JSON.parse(own.body).event.id;
+    assert.equal((await editPermissions([...new Set([...reader.permissions.filter(cap=>cap!=='calendar.manage'),'calendar.view'])])).status,200);
+    const viewing=await api('/api/auth/login',{email:readerEmail,password});
+    const ownRead=await api('/api/calendar-events/'+ownId,undefined,viewing.cookie);
+    assert.equal(ownRead.status,200,ownRead.body);
+    assert.equal(JSON.parse(ownRead.body).event.writable,false);
+    const ownAvailability='/api/calendars/'+personalId+'/availability?'+new URLSearchParams({start:ownDraft.start,end:ownDraft.end,excludeId:ownId});
+    assert.equal((await api(ownAvailability,undefined,viewing.cookie)).status,404);
+  }finally{assert.equal((await editPermissions(reader.permissions)).status,200);}
+  const selfExcluded=await api(availability+'&excludeId='+event.id,undefined,owner.cookie);
+  assert.deepEqual(JSON.parse(selfExcluded.body),{available:true,conflicts:[]});
+  const inactivate=await command('/api/calendars/'+calendarId,{version:1,active:false},'PATCH');
+  assert.equal(inactivate.status,200,inactivate.body);
+  assert.equal((await create({...draft,start:'2027-03-06T15:00:00.000Z',end:'2027-03-06T16:00:00.000Z'})).status,409);
+  const cancelled=await command(eventPath,{version:2},'DELETE');
+  assert.equal(cancelled.status,200,cancelled.body);
+  const saved=JSON.parse(cancelled.body).event;
+  assert.equal(saved.status,'cancelled');
+  assert.equal(saved.version,3);
+  const free=await api(availability,undefined,owner.cookie);
+  assert.deepEqual(JSON.parse(free.body),{available:true,conflicts:[]});
+  await withWorkspaceTransaction(pool,'default',async tx=>{
+    const {rows}=await tx.query(`SELECT revision::int FROM crm.operation_calendar_event_revisions WHERE event_id=$1 ORDER BY revision`,[event.id]);
+    assert.deepEqual(rows.map(row=>row.revision),[1,2,3]);
+  });
+  return saved;
+}
+
 async function verifyHttpTaskArchive(api, cookie, expected) {
   const context = await api('/api/workspace-context', undefined, cookie);
   assert.equal(context.status, 200, context.body);
@@ -2049,7 +2148,8 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
-  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites }) {
+  device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
+  eventWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -2090,6 +2190,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const calendar = await api('/api/calendars/' + calendarWrites.id, undefined, signed.cookie, headers);
       assert.equal(calendar.status,200,calendar.body);
       assert.deepEqual(JSON.parse(calendar.body).calendar,calendarWrites);
+      const event = await api('/api/calendar-events/' + eventWrites.id, undefined, signed.cookie, headers);
+      assert.equal(event.status,200,event.body);
+      assert.deepEqual(JSON.parse(event.body).event,eventWrites);
       for (const expected of taskWrites.tasks) {
         const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
         assert.equal(opened.status, 200, opened.body);
