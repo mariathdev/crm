@@ -153,7 +153,8 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
         inspectRows({ database, tables, file, workspaceId });
       }));
     } catch (error) {
-      if (['LEGACY_IDENTITY_INVALID', 'LEGACY_INBOX_INVALID', 'LEGACY_PIPELINES_INVALID', 'LEGACY_COMMERCIAL_INVALID'].includes(error.code)) throw error;
+      if (['LEGACY_IDENTITY_INVALID', 'LEGACY_INBOX_INVALID', 'LEGACY_PIPELINES_INVALID', 'LEGACY_COMMERCIAL_INVALID',
+        'LEGACY_AD_CONVERSIONS_INVALID'].includes(error.code)) throw error;
       throw inventoryError('LEGACY_DATABASE_INVALID', `A cópia de ${file} não é um banco SQLite válido para este domínio.`);
     }
     if (sha256 !== await checksum(path, entry)) throw changed();

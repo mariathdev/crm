@@ -69,6 +69,7 @@
 !storage/handling-sessions.js
 !storage/import-audit.js
 !storage/legacy-commercial-import.js
+!storage/legacy-ad-conversions.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js

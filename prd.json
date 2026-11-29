@@ -611,8 +611,21 @@
         "Registrar lacunas e contagens técnicas em projeção sem conteúdo privado ou chamadas externas."
       ],
       "priority": 47,
+      "passes": true,
+      "notes": "Plano 04-22 aprovado em Windows, Compose Linux e revisão independente. Conferiu cinco vendas de duas empresas, maior ID de 64 bits, transferência, lacunas de relacionamentos e estados de entrega."
+    },
+    {
+      "id": "MIG-21",
+      "title": "Carregar a configuração de conversões com cifragem",
+      "description": "Migrar configurações, conexões, regras e cursores de anúncios para o PostgreSQL em uma operação offline por empresa.",
+      "acceptanceCriteria": [
+        "Manter ordem, vínculos, referências arquivadas, bases de ativação e cursor com escopo por empresa e manifesto.",
+        "Usar custódia autorizada para o legado e o destino e recuperar a configuração da cópia cifrada.",
+        "Verificar indisponibilidade de chave, escopo, rollback e replay com execução externa pausada."
+      ],
+      "priority": 48,
       "passes": false,
-      "notes": "Plano 04-22. Depende do histórico comercial, do cursor original de conversão e da conciliação da carga comercial."
+      "notes": "Plano 04-23. Usa a carga comercial e o inventário de conversões aceitos. Vendas e entregas seguem em uma etapa própria."
     }
   ]
 }

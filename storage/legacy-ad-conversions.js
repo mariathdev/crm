@@ -1,0 +1,248 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { planLegacyCommercialEvents } from './legacy-commercial-events.js';
+import { inventoryLegacyCopy } from './legacy-inventory.js';
+import { planLegacyPipelines } from './legacy-pipelines.js';
+import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+
+const formatVersion = 1;
+const sourceFile = 'ads-conversions.sqlite';
+const requiredTables = ['ads_meta', 'ads_connections', 'ads_rules', 'ads_sales', 'ads_deliveries'];
+const providers = new Set(['meta', 'google', 'webhook']);
+const dispatchByStatus = Object.freeze({
+  pending: 'pending_requires_release', sending: 'requires_reconciliation', uncertain: 'requires_reconciliation',
+  sent: 'terminal', cancelled: 'terminal', failed: 'requires_operator', blocked: 'requires_operator'
+});
+const digestPattern = /^[0-9a-f]{64}$/;
+
+function invalidConversions(message) {
+  return Object.assign(new Error(message), { code: 'LEGACY_AD_CONVERSIONS_INVALID' });
+}
+
+export function legacyAdConversionPlanSha256(commercialPlanSha256) {
+  return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.ad-conversions', formatVersion, commercialPlanSha256])).digest('hex');
+}
+
+function integerRows(database, sql) {
+  const statement = database.prepare(sql);
+  statement.setReadBigInts(true);
+  return statement.iterate();
+}
+
+function counter(value) {
+  if ((typeof value === 'string' || typeof value === 'bigint') && String(value) === '0') return '0';
+  try { return legacyId(value); }
+  catch { throw invalidConversions('A conversão legada contém um contador ou cursor inválido.'); }
+}
+
+function positiveId(value) {
+  if (typeof value !== 'bigint' || value <= 0n) throw invalidConversions('A venda legada tem um identificador de evento ou lead inválido.');
+  return String(value);
+}
+
+function boolean(value) {
+  if (value !== 0n && value !== 1n) throw invalidConversions('A configuração legada tem um estado de ativação inválido.');
+  return value === 1n;
+}
+
+function utc(value) {
+  try { return new Date(legacyUtcMillis(value)).toISOString(); }
+  catch { throw invalidConversions('A conversão legada contém um horário inválido.'); }
+}
+
+function readMeta(database, maximumEventId, note) {
+  const fields = database.prepare("SELECT key, value FROM main.ads_meta WHERE key IN ('cursor', 'settings')").all();
+  const rows = new Map(fields.map(row => [row.key, row.value]));
+  if (rows.size !== fields.length) throw invalidConversions('A configuração de conversões tem entradas repetidas.');
+  const cursor = rows.has('cursor') ? counter(rows.get('cursor')) : null;
+  if (cursor === null) note('cursor_missing', 'cursor');
+  else if (BigInt(cursor) > BigInt(maximumEventId)) note('cursor_above_history', 'cursor');
+  let enabled = null;
+  let automaticRouting = null;
+  if (!rows.has('settings')) note('settings_missing', 'settings');
+  else {
+    let settings;
+    try { settings = JSON.parse(rows.get('settings')); }
+    catch { throw invalidConversions('As configurações de conversão são inválidas.'); }
+    if (typeof settings?.enabled !== 'boolean' || typeof settings.automaticRouting !== 'boolean') {
+      throw invalidConversions('As configurações de ativação ou roteamento são inválidas.');
+    }
+    ({ enabled, automaticRouting } = settings);
+  }
+  return { cursor, maximumEventId, enabled, automaticRouting };
+}
+
+function ordinalFor(ids, id) {
+  if (typeof id !== 'string' || !id || ids.has(id)) throw invalidConversions('A conversão legada contém um identificador ausente ou repetido.');
+  const ordinal = ids.size + 1;
+  ids.set(id, ordinal);
+  return ordinal;
+}
+
+function readConnections(database, maximumEventId, note) {
+  const ids = new Map();
+  const records = Array.from(integerRows(database, `SELECT id, provider, enabled, archived, active_after_event_id
+    FROM main.ads_connections ORDER BY id COLLATE BINARY`), row => {
+    const ordinal = ordinalFor(ids, row.id);
+    const activeAfterEventId = counter(row.active_after_event_id);
+    if (!providers.has(row.provider)) throw invalidConversions('Uma conexão de conversão tem um tipo desconhecido.');
+    if (BigInt(activeAfterEventId) > BigInt(maximumEventId)) note('activation_above_history', 'connections', ordinal);
+    const enabled = boolean(row.enabled);
+    const archived = boolean(row.archived);
+    if (enabled && archived) note('connection_archived_enabled', 'connections', ordinal);
+    return { ordinal, provider: row.provider, enabled, archived, activeAfterEventId };
+  });
+  return { ids, records };
+}
+
+function readRules(database, connections, note) {
+  const ids = new Map();
+  return Array.from(integerRows(database, `SELECT id, connection_id, enabled, priority
+    FROM main.ads_rules ORDER BY priority, id COLLATE BINARY`), row => {
+    const ordinal = ordinalFor(ids, row.id);
+    const connectionOrdinal = connections.get(row.connection_id) ?? null;
+    if (connectionOrdinal === null) note('rule_connection_missing', 'rules', ordinal);
+    return { ordinal, connectionOrdinal, enabled: boolean(row.enabled), priority: counter(row.priority) };
+  });
+}
+
+function readSales(database, catalog, events, cursor, note) {
+  const ids = new Map();
+  const uniqueness = new Set();
+  const leads = new Map(catalog.leadStages.map(lead => [lead.leadId, lead]));
+  const pipelines = new Map(catalog.pipelines.map(({ id }, index) => [id, index + 1]));
+  const records = Array.from(integerRows(database, `SELECT id, lead_id, pipeline_id, source_event_id, occurred_at
+    FROM main.ads_sales ORDER BY id COLLATE BINARY`), row => {
+    const ordinal = ordinalFor(ids, row.id);
+    const leadId = positiveId(row.lead_id);
+    const sourceEventId = positiveId(row.source_event_id);
+    const naturalKey = JSON.stringify([leadId, row.pipeline_id]);
+    if (uniqueness.has(naturalKey)) throw invalidConversions('Há vendas repetidas para o mesmo lead e funil.');
+    uniqueness.add(naturalKey);
+    const pipelineOrdinal = pipelines.get(row.pipeline_id) ?? null;
+    const at = utc(row.occurred_at);
+    const event = events.get(sourceEventId);
+    const eventIsWin = event?.type === 'outcome' && event.outcome === 'won';
+    const eventMatches = eventIsWin && event.pipelineOrdinal === pipelineOrdinal && event.at === at;
+    const lead = leads.get(leadId);
+    if (pipelineOrdinal === null) note('sale_pipeline_missing', 'sales', ordinal);
+    if (!lead) note('sale_lead_missing', 'sales', ordinal);
+    if (!event) note('sale_event_missing', 'sales', ordinal);
+    else if (!eventMatches) note('sale_event_mismatch', 'sales', ordinal);
+    else if (event.leadId !== leadId) note('sale_event_lead_changed', 'sales', ordinal);
+    if (cursor !== null && BigInt(sourceEventId) > BigInt(cursor)) note('sale_beyond_cursor', 'sales', ordinal);
+    return { ordinal, leadId, pipelineOrdinal, sourceEventId, at, historicalEventLeadId: eventMatches ? event.leadId : null,
+      currentLeadMatches: lead?.pipelineId === row.pipeline_id && lead?.outcome === 'won',
+      matchesHistory: eventMatches && event.leadId === leadId };
+  });
+  return { ids, records };
+}
+
+function readDeliveries(database, sales, connections, meta, note) {
+  const badKey = database.prepare(`SELECT 1 FROM main.ads_deliveries GROUP BY event_key
+    HAVING typeof(event_key) <> 'text' OR length(event_key) = 0 OR count(*) > 1 LIMIT 1`).get();
+  if (badKey) throw invalidConversions('Há uma chave de idempotência vazia ou repetida na fila de conversão.');
+  const ids = new Map();
+  const referencedSales = new Set();
+  const records = Array.from(integerRows(database, `SELECT id, sale_id, connection_id, status, attempts, next_attempt_at, last_attempt_at,
+    CASE WHEN typeof(target_key) = 'text' AND length(target_key) > 0 THEN 1 ELSE 0 END AS has_target
+    FROM main.ads_deliveries ORDER BY id COLLATE BINARY`), row => {
+    const ordinal = ordinalFor(ids, row.id);
+    if (referencedSales.has(row.sale_id)) throw invalidConversions('Uma venda tem mais de uma entrega de conversão.');
+    referencedSales.add(row.sale_id);
+    if (!Object.hasOwn(dispatchByStatus, row.status)) throw invalidConversions('Uma entrega legada tem um estado inválido.');
+    const attempts = counter(row.attempts);
+    const saleOrdinal = sales.ids.get(row.sale_id) ?? null;
+    const connectionOrdinal = connections.ids.get(row.connection_id) ?? null;
+    const lastAttemptAt = row.last_attempt_at === null ? null : utc(row.last_attempt_at);
+    const nextAttemptAt = row.next_attempt_at === null ? null : utc(row.next_attempt_at);
+    const hasTarget = boolean(row.has_target);
+    if (saleOrdinal === null) note('delivery_sale_missing', 'deliveries', ordinal);
+    if (row.connection_id !== null && connectionOrdinal === null) note('delivery_connection_missing', 'deliveries', ordinal);
+    if ((!hasTarget || connectionOrdinal === null) && (['pending', 'sending', 'sent', 'uncertain'].includes(row.status) || attempts !== '0')) {
+      note('delivery_target_missing', 'deliveries', ordinal);
+    }
+    const incompleteAttempts = (attempts === '0') !== (lastAttemptAt === null)
+      || (['sending', 'sent', 'uncertain'].includes(row.status) && attempts === '0');
+    if (incompleteAttempts) {
+      note('delivery_attempt_history_incomplete', 'deliveries', ordinal);
+    }
+    let dispatch = dispatchByStatus[row.status];
+    if (row.status === 'pending') {
+      const sale = saleOrdinal === null ? null : sales.records[saleOrdinal - 1];
+      const connection = connectionOrdinal === null ? null : connections.records[connectionOrdinal - 1];
+      const consistent = sale?.matchesHistory && sale.currentLeadMatches && hasTarget && !incompleteAttempts
+        && meta.cursor !== null && BigInt(sale.sourceEventId) <= BigInt(meta.cursor);
+      if (!consistent || !connection?.enabled || connection.archived || meta.enabled !== true) dispatch = 'requires_operator';
+    }
+    return { ordinal, saleOrdinal, connectionOrdinal, status: row.status, resumeStatus: row.status === 'sending' ? 'uncertain' : row.status,
+      attempts, nextAttemptAt, lastAttemptAt, dispatch };
+  });
+  for (const [id, ordinal] of sales.ids) {
+    if (!referencedSales.has(id)) note('sale_delivery_missing', 'sales', ordinal);
+  }
+  return records;
+}
+
+function readWorkspace(database, tables, catalog, history) {
+  if (requiredTables.some(table => !tables.has(table))) throw invalidConversions('A cópia não contém as tabelas obrigatórias de conversões.');
+  const events = new Map();
+  let maximum = 0n;
+  for (const { records } of history.events) {
+    for (const record of records) {
+      events.set(record.id, record);
+      if (BigInt(record.id) > maximum) maximum = BigInt(record.id);
+    }
+  }
+  const diagnostics = [];
+  const note = (code, domain, ordinal) => diagnostics.push(ordinal === undefined ? { code, domain } : { code, domain, ordinal });
+  const meta = readMeta(database, String(maximum), note);
+  const connections = readConnections(database, meta.maximumEventId, note);
+  const rules = readRules(database, connections.ids, note);
+  const sales = readSales(database, catalog, events, meta.cursor, note);
+  const deliveries = readDeliveries(database, sales, connections, meta, note);
+  const deliveryStates = Object.fromEntries(Object.keys(dispatchByStatus).map(status => [status, 0]));
+  for (const { status } of deliveries) deliveryStates[status] += 1;
+  const totals = { connections: connections.records.length, rules: rules.length, sales: sales.records.length, deliveries: deliveries.length };
+  return { status: 'ready', ...meta, totals, deliveryStates, diagnostics, connections: connections.records, rules, sales: sales.records, deliveries };
+}
+
+/** Reconcile offline without opening the application service or reading the legacy vault. */
+export async function planLegacyAdConversions(directory, expectedInventory, { catalogPlanSha256, commercialPlanSha256, historyBatchSize = 100 } = {}) {
+  if ([catalogPlanSha256, commercialPlanSha256].some(digest => typeof digest !== 'string' || !digestPattern.test(digest))) {
+    throw new TypeError('Informe os planos aceitos do catálogo e do histórico comercial.');
+  }
+  const manifest = structuredClone(expectedInventory);
+  const catalog = await planLegacyPipelines(directory, manifest);
+  const history = await planLegacyCommercialEvents(directory, manifest, { catalogPlanSha256, batchSize: historyBatchSize });
+  if (catalog.planSha256 !== catalogPlanSha256 || history.planSha256 !== commercialPlanSha256 || catalog.manifestSha256 !== history.manifestSha256) {
+    throw invalidConversions('As conversões divergem dos planos aceitos do histórico comercial.');
+  }
+  const catalogByWorkspace = new Map(catalog.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+  const historyByWorkspace = new Map(history.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+  const workspaces = new Map();
+  const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId }) => {
+    if (workspaceId && (file === sourceFile || file.endsWith(`/${sourceFile}`))) {
+      const workspaceCatalog = catalogByWorkspace.get(workspaceId);
+      const workspaceHistory = historyByWorkspace.get(workspaceId);
+      if (workspaceCatalog?.status !== 'ready' || workspaceHistory?.status !== 'ready') {
+        throw invalidConversions('As conversões não têm histórico comercial na mesma empresa.');
+      }
+      workspaces.set(workspaceId, readWorkspace(database, tables, workspaceCatalog, workspaceHistory));
+    }
+  });
+  if (!isDeepStrictEqual(checked, manifest)) throw invalidConversions('A cópia de conversões diverge do manifesto aceito.');
+  const result = manifest.workspaces.map(({ id, provisioned, databases }) => {
+    if (!provisioned) return { workspaceId: id, status: 'unprovisioned' };
+    const workspace = workspaces.get(id);
+    if (!workspace) return { workspaceId: id, status: 'absent' };
+    const source = databases.find(({ file }) => file === sourceFile || file.endsWith(`/${sourceFile}`));
+    const counts = new Map(source.tables.map(({ name, rows }) => [name, rows]));
+    if (Object.entries(workspace.totals).some(([name, count]) => counts.get(`ads_${name}`) !== String(count))) {
+      throw invalidConversions('As contagens de conversões divergem do manifesto aceito.');
+    }
+    return { workspaceId: id, ...workspace };
+  });
+  return { formatVersion, manifestSha256: history.manifestSha256, catalogPlanSha256, commercialPlanSha256,
+    historyBatchSize, planSha256: legacyAdConversionPlanSha256(commercialPlanSha256), workspaces: result };
+}
