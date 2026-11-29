@@ -107,17 +107,19 @@ def verify(*, cutover_only=False, ai_action_run_only=False):
         tables = ("contacts", "contact_identifiers", "messages", "message_attachments", "import_batches", "imported_memberships",
                   "pipeline_catalog", "pipeline_catalog_stages", "pipeline_routing_rules", "lead_pipeline_links", "commercial_touches",
                   "commercial_events", "handling_sessions",
-                  "whatsapp_channels", "whatsapp_channel_selections", "workflow_definitions", "workflow_runs", "workflow_event_evidence")
+                  "whatsapp_channels", "whatsapp_channel_selections", "workflow_definitions", "workflow_runs", "workflow_event_evidence",
+                  "ai_action_definitions", "ai_action_run_history")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_cutover_fixture",
             "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE,
         ).stdout
-        markers = (b"CUTOVER_REHEARSAL_PRIVATE", b"MIG59_AUTOMACAO_PRIVADA", b"rehearsal.pdf")
+        markers = (b"CUTOVER_REHEARSAL_PRIVATE", b"MIG59_AUTOMACAO_PRIVADA", b"MIG71_CONTEUDO_PRIVADO", b"rehearsal.pdf")
         lower_dump = dump.lower()
-        if (dump.count(b"INSERT INTO crm.message_attachments ") != 2
+        if (dump.count(b"INSERT INTO crm.message_attachments ") != 2 or dump.count(b"INSERT INTO crm.ai_action_definitions ") != 3
+                or dump.count(b"INSERT INTO crm.ai_action_run_history ") != 5 or dump.count(b"'execucoes-acoes-ia'") != 5
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
-            raise RuntimeError("A cópia conjunta diverge dos anexos esperados ou contém conteúdo legível.")
+            raise RuntimeError("A cópia conjunta diverge dos registros esperados ou contém conteúdo legível.")
         run(*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
 

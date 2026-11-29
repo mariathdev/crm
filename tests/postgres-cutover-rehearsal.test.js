@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import pg from 'pg';
 import { openCrm } from '../crm.js';
+import { importLegacyAiActions } from '../storage/ai-action-archive.js';
+import { importLegacyAiActionRuns, withArchivedAiActionRun } from '../storage/ai-action-run-archive.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { importLegacyCommercial } from '../storage/legacy-commercial-import.js';
 import { importLegacyInbox } from '../storage/legacy-inbox-import.js';
@@ -17,6 +19,7 @@ import { importLegacyWhatsAppChannels } from '../storage/whatsapp-channels.js';
 import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
 import { importLegacyWorkflowEvents } from '../storage/workflow-events.js';
 import { importLegacyWorkflowRuns } from '../storage/workflow-runs.js';
+import { keyFile as actionKeyFile, marker as actionMarker, runId as actionRunId, seed as seedActionHistory } from './legacy-ai-action-history-fixture.js';
 import { at, edit } from './legacy-calendar-fixture.js';
 import { channelsFile, inboxFile, legacyWorkflowFixture } from './legacy-workflow-fixture.js';
 
@@ -30,6 +33,8 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   const { directory, peerDirectory, peer, leads, calls } = await legacyWorkflowFixture(t, { preservePeerLead: true });
   const sourceCount = calls.length;
   const history = new Map();
+  const actionKeys = new Map();
+  t.after(() => { for (const key of actionKeys.values()) key.fill(0); });
   for (const [workspaceId, path, suffix] of [['default', directory, 'principal'], [peer, peerDirectory, 'secundaria']]) {
     const body = `${marker}-${suffix}`;
     const file = join(path, inboxFile);
@@ -49,6 +54,8 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
     try {
       source.setOutcome(leads.closed, { outcome: 'won', value: workspaceId === 'default' ? 100 : 200 }, { userId: 'owner', createdAt: at(5) });
     } finally { source.close(); }
+    await seedActionHistory(path, workspaceId, { peer: workspaceId !== 'default' });
+    actionKeys.set(workspaceId, await readFile(join(path, actionKeyFile)));
     history.set(workspaceId, { body, file });
   }
   const workspaces = ['default', peer];
@@ -69,6 +76,7 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
     return keys.get(scope);
   };
   const keyProvider = { getKey, getActiveKey: scope => ({ id: keyId, key: getKey({ ...scope, keyId }) }) };
+  const legacyCustody = { getLegacyAiActionKey: ({ workspaceId }) => actionKeys.get(workspaceId) };
   const readLookupKeyIds = () => [keyId];
   // Historical recovery can open restored content before an importer obtains an active key.
   const historicalKeys = { getKey, getActiveKey() { assert.fail('O restauro tentou gravar com uma chave ativa.'); } };
@@ -94,7 +102,7 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   }
 
   async function reconcile(target, { replay = false } = {}) {
-    const ports = { ...target, keyProvider, readLookupKeyIds };
+    const ports = { ...target, keyProvider, readLookupKeyIds, legacyCustody };
     const inbox = await importLegacyInbox(ports, directory, manifest);
     const commercial = await importLegacyCommercial(ports, directory, manifest);
     assert.deepEqual((await target.pool.query('SELECT id FROM crm.message_attachments WHERE message_id=71')).rows, []);
@@ -106,14 +114,26 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
       const definitions = await importLegacyWorkflowDefinitions(archivePorts, directory, manifest, options);
       const runs = await importLegacyWorkflowRuns(archivePorts, directory, manifest, options);
       const events = await importLegacyWorkflowEvents(archivePorts, directory, manifest, options);
+      const actionDefinitions = await importLegacyAiActions(archivePorts, directory, manifest, options);
+      const actionRuns = await importLegacyAiActionRuns(archivePorts, directory, manifest, options);
       assert.equal(inbox.workspaces.find(row => row.workspaceId === workspaceId).totals.attachments, 1);
       assert.ok(commercial.workspaces.find(row => row.workspaceId === workspaceId).totals.events > 0);
       await verifyContent(target, workspaceId);
-      for (const domain of [definitions, runs, events, channel.catalog]) {
+      for (const domain of [definitions, runs, events, channel.catalog, actionDefinitions, actionRuns]) {
         assert.ok(domain.archived.length > 0, 'Cada domínio da amostra precisa de registros arquivados.');
       }
       assert.ok(runs.workersPaused && runs.effectsPaused && events.effectsPaused);
-      const archives = [channel.catalog, channel.selection, definitions, runs, events];
+      assert.ok(actionRuns.actionsPaused && actionRuns.workersPaused && actionRuns.effectsPaused);
+      const { sourceManifestSha256, aiActionRunPlanSha256 } = actionRuns;
+      assert.equal(actionRuns.archived.length, workspaceId === 'default' ? 4 : 1);
+      await withArchivedAiActionRun({ ...archivePorts, keyProvider: historicalKeys },
+        { workspaceId, sourceManifestSha256, aiActionRunPlanSha256, ordinal: 1 }, ({ bytes, envelopeBinding }) => {
+          const opened = JSON.parse(bytes);
+          assert.equal(opened.id, actionRunId);
+          assert.equal(opened.result.reference, actionMarker + '-' + workspaceId);
+          assert.equal(envelopeBinding, 'workspace_only');
+        });
+      const archives = [channel.catalog, channel.selection, definitions, runs, events, actionDefinitions, actionRuns];
       if (replay) for (const { archived, replayed } of archives) assert.equal(replayed, archived.length);
       reports.push(archives.map(({ archived, pending }) => ({ archived, pending })));
     }
