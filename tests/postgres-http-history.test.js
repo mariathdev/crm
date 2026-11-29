@@ -312,6 +312,14 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
           crm.recordOutbound(demoMedia.id, 'documento-demo', 'Documento sintético', false,
             { kind: 'document', name: 'Amostra.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-demo-' + label) },
             'demo', { channelId: 'demo', createdAt: timestamp, userId: 'owner', senderKind: 'human' });
+          const archivedWhatsApp = crm.receive({ channel: 'whatsapp', address: '551155550200@s.whatsapp.net',
+            name: 'WhatsApp arquivado ' + label, body: 'Entrada WhatsApp arquivada ' + label,
+            externalId: 'entrada-whatsapp-arquivada', createdAt: timestamp, suppressAutomation: true });
+          assert.equal(archivedWhatsApp.id, 4);
+          crm.assignLead(archivedWhatsApp.id, { id: 'owner', name: 'Dono sintético' });
+          crm.recordOutbound(archivedWhatsApp.id, 'documento-whatsapp', 'Documento WhatsApp arquivado', false,
+            { kind: 'document', name: 'WhatsApp.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-whatsapp-' + label) },
+            'numero-arquivado', { channelId: 'numero-arquivado', createdAt: timestamp, userId: 'owner', senderKind: 'human' });
         } finally { crm.close(); }
         const source = { filename, workspaceId: workspace.id, contactId };
         const manifest = await withLegacyHistorySnapshot(source, snapshot => snapshot.listMessages().messages
@@ -330,6 +338,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
         assert.equal(latest.body, `Empresa ${index + 1} · Ação 83`);
         await importLegacyHistory({ repository, attachments }, { ...source, contactId: 2 });
         await importLegacyHistory({ repository, attachments }, { ...source, contactId: 3 });
+        await importLegacyHistory({ repository, attachments }, { ...source, contactId: 4 });
         if (index === 0) {
           assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
           await repository.addMessage(workspace.id, contactId, {
@@ -840,7 +849,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     pastScheduleId = Number(past.lastInsertRowid);
   });
   const authoritySource = sourceDigests();
-  for (const [imported, replayed] of [[4, 0], [0, 4]]) {
+  for (const [imported, replayed] of [[8, 0], [0, 8]]) {
     const report = await runConfiguredRollback(dataDirectory, '--import-demo-inbox-authority');
     assert.equal(report.code, 0, report.stderr);
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, imported, replayed });
@@ -859,7 +868,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(missing.code, 1);
     assert.ok(missing.stderr.includes('INBOX_MEDIA_INVENTORY_MISMATCH'));
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
-  for (const [indexed, replayed] of [[6, 0], [0, 6]]) {
+  for (const [indexed, replayed] of [[8, 0], [0, 8]]) {
     const report = await runConfiguredRollback(dataDirectory, '--index-demo-inbox-media');
     assert.equal(report.code, 0, report.stderr);
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, indexed, replayed, unindexed: 0 });
@@ -1048,7 +1057,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     let cookie = owner.cookie;
     assert.equal((await api(schedulePath, { body: 'Agendamento sem data' }, cookie)).status, 400);
     assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
-    assert.equal((await api('/api/leads/1', { body: 'Destino fora do ensaio' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 404);
+    assert.equal((await api('/api/leads/1', { body: 'Destino fora do ensaio' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 409);
     assert.equal((await api('/api/leads/2', undefined, restricted.cookie)).status, 404);
     assert.equal((await api('/api/leads/3', { body: 'Envio suprimido pelo PostgreSQL' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 403);
     for (const [index, workspace] of workspaces.entries()) {
@@ -1284,25 +1293,26 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const board = await api('/api/board', undefined, owner.cookie);
       assert.equal(board.status, 200, board.body);
       const view = JSON.parse(board.body);
-      assert.deepEqual(view.leads.map(row => row.id), [2, 3]);
+      assert.deepEqual(view.leads.map(row => row.id).sort(), [1, 2, 3, 4]);
       assert.deepEqual(view.stages, [['pgsql-test-stage', pipelineName]]);
       assert.equal(view.defaultPipelineId, 'postgres-default');
       assert.equal(view.selectedPipelineId, 'postgres-default');
-      assert.equal(view.pipelines[0].leadCount, 2);
+      assert.equal(view.pipelines[0].leadCount, 4);
       assert.equal(view.leads[0].name, contactName);
       assert.equal(view.leads[0].draft, protectedDraft);
       assert.deepEqual(view.leads[0].labels, [protectedLabel, alternateLabel]);
-      assert.equal(view.leads[1].handoff, true);
+      const mediaLead = view.leads.find(row => row.id === 3);
+      assert.equal(mediaLead.handoff, true);
       assert.equal(view.leads[0].stage, 'pgsql-test-stage');
       assert.equal(view.leads[0].value, 100);
-      assert.equal(view.leads[1].stage, null);
+      assert.equal(mediaLead.stage, null);
       assert.equal(view.leads[0].last_message, postgresOnlyBody);
       const leadsOnly = await api('/api/auth/login', { email: leadsOnlyEmail, password });
       assert.equal(leadsOnly.status, 200, leadsOnly.body);
       const leadsOnlyBoard = await api('/api/board', undefined, leadsOnly.cookie);
       assert.equal(leadsOnlyBoard.status, 200, leadsOnlyBoard.body);
       const leadsOnlyRows = JSON.parse(leadsOnlyBoard.body).leads;
-      assert.deepEqual(leadsOnlyRows.map(row => row.id), [2, 3]);
+      assert.deepEqual(leadsOnlyRows.map(row => row.id).sort(), [1, 2, 3, 4]);
       assert.ok(leadsOnlyRows.every(row => ['last_message', 'last_activity', 'draft'].every(field => !Object.hasOwn(row, field))));
       const leadsOnlyContact = await api('/api/leads/2', undefined, leadsOnly.cookie);
       assert.equal(leadsOnlyContact.status, 200, leadsOnlyContact.body);
@@ -1319,11 +1329,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(historic.status, 200, historic.body);
       assert.equal(historic.body, '%PDF-demo-Empresa 1');
       assert.equal((await api('/api/media/' + legacyMediaId, undefined, reader.cookie)).status, 404);
+      await exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOnly });
       const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
       assert.equal(switched.status, 200, switched.body);
       const otherBoard = await api('/api/board', undefined, switched.cookie);
       assert.equal(otherBoard.status, 200, otherBoard.body);
-      assert.deepEqual(JSON.parse(otherBoard.body).leads.map(row => row.name), ['Empresa 2', 'Empresa 2']);
+      assert.deepEqual(JSON.parse(otherBoard.body).leads.map(row => row.name).sort(),
+        ['Empresa 2', 'Empresa 2', 'Empresa 2', 'WhatsApp arquivado Empresa 2']);
       assert.ok(!otherBoard.body.includes(contactName));
       assert.equal(existsSync(defaultInbox), false);
       assert.equal(existsSync(legacyAuthFile), false);
@@ -1689,6 +1701,10 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const restoredCapture = await api('/api/leads/' + captureProof.id, undefined, signed.cookie, headers);
       assert.equal(restoredCapture.status, 200, restoredCapture.body);
       assert.equal(JSON.parse(restoredCapture.body).lead.address, captureProof.address);
+      const archivedWhatsApp = JSON.parse((await api('/api/leads/4', undefined, signed.cookie, headers)).body);
+      const whatsappMedia = archivedWhatsApp.messages.find(message => message.attachment?.kind === 'document');
+      assert.ok(whatsappMedia);
+      assert.equal((await api('/api/media/' + whatsappMedia.audio_id, undefined, signed.cookie, headers)).body, '%PDF-whatsapp-Empresa 1');
       const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, signed.cookie, headers);
       assert.equal(switched.status, 200, switched.body);
       const peer = await api('/api/leads/2', undefined, switched.cookie, headers);
@@ -2045,6 +2061,42 @@ async function exerciseDurableCutover({ dataDirectory, configuration, pool, repo
   assert.equal(calls().length, 2);
 }
 
+async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOnly }) {
+  const email = await api('/api/leads/1', undefined, owner.cookie);
+  assert.equal(email.status, 200, email.body);
+  const emailLead = JSON.parse(email.body);
+  assert.equal(emailLead.lead.channel, 'email');
+  assert.equal(emailLead.lead.last_message, undefined);
+  assert.equal(emailLead.lead.draft, null);
+  assert.deepEqual(emailLead.messages, []);
+  const { rows: [emailAttachment] } = await withWorkspaceTransaction(pool, 'default', tx => tx.query(`SELECT reference.media_id::text AS id
+    FROM crm.inbox_media_refs reference JOIN crm.message_attachments attachment
+      ON attachment.workspace_id=reference.workspace_id AND attachment.id=reference.attachment_id
+    JOIN crm.messages message ON message.workspace_id=attachment.workspace_id AND message.id=attachment.message_id
+    WHERE message.contact_id=1 LIMIT 1`));
+  assert.ok(emailAttachment);
+  assert.equal((await api('/api/media/' + emailAttachment.id, undefined, owner.cookie)).status, 404);
+  const conversation = await api('/api/leads/4', undefined, owner.cookie);
+  assert.equal(conversation.status, 200, conversation.body);
+  const whatsApp = JSON.parse(conversation.body);
+  assert.equal(whatsApp.lead.channel, 'whatsapp');
+  assert.ok(whatsApp.messages.some(message => message.body === 'Entrada WhatsApp arquivada Empresa 1'));
+  const reference = whatsApp.messages.find(message => message.attachment?.kind === 'document');
+  assert.ok(reference);
+  const bytes = await api('/api/media/' + reference.audio_id, undefined, owner.cookie);
+  assert.equal(bytes.status, 200, bytes.body);
+  assert.equal(bytes.body, '%PDF-whatsapp-Empresa 1');
+  assert.equal((await api('/api/leads/4', undefined, reader.cookie)).status, 404);
+  assert.equal((await api('/api/media/' + reference.audio_id, undefined, reader.cookie)).status, 404);
+  assert.deepEqual(JSON.parse((await api('/api/leads/4', undefined, leadsOnly.cookie)).body).messages, []);
+  const channels = await api('/api/channels', undefined, owner.cookie);
+  assert.equal(channels.status, 200, channels.body);
+  assert.deepEqual(JSON.parse(channels.body), { channels: [], defaultChannelId: null });
+  const channelStatus = await api('/api/channel', undefined, owner.cookie);
+  assert.deepEqual(JSON.parse(channelStatus.body), { state: 'offline', channelId: null, onlineCount: 0, totalChannels: 0 });
+  assert.equal((await api('/api/channel?channelId=numero-arquivado&pairing=1', undefined, owner.cookie)).status, 404);
+}
+
 function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
@@ -2272,7 +2324,7 @@ async function exercisePostgresContactCapture({ dataDirectory, pool, password, p
     const [phone, duplicate, frozen, invalid, invalidEmail, controlEmail] = JSON.parse(mixed.body).results;
     assert.equal(phone.status, 'criado');
     assert.deepEqual(duplicate, { id: phone.id, status: 'existente' });
-    assert.deepEqual(frozen, { linha: 3, erro: 'Contato indisponível.' });
+    assert.deepEqual(frozen, { id: 1, status: 'existente' });
     assert.deepEqual(invalid, { linha: 4, erro: 'Informe telefone ou e-mail.' });
     assert.deepEqual(invalidEmail, { linha: 5, erro: 'Informe um e-mail válido.' });
     assert.deepEqual(controlEmail, { linha: 6, erro: 'Informe um e-mail válido.' });
@@ -2406,7 +2458,7 @@ async function collect(api, password, workspaces) {
     assert.equal(JSON.parse(older.body).messages.length, 5);
     const exported = await api('/api/contact-tools?format=json&history=1', undefined, cookies);
     assert.equal(exported.status, 200);
-    assert.equal(JSON.parse(exported.body).rows[0].historico.length, 85);
+    assert.equal(JSON.parse(exported.body).rows.find(row => row.lead_id === 1).historico.length, 85);
     const document = await api('/api/media/1', undefined, cookies);
     assert.equal(document.status, 200);
     const audio = await api('/api/audio/2', undefined, cookies, { Range: 'bytes=0-3' });

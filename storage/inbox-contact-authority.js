@@ -79,6 +79,13 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
   return {
     getInTransaction,
     registerInTransaction,
+    async assertAddressCoverage(tx, workspaceId) {
+      const { rowCount } = await tx.query(`SELECT 1 FROM crm.inbox_contact_addresses indexed
+        LEFT JOIN crm.inbox_contact_authority authority ON authority.workspace_id=indexed.workspace_id AND authority.contact_id=indexed.contact_id
+        WHERE indexed.workspace_id=$1 AND authority.contact_id IS NULL LIMIT 1`, [workspaceId]);
+      if (rowCount) throw Object.assign(new Error('Importe os vínculos dos contatos antes de iniciar o escritor PostgreSQL.'),
+        { code: 'INBOX_AUTHORITY_IMPORT_REQUIRED' });
+    },
     async recordInboundInTransaction(tx, workspaceId, contact, message, body) {
       const contactId = postgresRecordId(contact);
       const messageId = postgresRecordId(message);

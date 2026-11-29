@@ -11,6 +11,7 @@ import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
 import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSource, supportsContactAddress } from './inbox-contact-addresses.js';
+import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -32,7 +33,8 @@ import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-le
 import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions', '/api/team', '/api/team/directory', '/api/events']);
+const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions',
+  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
@@ -239,19 +241,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       try {
         source.exec('BEGIN');
         let imported = 0, replayed = 0;
-        const labels = source.prepare('SELECT label FROM lead_labels WHERE lead_id=? ORDER BY label_key');
-        for (const row of source.prepare(`SELECT l.id,l.address,l.assigned_user_id,l.assigned_user_name,o.lead_id IS NOT NULL AS suppressed,
-            l.handoff,l.draft,l.created_at,l.created_source
-          FROM leads l LEFT JOIN opt_out o ON o.lead_id=l.id WHERE l.channel='demo' ORDER BY l.id`).iterate()) {
-          const presentation = { handoff: row.handoff === 1 ? true : row.handoff === 0 ? false : null,
-            draft: row.draft, created_at: row.created_at, created_source: row.created_source,
-            labels: labels.all(row.id).map(item => item.label) };
-          const fresh = await authority.importFrozen(workspaceId, row.id, {
-            assignedUserId: row.assigned_user_id, assignedUserName: row.assigned_user_name, suppressed: Boolean(row.suppressed)
-          }, async tx => {
-            const contact = await repository.readContactInTransaction(tx, workspaceId, row.id, { lock: true });
-            if (contact?.channel !== 'demo' || contact.address !== row.address) return false;
-            await display.importInTransaction(tx, workspaceId, row.id, presentation);
+        for (const sourceContact of readLegacyInboxAuthority(source)) {
+          const fresh = await authority.importFrozen(workspaceId, sourceContact.id, sourceContact.authority, async tx => {
+            const contact = await repository.readContactInTransaction(tx, workspaceId, sourceContact.id, { lock: true });
+            if (contact?.channel !== sourceContact.channel || contact.address !== sourceContact.address) return false;
+            await display.importInTransaction(tx, workspaceId, sourceContact.id, sourceContact.presentation);
             return true;
           });
           if (fresh) imported += 1;
@@ -285,6 +279,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (page.length < 100) break;
         after = page.at(-1).id;
       }
+      await withWorkspaceTransaction(writerPool, workspaceId, tx => authority.assertAddressCoverage(tx, workspaceId));
       const baseline = await catalogs.readOperationalCatalog(workspaceId);
       operationalCatalogs.set(workspaceId, baseline);
       stageHistories.set(workspaceId, await catalogs.readStageHistory(workspaceId, baseline));
@@ -336,7 +331,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const catalog = currentCatalog();
         const link = await stageMoves.read(tx, workspaceId, await initialLink(tx, id, catalog), catalog);
         const presentation = includeDisplay && await display.readInTransaction(tx, workspaceId, id);
-        return { ...presentation, ...scoped, name: contact.name, address: contact.address, email: contact.email,
+        return { ...presentation, ...(contact.channel === 'email' && { draft: null }), ...scoped,
+          name: contact.name, address: contact.address, email: contact.email,
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
           canMoveWithinPipeline: Boolean(link),
@@ -405,7 +401,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const access = await loadLead(leadId, { commercial: false });
             if (!await canReadLead(leadId, access)) continue;
             const pair = await repository.getContactWithMessage(workspaceId, { contactId: leadId, messageId });
-            if (pair?.contact.channel !== 'demo') continue;
+            if (!['demo', 'whatsapp'].includes(pair?.contact.channel)) continue;
             const metadata = pair.message.metadata;
             if (metadata?.legacyAttachmentId !== String(mediaId) || metadata.attachmentId !== attachmentId) return null;
             if (targetAttachmentId(workspaceId, messageId, String(mediaId)) !== attachmentId) return null;
@@ -602,7 +598,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               for (const id of ids) {
                 const item = await loadLeadInTransaction(tx, id, { commercial: true, canRead, includeDisplay: includeActivity });
                 if (!item) continue;
-                const recent = includeActivity && await repository.latestMessageInTransaction(tx, workspaceId, id, { includeHistory });
+                const recent = includeActivity && item.channel !== 'email'
+                  && await repository.latestMessageInTransaction(tx, workspaceId, id, { includeHistory });
                 visible.push({ activity: recent?.createdAt ?? '', messageId: BigInt(recent?.id ?? 0),
                   lead: { ...item, channels: [], nativeLabels: [],
                   ...(recent && includeHistory && {
@@ -646,7 +643,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           try { if (await durable.dispatchScheduled()) publishUpdate(); }
           finally { ticking = false; }
         },
-        team: () => auth.team(workspaceId), pool: { listChannels: () => [] }, whatsapp: { account: () => 'demo' },
+        team: () => auth.team(workspaceId),
+        pool: { listChannels: () => [], defaultId: () => null, status() { throw new RequestError(404, 'Canal indisponível.'); } },
+        whatsapp: { account: () => 'demo' },
         deliveryFor(record, selection) {
           if (record?.channel !== 'demo' || (selection?.channelId && selection.channelId !== 'demo')) throw unavailable();
           return { channelId: 'demo', account: 'demo' };

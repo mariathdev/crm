@@ -771,7 +771,8 @@ const server=createServer(async(request,response)=>{
       if(!canReadMedia(user))throw new RequestError(404,'Anexo indisponível.');
       const media = await crm.attachment(mediaId, {canReadLead:async(id, authorityLead)=>{
         const member=await currentMember();
-        return canReadMedia(member)&&canAccessLead(member,runtime.loadLead ? authorityLead : crm.get(id));
+        return canReadMedia(member)&&(!runtime.loadLead || authorityLead?.channel!=='email')
+          &&canAccessLead(member,runtime.loadLead ? authorityLead : crm.get(id));
       }});
       let allowed=false;
       try {
@@ -781,7 +782,7 @@ const server=createServer(async(request,response)=>{
             ? await runtime.loadLead(media.authorizedLeadId, { commercial: false }) : crm.get(media.authorizedLeadId);
           const member=await currentMember();
           runtime.assertLeadAccessVersion?.(leadAccessVersion);
-          allowed=canReadMedia(member) &&
+          allowed=canReadMedia(member) && (!runtime.loadLead || lead?.channel!=='email') &&
             (media.authorizedLeadId===undefined||canAccessLead(member,lead));
         }
         if(!allowed)throw new RequestError(404,'Anexo indisponível.');
@@ -897,7 +898,7 @@ const server=createServer(async(request,response)=>{
         if (params.has('before') && (!Number.isSafeInteger(before) || before < 1)) {
           throw new RequestError(400, 'Referência do histórico inválida.');
         }
-        const viewInbox=hasPermission(user,'inbox.view');
+        const viewInbox=hasPermission(user,'inbox.view')&&(!runtime.loadLead||lead.channel!=='email');
         const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
         const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
         const leadAccessVersion = runtime.leadAccessVersion?.();
