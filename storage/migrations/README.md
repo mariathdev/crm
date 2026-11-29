@@ -229,6 +229,14 @@ A leitura autentica os arquivos e reconcilia os checkpoints da empresa. Ela conf
 
 Para repetir a prova após restauro, recupere o arquivo coordenado de e-mail e o arquivo OAuth, seus checkpoints e os vínculos de identidade da mesma raiz. Use as chaves históricas de cada custódia e compare o relatório com o da execução anterior. [Conciliação](../legacy-email-grants.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-grants.test.js)
 
+## Conciliação dos leads ligados ao histórico de e-mail
+
+Execute `reconcileLegacyEmailLeads({ pool, auditPool, keyProvider }, directory, manifest, { workspaceId, batchSize })` com os arquivos de e-mail e da caixa de entrada migrados. Use o tamanho de lote da carga de contatos e a mesma cópia congelada. A sessão de auditoria atesta a base e compara as mensagens, as caixas, os contatos, os checkpoints e a atividade dos titulares antes e depois da conferência.
+
+O estado `corroborated` exige mensagem igual à cópia aceita, endereço autenticado da caixa, correspondência de e-mail exata e única, evidência consistente de criação do lead e lote de contatos autenticado. O campo `historicalBinding: 'unrecorded'` indica que o instante em que a associação ocorreu é desconhecido. Fusões, reutilização de ID, data legada imprecisa ou criação do lead posterior ao registro da mensagem ficam disponíveis para revisão. Uma captura legítima também pode ficar pendente quando os horários do contato e do evento de criação divergem. Uma divergência de checkpoint interrompe a conciliação.
+
+O relatório traz ordinais e códigos técnicos. Para reproduzi-lo, restaure os arquivos de e-mail e da caixa de entrada, seus checkpoints e os vínculos de identidade, depois repita a leitura com as chaves históricas da empresa. A entrega permanece pausada. [Conciliação](../legacy-email-leads.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-leads.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

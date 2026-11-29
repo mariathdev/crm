@@ -1053,8 +1053,21 @@
         "Ensaiar isolamento com IDs locais iguais, restauro e entrega pausada."
       ],
       "priority": 81,
+      "passes": true,
+      "notes": "Plano 04-56 aprovado em revisão independente. Reproduziu os vínculos de quinze mensagens e oito contatos em duas empresas após restauro, com data de associação desconhecida e entrega pausada."
+    },
+    {
+      "id": "MIG-55",
+      "title": "Comprovar as referências de resposta entre mensagens de e-mail",
+      "description": "Conciliar a resposta e sua mensagem de referência com a prova exata da mesma caixa, empresa, manifesto e vínculo de lead.",
+      "acceptanceCriteria": [
+        "Autenticar as mensagens e preservar o escopo da caixa e a proveniência do vínculo de lead.",
+        "Registrar colisão, ausência, autoassociação, referências cruzadas ou cronologia incompatível em diagnóstico por ordinal.",
+        "Ensaiar recuperação após restauro e chaves históricas com entrega pausada."
+      ],
+      "priority": 82,
       "passes": false,
-      "notes": "Plano 04-56. Depende da caixa de entrada migrada e da carga coordenada de e-mail."
+      "notes": "Plano 04-57. Depende da carga de e-mail e da conciliação dos vínculos de lead."
     }
   ]
 }

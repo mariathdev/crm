@@ -705,7 +705,18 @@ function messagePayload(database, { columns }, id, lead) {
   }
 }
 
-function selectedMessage(database, accepted, members, ordinal, leads, prepared) {
+function messageMailboxAddress(database, prepared, accountId) {
+  if (!prepared.schemas.mailbox.columns.has('email')) return null;
+  const cache = prepared.mailboxAddresses ??= new Map();
+  if (!cache.has(accountId)) {
+    const row = database.prepare(`SELECT CASE WHEN ${boundedText('email', 254)} THEN email END AS address
+      FROM main.email_accounts WHERE id COLLATE BINARY=?`).get(accountId);
+    cache.set(accountId, row?.address ?? null);
+  }
+  return cache.get(accountId);
+}
+
+function selectedMessage(database, accepted, members, ordinal, leads, prepared, includeMailboxAddress = false) {
   const counts = new Map(accepted.tables.map(({ name, rows }) => [name, rows]));
   if (!prepared && !mailboxTable(database, counts)) throw invalid();
   const schema = prepared ? prepared.schemas.message : messageTable(database, counts);
@@ -735,6 +746,8 @@ function selectedMessage(database, accepted, members, ordinal, leads, prepared) 
       remoteState = row.coordinate_conflict === 1n ? 'ambiguous' : payload.uidValidity === 'unknown' ? 'unverified' : 'candidate';
       if (remoteState === 'unverified') note('message_remote_uidvalidity_unknown');
     }
+    const binding = includeMailboxAddress && lead === 'present'
+      ? { sourceMailboxAddress: messageMailboxAddress(database, prepared, payload.accountId) } : {};
     const bytes = Buffer.from(JSON.stringify(payload));
     if (bytes.length > legacyEmailMessageMaxBytes) {
       bytes.fill(0);
@@ -744,7 +757,7 @@ function selectedMessage(database, accepted, members, ordinal, leads, prepared) 
       mailboxOrdinal: Number(row.account_ordinal), direction, delivery, content, sentCopy, origin, authorState: author,
       leadState: lead === 'present' ? 'candidate' : lead, replyState: reply, remoteState, attachmentCount: Number(row.attachment_count),
       attachmentState: row.attachments_match !== 1n ? 'requires_review' : payload.reportedAttachmentCount === null ? 'unrecorded' : 'matched',
-      bytes
+      ...binding, bytes
     } };
   } catch {
     note('message_payload_invalid');
@@ -870,7 +883,7 @@ const emailReaders = {
 const preparedEmailVaults = new WeakMap();
 
 /** Read an accepted record under its live, workspace-scoped source lease. */
-export async function withPreparedLegacyEmail(token, kind, selection, use) {
+export async function withPreparedLegacyEmail(token, kind, selection, use, { includeMailboxAddress = false } = {}) {
   const scope = legacyEmailScope(selection);
   const vault = preparedEmailVaults.get(token);
   if (!vault?.active() || vault.busy || !Object.hasOwn(emailReaders, kind) || typeof use !== 'function'
@@ -881,7 +894,7 @@ export async function withPreparedLegacyEmail(token, kind, selection, use) {
     let selected;
     try {
       const [, select] = emailReaders[kind];
-      selected = select(vault.database, vault.accepted, vault.members, scope.ordinal, vault.leads, vault.prepared);
+      selected = select(vault.database, vault.accepted, vault.members, scope.ordinal, vault.leads, vault.prepared, includeMailboxAddress);
     } catch { throw invalid(); }
     const guarded = result => {
       const bytes = result[kind]?.bytes;
@@ -961,6 +974,7 @@ export async function prepareLegacyEmailImport(directory, inventory) {
               alive = false;
               vault.clear?.();
               for (const row of vault.prepared.rows.get('cursor') ?? []) row.lookup_folder?.fill(0);
+              vault.prepared.mailboxAddresses?.clear();
               preparedEmailVaults.delete(token);
               current = null;
             }

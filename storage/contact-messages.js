@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { archiveEnvelopeProof } from './import-audit.js';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
 import { contactIdentifiers, createContactLookup, normalizeContactIdentifier } from './contact-identifiers.js';
@@ -99,6 +100,11 @@ export async function verifyContactImportBatch({ pool, keyProvider }, workspaceI
   return {
     async assertUnchanged(tx) {
       if (!isDeepStrictEqual(await snapshot(tx, true), rows)) throw contactImportMismatch();
+    },
+    envelopeFor(contactId) {
+      const row = rows.find(item => item.id === contactId);
+      if (!row) throw contactImportMismatch();
+      return archiveEnvelopeProof(envelopeFrom(row, 'contact'));
     }
   };
 }

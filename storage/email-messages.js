@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { emailMailboxArchiveBinding, proveEmailMailbox } from './email-mailboxes.js';
-import { emailImportAuditError } from './import-audit.js';
+import { normalizeEmail } from '../email-service.js';
+import { archiveEnvelopeProof, emailImportAuditError } from './import-audit.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { hasImportedActors, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
 import { legacyEmailMessageMaxBytes, legacyEmailScope, withLegacyEmailMessage, withPreparedLegacyEmail } from './legacy-email.js';
@@ -74,7 +75,15 @@ function context(scope, row) {
       scope.batchId, ...Object.values(metadata(row))]) };
 }
 
-function privateCoordinates(bytes, row) {
+function participantAddresses(json) {
+  try {
+    const recipients = JSON.parse(json);
+    if (!Array.isArray(recipients) || recipients.length > 100) return null;
+    return [...new Set(recipients.map(recipient => normalizeEmail(recipient?.address)))];
+  } catch { return null; }
+}
+
+function privateCoordinates(bytes, row, includeParticipants = false) {
   let source;
   try {
     if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > legacyEmailMessageMaxBytes) throw mismatch();
@@ -88,7 +97,9 @@ function privateCoordinates(bytes, row) {
     || (row.attachmentState === 'unrecorded' && reportedAttachmentCount !== null)) throw mismatch();
   const provider = row.origin === 'native' && typeof uidValidity === 'string' ? /^(google|microsoft):.+/s.exec(uidValidity)?.[1] : null;
   if (row.origin === 'native' && !provider) throw mismatch();
-  return { messageId: id, accountId, authorId, provider, reportedAttachmentCount };
+  const participants = includeParticipants && row.leadState === 'candidate'
+    ? participantAddresses(row.direction === 'in' ? source.fromJson : source.toJson) : null;
+  return { messageId: id, accountId, authorId, provider, reportedAttachmentCount, leadId, participants };
 }
 
 function compatibleMailbox(message, { connectionKind, provider }) {
@@ -134,12 +145,12 @@ async function writeMessage(tx, scope, sealed) {
   return rowCount;
 }
 
-async function useAuthenticatedMessage(scope, row, keyProvider, use) {
+async function useAuthenticatedMessage(scope, row, keyProvider, use, includeParticipants = false) {
   if (!row) throw mismatch();
   const bytes = await withBatchRecordEncryption(keyProvider, encryption => encryption.openBytes(context(scope, row), row));
   try {
     if (row.deliveryPaused !== true) throw mismatch();
-    return await use(bytes, privateCoordinates(bytes, row));
+    return await use(bytes, privateCoordinates(bytes, row, includeParticipants));
   } finally { bytes.fill(0); }
 }
 
@@ -153,16 +164,16 @@ async function verifyMessageSnapshot(tx, scope, row, proof, authorId) {
   if (!isDeepStrictEqual(await snapshot(tx, scope), row)) throw mismatch();
 }
 
-async function inspectArchivedMessage(pool, keyProvider, scope, row, use) {
+async function inspectArchivedMessage(pool, keyProvider, scope, row, use, includeParticipants = false) {
   return useAuthenticatedMessage(scope, row, keyProvider, async (bytes, source) => {
-    const proof = await proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: row.mailboxOrdinal });
+    const proof = await proveEmailMailbox(pool, keyProvider, { ...scope, ordinal: row.mailboxOrdinal }, { includeAddress: includeParticipants });
     if (!proof || proof.mailboxId !== source.accountId || !compatibleMailbox({ ...row, provider: source.provider }, proof)
       || !isDeepStrictEqual(metadata(row), coordinates(row, proof))) throw mismatch();
     const { authorId } = source;
     const assertUnchanged = tx => verifyMessageSnapshot(tx, scope, row, proof, authorId);
     await withWorkspaceTransaction(pool, scope.workspaceId, assertUnchanged);
-    return use(bytes, source, assertUnchanged);
-  });
+    return use(bytes, source, assertUnchanged, proof);
+  }, includeParticipants);
 }
 
 /** Authenticate the parent message and mailbox without disclosing the message body to dependent archives. */
@@ -249,6 +260,21 @@ export function createEmailMessageRepository({ pool, keyProvider } = {}) {
     async importPrepared(token, selection, { existingOnly = false } = {}) {
       const scope = emailMessagePosition(selection);
       return withPreparedLegacyEmail(token, 'message', scope, result => archive(scope, result, existingOnly));
+    },
+    async verifyArchivedLeadSource(selection, message) {
+      const scope = emailMessagePosition(selection);
+      return archiveOperation(async () => {
+        const row = await read(scope);
+        const inspectPeers = message?.leadState === 'candidate';
+        return inspectArchivedMessage(pool, keyProvider, scope, row, (bytes, { leadId, participants }, _assertUnchanged, mailbox) => {
+          if (!message?.bytes || !bytes.equals(message.bytes) || message.mailboxOrdinal !== row.mailboxOrdinal
+            || (inspectPeers && message.sourceMailboxAddress !== mailbox.address)
+            || !isDeepStrictEqual(state(row), state({ ...message, deliveryPaused: true }))) throw mismatch();
+          const peers = participants?.filter(address => address !== mailbox.address) ?? null;
+          return { leadId, leadState: row.leadState, peers, envelope: archiveEnvelopeProof(row),
+            mailboxProof: [mailbox.ordinal, mailbox.envelopeVersion, mailbox.keyId, mailbox.archiveSha256] };
+        }, inspectPeers);
+      });
     },
     async withMessage(selection, use) {
       const scope = emailMessagePosition(selection);

@@ -210,6 +210,7 @@ export async function inventoryLegacyCopy(directory, inspectRows) {
 }
 
 const operationsSource = 'operations.sqlite';
+const inboxSource = 'inbox.sqlite';
 const meetingRequestSource = 'meeting-transcriptions.sqlite';
 const oauthSource = 'integration-oauth.sqlite';
 const emailSource = 'email.sqlite';
@@ -282,4 +283,9 @@ export function inspectAcceptedLegacyOAuth(directory, workspaceId, accepted, ins
 /** Open the frozen workspace mail database without opening its credential key. */
 export function inspectAcceptedLegacyEmail(directory, workspaceId, accepted, inspect) {
   return inspectAcceptedSources(directory, workspaceId, [[emailSource, accepted]], inspect, { primary: emailSource });
+}
+
+/** Open a verified inbox snapshot for contact-link evidence. */
+export function inspectAcceptedLegacyInbox(directory, workspaceId, accepted, inspect) {
+  return inspectAcceptedSources(directory, workspaceId, [[inboxSource, accepted]], inspect, { primary: inboxSource });
 }

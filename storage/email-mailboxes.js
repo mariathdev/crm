@@ -111,6 +111,14 @@ function nativeCoordinates(bytes, lifecycle) {
   throw mismatch();
 }
 
+function mailboxAddress(bytes) {
+  try {
+    const { email } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (normalizeEmail(email) === email) return email;
+  } catch { /* Configuration details stay within the reader. */ }
+  throw mismatch();
+}
+
 const scopeFields = ({ workspaceId, sourceManifestSha256, emailPlanSha256, ordinal, identityBatchId, batchId }) =>
   [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(emailPlanSha256, 'hex'), ordinal, identityBatchId, batchId];
 
@@ -142,7 +150,7 @@ async function useAuthenticatedMailbox(scope, row, keyProvider, verify, use) {
 }
 
 /** Authenticate outside the writer transaction and bind subsequent writes to the same archive and identity. */
-export async function proveEmailMailbox(pool, keyProvider, selection) {
+export async function proveEmailMailbox(pool, keyProvider, selection, { includeAddress = false } = {}) {
   const scope = emailMailboxPosition(selection);
   const transact = operation => withWorkspaceTransaction(pool, scope.workspaceId, operation);
   const row = await transact(tx => snapshot(tx, scope));
@@ -150,11 +158,13 @@ export async function proveEmailMailbox(pool, keyProvider, selection) {
   const assertUnchanged = (tx, ownerId) => verifyMailboxSnapshot(tx, scope, row, ownerId);
   return useAuthenticatedMailbox(scope, row, keyProvider, ownerId => transact(tx => assertUnchanged(tx, ownerId)),
     ({ connectionKind, lifecycle, ownerState }, mailbox) => {
-    const provider = connectionKind === 'native' ? nativeCoordinates(mailbox.bytes, lifecycle).provider : null;
+    const native = connectionKind === 'native' ? nativeCoordinates(mailbox.bytes, lifecycle) : null;
     const fields = [row.visibility, row.lifecycle, row.verification, row.ownerState, row.nativeGrant].join('|') + '|';
     const archiveSha256 = createHash('sha256').update(fields).update(row.nonce).update(row.tag).update(row.ciphertext).digest('hex');
     const { ownerId } = mailbox;
-    return { mailboxId: mailbox.id, connectionKind, lifecycle, ownerState, provider, archiveSha256, identityBatchId: scope.identityBatchId,
+    return { mailboxId: mailbox.id, connectionKind, lifecycle, ownerState, provider: native?.provider ?? null,
+      ...(includeAddress && { address: native?.email ?? mailboxAddress(mailbox.bytes) }),
+      archiveSha256, identityBatchId: scope.identityBatchId,
       ordinal: scope.ordinal, batchId: scope.batchId, keyId: row.keyId, envelopeVersion: row.version,
       assertUnchanged: tx => assertUnchanged(tx, ownerId) };
   });
