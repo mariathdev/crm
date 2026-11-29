@@ -103,6 +103,15 @@ export function legacyLeadReferenceIssue(leads, leadId, recordCreatedAt) {
   return leadCreatedAt > Date.parse(recordCreatedAt) ? 'newer_than_link' : null;
 }
 
+/** Manual capture and live creation need a matching event in the same inbox. */
+export function legacyLeadCreationIssue(count, source, recorded, observed) {
+  if (count > 1n) return 'lead_creation_ambiguous';
+  if (count !== 1n || !['capture', 'live'].includes(source)) return 'lead_creation_unverified';
+  try { if (legacyUtcMillis(recorded) === legacyUtcMillis(observed)) return null; }
+  catch { /* A noncanonical timestamp cannot establish creation provenance. */ }
+  return 'lead_creation_unverified';
+}
+
 export async function readLegacyOperationOriginMarkers(directory, manifest, workspaceIds, invalid) {
   const markers = new Map();
   const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId }) => {

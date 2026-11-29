@@ -214,6 +214,9 @@ const inboxSource = 'inbox.sqlite';
 const meetingRequestSource = 'meeting-transcriptions.sqlite';
 const oauthSource = 'integration-oauth.sqlite';
 const emailSource = 'email.sqlite';
+const workflowSource = 'workflows.sqlite';
+const channelSource = 'channels.sqlite';
+const attachedSources = [[meetingRequestSource, 'meeting_requests'], [inboxSource, 'inbox'], [channelSource, 'channels']];
 
 async function inspectAcceptedSources(directory, workspaceId, sources, inspect, { installation = false, primary = operationsSource } = {}) {
   if ((!installation && !isPostgresWorkspaceId(workspaceId)) || typeof inspect !== 'function') throw invalidPath();
@@ -249,8 +252,10 @@ async function inspectAcceptedSources(directory, workspaceId, sources, inspect, 
     const database = names.has(primary) ? openImmutable(join(scratch, primary)) : new DatabaseSync(':memory:');
     try {
       database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
-      if (names.has(meetingRequestSource)) {
-        database.prepare('ATTACH DATABASE ? AS meeting_requests').run(immutableUrl(join(scratch, meetingRequestSource)));
+      for (const [name, schema] of attachedSources) {
+        if (name !== primary && names.has(name)) {
+          database.prepare(`ATTACH DATABASE ? AS ${schema}`).run(immutableUrl(join(scratch, name)));
+        }
       }
       return await inspect(database);
     } finally { database.close(); }
@@ -288,4 +293,10 @@ export function inspectAcceptedLegacyEmail(directory, workspaceId, accepted, ins
 /** Open a verified inbox snapshot for contact-link evidence. */
 export function inspectAcceptedLegacyInbox(directory, workspaceId, accepted, inspect) {
   return inspectAcceptedSources(directory, workspaceId, [[inboxSource, accepted]], inspect, { primary: inboxSource });
+}
+
+/** Compare workflow references against only the accepted inbox and channel files of that workspace. */
+export function inspectAcceptedLegacyWorkflowSources(directory, workspaceId, { workflow, inbox, channels }, inspect) {
+  const sources = [[workflowSource, workflow], [inboxSource, inbox], [channelSource, channels]].filter(([, source]) => source?.status === 'present');
+  return inspectAcceptedSources(directory, workspaceId, sources, inspect, { primary: workflowSource });
 }

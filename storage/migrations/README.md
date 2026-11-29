@@ -271,6 +271,16 @@ A auditoria no papel `crm_backup` exporta um snapshot PostgreSQL. As conexões d
 
 `archive.archived` indica os ordinais autenticados no ensaio. `findings` registra ausências, divergências e estados inconclusivos por tipo, etapa e ordinal. `verified_paused` indica que a verificação terminou sem pendências para a empresa selecionada. `requires_review` mantém as pendências visíveis junto com o arquivo autenticado. `not_applicable` cobre uma empresa sem o arquivo de e-mail na origem. Uma prova incompatível ou uma falha de custódia interrompe a decisão com erro técnico e sem conteúdo privado. A verificação mantém entrega, publicação, envio, sincronização, renovação e ativação pausados. [Verificador de recuperação](../legacy-email-recovery.js) · [Ensaio PostgreSQL](../../tests/postgres-legacy-email-remote.test.js)
 
+## Inventário das execuções legadas de automação
+
+Execute `inventoryLegacyWorkflows(directory, manifest)` sobre a cópia SQLite aceita. O inventário confere `workflows.sqlite`, a caixa de entrada e o catálogo de canais da mesma empresa. Ele usa o grafo gravado na execução, a definição disponível e os registros técnicos do motor. O relatório traz estados, ordinais e códigos de revisão. Grafos, textos, contexto, identificadores privados e tokens ficam fora do relatório. A leitura mantém os workers e os efeitos pausados.
+
+`closed` identifica uma execução encerrada no legado. `effect_uncertain` retém interrupções e indícios de efeito sem resultado comprovado, inclusive um cancelamento ocorrido enquanto o worker aguardava a confirmação de envio. `requires_review` retém vínculos inconsistentes, definição alterada, registro de espera incompatível ou espera de IA. Uma empresa com a definição legada e sem tabela de execuções fica com `runSource: 'unrecorded'`.
+
+`wait_corroborated` descreve um ponto de espera sustentado pelo arquivo. A abertura e os passos registrados precisam corresponder à execução. No temporizador, o log identifica o bloco de espera e a execução grava o bloco seguinte, que pode ser vazio no fim do fluxo. No menu, o log de envio corresponde ao próprio bloco que aguarda a resposta. O contato precisa de evidência de criação no mesmo inbox. O canal atual precisa ser compatível com o histórico de alterações registrado. Um destinatário WhatsApp identificado por LID exige rota no mesmo canal.
+
+Um log de efeito incerto sem execução vinculada fica pendente no ordinal do fluxo. Reservas de webhook em `workflow_events` podem existir sem uma execução ou um log associado. A recuperação dessas reservas exige conciliação específica antes de reabrir a entrada. Antes de retomar um efeito, o executor precisa validar a autorização e o estado vigente do destino. [Inventário](../legacy-workflows.js) · [Ensaio com o motor real](../../tests/legacy-workflows.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

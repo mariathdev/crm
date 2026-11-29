@@ -95,6 +95,7 @@
 !storage/legacy-email-grants.js
 !storage/legacy-email-leads.js
 !storage/legacy-email-recovery.js
+!storage/legacy-workflows.js
 !storage/email-archive-headers.js
 !storage/email-delivery-evidence.js
 !storage/email-reply-evidence.js

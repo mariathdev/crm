@@ -1118,8 +1118,21 @@
         "Ensaiar duas empresas, troca do arquivo e ausência de gravação ou efeitos externos."
       ],
       "priority": 86,
+      "passes": true,
+      "notes": "Plano 04-61 aprovado em revisão independente. Conferiu 28 execuções do motor em duas empresas com IDs coincidentes e distinguiu cancelamento em espera de efeito incerto durante envio."
+    },
+    {
+      "id": "MIG-60",
+      "title": "Arquivar definições legadas de automação no PostgreSQL",
+      "description": "Autenticar e preservar grafo, gatilho, ligação de canal e estado histórico da definição na mesma empresa e manifesto, com efeitos pausados.",
+      "acceptanceCriteria": [
+        "Vincular o arquivo cifrado e o checkpoint à mesma empresa, origem e ordinal.",
+        "Preservar definições e rascunhos sem expor conteúdo, credenciais ou tokens em relatório.",
+        "Ensaiar retomada e restauro de duas empresas com chaves históricas e gatilhos pausados."
+      ],
+      "priority": 87,
       "passes": false,
-      "notes": "Plano 04-61. Depende do inventário legado, dos vínculos de identidade e das regras de reconciliação de efeitos da fila."
+      "notes": "Plano 04-62. Depende do inventário de execuções e da base auditada de identidade e checkpoints."
     }
   ]
 }

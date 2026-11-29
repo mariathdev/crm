@@ -8,8 +8,8 @@ import { legacyContactBatchMetadata } from './legacy-contact-import.js';
 import { prepareLegacyEmailImport, readPreparedEmailReplyCoordinates, withPreparedLegacyEmail } from './legacy-email.js';
 import { inspectLegacyInboxPlan, readSelectedLegacyContacts } from './legacy-inbox-batches.js';
 import { inspectAcceptedLegacyInbox } from './legacy-inventory.js';
-import { hasOperationTable } from './legacy-operations-source.js';
-import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
+import { hasOperationTable, legacyLeadCreationIssue } from './legacy-operations-source.js';
+import { legacyId } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
 const envelopeColumns = "envelope_version, key_id, pg_catalog.encode(pg_catalog.sha256(nonce || tag || ciphertext),'hex')";
@@ -93,15 +93,6 @@ function columns(database, table) {
   return new Set(database.prepare(`PRAGMA main.table_info(${table})`).all().map(row => row.name));
 }
 
-function creationIssue(count, source, recorded, observed) {
-  if (count > 1n) return 'lead_creation_ambiguous';
-  if (count !== 1n || !['capture', 'live'].includes(source)) return 'lead_creation_unverified';
-  try {
-    if (legacyUtcMillis(recorded) === legacyUtcMillis(observed)) return null;
-  } catch { /* A noncanonical time provides no creation evidence. */ }
-  return 'lead_creation_unverified';
-}
-
 function contactEvidence(database, { source, batches }) {
   const counts = new Map(source.tables.map(({ name, rows }) => [name, rows]));
   const leadColumns = columns(database, 'leads');
@@ -126,7 +117,7 @@ function contactEvidence(database, { source, batches }) {
   for (const row of select.iterate()) {
     const id = legacyId(row.id);
     if (!locations.has(id) || identities.has(id)) throw failure('LEGACY_INBOX_INVALID');
-    identities.set(id, { batch: locations.get(id), issue: creationIssue(row.events, row.origin, row.created_at, row.at) });
+    identities.set(id, { batch: locations.get(id), issue: legacyLeadCreationIssue(row.events, row.origin, row.created_at, row.at) });
     for (const address of new Set([row.email, row.address])) {
       if (!address) continue;
       if (!byAddress.has(address)) byAddress.set(address, new Set());
