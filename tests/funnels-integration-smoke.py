@@ -22,6 +22,7 @@ OWNER='proprietario@example.test'
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port',type=int,default=3360)
 parser.add_argument('--api-only',action='store_true')
+parser.add_argument('--chromium',default='/usr/bin/chromium')
 parser.add_argument('--screenshots',type=Path)
 args=parser.parse_args();BASE=f'http://127.0.0.1:{args.port}'
 passed=[];private=[];page_errors=[]
@@ -72,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='follow-funnels-http-qa-') as temporary:
             except Exception:time.sleep(.1)
         else:raise AssertionError('Server did not start')
         with sync_playwright() as p:
-            browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+            browser=p.chromium.launch(executable_path=args.chromium,headless=True,args=['--no-sandbox'])
             owner=login(browser,OWNER,password);reader=login(browser,users[0]['email'],password);limited=login(browser,users[1]['email'],password);anonymous=browser.new_context()
             initial=api(owner,'/board');legacy=next(row for row in initial['leads'] if row['id']==42)
             check('The original pipeline, stage IDs, lead ID and message history survive upgrade',legacy['pipeline_id']=='default' and legacy['stage']=='qualificacao' and initial['stages'][0]==['novo','Entrada legada'] and api(owner,'/leads/42')['messages'][0]['id']==77)

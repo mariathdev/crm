@@ -4,9 +4,9 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 91
+  total_plans: 92
   completed_plans: 89
-  percent: 98
+  percent: 97
 ---
 
 # Estado do projeto
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-73 · conciliação do histórico de ações de IA
+Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Configurações de agentes, definições de ações, credenciais admitidas e bloqueios de fallback são recuperáveis com cifragem e pendências explícitas. A fila avança para o histórico de ações. A cobertura dos domínios e o ensaio de escritor único continuam na fase de migração.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — MIG-70 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — iniciou o ensaio integrado de restauro de duas empresas e verificou marca e funis em navegador.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Arquivo de provedores](phases/04-migracao/04-72-SUMMARY.md) · [Conciliação do histórico](phases/04-migracao/04-73-PLAN.md) · [Arquivo de execuções](phases/04-migracao/04-74-PLAN.md)
+O ensaio integrado orienta o fechamento da fase. As histórias de histórico de ações continuam registradas na fila. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

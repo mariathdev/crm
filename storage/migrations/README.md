@@ -353,6 +353,12 @@ Uma desativação explícita prevalece no arquivo, inclusive quando falta a chav
 
 Inclua `crm.ai_provider_configurations`, `crm.import_batches` e `crm.imported_memberships` no backup e preserve as chaves históricas `ai-provider-configuration`. `withArchivedAiProvider` abre os bytes no callback autorizado com empresa, manifesto, `aiProviderPlanSha256` e ordinal. A leitura recuperada requer a chave histórica do destino. A reexecução da carga confere a origem e requer custódia das credenciais de origem admitidas. [Migração](040-ai-provider-configurations.sql) · [Ensaio PostgreSQL](../../tests/postgres-ai-provider-archive.test.js)
 
+## Ensaio integrado de migração
+
+`python tests/postgres-context-smoke.py --cutover-only` usa uma instalação sintética com duas empresas. A caixa, os anexos, o histórico comercial, os canais de WhatsApp e os registros de automação usam o mesmo manifesto aceito. O teste copia as tabelas pelo papel de backup e os objetos cifrados para diretórios separados, lê mensagens e mídia com chaves históricas e reconcilia os checkpoints após o restauro. A suíte PostgreSQL da CI também executa esse ensaio.
+
+O aceite do corte também exige testar a transferência de escrita no runtime, a recuperação de efeitos incertos e a reversão após gravações no destino. Os domínios ainda fora da amostra usam as evidências dos ensaios por domínio até entrarem na mesma execução. [Plano do marco](../../.planning/phases/04-migracao/04-75-PLAN.md)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

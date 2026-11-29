@@ -14,7 +14,7 @@ const workflowsFile = 'workflows.sqlite';
 const channelsFile = 'channels.sqlite';
 const inboxFile = 'inbox.sqlite';
 
-async function fixture(t) {
+async function fixture(t, { preservePeerLead = false } = {}) {
   const { directory } = temporaryDirectory(t, 'follow-crm-mig59-');
   const ownerEmail = 'owner-mig59@example.test';
   const auth = createAuth({ directory, ownerEmail });
@@ -100,7 +100,7 @@ async function fixture(t) {
   });
   // The copied local IDs deliberately coincide. The peer has different related evidence.
   for (const file of [inboxFile, workflowsFile, channelsFile]) copyFileSync(join(directory, file), join(peerDirectory, file));
-  edit(peerDirectory, inboxFile, database => database.prepare('DELETE FROM leads WHERE id=?').run(leads.timer));
+  if (!preservePeerLead) edit(peerDirectory, inboxFile, database => database.prepare('DELETE FROM leads WHERE id=?').run(leads.timer));
   edit(peerDirectory, channelsFile, database => {
     database.prepare('UPDATE whatsapp_channels SET updated_at=?').run(at(4));
   });

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check scoped encryption, legacy import and attachment restore in an internal Compose project."""
 
+import argparse
 import os
 import secrets
 import subprocess
@@ -51,7 +52,7 @@ AI_ACTION_ARCHIVE_RESTORE_READY = "PostgreSQL: definições de ações de IA pro
 AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores de IA prontas para exportação."
 
 
-def verify():
+def verify(*, cutover_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -100,6 +101,24 @@ def verify():
                     except subprocess.TimeoutExpired:
                         check.kill()
                         check.wait()
+
+    def restore_cutover():
+        tables = ("contacts", "contact_identifiers", "messages", "message_attachments", "import_batches", "imported_memberships",
+                  "pipeline_catalog", "pipeline_catalog_stages", "pipeline_routing_rules", "lead_pipeline_links", "commercial_touches",
+                  "commercial_events", "handling_sessions",
+                  "whatsapp_channels", "whatsapp_channel_selections", "workflow_definitions", "workflow_runs", "workflow_event_evidence")
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_cutover_fixture",
+            "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"CUTOVER_REHEARSAL_PRIVATE", b"MIG59_AUTOMACAO_PRIVADA", b"rehearsal.pdf")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.message_attachments ") != 2
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia conjunta diverge dos anexos esperados ou contém conteúdo legível.")
+        run(*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
 
     def restore_imported_media():
         dump = run(
@@ -855,6 +874,23 @@ def verify():
         run("up", "-d", "--wait", "--wait-timeout", "40", "postgres-fixture")
         psql = ["exec", "-T", "--user", "postgres", "postgres-fixture", "psql", "-X", "-q", "-U", "postgres", "-v", "ON_ERROR_STOP=1"]
         run(*psql, "-d", "crm_fixture", "--single-transaction", "-c", "SET ROLE crm_migrator", "-f", "/migrations/apply.sql")
+        try:
+            run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
+                f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
+                f"ALTER ROLE crm_oauth_archive LOGIN PASSWORD '{oauth_archive_password}';\n"),
+                encoding="utf-8", capture_output=True)
+        except subprocess.CalledProcessError:
+            raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
+        for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture"):
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
+                "-c", f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
+                "-c", f"GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
+        run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-cutover-rehearsal.test.js"],
+                          "PostgreSQL: cópia conjunta do ensaio pronta para exportação.", restore_cutover,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        if cutover_only:
+            return
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_media_restore_fixture TEMPLATE crm_fixture")
@@ -1077,14 +1113,7 @@ def verify():
         run(*psql, "-d", "postgres",
             "-c", "REVOKE CONNECT ON DATABASE crm_ai_provider_archive_fixture, crm_ai_provider_archive_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_ai_provider_archive_fixture, crm_ai_provider_archive_restore_fixture TO crm_runtime, crm_backup")
-        try:
-            run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
-                f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
-                f"ALTER ROLE crm_oauth_archive LOGIN PASSWORD '{oauth_archive_password}';\n"),
-                encoding="utf-8", capture_output=True)
-        except subprocess.CalledProcessError:
-            raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
-        run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check"],
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check"],
                           RESTORE_READY, restore_tables)
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-history.test.js", "tests/postgres-contact-identifiers.test.js", env=environment)
@@ -1355,4 +1384,6 @@ def verify():
 
 
 if __name__ == "__main__":
-    verify()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cutover-only", action="store_true", help="executa apenas o ensaio conjunto de migração e restauro")
+    verify(cutover_only=parser.parse_args().cutover_only)

@@ -1289,6 +1289,19 @@
       "priority": 99,
       "passes": false,
       "notes": "Plano 04-74. Depende da conciliação MIG-71 e do arquivo de definições MIG-69."
+    },
+    {
+      "id": "MIG-73",
+      "title": "Verificar a migração integrada e a reversão de escrita",
+      "description": "Concluir o ensaio de fase com a mesma cópia, reconciliação por empresa e transição segura entre SQLite e PostgreSQL.",
+      "acceptanceCriteria": [
+        "Restaurar dados e objetos cifrados no destino isolado e repetir a carga com os checkpoints existentes.",
+        "Demonstrar o escritor ativo, efeitos pausados durante o corte e retomada com deduplicação.",
+        "Exercitar reversão depois de gravações no destino e registrar a cobertura dos domínios."
+      ],
+      "priority": 100,
+      "passes": false,
+      "notes": "Plano 04-75 priorizado na retomada para orientar o aceite da fase 4."
     }
   ]
 }
