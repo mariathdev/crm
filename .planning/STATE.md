@@ -22,7 +22,7 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos até a fase 4. A execução prioriza o ensaio integrado e a transferência de escrita. As verificações sintéticas de marca e funis da fase 5 avançam em paralelo.
 
-Last activity: 2026-11-29 — verificou o escritor PostgreSQL de texto demo pela configuração do servidor, exclusividade, perda da trava, retomada e reversão.
+Last activity: 2026-11-29 — automatizou a reversão de texto demo e verificou exclusividade entre os runtimes SQLite e PostgreSQL.
 
 ## Próxima sessão
 

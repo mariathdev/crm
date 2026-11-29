@@ -371,13 +371,15 @@ O escopo demonstrado é texto com transporte de demonstração. O alocador de ID
 
 ### Inicialização do escritor em ensaio
 
-Use uma cópia sintética em Linux ou Compose, com saída externa bloqueada. Encerre os processos que já usam seu diretório SQLite e importe a cópia aceita antes do corte. É obrigatório encerrar os escritores antigos antes de provisionar o marcador, pois um processo já iniciado continua com seus arquivos abertos.
+Use uma cópia sintética em Linux ou Compose, com saída externa bloqueada. Encerre os processos que já usam seu diretório SQLite e importe a cópia aceita antes do corte. Nesta revisão, o servidor SQLite, o servidor PostgreSQL e a reversão compartilham a trava local `.crm-runtime-writer.sqlite`. Um processo que ainda usa uma revisão anterior ou uma ferramenta de manutenção também precisa ser parado antes de provisionar o marcador.
 
 O marcador privado `postgres-demo-writer.json` fica no `DATA_DIR`, com permissão `0600` e dono igual ao processo do CRM. Informe `host`, `port`, `database`, `password`, `keyId` e `secret`. O segredo sintético requer 32 bytes em base64url e a mesma derivação de chaves da carga. A conexão usa o papel `crm_runtime`. Inicie o servidor padrão com `CRM_DEMO_POSTGRES=1`, `WHATSAPP_ENABLED=0`, bind loopback e o mesmo `CRM_OWNER_EMAIL` sintético já provisionado. Mantenha a origem pública desativada.
 
 O processo abre o inbox SQLite somente para leitura. A trava PostgreSQL e todas as transações do ensaio usam a mesma conexão. Perder a conexão encerra o servidor. As rotas de login, troca de empresa e leitura e envio de texto pelo lead demo dão acesso à prova. As outras rotas de negócio e os executores externos ficam pausados.
 
-Para reverter a amostra, pare o escritor PostgreSQL, concilie as tentativas e aplique ao SQLite os envios confirmados com o mesmo recibo, canal, autoria e data. Verifique o conteúdo nas duas empresas antes de retirar o marcador e reiniciar o runtime SQLite. A reversão do ensaio é controlada pela fixture. A operação comercial ainda exige transição e retorno para anexos, autorização corrente, demais filas e domínios. [Ensaio](../../tests/postgres-http-history.test.js)
+Para reverter a amostra, pare o escritor PostgreSQL e execute `node server.js --revert-demo-postgres` com a mesma configuração. O comando ocupa a trava de escrita, verifica todas as empresas antes de aplicar alterações e bloqueia se houver tentativas em aberto ou evidência divergente. O comando autentica a mensagem e o recibo, aplica os envios ausentes e confere o resultado no SQLite. Uma repetição reaproveita os registros já recuperados e informa quantas mensagens aplicou.
+
+Verifique as contagens e o histórico nas duas empresas antes de retirar o marcador e reiniciar o runtime SQLite. O comando mantém o marcador para preservar esse ponto de verificação. A operação comercial ainda exige transição e retorno para anexos, autorização corrente, demais filas e domínios. [Ensaio](../../tests/postgres-http-history.test.js)
 
 ## Aplicação e reversão
 

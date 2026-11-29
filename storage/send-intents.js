@@ -257,10 +257,11 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
     },
 
     /** Called only after a successful scoped enqueue or replay authorizes this exact intent. */
-    async result(workspaceId, jobId) {
+    async result(workspaceId, jobId, { includeMessage = false } = {}) {
       if (!isUuid(jobId)) throw new TypeError('Informe uma intenção válida.');
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
-        SELECT job.state, job.lease_id, a.id AS attempt_id,
+        SELECT job.id, job.kind, job.command_id, job.available_at, job.state, job.lease_id,
+          job.envelope_version, job.key_id, job.nonce, job.tag, job.ciphertext, a.id AS attempt_id,
           a.receipt_version, a.receipt_key_id, a.receipt_nonce, a.receipt_tag, a.receipt_ciphertext
         FROM crm.send_intents job LEFT JOIN crm.send_attempts a ON a.workspace_id = job.workspace_id
           AND a.intent_id = job.id AND a.lease_id = job.lease_id
@@ -269,7 +270,14 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       if (row?.state !== 'confirmed') return row ? { state: row.state } : null;
       const identity = { jobId, attemptId: row.attempt_id, leaseId: row.lease_id };
       const receipt = await encryption.open(receiptContext(workspaceId, identity), receiptEnvelope(row));
-      return { state: row.state, externalId: receipt.providerReference };
+      const result = { state: row.state, externalId: receipt.providerReference };
+      if (!includeMessage) return result;
+      const { leadId, actorId, accountId, channelId, body } = await encryption.open(
+        encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
+      if (leadId !== receipt.leadId || channelId !== receipt.channelId || accountId !== receipt.accountId) {
+        throw new Error('O recibo diverge do comando de envio.');
+      }
+      return { ...result, leadId, actorId, accountId, channelId, body };
     },
 
     async confirmReceipt(workspaceId, identity, receipt) {

@@ -331,8 +331,6 @@ if (childFixture) {
 
 async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces }) {
   const marker = join(dataDirectory, 'postgres-demo-writer.json');
-  writeFileSync(marker, JSON.stringify({ host: 'postgres-fixture', port: 5432, database: 'crm_http_fixture', password: pgPassword,
-    secret: configuration.secret, keyId: 'http-fixture-v1' }), { mode: 0o600, flag: 'wx' });
   const disabled = () => assert.fail('Um segundo escritor não pode aceitar requisições.');
   const bootFailure = /CRM encerrou durante a inicialização/;
   const key = { 'Idempotency-Key': randomUUID() };
@@ -340,7 +338,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const receipts = [];
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
-  const original = sourceDigests();
+  await withServer(dataDirectory, null, async api => {
+    writeFileSync(marker, JSON.stringify({ host: 'postgres-fixture', port: 5432, database: 'crm_http_fixture', password: pgPassword,
+      secret: configuration.secret, keyId: 'http-fixture-v1' }), { mode: 0o600, flag: 'wx' });
+    await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
+    assert.equal((await api('/api/auth/status')).status, 200);
+  });
+  const frozen = sourceDigests();
   await assert.rejects(withServer(dataDirectory, null, disabled), bootFailure);
   await withServer(dataDirectory, null, async api => {
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
@@ -367,7 +371,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.deepEqual(terminated.rows, [{ stopped: true }]);
     await until(() => api('/api/auth/status').then(() => false, () => true));
   }, { demoWriter: true });
-  assert.deepEqual(sourceDigests(), original);
+  assert.deepEqual(sourceDigests(), frozen);
   await withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     const replay = await api('/api/leads/2', { body: draft[0] }, owner.cookie, key);
@@ -378,14 +382,25 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     const page = await repository.page(workspace.id, 2);
     const rows = page.messages.filter(message => message.externalId === receipts[index] && message.direction === 'out');
     assert.equal(rows.length, 1);
-    const [message] = rows;
-    const legacy = openCrm(join(workspace.directory, 'inbox.sqlite'), { externalAutomations: true });
-    try {
-      assert.ok(!legacy.messages(2).some(row => row.raw_external_id === receipts[index]));
-      const { account, channelId, senderUserId, senderKind } = message.metadata;
-      legacy.recordOutbound(2, message.externalId, message.body, false, null, account,
-        { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt });
-    } finally { legacy.close(); }
+  }
+  const peer = workspaces[1].id;
+  const setState = (state, reason) => withWorkspaceTransaction(pool, peer, tx => tx.query(
+    'UPDATE crm.send_intents SET state=$3,uncertain_reason=$4 WHERE workspace_id=$1 AND command_id=$2',
+    [peer, key['Idempotency-Key'], state, reason]));
+  assert.equal((await setState('uncertain', 'transport_unconfirmed')).rowCount, 1);
+  try {
+    const blocked = await runConfiguredRollback(dataDirectory);
+    assert.equal(blocked.code, 1);
+    assert.ok(blocked.stderr.includes('DEMO_ROLLBACK_PENDING'));
+    assert.deepEqual(sourceDigests(), frozen);
+  } finally {
+    await setState('confirmed', null);
+  }
+  for (const restored of [2, 0]) {
+    const report = await runConfiguredRollback(dataDirectory);
+    assert.equal(report.code, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored });
+    assert.ok(existsSync(marker));
   }
   rmSync(marker);
   await withServer(dataDirectory, null, async api => {
@@ -399,6 +414,22 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(history.filter(row => row.body === draft[index]).length, 1);
     }
   });
+}
+
+function demoEnvironment() {
+  return { CRM_DEMO_POSTGRES: '1', CRM_OWNER_EMAIL: ownerEmail };
+}
+
+async function runConfiguredRollback(directory) {
+  const child = spawn(process.execPath, [fileURLToPath(serverModule), '--revert-demo-postgres'], {
+    env: { PATH: process.env.PATH, DATA_DIR: directory, WHATSAPP_ENABLED: '0', ...demoEnvironment() },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  return { code, stdout, stderr };
 }
 
 async function exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces }) {
@@ -491,7 +522,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false } = {}
   const args = encrypted ? ['--import', fileURLToPath(import.meta.url), fileURLToPath(serverModule)] : [fileURLToPath(serverModule)];
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
-      ...(demoWriter && { CRM_DEMO_POSTGRES: '1', CRM_OWNER_EMAIL: ownerEmail }),
+      ...(demoWriter && demoEnvironment()),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },
     stdio: 'ignore'
   });

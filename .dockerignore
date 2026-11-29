@@ -140,6 +140,8 @@
 !storage/manual-send-worker.js
 !storage/durable-manual-send.js
 !storage/demo-postgres-writer.js
+!storage/demo-history-rollback.js
+!storage/runtime-writer-lock.js
 !storage/import-batches.js
 !storage/import-memberships.js
 !public/

@@ -9,6 +9,7 @@ import { createPlatformOAuthApps } from './platform-oauth-apps.js';
 import { createAuth } from './auth.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
+import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes } from './integration-oauth-routes.js';
@@ -34,12 +35,28 @@ const originPolicy=createPublicOriginPolicy({configuredOrigin:process.env.CRM_PU
 const mfaSetting=process.env.CRM_REQUIRE_PRIVILEGED_MFA??'0';
 if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA deve ser 0 ou 1.');
 const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
+const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoWriter=await openDemoPostgresWriter({directory,setting:process.env.CRM_DEMO_POSTGRES,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,ownerEmail:process.env.CRM_OWNER_EMAIL});
 const auth=createAuth({directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin});
 if(demoWriter){
   const owner=auth.team('default').find(member=>member.id==='owner');
   if(!auth.status().initialized||owner?.email!==process.env.CRM_OWNER_EMAIL)throw new Error('Provisione o proprietário sintético antes do ensaio.');
+}
+if(process.argv.includes('--revert-demo-postgres')){
+  if(!demoWriter)throw new Error('Ative a configuração de demonstração para executar a reversão.');
+  try {
+    const report=await demoWriter.restoreHistory(auth.allWorkspaces().map(({ id })=>({ id,directory:auth.workspaceDirectory(id) })));
+    console.log(JSON.stringify(report));
+  } catch(error) {
+    console.error(error.code||'DEMO_ROLLBACK_FAILED');
+    process.exitCode=1;
+  } finally {
+    auth.close();
+    await demoWriter.close();
+    releaseRuntimeWriter();
+  }
+  process.exit(process.exitCode ?? 0);
 }
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;
@@ -772,6 +789,7 @@ const server=createServer(async(request,response)=>{
     throw new RequestError(404,'Recurso não encontrado.');
  }catch(error){if(response.destroyed)return;if(!error.status)console.error('Erro interno ao processar a requisição.',error.code||'');return json(response,error.status||500,{error:error.status?error.message:'Não foi possível concluir a operação.',...(error.code&&{code:error.code})});}
 });
+server.once('close',releaseRuntimeWriter);
 server.listen(port,bindAddress,()=>{
  if(!demoWriter){
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];

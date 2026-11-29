@@ -8,6 +8,8 @@ import { RequestError } from '../server-utils.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createDurableManualSend } from './durable-manual-send.js';
 import { createManualSendAuthorization } from './manual-send-worker.js';
+import { createSendIntentRepository } from './send-intents.js';
+import { demoProviderReference, restoreDemoHistory } from './demo-history-rollback.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me']);
@@ -89,6 +91,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider });
 
   return {
+    restoreHistory(workspaces) {
+      const intents = createSendIntentRepository({ pool: writerPool, keyProvider });
+      return restoreDemoHistory({ pool: writerPool, messages: repository, intents }, workspaces);
+    },
+    async close() {
+      holder.removeListener('error', lost);
+      holder.removeListener('end', lost);
+      holder.release(true);
+      try { await pool.end(); }
+      finally { master.fill(0); }
+    },
     enforce(path, method, publicPage) {
       if (method === 'GET' && (reads.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
       if (method === 'GET' && publicPage) return;
@@ -129,7 +142,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const durableManualSend = createDurableManualSend({
         workspaceId, pool: writerPool, keyProvider, authorize,
         send: ({ leadId, accountId, channelId }) => ({
-          accepted: true, leadId, accountId, channelId, providerReference: 'demo-' + randomUUID()
+          accepted: true, leadId, accountId, channelId, providerReference: demoProviderReference(randomUUID())
         }),
         recordConfirmation: ({ tx, message }) => repository.appendMessageInTransaction(tx, workspaceId, message.leadId, {
           direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(),
