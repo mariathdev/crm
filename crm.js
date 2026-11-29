@@ -325,6 +325,10 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     VALUES (?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), ?)
     ON CONFLICT(lead_id, direction, external_id) DO NOTHING
   `);
+  const insertConfirmed = db.prepare(`
+    INSERT INTO messages (id, lead_id, external_id, direction, body, created_at, account)
+    VALUES (?, ?, ?, 'out', ?, ?, ?)
+  `);
   const mergeMessages = db.prepare(`
     INSERT INTO messages (lead_id, external_id, direction, body, created_at, audio_id, account,channel_id,raw_external_id,sender_user_id,sender_user_name,sender_kind,received_kind,pipeline_id)
     SELECT ?, external_id, direction, body, created_at, audio_id, account,channel_id,raw_external_id,sender_user_id,sender_user_name,sender_kind,received_kind,pipeline_id FROM messages WHERE lead_id = ?
@@ -680,9 +684,11 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
     return get.get(lead.id);
   }
 
-  function recordOutbound(id,externalId,body,usedDraft,audioId,account=null,metadata={}) {
+  function recordOutbound(id,externalId,body,usedDraft,audioId,account=null,metadata={},restoredId) {
     const storedId=messageIdentity(id,externalId,'out',{...metadata,account});
-    const inserted=insert.run(id,storedId,'out',body,metadata.createdAt??null,account).changes;
+    const inserted=restoredId===undefined
+      ? insert.run(id,storedId,'out',body,metadata.createdAt??null,account).changes
+      : insertConfirmed.run(restoredId,id,storedId,body,metadata.createdAt,account).changes;
     annotateMessage(id,storedId,'out',{...metadata,rawExternalId:externalId},true);
     if(audioId)attachAudio.run(storeAttachment(audioId),body,id,storedId);
     if(usedDraft)clearDraft.run(id,body);
@@ -938,7 +944,12 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
         }
       });
     },
-    recordOutbound: (...args) => transaction(() => recordOutbound(...args)),
+    recordOutbound: (leadId, reference, body, usedDraft, audioId, account, metadata) =>
+      transaction(() => recordOutbound(leadId, reference, body, usedDraft, audioId, account, metadata)),
+    restoreConfirmedOutbound(messageId, leadId, reference, body, account, metadata) {
+      if (!Number.isSafeInteger(messageId) || messageId < 1) throw new TypeError('Informe o ID original da mensagem confirmada.');
+      return transaction(() => recordOutbound(leadId, reference, body, false, null, account, metadata, messageId));
+    },
     close: () => db.close()
   };
 }

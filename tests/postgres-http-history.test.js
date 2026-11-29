@@ -7,6 +7,7 @@ import { registerHooks } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -336,6 +337,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const key = { 'Idempotency-Key': randomUUID() };
   const draft = ['Mensagem escrita com configuração nativa A', 'Mensagem escrita com configuração nativa B'];
   const receipts = [];
+  const restoredIds = [];
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
@@ -346,6 +348,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   });
   const frozen = sourceDigests();
   await assert.rejects(withServer(dataDirectory, null, disabled), bootFailure);
+  await repository.addMessage('default', 1, { id: '12000', direction: 'in', createdAt: timestamp,
+    body: 'Sequência temporária do ensaio', externalId: 'fixture-gap' });
   await withServer(dataDirectory, null, async api => {
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
@@ -372,6 +376,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await until(() => api('/api/auth/status').then(() => false, () => true));
   }, { demoWriter: true });
   assert.deepEqual(sourceDigests(), frozen);
+  await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['12000']));
   await withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     const replay = await api('/api/leads/2', { body: draft[0] }, owner.cookie, key);
@@ -382,7 +387,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     const page = await repository.page(workspace.id, 2);
     const rows = page.messages.filter(message => message.externalId === receipts[index] && message.direction === 'out');
     assert.equal(rows.length, 1);
+    restoredIds.push(Number(rows[0].id));
   }
+  assert.equal(restoredIds[0], 12001);
   const peer = workspaces[1].id;
   const setState = (state, reason) => withWorkspaceTransaction(pool, peer, tx => tx.query(
     'UPDATE crm.send_intents SET state=$3,uncertain_reason=$4 WHERE workspace_id=$1 AND command_id=$2',
@@ -395,6 +402,23 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.deepEqual(sourceDigests(), frozen);
   } finally {
     await setState('confirmed', null);
+  }
+  const peerFile = join(workspaces[1].directory, 'inbox.sqlite');
+  const conflictingId = restoredIds[1];
+  const editPeer = operation => {
+    const database = new DatabaseSync(peerFile);
+    try { operation(database); }
+    finally { database.close(); }
+  };
+  editPeer(database => database.prepare("INSERT INTO messages (id,lead_id,external_id,direction,body) VALUES (?,1,'fixture-conflict','in','Outro registro')").run(conflictingId));
+  try {
+    const withConflict = sourceDigests();
+    const blocked = await runConfiguredRollback(dataDirectory);
+    assert.equal(blocked.code, 1);
+    assert.ok(blocked.stderr.includes('DEMO_ROLLBACK_MISMATCH'));
+    assert.deepEqual(sourceDigests(), withConflict);
+  } finally {
+    editPeer(database => database.prepare("DELETE FROM messages WHERE id=? AND external_id='fixture-conflict'").run(conflictingId));
   }
   for (const restored of [2, 0]) {
     const report = await runConfiguredRollback(dataDirectory);
@@ -411,7 +435,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const opened = await api('/api/leads/2', undefined, cookie);
       assert.equal(opened.status, 200, opened.body);
       const history = JSON.parse(opened.body).messages;
-      assert.equal(history.filter(row => row.body === draft[index]).length, 1);
+      assert.deepEqual(history.filter(row => row.body === draft[index]).map(({ id }) => id), [restoredIds[index]]);
     }
   });
 }

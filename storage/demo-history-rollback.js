@@ -11,7 +11,7 @@ const mismatch = () => Object.assign(new Error('O histórico local diverge dos e
 
 function matches(row, message) {
   const { account, channelId, senderUserId, senderKind } = message.metadata;
-  return row.body === message.body && row.created_at === message.createdAt && row.account === account
+  return String(row.id) === message.id && row.body === message.body && row.created_at === message.createdAt && row.account === account
     && row.channel_id === channelId && row.sender_user_id === senderUserId && row.sender_kind === senderKind;
 }
 
@@ -34,8 +34,9 @@ async function planWorkspace({ pool, messages, intents }, { id: workspaceId, dir
   }
   const source = new DatabaseSync(filename, { readOnly: true });
   try {
-    const local = source.prepare(`SELECT body, created_at, account, channel_id, sender_user_id, sender_kind FROM messages
+    const local = source.prepare(`SELECT id, body, created_at, account, channel_id, sender_user_id, sender_kind FROM messages
       WHERE lead_id=? AND direction='out' AND (raw_external_id=? OR external_id=?)`);
+    const occupied = source.prepare('SELECT 1 FROM messages WHERE id=?');
     const changes = [];
     for (const { id } of source.prepare("SELECT id FROM leads WHERE channel='demo' ORDER BY id").iterate()) {
       let page, before;
@@ -51,7 +52,11 @@ async function planWorkspace({ pool, messages, intents }, { id: workspaceId, dir
           receipts.delete(message.externalId);
           const existing = local.all(id, message.externalId, 'channel:demo:' + message.externalId);
           if (existing.length > 1 || (existing[0] && !matches(existing[0], message))) throw mismatch();
-          if (!existing.length) changes.push({ id, message });
+          if (!existing.length) {
+            const messageId = Number(message.id);
+            if (!Number.isSafeInteger(messageId) || messageId < 1 || occupied.get(messageId)) throw mismatch();
+            changes.push({ id, message });
+          }
         }
         before = page.messages[0]?.id;
       } while (page.hasMore);
@@ -72,7 +77,7 @@ export async function restoreDemoHistory(ports, workspaces) {
     try {
       for (const { id, message } of changes) {
         const { account, channelId, senderUserId, senderKind } = message.metadata;
-        crm.recordOutbound(id, message.externalId, message.body, false, null, account,
+        crm.restoreConfirmedOutbound(Number(message.id), id, message.externalId, message.body, account,
           { channelId, userId: senderUserId, senderKind, createdAt: message.createdAt });
         restored += 1;
       }

@@ -377,7 +377,7 @@ O marcador privado `postgres-demo-writer.json` fica no `DATA_DIR`, com permissã
 
 O processo abre o inbox SQLite somente para leitura. A trava PostgreSQL e todas as transações do ensaio usam a mesma conexão. Perder a conexão encerra o servidor. As rotas de login, troca de empresa e leitura e envio de texto pelo lead demo dão acesso à prova. As outras rotas de negócio e os executores externos ficam pausados.
 
-Para reverter a amostra, pare o escritor PostgreSQL e execute `node server.js --revert-demo-postgres` com a mesma configuração. O comando ocupa a trava de escrita, verifica todas as empresas antes de aplicar alterações e bloqueia se houver tentativas em aberto ou evidência divergente. O comando autentica a mensagem e o recibo, aplica os envios ausentes e confere o resultado no SQLite. Uma repetição reaproveita os registros já recuperados e informa quantas mensagens aplicou.
+Para reverter a amostra, pare o escritor PostgreSQL e execute `node server.js --revert-demo-postgres` com a mesma configuração. O comando ocupa a trava de escrita, verifica todas as empresas antes de aplicar alterações e bloqueia se houver tentativas em aberto, evidência divergente ou colisão de ID. O comando autentica a mensagem e o recibo, aplica os envios ausentes com o ID original e confere o resultado no SQLite. Uma repetição reaproveita os registros já recuperados e informa quantas mensagens aplicou.
 
 Verifique as contagens e o histórico nas duas empresas antes de retirar o marcador e reiniciar o runtime SQLite. O comando mantém o marcador para preservar esse ponto de verificação. A operação comercial ainda exige transição e retorno para anexos, autorização corrente, demais filas e domínios. [Ensaio](../../tests/postgres-http-history.test.js)
 
