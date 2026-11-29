@@ -397,6 +397,14 @@ Para reverter a amostra, pare o escritor PostgreSQL e execute `node server.js --
 
 Verifique as contagens e o histórico nas duas empresas antes de retirar o marcador e reiniciar o runtime SQLite. O comando mantém o marcador para preservar esse ponto de verificação. A operação comercial ainda exige autorização corrente, transição e retorno das demais filas e domínios. [Ensaio](../../tests/postgres-http-history.test.js)
 
+### Agendamentos avulsos no escritor de demonstração
+
+Com a migração 042 aplicada, a rota `POST /api/leads/:id/scheduled` aceita uma data futura e `Idempotency-Key`. A intenção cifrada autentica a data, o autor, o lead, o conteúdo e o indicador de agendamento. A transação insere também o vínculo estrutural com o contato. O compositor conserva a chave em memória para repetir o mesmo envio após uma falha, enquanto a conversa permanece aberta.
+
+O executor periódico do ensaio reserva somente intenções vinculadas a um agendamento e compara o vínculo com o envelope antes de iniciar uma tentativa. Reavalia acesso do autor, escopo do lead, destino e supressão. Uma reserva pode ser cancelada até o início da tentativa. Uma associação incoerente fica bloqueada e fora da projeção da conversa. O ambiente de ensaio usa o transporte sintético.
+
+A reversão importa a mensagem confirmada e preserva seus anexos. Uma intenção em aberto interrompe a reversão. Agendamentos cancelados ou bloqueados sem tentativa permanecem no histórico do PostgreSQL. Itens da agenda SQLite ficam disponíveis para consulta da cópia de origem e aguardam uma transferência própria antes da retomada. [Migração](042-manual-scheduled-sends.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

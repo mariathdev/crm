@@ -50,7 +50,7 @@ async function useConfirmedMedia(attachments, workspaceId, message, media, consu
 async function planWorkspace({ pool, messages, intents, attachments }, { id: workspaceId, directory }) {
   const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx =>
     tx.query(`SELECT job.id,job.state FROM crm.send_intents job WHERE job.workspace_id=$1
-      AND (job.state<>'blocked' OR EXISTS (SELECT 1 FROM crm.send_attempts attempt
+      AND (job.state NOT IN ('blocked','cancelled') OR EXISTS (SELECT 1 FROM crm.send_attempts attempt
         WHERE attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id))`, [workspaceId]));
   if (rows.some(row => row.state !== 'confirmed')) throw pending();
   const receipts = new Map();

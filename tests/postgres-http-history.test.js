@@ -29,6 +29,7 @@ const workspaceModule = new URL('../workspace-runtime.js', import.meta.url).href
 const serverModule = new URL('../server.js', import.meta.url);
 const ownerEmail = 'dono-dat10@example.test';
 const readerEmail = 'restrito-dat10@example.test';
+const schedulerEmail = 'agenda-dat10@example.test';
 const timestamp = '2026-11-28T15:30:09.001Z';
 
 function fixturePool(port = 5432) {
@@ -39,8 +40,8 @@ function fixturePool(port = 5432) {
   });
 }
 
-async function until(check) {
-  const end = Date.now() + 5000;
+async function until(check, timeout = 5000) {
+  const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (await check()) return;
     await sleep(30);
@@ -176,7 +177,7 @@ if (childFixture) {
           appendFileSync(join(configuration.directory, 'demo-transport.jsonl'), JSON.stringify({ jobId, workspaceId, receipt }) + '\n');
           return receipt;
         }
-      });
+      }).accept;
     }
     return runtime;
   };
@@ -210,6 +211,8 @@ if (childFixture) {
         const authorized = { ...request, headers: { cookie: cookieHeader(owner.cookies) } };
         auth.createTeamMember({ email: readerEmail, name: 'Atendente restrito', password, jobRole: 'sdr',
           permissions: ['inbox.view', 'leads.view'] }, authorized);
+        auth.createTeamMember({ email: schedulerEmail, name: 'Atendente agenda', password, jobRole: 'sdr',
+          permissions: ['inbox.view', 'inbox.reply', 'leads.view', 'leads.view_all'] }, authorized);
         const second = auth.createWorkspace({ name: 'Segunda empresa sintética' }, authorized).workspace.id;
         workspaces = ['default', second].map(id => ({ id, directory: auth.workspaceDirectory(id) }));
       } finally { auth.close(); }
@@ -368,6 +371,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const restoredIds = [];
   const restoredMediaIds = [];
   const restoredMediaBytes = [];
+  const schedulePath = '/api/leads/2/scheduled';
+  const scheduledBody = 'Mensagem agendada que deve sobreviver ao reinício';
+  const blockedBody = 'Mensagem agendada por um ator cujo acesso foi desativado';
+  const scheduleKey = { 'Idempotency-Key': randomUUID() };
+  let scheduled, blocked, ownerCookie, scheduleInput;
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
   await withServer(dataDirectory, null, async api => {
@@ -385,7 +393,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     const restricted = await api('/api/auth/login', { email: readerEmail, password });
     let cookie = owner.cookie;
-    assert.equal((await api('/api/leads/2/scheduled', { body: 'Escrita concorrente proibida' }, cookie)).status, 409);
+    assert.equal((await api(schedulePath, { body: 'Agendamento sem data' }, cookie)).status, 400);
     assert.equal((await api('/capture/default/blocked-probe', undefined, cookie)).status, 409);
     assert.equal((await api('/api/leads/1', { body: 'Destino fora do ensaio' }, cookie, { 'Idempotency-Key': randomUUID() })).status, 404);
     for (const [index, workspace] of workspaces.entries()) {
@@ -435,11 +443,56 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
         } finally { renameSync(object + '.hold', object); }
       }
     }
+    const defaultOwner = await api('/api/auth/login', { email: ownerEmail, password });
+    ownerCookie = defaultOwner.cookie;
+    const scheduler = await api('/api/auth/login', { email: schedulerEmail, password });
+    assert.equal(scheduler.status, 200);
+    const cancelledKey = { 'Idempotency-Key': randomUUID() };
+    const toCancel = { body: 'Agendamento cancelado na origem', dueAt: new Date(Date.now() + 3600000).toISOString() };
+    const planned = await api(schedulePath, toCancel, ownerCookie, cancelledKey);
+    assert.equal(planned.status, 201, planned.body);
+    const job = JSON.parse(planned.body);
+    assert.equal(job.status, 'pending');
+    const staleLease = randomUUID();
+    await withWorkspaceTransaction(pool, 'default', tx => tx.query(`UPDATE crm.send_intents
+      SET state='reserved',lease_id=$2,lease_expires_at=pg_catalog.statement_timestamp()+INTERVAL '30 seconds'
+      WHERE workspace_id=$1 AND id=$3`, ['default', staleLease, job.id]));
+    const cancel = (session, path = schedulePath) => api(path + '/' + job.id, undefined, session, {}, 'DELETE');
+    assert.equal((await cancel(restricted.cookie)).status, 403);
+    assert.equal((await cancel(ownerCookie, '/api/leads/3/scheduled')).status, 409);
+    assert.equal((await cancel(ownerCookie)).status, 200);
+    const discardedReservation = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory) });
+    assert.equal(await discardedReservation.startAttempt('default', { jobId: job.id, leaseId: staleLease },
+      () => assert.fail('Uma reserva cancelada não deve revalidar um envio.')), null);
+    assert.equal(JSON.parse((await api(schedulePath, toCancel, ownerCookie, cancelledKey)).body).status, 'cancelled');
+    assert.equal((await api(schedulePath, { ...toCancel, dueAt: new Date(Date.now() + 7200000).toISOString() },
+      ownerCookie, cancelledKey)).status, 409);
+    scheduleInput = { body: scheduledBody, dueAt: new Date(Date.now() + 7500).toISOString() };
+    scheduled = await api(schedulePath, scheduleInput, ownerCookie, scheduleKey);
+    blocked = await api(schedulePath, { ...scheduleInput, body: blockedBody }, scheduler.cookie, { 'Idempotency-Key': randomUUID() });
+    assert.equal(scheduled.status, 201, scheduled.body);
+    assert.equal(blocked.status, 201, blocked.body);
+    assert.equal(JSON.parse(scheduled.body).status, 'pending');
+    assert.equal(JSON.parse(blocked.body).status, 'pending');
     const terminated = await pool.query("SELECT pg_catalog.pg_terminate_backend(pid) AS stopped FROM pg_catalog.pg_stat_activity WHERE application_name='follow-leadz-demo-writer' AND datname=pg_catalog.current_database()");
     assert.deepEqual(terminated.rows, [{ stopped: true }]);
     await until(() => api('/api/auth/status').then(() => false, () => true));
   }, { demoWriter: true });
   assert.deepEqual(sourceDigests(), frozen);
+  const failedWithPending = await runConfiguredRollback(dataDirectory);
+  assert.equal(failedWithPending.code, 1);
+  assert.ok(failedWithPending.stderr.includes('DEMO_ROLLBACK_PENDING'));
+  assert.deepEqual(sourceDigests(), frozen);
+  const auth = createAuth({ directory: dataDirectory, ownerEmail });
+  try {
+    const member = auth.team('default').find(item => item.email === schedulerEmail);
+    auth.updateTeamMember(member.id, { active: false }, { headers: { cookie: ownerCookie }, socket: { remoteAddress: '127.0.0.1' } });
+  } finally { auth.close(); }
+  const intents = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory),
+    recordConfirmation: async () => assert.fail('A associação sem autorização foi executada.') });
+  const unmarked = await intents.enqueue('default', { kind: 'manual-message', commandId: randomUUID(), availableAt: timestamp,
+    actorId: 'owner', leadId: '2', channelId: 'demo', accountId: 'demo', body: 'O executor agendado deve ignorar esta intenção' },
+  (tx, jobId) => intents.linkScheduleInTransaction(tx, 'default', '3', jobId));
   await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['12000']));
   await withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
@@ -452,6 +505,30 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(JSON.parse(replayVoice.body).externalId, receipts[1]);
     const newVoice = await api('/api/leads/2', payloads[1], switched.cookie, { 'Idempotency-Key': randomUUID() });
     assert.equal(newVoice.status, 422, newVoice.body);
+    const defaultOwner = await api('/api/auth/login', { email: ownerEmail, password });
+    const scheduledId = JSON.parse(scheduled.body).id, blockedId = JSON.parse(blocked.body).id;
+    await until(async () => {
+      const result = await api('/api/leads/2', undefined, defaultOwner.cookie);
+      assert.equal(result.status, 200, result.body);
+      const { schedules } = JSON.parse(result.body);
+      return schedules.find(row => row.id === scheduledId)?.status === 'sent' && schedules.find(row => row.id === blockedId)?.status === 'blocked';
+    }, 14000);
+    const scheduledReplay = await api(schedulePath, scheduleInput, defaultOwner.cookie, scheduleKey);
+    assert.equal(scheduledReplay.status, 201, scheduledReplay.body);
+    assert.equal(JSON.parse(scheduledReplay.body).status, 'sent');
+    assert.equal(JSON.parse(scheduledReplay.body).id, scheduledId);
+    assert.equal((await api(schedulePath + '/' + scheduledId, undefined, defaultOwner.cookie, {}, 'DELETE')).status, 409);
+    const opened = JSON.parse((await api('/api/leads/2', undefined, defaultOwner.cookie)).body);
+    assert.equal(opened.messages.filter(row => row.body === scheduledBody).length, 1);
+    assert.equal(opened.messages.filter(row => row.body === blockedBody).length, 0);
+    assert.equal(opened.schedules.find(row => row.id === blockedId)?.blocked_reason, 'membership_inactive');
+    const { rows } = await withWorkspaceTransaction(pool, 'default', tx => tx.query(
+      'SELECT state,blocked_reason FROM crm.send_intents WHERE workspace_id=$1 AND id=$2', ['default', unmarked.jobId]));
+    assert.deepEqual(rows, [{ state: 'blocked', blocked_reason: 'schedule_unverified' }]);
+    const unaffected = await api('/api/leads/3', undefined, defaultOwner.cookie);
+    assert.equal(unaffected.status, 200, unaffected.body);
+    assert.ok(!JSON.parse(unaffected.body).schedules.some(row => row.id === unmarked.jobId));
+    assert.equal((await api('/api/leads/3/scheduled/' + unmarked.jobId, undefined, defaultOwner.cookie, {}, 'DELETE')).status, 409);
   }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') });
   for (const [index, workspace] of workspaces.entries()) {
     const page = await repository.page(workspace.id, 2);
@@ -500,7 +577,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   } finally {
     editPeer(database => database.prepare("DELETE FROM messages WHERE id=? AND external_id='fixture-conflict'").run(conflictingId));
   }
-  for (const restored of [2, 0]) {
+  for (const restored of [3, 0]) {
     const report = await runConfiguredRollback(dataDirectory);
     assert.equal(report.code, 0, report.stderr);
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored });
@@ -520,6 +597,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const uploaded = await api('/api/media/' + restoredMediaIds[index], undefined, cookie);
       assert.equal(uploaded.status, 200);
       assert.deepEqual(uploaded.bytes, restoredMediaBytes[index]);
+      if (!index) assert.equal(history.filter(row => row.body === scheduledBody).length, 1);
     }
   });
 }
@@ -636,9 +714,9 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
     stdio: 'ignore'
   });
   const done = once(child, 'exit');
-  async function api(path, input, cookies, headers = {}) {
+  async function api(path, input, cookies, headers = {}, method = input === undefined ? 'GET' : 'POST') {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-      method: input === undefined ? 'GET' : 'POST',
+      method,
       headers: { ...headers, ...(cookies && { Cookie: cookies }), ...(input !== undefined && { 'Content-Type': 'application/json' }) },
       body: input === undefined ? undefined : JSON.stringify(input), signal: AbortSignal.timeout(8000)
     });

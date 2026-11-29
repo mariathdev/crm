@@ -11,6 +11,7 @@ the browser installed by python -m playwright install chromium.
 import csv
 import argparse
 from contextlib import ExitStack
+from datetime import datetime, timedelta
 from http.client import HTTPConnection
 import json
 import os
@@ -215,6 +216,38 @@ def check_contact_permissions(browser,owner,password,second_workspace):
  api(creator,demo_path,'POST',{'body':'Resposta de teste'},expected=201)
  export_b=api(creator,'/contact-tools')['rows']
  check('An edit-only operator in a second company can still edit, send and export only its own contacts',contact_b['status']=='criado' and api(creator,demo_path)['messages'][-1]['body']=='Resposta de teste' and [row['nome'] for row in export_b]==['Contato empresa B revisado'] and len(api(owner,'/board')['leads'])==2)
+ editor.goto(BASE,wait_until='domcontentloaded')
+ editor.evaluate(f'window.crmOpenLead({demo["id"]})')
+ expect(editor.locator('#lead-name')).to_have_text('Conversa da empresa B')
+ seen_keys={}
+ def fail_first_post(route):
+  request=route.request
+  if request.method!='POST':
+   route.continue_();return
+  keys=seen_keys.setdefault(urlparse(request.url).path,[])
+  keys.append(request.headers.get('idempotency-key'))
+  if len(keys)==1:route.fulfill(status=502,json={'error':'Resposta temporariamente indisponível'})
+  else:route.continue_()
+ reply_url=BASE+'/api'+demo_path
+ schedule_url=reply_url+'/scheduled'
+ editor.route(reply_url,fail_first_post)
+ editor.route(schedule_url,fail_first_post)
+ editor.locator('#reply').fill('Resposta preservada no reenvio de QA')
+ editor.locator('#send').click()
+ expect(editor.locator('#conversation > .error')).to_contain_text('Resposta temporariamente indisponível')
+ editor.locator('#send').click()
+ expect(editor.locator('#history')).to_contain_text('Resposta preservada no reenvio de QA')
+ editor.locator('#open-schedules').click()
+ editor.locator('#schedule-text').fill('Agendamento preservado no reenvio de QA')
+ editor.locator('#schedule-date').fill((datetime.now()+timedelta(days=1)).strftime('%Y-%m-%dT%H:%M'))
+ editor.locator('#schedule-form [type=submit]').click()
+ expect(editor.locator('#schedule-dialog .error')).to_contain_text('Resposta temporariamente indisponível')
+ editor.locator('#schedule-form [type=submit]').click()
+ expect(editor.locator('#schedule-list')).to_contain_text('Agendamento preservado no reenvio de QA')
+ keys=[values[0] for values in seen_keys.values()]
+ check('Chat and schedule retry reuse their own idempotency key through the browser',len(keys)==2 and len(set(keys))==2 and all(
+  len(values)==2 and values[0]==values[1] and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',values[0] or '')
+  for values in seen_keys.values()))
  api(owner,'/accounts/switch','POST',{'workspaceId':'default'})
  check('Editing and exporting in the second company leave the original lead unchanged',api(owner,contact_a_path)['lead']['name']=='Contato empresa A')
  creator.close()

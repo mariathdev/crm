@@ -7,7 +7,8 @@ import { sameSendMedia, validSendMediaDescriptor } from './send-media.js';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const reference = /^[a-zA-Z0-9][a-zA-Z0-9_.:@+-]{0,127}$/;
 const purpose = 'send-intent';
-const blockedReasons = new Set(['membership_inactive', 'reply_denied', 'lead_out_of_scope', 'destination_unavailable', 'suppressed']);
+const blockedReasons = new Set(['membership_inactive', 'reply_denied', 'lead_out_of_scope', 'destination_unavailable', 'suppressed', 'schedule_unverified']);
+const scheduleColumns = 'job.id, job.kind, job.command_id, job.available_at, job.state, job.blocked_reason, job.envelope_version, job.key_id, job.nonce, job.tag, job.ciphertext';
 
 function checkWorkspace(workspaceId) {
   if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe a empresa autorizada para a intenção de envio.');
@@ -22,13 +23,15 @@ function isReference(value) {
 }
 
 function parseCommand(command) {
-  if (!command || typeof command !== 'object' || Object.keys(command).length !== 8 + Number(Object.hasOwn(command, 'media'))) {
+  if (!command || typeof command !== 'object' || Object.keys(command).length
+    !== 8 + Number(Object.hasOwn(command, 'media')) + Number(Object.hasOwn(command, 'scheduled'))) {
     throw new TypeError('Informe o comando de envio manual completo.');
   }
-  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media } = command;
+  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled } = command;
   if (kind !== 'manual-message' || !isUuid(commandId) || !(actorId === 'owner' || isUuid(actorId))
     || !isReference(channelId) || !isReference(accountId)
     || (Object.hasOwn(command, 'media') && !validSendMediaDescriptor(media))
+    || (Object.hasOwn(command, 'scheduled') && scheduled !== true)
     || typeof body !== 'string' || body.length > 4000 || (!media && !body.trim()) || !body.isWellFormed()) {
     throw new TypeError('Informe os identificadores e o conteúdo do envio manual.');
   }
@@ -38,7 +41,8 @@ function parseCommand(command) {
   }
   const contact = postgresRecordId(leadId);
   if (BigInt(contact) < 1n) throw new TypeError('Informe um lead válido para o envio.');
-  return { kind, commandId, availableAt, payload: { actorId, leadId: contact, channelId, accountId, body, ...(media && { media }) } };
+  return { kind, commandId, availableAt, payload: { actorId, leadId: contact, channelId, accountId, body,
+    ...(media && { media }), ...(scheduled && { scheduled }) } };
 }
 
 function encryptionContext(workspaceId, { id, kind, commandId, availableAt }) {
@@ -82,6 +86,16 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
     throw new TypeError('Informe o gravador transacional da confirmação.');
   }
   const encryption = createRecordEncryption(keyProvider);
+  async function openSchedule(workspaceId, contactId, row) {
+    const intent = describeIntent(row);
+    const { leadId, body, media, accountId, channelId, historyRequired, scheduled } = await encryption.open(
+      encryptionContext(workspaceId, intent), envelopeFrom(row));
+    if (contactId !== leadId || !historyRequired || scheduled !== true) return null;
+    const state = { started: 'sending', reserved: 'sending', confirmed: 'sent' }[row.state] ?? row.state;
+    return { id: row.id, due_at: intent.availableAt, body, status: state, blocked_reason: row.blocked_reason,
+      channel_id: channelId, account: accountId,
+      ...(media && { attachment: { kind: media.kind, name: media.name, mime: media.mime } }) };
+  }
 
   return {
     /** applyBusinessChange may use only this transaction for persistence. External effects follow startAttempt. */
@@ -89,7 +103,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       checkWorkspace(workspaceId);
       if (typeof applyBusinessChange !== 'function') throw new TypeError('Informe a alteração de negócio transacional.');
       const { kind, commandId, availableAt, payload } = parseCommand(command);
-      if (payload.media && !recordConfirmation) throw new TypeError('Informe a gravação transacional do anexo.');
+      if ((payload.media || payload.scheduled) && !recordConfirmation) throw new TypeError('Informe a gravação transacional do histórico.');
       if (recordConfirmation) payload.historyRequired = true;
       const intent = { id: randomUUID(), kind, commandId, availableAt };
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(encryptionContext(workspaceId, intent), payload);
@@ -126,7 +140,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
     },
 
     /** The HTTP caller has revalidated access to the lead before matching a previous command. */
-    async findManualReplay(workspaceId, { commandId, actorId, leadId, channelId, body, media }) {
+    async findManualReplay(workspaceId, { commandId, actorId, leadId, channelId, body, media, availableAt, scheduled = false }) {
       if (!isUuid(commandId)) throw new TypeError('Informe uma chave de comando válida.');
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         SELECT id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
@@ -135,14 +149,59 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       if (!row) return null;
       const original = describeIntent(row);
       const payload = await encryption.open(encryptionContext(workspaceId, original), envelopeFrom(row));
-      if (!payload.historyRequired || payload.actorId !== actorId || payload.leadId !== leadId
+      if (original.availableAt !== availableAt || Boolean(payload.scheduled) !== scheduled
+        || !payload.historyRequired || payload.actorId !== actorId || payload.leadId !== leadId
         || payload.body !== body || !sameSendMedia(payload.media, media) || (channelId && payload.channelId !== channelId)) {
         throw Object.assign(new Error('A chave do comando já está vinculada a outro envio.'), { code: 'SEND_COMMAND_CONFLICT' });
       }
       return { jobId: original.id };
     },
 
-    async reserveNext(workspaceId, { leaseMs = 30_000, jobId = null } = {}) {
+    async linkScheduleInTransaction(tx, workspaceId, contact, jobId) {
+      const contactId = postgresRecordId(contact);
+      await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('crm.schedule:' || $1 || ':' || $2, 0))", [workspaceId, contactId]);
+      const { rows: [count] } = await tx.query(`SELECT count(*)::int AS pending FROM crm.manual_scheduled_sends schedule
+        JOIN crm.send_intents job ON job.workspace_id=schedule.workspace_id AND job.id=schedule.intent_id
+        WHERE schedule.workspace_id=$1 AND schedule.contact_id=$2 AND job.state IN ('pending', 'reserved', 'started')`, [workspaceId, contactId]);
+      if (count.pending >= 50) throw Object.assign(new Error('Limite de agendamentos atingido.'), { code: 'SEND_SCHEDULE_LIMIT' });
+      await tx.query('INSERT INTO crm.manual_scheduled_sends(workspace_id,contact_id,intent_id) VALUES($1,$2,$3)', [workspaceId, contactId, jobId]);
+    },
+
+    async schedules(workspaceId, contact, { jobId = null } = {}) {
+      const contactId = postgresRecordId(contact);
+      if (jobId !== null && !isUuid(jobId)) throw new TypeError('Informe a intenção agendada.');
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const { rows } = await tx.query(`SELECT ${scheduleColumns} FROM crm.manual_scheduled_sends schedule
+          JOIN crm.send_intents job ON job.workspace_id=schedule.workspace_id AND job.id=schedule.intent_id
+          WHERE schedule.workspace_id=$1 AND schedule.contact_id=$2 AND ($3::uuid IS NULL OR job.id=$3)
+          ORDER BY job.state IN ('pending','reserved','started') DESC, job.available_at DESC, job.id LIMIT 100`, [workspaceId, contactId, jobId]);
+        const schedules = [];
+        for (const row of rows) {
+          const schedule = await openSchedule(workspaceId, contactId, row);
+          if (schedule) schedules.push(schedule);
+        }
+        return schedules;
+      });
+    },
+
+    async cancelSchedule(workspaceId, contact, jobId, assertCurrent) {
+      if (!isUuid(jobId) || typeof assertCurrent !== 'function') throw new TypeError('Informe o agendamento autorizado.');
+      const contactId = postgresRecordId(contact);
+      return withWorkspaceTransaction(pool, workspaceId, async tx => {
+        const { rows: [row] } = await tx.query(`SELECT ${scheduleColumns} FROM crm.manual_scheduled_sends schedule
+          JOIN crm.send_intents job ON job.workspace_id=schedule.workspace_id AND job.id=schedule.intent_id
+          WHERE schedule.workspace_id=$1 AND schedule.contact_id=$2 AND job.id=$3 AND job.state IN ('pending','reserved','blocked')
+          FOR UPDATE OF job`, [workspaceId, contactId, jobId]);
+        if (!row || !await openSchedule(workspaceId, contactId, row)) return false;
+        assertCurrent();
+        const cancelled = await tx.query(`UPDATE crm.send_intents job SET state='cancelled', lease_id=NULL, lease_expires_at=NULL, blocked_reason=NULL
+          WHERE workspace_id=$1 AND id=$2 AND NOT EXISTS (SELECT 1 FROM crm.send_attempts attempt
+            WHERE attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id)`, [workspaceId, jobId]);
+        return cancelled.rowCount === 1;
+      });
+    },
+
+    async reserveNext(workspaceId, { leaseMs = 30_000, jobId = null, scheduledOnly = false } = {}) {
       if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 15 * 60_000) {
         throw new TypeError('Informe um prazo de reserva entre 1 ms e 15 minutos.');
       }
@@ -150,9 +209,11 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       const leaseId = randomUUID();
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         WITH next_intent AS (
-          SELECT id FROM crm.send_intents
-          WHERE workspace_id = $1 AND available_at <= pg_catalog.statement_timestamp()
-            AND ($4::uuid IS NULL OR id = $4)
+          SELECT job.id FROM crm.send_intents job
+          WHERE job.workspace_id = $1 AND available_at <= pg_catalog.statement_timestamp()
+            AND ($4::uuid IS NULL OR job.id = $4)
+            AND (NOT $5::boolean OR EXISTS (SELECT 1 FROM crm.manual_scheduled_sends schedule
+              WHERE schedule.workspace_id=job.workspace_id AND schedule.intent_id=job.id))
             AND state IN ('pending', 'reserved')
             AND (state = 'pending' OR lease_expires_at <= pg_catalog.statement_timestamp())
           ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -163,18 +224,18 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         FROM next_intent
         WHERE job.workspace_id = $1 AND job.id = next_intent.id
         RETURNING job.id, job.kind, job.command_id, job.available_at, job.lease_expires_at
-      `, [workspaceId, leaseId, leaseMs, jobId]));
+      `, [workspaceId, leaseId, leaseMs, jobId, scheduledOnly]));
       if (!row) return null;
 
       const intent = describeIntent(row);
       return {
         jobId: intent.id, kind: intent.kind, commandId: intent.commandId, availableAt: intent.availableAt,
-        leaseId, leaseExpiresAt: row.lease_expires_at.toISOString()
+        leaseId, leaseExpiresAt: row.lease_expires_at.toISOString(), ...(scheduledOnly && { scheduledOnly: true })
       };
     },
 
     /** The authorizer protects mutable permissions through this transaction. An attempt authorizes one call. */
-    async startAttempt(workspaceId, { jobId, leaseId }, authorize) {
+    async startAttempt(workspaceId, { jobId, leaseId, scheduledOnly = false }, authorize) {
       if (!isUuid(jobId) || !isUuid(leaseId)) throw new TypeError('Informe a intenção e o identificador da posse.');
       if (typeof authorize !== 'function') throw new TypeError('Informe a revalidação de envio.');
       const attemptId = randomUUID();
@@ -191,7 +252,13 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         const payload = await encryption.open(encryptionContext(workspaceId, intent), envelopeFrom(held));
         if (payload.historyRequired && !recordConfirmation) return null;
         const { actorId, leadId, channelId, accountId } = payload;
-        const reason = await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId });
+        let reason = null;
+        if (scheduledOnly || payload.scheduled) {
+          const { rowCount } = await tx.query('SELECT 1 FROM crm.manual_scheduled_sends WHERE workspace_id=$1 AND intent_id=$2 AND contact_id=$3',
+            [workspaceId, jobId, leadId]);
+          if (!payload.scheduled || rowCount !== 1) reason = 'schedule_unverified';
+        }
+        reason ??= await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId });
         if (reason !== null) {
           if (!blockedReasons.has(reason)) throw new TypeError('A autorização deve devolver um motivo conhecido ou null.');
           const blocked = await tx.query(`

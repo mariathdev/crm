@@ -68,6 +68,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0)) AS acquired");
     if (!lock.acquired) throw new Error('Escritor concorrente.');
     await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.manual_scheduled_sends LIMIT 0');
   } catch {
     holder?.release(true);
     await pool.end();
@@ -120,6 +121,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
       if (method === 'GET' && publicPage) return;
       if (method === 'POST' && (writes.has(path) || /^\/api\/leads\/\d+$/.test(path))) return;
+      if (method === 'POST' && /^\/api\/leads\/\d+\/scheduled$/.test(path)) return;
+      if (method === 'DELETE' && /^\/api\/leads\/\d+\/scheduled\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(path)) return;
       throw unavailable();
     },
     attach({ workspaceId, directory: workspaceDirectory, auth }) {
@@ -136,7 +139,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         canonicalId: record => record.id,
         pipeline: pipelineId => stages.all(pipelineId).map(row => [row.id, row.name]),
         getLeadChannels: () => [],
-        schedules: leadId => schedules.all(leadId),
+        async schedules(leadId) {
+          const current = await durable.schedules(leadId);
+          return current.concat(schedules.all(leadId)).slice(0, 100);
+        },
         async attachment(mediaId, { canReadLead }) {
           if (!Number.isSafeInteger(mediaId) || mediaId < 1) return null;
           const references = mediaReferences.all(mediaId);
@@ -179,7 +185,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
       };
       const authorize = createManualSendAuthorization({
-        findActor: ({ actorId }) => auth.isMember(workspaceId, actorId) ? auth.team(workspaceId).find(actor => actor.id === actorId) : null,
+        findActor: ({ actorId }) => {
+          const actor = auth.workspaceUser(workspaceId, actorId);
+          return actor && { ...actor, active: true };
+        },
         async findLead({ tx, leadId }) {
           const found = await tx.query('SELECT 1 FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId, leadId]);
           const lead = crm.get(Number(leadId));
@@ -188,7 +197,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         findDestination: () => ({ channelId: 'demo', accountId: 'demo', ready: true }),
         isSuppressed: ({ leadId }) => Boolean(suppression.get(Number(leadId)))
       });
-      const durableManualSend = createDurableManualSend({
+      const durable = createDurableManualSend({
         workspaceId, pool: writerPool, keyProvider, authorize, mediaStore,
         async send({ jobId, leadId, accountId, channelId, media }) {
           if (media) await mediaStore.use(workspaceId, jobId, media, () => {});
@@ -217,8 +226,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return media ? mediaStore.use(workspaceId, jobId, media, save) : save();
         }
       });
+      let ticking = false;
       return {
-        crm, workspaceId, durableManualSend, durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
+        crm, workspaceId, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        durableMedia: Boolean(mediaStore), sending: new Set(), subscribers: new Set(), publishUpdate() {},
+        async tickScheduled() {
+          if (ticking) return;
+          ticking = true;
+          try { await durable.dispatchScheduled(); }
+          finally { ticking = false; }
+        },
         team: () => auth.team(workspaceId), pool: { listChannels: () => [] }, whatsapp: { account: () => 'demo' },
         deliveryFor(record, selection) {
           if (record?.channel !== 'demo' || (selection?.channelId && selection.channelId !== 'demo')) throw unavailable();

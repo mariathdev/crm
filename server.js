@@ -3,6 +3,7 @@ import {normalizeContact,adRanking} from './lead-tools.js';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createPlatformOAuthApps } from './platform-oauth-apps.js';
@@ -240,6 +241,39 @@ const server=createServer(async(request,response)=>{
     return payload;
   };
   const requireCapability=capability=>{if(!hasPermission(user,capability))throw new RequestError(403,'Esta ação não está liberada para o seu usuário.');};
+  const acceptDurableSend = async (data, lead, dueAt) => {
+    if (data.channelId !== undefined && typeof data.channelId !== 'string') throw new RequestError(400, 'Informe um canal válido para o envio.');
+    if ((data.upload && !runtime.durableMedia) || data.quickId !== undefined || data.usedDraft === true) {
+      throw new RequestError(409, 'O tipo de envio está indisponível neste ensaio.');
+    }
+    const commandId = request.headers['idempotency-key'];
+    if (typeof commandId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(commandId)) {
+      throw new RequestError(400, 'Informe uma chave de idempotência válida para o envio.');
+    }
+    if (data.upload && (typeof data.upload !== 'object' || Array.isArray(data.upload))) throw new RequestError(400, 'Informe um anexo válido.');
+    const member = currentMember();
+    const assertCurrent = () => requireLeadAccess(currentMember(), crm.get(lead.id));
+    assertCurrent();
+    let upload;
+    try {
+      if (data.upload) upload = await uploadedAttachment(data.upload, { deferAudio: true });
+      const body = upload ? attachmentMessageBody(data.body ?? '', upload) : requiredText(data.body, 4000);
+      if (!body.isWellFormed()) throw new RequestError(400, 'Informe um texto válido para o envio.');
+      assertCurrent();
+      const result = await runtime.durableManualSend({ commandId, actorId: member.id, leadId: String(crm.canonicalId(lead)),
+        channelId: data.channelId, body, upload, dueAt, assertCurrent,
+        resolveDelivery: () => deliveryFor(assertCurrent(), { channelId: data.channelId }) });
+      assertCurrent();
+      return result;
+    } catch (error) {
+      assertCurrent();
+      if (error.code === 'SEND_COMMAND_CONFLICT') throw new RequestError(409, 'A chave já pertence a outro envio.');
+      if (error.code === 'SEND_NOT_AUTHORIZED') throw new RequestError(403, 'O envio perdeu a autorização.');
+      if (error.code === 'SEND_SCHEDULE_TIME') throw new RequestError(400, 'Escolha uma data e hora futuras.');
+      if (error.code === 'SEND_SCHEDULE_LIMIT') throw new RequestError(409, 'Esta conversa já tem 50 agendamentos pendentes.');
+      throw error;
+    } finally { upload?.bytes.fill(0); }
+  };
   if(path==='/api/contact-tools'&&method==='POST'){
     const {rows}=await readJson(request,2*1024*1024);
     const member=currentMember();
@@ -651,16 +685,37 @@ const server=createServer(async(request,response)=>{
       return json(response, 201, visibleLead(user,crm.get(lead.id)));
     }
 
-    const scheduleMatch = path.match(/^\/api\/leads\/(\d+)\/scheduled(?:\/(\d+))?$/);
+    const scheduleMatch = path.match(/^\/api\/leads\/(\d+)\/scheduled(?:\/(\d+|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}))?$/);
     if (scheduleMatch) {
       const leadId = Number(scheduleMatch[1]);
+      if (runtime.cancelDurableSchedule) {
+        const assertCurrent = () => requireLeadAccess(currentMember(), crm.get(leadId));
+        if (method === 'DELETE' && scheduleMatch[2]) {
+          assertCurrent();
+          const cancelled = await runtime.cancelDurableSchedule(leadId, scheduleMatch[2], assertCurrent);
+          assertCurrent();
+          if (!cancelled) throw new RequestError(409, 'O envio já começou ou foi cancelado.');
+          publishUpdate();
+          return json(response, 200, { cancelled: true });
+        }
+        if (method === 'POST' && !scheduleMatch[2]) {
+          const data = await readWorkspaceJson(request, messageLimit);
+          const date = new Date(data.dueAt);
+          if (typeof data.dueAt !== 'string' || !Number.isFinite(date.getTime())) {
+            throw new RequestError(400, 'Escolha uma data e hora futuras.');
+          }
+          const job = await acceptDurableSend(data, assertCurrent(), date.toISOString());
+          publishUpdate();
+          return json(response, 201, job);
+        }
+      }
       const jobId = Number(scheduleMatch[2]);
       if (method === 'DELETE' && jobId) {
         if (!crm.cancelSchedule(leadId, jobId).changes) throw new RequestError(409, 'O envio já começou ou foi cancelado.');
         publishUpdate();
         return json(response, 200, { cancelled: true });
       }
-      if (method === 'POST' && !jobId) {
+      if (method === 'POST' && !scheduleMatch[2]) {
         const data = await readWorkspaceJson(request, messageLimit);
         const { body, audio_id } = await messagePayload(data);
         const scheduler = auth.requirePermission(request, 'inbox.reply', runtime.workspaceId);
@@ -691,6 +746,7 @@ const server=createServer(async(request,response)=>{
         }
         const viewInbox=hasPermission(user,'inbox.view');
         const page=viewInbox ? await crm.page(lead.id,before) : {messages:[],hasMore:false};
+        const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
         const member=currentMember();
         const currentLead=requireLeadAccess(member,crm.get(lead.id));
         const catalog=pool.listChannels({includeArchived:true});
@@ -698,7 +754,7 @@ const server=createServer(async(request,response)=>{
         return json(response, 200, {
           lead: { ...visibleLead(member,currentLead), pipelineStages:crm.pipeline(currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
           ...page, messages,
-          schedules: before||!viewInbox ? undefined : crm.schedules(currentLead.id),
+          schedules,
           ai: before||!viewInbox ? undefined : runtime.aiStateForLead?.(currentLead.id)
         },historyPageResponseLimit);
       }
@@ -747,39 +803,11 @@ const server=createServer(async(request,response)=>{
       }
       if (method === 'POST') {
         const data = await readWorkspaceJson(request, messageLimit);
-        if (runtime.durableManualSend && data.channelId !== undefined && typeof data.channelId !== 'string') {
-          throw new RequestError(400,'Informe um canal válido para o envio.');
-        }
         if (sending.has(lead.id)) throw new RequestError(409, 'Já há uma resposta em processamento.');
         sending.add(lead.id);
-        let upload;
         try {
           if (runtime.durableManualSend) {
-            if ((data.upload && !runtime.durableMedia) || data.quickId !== undefined || data.usedDraft === true) {
-              throw new RequestError(409,'O tipo de envio está indisponível neste ensaio.');
-            }
-            const commandId=request.headers['idempotency-key'];
-            if (typeof commandId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(commandId)) {
-              throw new RequestError(400,'Informe uma chave de idempotência válida para o envio.');
-            }
-            if (data.upload && (typeof data.upload !== 'object' || Array.isArray(data.upload))) {
-              throw new RequestError(400,'Informe um anexo válido.');
-            }
-            const member=currentMember();
-            requireLeadAccess(member,crm.get(lead.id));
-            const assertCurrent=()=>requireLeadAccess(currentMember(),crm.get(lead.id));
-            if (data.upload) upload=await uploadedAttachment(data.upload, { deferAudio: true });
-            const body = upload ? attachmentMessageBody(data.body ?? '', upload) : requiredText(data.body,4000);
-            if (!body.isWellFormed()) throw new RequestError(400,'Informe um texto válido para o envio.');
-            assertCurrent();
-            const result=await runtime.durableManualSend({ commandId, actorId:member.id, leadId:String(crm.canonicalId(lead)),
-              channelId:data.channelId, body, upload, assertCurrent, resolveDelivery:()=>deliveryFor(assertCurrent(),{channelId:data.channelId}) }).catch(error => {
-              assertCurrent();
-              if (error.code==='SEND_COMMAND_CONFLICT') throw new RequestError(409,'A chave já pertence a outro envio.');
-              if (error.code==='SEND_NOT_AUTHORIZED') throw new RequestError(403,'O envio perdeu a autorização.');
-              throw error;
-            });
-            assertCurrent();
+            const result=await acceptDurableSend(data, lead);
             if (result.state==='confirmed') {
               publishUpdate();
               return json(response,201,{ externalId:result.externalId });
@@ -798,7 +826,6 @@ const server=createServer(async(request,response)=>{
           publishUpdate();
           return json(response, 201, { externalId });
         } finally {
-          upload?.bytes.fill(0);
           sending.delete(lead.id);
         }
       }
@@ -808,7 +835,10 @@ const server=createServer(async(request,response)=>{
 });
 server.once('close',releaseRuntimeWriter);
 server.listen(port,bindAddress,()=>{
- if(!demoWriter){
+ if(demoWriter) {
+   for (const { id } of auth.allWorkspaces()) if (existsSync(resolve(auth.workspaceDirectory(id), 'inbox.sqlite'))) getRuntime(id);
+   setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
+ } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
  for(const item of workspaces){const runtime=getRuntime(item.id);void runtime.restore().catch(()=>console.error('Falha ao restaurar um canal de WhatsApp.'));}
  setInterval(()=>{for(const runtime of runtimes.values())void runtime.serviceTick().catch(()=>console.error('Falha ao atualizar uma integração.'));},30000).unref();

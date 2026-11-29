@@ -341,3 +341,11 @@ SELECT NOT EXISTS (
   \ir 041-ai-action-run-history.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (41, 'ai-action-run-history');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 42
+) AS apply_042 \gset
+\if :apply_042
+  \ir 042-manual-scheduled-sends.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (42, 'manual-scheduled-sends');
+\endif

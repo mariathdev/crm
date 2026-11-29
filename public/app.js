@@ -36,6 +36,7 @@ let draggedLead;
 let selectedAttachments = [];
 let currentSchedules = [];
 let scheduledAttachment;
+const sendCommands = new Map();
 const pipelineEditor = byId('pipeline-editor');
 const quickDialog = byId('quick-dialog');
 const flowDialog = byId('flow-dialog');
@@ -53,13 +54,31 @@ let recordingTimer;
 
 async function permittedRead(...capabilities) { const user=await window.crmSessionReady;return capabilities.some(capability=>user?.permissions?.includes(capability)); }
 
-async function api(path, method = 'GET', data) {
+async function api(path, method = 'GET', data, headers = {}) {
   const response = await fetch('/api' + path, {
     method,
-    ...(data && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+    headers: { ...(data && { 'Content-Type': 'application/json' }), ...headers },
+    ...(data && { body: JSON.stringify(data) })
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+function sendCommand(type, content, attachment) {
+  const user = window.crmAccess?.user() ?? window.crmSessionUser?.();
+  const signature = JSON.stringify([user?.workspaceId, user?.id, ...content]);
+  const previous = sendCommands.get(type);
+  if (previous?.signature === signature && previous.attachment === attachment) return previous.key;
+  const key = crypto.randomUUID?.();
+  if (key) sendCommands.set(type, { signature, attachment, key });
+  return key;
+}
+
+async function postSend(type, path, data, content, attachment) {
+  const key = sendCommand(type, content, attachment);
+  const result = await api(path, 'POST', data, key ? { 'Idempotency-Key': key } : {});
+  if (sendCommands.get(type)?.key === key) sendCommands.delete(type);
   return result;
 }
 
@@ -392,6 +411,7 @@ async function showLead(id) {
     return;
   }
   stopChatRecording();
+  sendCommands.clear();
   document.dispatchEvent(new CustomEvent('crm:lead-closed'));
   selectedId = id;
   if(replyChannelLead!==id){selectedReplyChannel='';replyChannelLead=id;}
@@ -427,6 +447,7 @@ async function showLead(id) {
 
 function closeChat() {
   stopChatRecording();
+  sendCommands.clear();
   setAttachmentDraft();
   selectedId = undefined;
   currentLead = undefined;
@@ -677,7 +698,9 @@ byId('reply-form').onsubmit = async event => {
     for (const payload of batch) {
       progress.textContent = batch.length > 1 ? `Enviando ${confirmed + 1} de ${batch.length}…` : '';
       const data = await serializeDraft(payload);
-      await api('/leads/' + id, 'POST', { ...data, ...(sendChannelId&&{channelId:sendChannelId}), usedDraft: !payload.attachment && payload.body === draft });
+      const usedDraft = !payload.attachment && payload.body === draft;
+      await postSend('reply', '/leads/' + id, { ...data, ...(sendChannelId && { channelId: sendChannelId }), usedDraft },
+        [id, sendChannelId, payload.body, usedDraft], payload.attachment);
       confirmed++;
     }
     progress.textContent = batch.length > 1 ? `${confirmed} anexos enviados.` : '';
@@ -1306,7 +1329,7 @@ byId('schedule-form').onsubmit = async event => {
     return;
   }
   const date = new Date(byId('schedule-date').value);
-  if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) {
+  if (!Number.isFinite(date.getTime())) {
     report(scheduleDialog, new Error('Escolha uma data e hora futuras.'));
     return;
   }
@@ -1314,7 +1337,11 @@ byId('schedule-form').onsubmit = async event => {
   button.disabled = true;
   report(scheduleDialog);
   try {
-    await api('/leads/' + id + '/scheduled', 'POST', { ...await serializeDraft(payload), ...(currentLead?.channel==='whatsapp'&&{channelId:selectedReplyChannel}), dueAt: date.toISOString() });
+    const dueAt = date.toISOString();
+    const channelId = currentLead?.channel === 'whatsapp' ? selectedReplyChannel : undefined;
+    await postSend('schedule', '/leads/' + id + '/scheduled',
+      { ...await serializeDraft(payload), ...(channelId && { channelId }), dueAt },
+      [id, channelId, payload.body, dueAt], payload.attachment);
     clearComposer(payload);
     byId('schedule-form').hidden = true;
     await refreshLead(id);

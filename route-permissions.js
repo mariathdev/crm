@@ -140,7 +140,7 @@ export function enforceRoutePermissions({ user, path, method, params = new URLSe
   if (path === '/api/channel/connect' && method === 'POST') return requireAny('channels.manage');
   if (path === '/api/demo/inbound' && method === 'POST') return requireAny('leads.create');
   if (/^\/api\/leads\/\d+\/scheduled$/.test(path) && method === 'POST') return requireAny('inbox.reply');
-  if (/^\/api\/leads\/\d+\/scheduled\/\d+$/.test(path) && method === 'DELETE') return requireAny('inbox.reply');
+  if (/^\/api\/leads\/\d+\/scheduled\/(?:\d+|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(path) && method === 'DELETE') return requireAny('inbox.reply');
   if (/^\/api\/leads\/\d+\/metrics$/.test(path) && method === 'GET') return readableDashboard();
   if (/^\/api\/leads\/\d+$/.test(path)) {
     if (method === 'GET') return readableLeads();
