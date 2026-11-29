@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { validateGraph } from '../workflow.js';
+import { validateGraph, validateWorkflowTrigger } from '../workflow.js';
 import { reconcileLegacyIdentity } from './legacy-identity.js';
 import { inspectAcceptedLegacyWorkflowSources } from './legacy-inventory.js';
 import { legacyLeadCreationIssue } from './legacy-operations-source.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$(?!\s)/;
 const whatsappAccount = /^[0-9]+@(?:s\.whatsapp\.net|lid)$(?!\s)/;
@@ -18,6 +19,9 @@ const effectNodes = new Set(['message', 'media', 'choice', 'http', 'ai', 'handof
 const runLimit = 200n;
 const graphLimit = 24 * 1024 * 1024;
 const contextLimit = 4 * 1024 * 1024;
+export const maxWorkflowDefinitionBytes = 26 * 1024 * 1024;
+export const legacyWorkflowDefinitionPlanSha256 = manifestSha256 =>
+  createHash('sha256').update(JSON.stringify(['follow-leadz.crm.workflow-definitions', 1, manifestSha256])).digest('hex');
 const upstreamCodes = new Set(['LEGACY_PATH_INVALID', 'LEGACY_COPY_CHANGED', 'LEGACY_JOURNAL_PENDING', 'LEGACY_DATABASE_INVALID',
   'LEGACY_IDENTITY_INVALID', 'LEGACY_IDENTITY_MISSING', 'LEGACY_INVENTORY_MISMATCH']);
 
@@ -59,16 +63,22 @@ function graphProof(bytes, decoder, { strict, persisted = false }) {
   } catch { return null; }
 }
 
-function definitions(database, decoder) {
-  const columns = table(database, 'main', 'workflows', ['id', 'graph_json', 'enabled', 'created_at', 'updated_at']);
-  const account = columns.has('account') ? bounded('account', 480) : 'NULL';
-  const rows = readBigInts(database.prepare(`SELECT ${bounded('w.id', 144)} AS id, enabled,
+function definitionRows(database, privateFields = false) {
+  const columns = table(database, 'main', 'workflows', ['id', 'graph_json', 'enabled', 'created_at', 'updated_at',
+    ...(privateFields ? ['name', 'trigger_json'] : [])]);
+  const account = columns.has('account') ? (privateFields ? json('account', 480) : bounded('account', 480)) : 'NULL';
+  return readBigInts(database.prepare(`SELECT ${bounded('w.id', 144)} AS id, enabled,
     ${json('graph_json', graphLimit)} AS graph, graph_json IS NULL AS draft, ${account} AS account,
     ${bounded('created_at', 160)} AS created_at, ${bounded('updated_at', 160)} AS updated_at,
-    count(*) OVER(PARTITION BY w.id COLLATE BINARY) AS id_matches
+    count(*) OVER(PARTITION BY w.id COLLATE BINARY) AS id_matches${privateFields
+      ? `, ${json('name', 400)} AS name, ${json('trigger_json', 65536)} AS trigger,
+        ${columns.has('account') ? 'account IS NULL' : '1'} AS account_missing` : ''}
     FROM main.workflows w ORDER BY w.id COLLATE BINARY`));
+}
+
+function definitions(database, decoder) {
   const byId = new Map(), result = [];
-  for (const row of rows.iterate()) {
+  for (const row of definitionRows(database).iterate()) {
     const ordinal = result.length + 1;
     const validId = uuid.test(row.id ?? '');
     if (row.id_matches > 1n) throw invalid();
@@ -84,6 +94,99 @@ function definitions(database, decoder) {
     if (validId) byId.set(row.id, { ordinal, enabled, created, account: row.account, digest: graph?.digest, valid: codes.length === 0 });
   }
   return { byId, result };
+}
+
+function decodeText(bytes, decoder) {
+  try { return bytes ? decoder.decode(bytes) : null; }
+  catch { return null; }
+  finally { bytes?.fill(0); }
+}
+
+const privateKeys = ['id', 'name', 'account', 'graph', 'trigger', 'createdAt', 'updatedAt'];
+
+/** Check the private format before use. The dedicated inbound webhook credential is outside this format. */
+export function legacyWorkflowDefinitionMetadata(payload, enabled) {
+  const { id, name, account, graph, trigger, createdAt, updatedAt } = payload ?? {};
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).length !== privateKeys.length
+    || !privateKeys.every(key => Object.hasOwn(payload, key)) || typeof id !== 'string' || !uuid.test(id)
+    || typeof name !== 'string' || !name.trim() || name.length > 100 || !name.isWellFormed()
+    || (account !== null && (typeof account !== 'string' || account.length > 120 || !account.isWellFormed()))
+    || typeof enabled !== 'boolean' || !trigger || typeof trigger !== 'object' || Array.isArray(trigger)) return null;
+  const created = time(createdAt), updated = time(updatedAt);
+  if (created === null || updated === null || updated < created) return null;
+  try {
+    if (graph !== null && !isDeepStrictEqual(graph, validateGraph(graph, { strict: enabled }))) return null;
+    if (enabled && graph === null) return null;
+    const { type, keyword } = validateWorkflowTrigger(trigger);
+    if (trigger.type !== type || (trigger.keyword ?? '') !== keyword
+      || Object.keys(trigger).some(key => key !== 'type' && key !== 'keyword')) return null;
+    return { historicalEnabled: enabled, graphState: graph === null ? 'draft' : 'configured',
+      webhookBinding: type === 'webhook' ? 'rotation_required' : 'not_applicable', triggersPaused: true, effectsPaused: true };
+  } catch { return null; }
+}
+
+function projectDefinitionGraph(graph, enabled) {
+  if (graph === null) return null;
+  try { return validateGraph(graph, { strict: enabled }); }
+  catch { return null; }
+}
+
+async function scanPrivateDefinitions(database, count, consume, active, track) {
+  const decoder = new TextDecoder(database.prepare('PRAGMA main.encoding').get().encoding, { fatal: true, ignoreBOM: true });
+  let ordinal = 0;
+  for (const row of definitionRows(database, true).iterate()) {
+    if (!active() || row.id_matches > 1n) throw invalid();
+    ordinal += 1;
+    const enabled = row.enabled === 1n;
+    const graph = projectDefinitionGraph(decode(row.graph, decoder), enabled), trigger = decode(row.trigger, decoder);
+    const name = decodeText(row.name, decoder), account = decodeText(row.account, decoder);
+    const payload = { id: row.id, name, account, graph, trigger, createdAt: row.created_at, updatedAt: row.updated_at };
+    const shape = (row.enabled === 0n || row.enabled === 1n) && (graph !== null || row.draft === 1n)
+      && (account !== null || row.account_missing === 1n);
+    const metadata = shape && legacyWorkflowDefinitionMetadata(payload, enabled);
+    const bytes = metadata ? Buffer.from(JSON.stringify(payload)) : null;
+    track(bytes);
+    try {
+      const available = bytes && bytes.length <= maxWorkflowDefinitionBytes;
+      await consume(available ? { ordinal, metadata, bytes } : { ordinal, code: 'workflow_definition_requires_review' });
+      if (!active()) throw invalid();
+    } finally {
+      bytes?.fill(0);
+      track(null);
+    }
+  }
+  if (ordinal !== count) throw invalid();
+}
+
+/** Read private definitions in the inventory's ordinal order and on a single frozen source lease. */
+export async function prepareLegacyWorkflowDefinitionSource(directory, inventory, workspaceId) {
+  if (!isPostgresWorkspaceId(workspaceId)) throw invalid();
+  const manifest = structuredClone(inventory);
+  const { manifestSha256: sourceManifestSha256 } = await reconcileLegacyIdentity(directory, manifest);
+  const company = manifest.workspaces.find(({ id }) => id === workspaceId);
+  if (!company) throw invalid();
+  const workflow = company.databases.find(({ file }) => file === 'workflows.sqlite' || file.endsWith('/workflows.sqlite'));
+  const status = workflow?.status === 'present' ? 'ready' : company.provisioned ? 'absent' : 'unprovisioned';
+  const count = Number(workflow?.tables?.find(({ name }) => name === 'workflows')?.rows ?? 0);
+  if (!Number.isInteger(count) || count < 0 || count > 2_147_483_647) throw invalid();
+  const selection = Object.freeze({ workspaceId, sourceManifestSha256, workflowPlanSha256: legacyWorkflowDefinitionPlanSha256(sourceManifestSha256) });
+  return { selection, status, count, async withDefinitions(use) {
+    if (status !== 'ready' || typeof use !== 'function') throw invalid();
+    return inspectAcceptedLegacyWorkflowSources(directory, workspaceId, { workflow }, async database => {
+      let active = true, busy = false, borrowed;
+      try {
+        return await use(async consume => {
+          if (!active || busy || typeof consume !== 'function') throw invalid();
+          busy = true;
+          try { await scanPrivateDefinitions(database, count, consume, () => active, bytes => { borrowed = bytes; }); }
+          finally { busy = false; }
+        });
+      } finally {
+        active = false;
+        borrowed?.fill(0);
+      }
+    });
+  } };
 }
 
 function contactLookup(database, available) {

@@ -134,6 +134,10 @@ export async function withEmailImportAudit({ pool, auditPool, platformPool }, ru
   return withEmailAudit({ pool, auditPool, platformPool }, run, false);
 }
 
+export function withWorkflowImportAudit({ pool, auditPool }, run) {
+  return withSerializedAudit(auditPool, [['pool', pool, 'crm_runtime']], 60, 'WORKFLOW', run);
+}
+
 /** All repository connections see the auditor's read-only PostgreSQL snapshot. */
 export async function withEmailRecoveryAudit({ pool, auditPool, platformPool }, run) {
   return withEmailAudit({ pool, auditPool, platformPool }, run, true);

@@ -42,6 +42,7 @@ EMAIL_LEAD_RESTORE_READY = "PostgreSQL: vínculos de lead do e-mail prontos para
 EMAIL_REPLY_RESTORE_READY = "PostgreSQL: respostas de e-mail prontas para exportação."
 EMAIL_REMOTE_RESTORE_READY = "PostgreSQL: coordenadas remotas de e-mail prontas para exportação."
 EMAIL_DELIVERY_RESTORE_READY = "PostgreSQL: histórico de envio de e-mail pronto para exportação."
+WORKFLOW_DEFINITIONS_RESTORE_READY = "PostgreSQL: definições de automação prontas para exportação."
 
 
 def verify():
@@ -610,6 +611,22 @@ def verify():
         print("PostgreSQL: cópia cifrada preservou 28 mensagens de e-mail, seis cursores, quatro caixas e três anexos.")
         run(*psql, "-d", "crm_email_delivery_restore_fixture", "-c", "NOTIFY crm_test_email_delivery_restore_complete")
 
+    def restore_workflow_definitions():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_workflow_definitions_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.workflow_definitions", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG60_DEFINICAO_PRIVADA", b"MIG60_WEBHOOK_LEGADO", b"5511987600060", b"hooks.example.com/mig60")
+        lower_dump = dump.lower()
+        if (dump.count(b"INSERT INTO crm.workflow_definitions ") != 4 or dump.count(b"'definicoes-automacao'") != 4
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+            raise RuntimeError("A cópia das definições de automação diverge dos lotes ou contém dados privados legíveis.")
+        run(*psql, "-d", "crm_workflow_definitions_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada preservou quatro definições de automação e seus checkpoints.")
+        run(*psql, "-d", "crm_workflow_definitions_restore_fixture", "-c", "NOTIFY crm_test_workflow_definitions_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -788,6 +805,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_remote_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_delivery_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_email_delivery_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_definitions_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_workflow_definitions_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -898,6 +917,9 @@ def verify():
         run(*psql, "-d", "postgres",
             "-c", "REVOKE CONNECT ON DATABASE crm_email_delivery_fixture, crm_email_delivery_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_email_delivery_fixture, crm_email_delivery_restore_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres",
+            "-c", "REVOKE CONNECT ON DATABASE crm_workflow_definitions_fixture, crm_workflow_definitions_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_workflow_definitions_fixture, crm_workflow_definitions_restore_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"
@@ -1142,6 +1164,10 @@ def verify():
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-email-delivery.test.js"],
                           EMAIL_DELIVERY_RESTORE_READY, restore_email_delivery,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-definitions.test.js"],
+                          WORKFLOW_DEFINITIONS_RESTORE_READY, restore_workflow_definitions,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")

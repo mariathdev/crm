@@ -281,6 +281,14 @@ Execute `inventoryLegacyWorkflows(directory, manifest)` sobre a cópia SQLite ac
 
 Um log de efeito incerto sem execução vinculada fica pendente no ordinal do fluxo. Reservas de webhook em `workflow_events` podem existir sem uma execução ou um log associado. A recuperação dessas reservas exige conciliação específica antes de reabrir a entrada. Antes de retomar um efeito, o executor precisa validar a autorização e o estado vigente do destino. [Inventário](../legacy-workflows.js) · [Ensaio com o motor real](../../tests/legacy-workflows.test.js)
 
+## Carga e restauro das definições de automação
+
+Execute `importLegacyWorkflowDefinitions({ pool, auditPool, keyProvider }, directory, manifest, { workspaceId })` na base isolada. O papel `crm_runtime` grava o arquivo e o checkpoint na mesma transação. O papel `crm_backup` confere as duas coleções na mesma base. A carga exige o checkpoint de identidade da empresa e usa a finalidade de cifra `workflow-definition`. Definições incompatíveis ficam pendentes por ordinal.
+
+O envelope conserva identificador, nome, condição do gatilho, grafo normalizado pelo mesmo validador do motor, ligação histórica de canal e datas. URLs, cabeçalhos e textos ficam cifrados. A carga registra a condição de habilitação histórica e mantém gatilhos e efeitos pausados. A credencial de entrada da tabela legada fica sob custódia na origem. Um fluxo de webhook recebe o estado técnico `rotation_required` para registrar que a entrada precisa ser reprovisionada antes do corte.
+
+Inclua `crm.workflow_definitions`, `crm.import_batches` e `crm.imported_memberships` na cópia lógica. Depois do restauro, repita a carga com o mesmo manifesto e as chaves históricas. Use `withArchivedWorkflowDefinition({ pool, keyProvider }, selection, callback)` no processo autorizado para verificar os bytes recuperados. A seleção inclui empresa, manifesto, plano `workflowPlanSha256` e ordinal. O buffer emprestado é limpo ao terminar o callback. Uma carga interrompida preserva os lotes confirmados. O lote interrompido é revertido junto com seu checkpoint. [Migração](034-workflow-definitions.sql) · [Ensaio PostgreSQL](../../tests/postgres-workflow-definitions.test.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

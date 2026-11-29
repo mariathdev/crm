@@ -123,7 +123,7 @@ export function validateGraph(input, { strict = true } = {}) {
   return { start, nodes };
 }
 
-function checkedTrigger(input = {}) {
+export function validateWorkflowTrigger(input = {}) {
   const type = input.type || 'manual';
   if (!triggers.has(type)) fail('Selecione um gatilho válido.');
   return { type, keyword: type === 'keyword' ? required(input.keyword, 100, 'Informe a palavra-chave do gatilho.') : '' };
@@ -243,7 +243,7 @@ export function createWorkflowEngine({ directory, getLead, send, resolveQuick = 
   }
   function flowData(input, previous) {
     const enabled = input.enabled === undefined ? previous?.enabled || false : input.enabled === true;
-    return { name: required(input.name ?? previous?.name, 100, 'Dê um nome de até 100 caracteres ao fluxo.'), account: optionalText(input.account ?? previous?.account, 120), enabled, trigger: checkedTrigger(input.trigger ?? previous?.trigger), graph: validateGraph(input.graph === undefined ? previous?.graph : input.graph, { strict: enabled }) };
+    return { name: required(input.name ?? previous?.name, 100, 'Dê um nome de até 100 caracteres ao fluxo.'), account: optionalText(input.account ?? previous?.account, 120), enabled, trigger: validateWorkflowTrigger(input.trigger ?? previous?.trigger), graph: validateGraph(input.graph === undefined ? previous?.graph : input.graph, { strict: enabled }) };
   }
   function create(input) {
     const flow = flowData(input); const id = randomUUID(), time = iso(now());

@@ -1131,8 +1131,21 @@
         "Ensaiar retomada e restauro de duas empresas com chaves históricas e gatilhos pausados."
       ],
       "priority": 87,
+      "passes": true,
+      "notes": "Plano 04-62 aprovado em revisão independente. A migração 034 restaurou quatro definições de duas empresas com chaves históricas e gatilhos pausados. A entrada de webhook exige reprovisionamento antes do corte."
+    },
+    {
+      "id": "MIG-61",
+      "title": "Arquivar execuções e pontos de espera da automação no PostgreSQL",
+      "description": "Arquivar a execução, o grafo e o contexto cifrados, com vínculo autenticado à definição e ao escopo histórico.",
+      "acceptanceCriteria": [
+        "Vincular o envelope da execução à definição autenticada da mesma empresa, raiz e ordinal.",
+        "Conservar esperas, efeitos incertos, encerramentos e pendências por ordinal, com efeitos pausados.",
+        "Ensaiar retomada e restauro com chaves históricas em duas empresas com IDs coincidentes."
+      ],
+      "priority": 88,
       "passes": false,
-      "notes": "Plano 04-62. Depende do inventário de execuções e da base auditada de identidade e checkpoints."
+      "notes": "Plano 04-63. Depende da prova de inventário e do arquivo cifrado das definições."
     }
   ]
 }

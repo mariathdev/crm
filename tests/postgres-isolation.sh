@@ -117,7 +117,8 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.email_mailboxes') IS NULL
        AND to_regclass('crm.email_cursors') IS NULL
        AND to_regclass('crm.email_messages') IS NULL
-       AND to_regclass('crm.email_attachments') IS NULL")"
+       AND to_regclass('crm.email_attachments') IS NULL
+       AND to_regclass('crm.workflow_definitions') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
 fi
@@ -127,7 +128,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 33 ]]
+[[ ${#applied_versions[@]} == 34 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -161,8 +162,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[30]}" == 31\|email-cursors\|* ]]
 [[ "${applied_versions[31]}" == 32\|email-messages\|* ]]
 [[ "${applied_versions[32]}" == 33\|email-attachments\|* ]]
+[[ "${applied_versions[33]}" == 34\|workflow-definitions\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 033 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 034 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -191,9 +193,9 @@ BEGIN
                       'crm.company_profiles'::regclass, 'crm.company_materials'::regclass, 'crm.company_logo_links'::regclass,
                       'crm.oauth_installation_registrations'::regclass, 'crm.oauth_workspace_registrations'::regclass,
                       'crm.oauth_grants'::regclass, 'crm.email_mailboxes'::regclass, 'crm.email_cursors'::regclass,
-                      'crm.email_messages'::regclass, 'crm.email_attachments'::regclass)
+                      'crm.email_messages'::regclass, 'crm.email_attachments'::regclass, 'crm.workflow_definitions'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 42 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 43 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END
