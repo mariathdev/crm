@@ -10,13 +10,16 @@ const tokenHashFor = request => {
 const sessionRequired = () => new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
-export function createDemoPostgresAuth({ identity, sessions, clock = Date.now }) {
+export function createDemoPostgresAuth({ identity, sessions, mfa, clock = Date.now }) {
   async function readSessionContext(request, tx) {
+    if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
     const scope = hash && await sessions.read(hash, tx);
     if (!scope) return null;
     const member = await identity.browserIdentity(scope.workspaceId, scope.userId, tx);
-    return member?.accessVersion === scope.accessVersion ? { user: member.user, hash, expiresAt: scope.expiresAt } : null;
+    if (member?.accessVersion !== scope.accessVersion
+      || (mfa?.requiresProof(member.user) && !await mfa.proofValid(member.user, scope.proof, tx))) return null;
+    return { user: member.user, hash, expiresAt: scope.expiresAt, proof: scope.proof };
   }
 
   async function requireContext(request, tx) {
@@ -35,30 +38,41 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
     return user;
   }
 
-  async function login(data, request) {
-    const member = await identity.verifyPasswordIdentity(data, request);
-    if (!member) throw sessionRequired();
+  async function issueLogin(member, request, proof, transaction) {
     const { user, accessVersion } = member;
     const expiresAt = clock() + sessionTtlMs;
     const token = await sessions.issue({ workspaceId: user.workspaceId, userId: user.id, accessVersion, expiresAt,
-      previousHash: tokenHashFor(request) });
+      previousHash: tokenHashFor(request), proof }, transaction);
     if (!token) throw sessionRequired();
     return { user, cookie: formatAuthCookie(request, { token }) };
   }
 
+  async function login(data, request) {
+    mfa?.requireHttps(request);
+    const member = await identity.verifyPasswordIdentity(data, request, { strictWorkspace: Boolean(mfa) });
+    if (!member) throw sessionRequired();
+    if (mfa?.requiresProof(member.user)) return mfa.start(member, request, tokenHashFor(request));
+    return issueLogin(member, request);
+  }
+
   async function switchWorkspace(workspaceId, request) {
     if (!isPostgresWorkspaceId(workspaceId)) throw new AuthError(400, 'Escolha uma conta de trabalho válida.');
-    const { user: active, hash, expiresAt } = await requireContext(request);
+    const { user: active, hash, expiresAt, proof } = await requireContext(request);
     assertWorkspaceIdentity(request, active);
     const member = await identity.browserIdentity(workspaceId, active.id);
     if (!member) throw new AuthError(403, 'Você não tem acesso a esta conta de trabalho.');
     const { user, accessVersion } = member;
-    const token = await sessions.issue({ workspaceId, userId: user.id, accessVersion, expiresAt, previousHash: hash, requirePrevious: true });
+    if (mfa?.requiresProof(user) && !await mfa.proofValid(user, proof)) {
+      throw new AuthError(409, 'Entre com sua senha e sua chave de acesso nesta conta de trabalho.', 'mfa_reauthentication_required');
+    }
+    const token = await sessions.issue({ workspaceId, userId: user.id, accessVersion, expiresAt,
+      previousHash: hash, requirePrevious: true, proof });
     if (!token) throw sessionRequired();
     return { user, cookie: formatAuthCookie(request, { token, ttl: Math.max(0, expiresAt - clock()) }) };
   }
 
   async function logout(request) {
+    mfa?.requireHttps(request);
     const hash = tokenHashFor(request);
     if (hash) {
       const session = await readSessionContext(request).catch(error => {
@@ -69,6 +83,9 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
       if (!await sessions.revoke(hash)) {
         throw new AuthError(409, 'A sessão mudou durante a saída. Atualize o painel e tente novamente.', 'session_changed');
       }
+    }
+    if (await mfa?.cancel(request) === false && !hash) {
+      throw new AuthError(409, 'A sessão mudou durante a saída. Atualize o painel e tente novamente.', 'session_changed');
     }
     return formatAuthCookie(request, { clear: true });
   }
@@ -114,11 +131,18 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
         }
         else if (method === 'POST' && (path === '/api/auth/login' || path === '/api/accounts/switch')) {
           const data = await readJson(request, 8192);
-          const { user, cookie } = path === '/api/auth/login' ? await login(data, request) : await switchWorkspace(data.workspaceId, request);
-          response.setHeader('Set-Cookie', cookie);
-          json(response, 200, { user });
+          const result = path === '/api/auth/login' ? await login(data, request) : await switchWorkspace(data.workspaceId, request);
+          response.setHeader('Set-Cookie', result.cookie);
+          json(response, result.mfa ? 202 : 200, result.mfa ? { mfa: result.mfa } : { user: result.user });
+        } else if (method === 'POST' && path === '/api/auth/mfa/finish' && mfa) {
+          const result = await mfa.finish(await readJson(request, 24 * 1024), request, tokenHashFor(request),
+            (member, proof, tx) => issueLogin(member, request, proof, tx));
+          if (!result) throw new AuthError(400, 'Não foi possível verificar a chave de acesso. Entre novamente e confirme com seu dispositivo.', 'mfa_invalid');
+          response.setHeader('Set-Cookie', [result.cookie, mfa.clearCookie(request)]);
+          json(response, 200, { user: result.user });
         } else if (method === 'POST' && path === '/api/auth/logout') {
-          response.setHeader('Set-Cookie', await logout(request));
+          const cookie = await logout(request);
+          response.setHeader('Set-Cookie', mfa ? [cookie, mfa.clearCookie(request)] : cookie);
           json(response, 200, { loggedOut: true });
         } else return false;
       } catch (error) {

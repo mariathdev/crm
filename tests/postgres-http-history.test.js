@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import pg from 'pg';
+import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { createAuth } from '../auth.js';
 import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
@@ -203,7 +205,7 @@ if (childFixture) {
   });
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 60000
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 90000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
@@ -938,14 +940,17 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 6, restoredMemberships: 1 }) });
     assert.ok(existsSync(marker));
   }
+  let passwordOnlyCookie;
   await withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
     assert.equal(await sessionRow(schedulerCookie), undefined);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    passwordOnlyCookie = owner.cookie;
     const result = await api('/api/leads/2', undefined, owner.cookie);
     const schedules = JSON.parse(result.body).schedules.filter(row => row.body === scheduledBody);
     assert.deepEqual(schedules.map(({ id }) => id), [JSON.parse(scheduled.body).id]);
   }, { demoWriter: true });
+  const writerConfiguration = readFileSync(marker);
   rmSync(marker);
   await withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/me', undefined, legacyOwnerCookie)).status, 401);
@@ -990,15 +995,142 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       }
     }
   });
+  writeFileSync(marker, writerConfiguration, { mode: 0o600, flag: 'wx' });
+  const origin = 'https://crm.example.test';
+  await withoutLegacyAuth(() => exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
+  await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
+  await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true, mfaOrigin: 'https://other.example.test' }), bootFailure);
+  const blockedReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres', origin);
+  assert.equal(blockedReturn.code, 1);
+  assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
+}
+
+function syntheticWebAuthnDevice(origin) {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const id = randomBytes(32);
+  const cose = isoCBOR.encode(new Map([[1, 2], [3, -7], [-1, 1],
+    [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]));
+  return (challenge, { counter = 0, verified = true } = {}) => {
+    const registering = challenge.type === 'register';
+    const clientData = Buffer.from(JSON.stringify({ type: registering ? 'webauthn.create' : 'webauthn.get',
+      challenge: challenge.publicKey.challenge, origin, crossOrigin: false }));
+    const header = Buffer.alloc(37);
+    createHash('sha256').update(new URL(origin).hostname).digest().copy(header);
+    header[32] = 0x01 | (verified ? 0x04 : 0) | (registering ? 0x40 : 0);
+    header.writeUInt32BE(counter, 33);
+    const common = { id: id.toString('base64url'), rawId: id.toString('base64url'), type: 'public-key', clientExtensionResults: {} };
+    if (registering) {
+      const aaguidAndLength = Buffer.alloc(18);
+      aaguidAndLength.writeUInt16BE(id.length, 16);
+      const authData = Buffer.concat([header, aaguidAndLength, id, cose]);
+      const attestationObject = Buffer.from(isoCBOR.encode(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', authData]])));
+      return { ...common, response: { clientDataJSON: clientData.toString('base64url'), attestationObject: attestationObject.toString('base64url') } };
+    }
+    const signature = sign('sha256', Buffer.concat([header, createHash('sha256').update(clientData).digest()]), privateKey);
+    return { ...common, response: { clientDataJSON: clientData.toString('base64url'), authenticatorData: header.toString('base64url'),
+      signature: signature.toString('base64url'), userHandle: Buffer.from('owner').toString('base64url') } };
+  };
+}
+
+async function exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer }) {
+  const device = syntheticWebAuthnDevice(origin);
+  const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
+  const login = api => api('/api/auth/login', { email: ownerEmail, password }, undefined, headers);
+  const finish = (api, challenge, cookies, options) => api('/api/auth/mfa/finish',
+    { id: challenge.id, credential: device(challenge, options) }, cookies, headers);
+  function scopedChallenge(cookie, operation) {
+    const challengeHash = hashAuthToken(readAuthCookie({ headers: { cookie } }, 'follow_leadz_mfa'));
+    return withPostgresTransaction(pool, async tx => {
+      await tx.query("SELECT pg_catalog.set_config('crm.webauthn_cookie', $1, true)", [challengeHash]);
+      return operation(tx, challengeHash);
+    });
+  }
+  async function saveChallenge(cookie) {
+    const { rows: [row] } = await scopedChallenge(cookie, tx => tx.query('SELECT * FROM crm.auth_webauthn_challenges'));
+    assert.ok(row);
+    return () => scopedChallenge(cookie, (tx, hash) => tx.query(`INSERT INTO crm.auth_webauthn_challenges
+      (cookie_hash,id,expires_at,envelope_version,key_id,nonce,tag,ciphertext) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [hash, row.id, row.expires_at, row.envelope_version, row.key_id, row.nonce, row.tag, row.ciphertext]));
+  }
+  const options = { demoWriter: true, mfaOrigin: origin };
+  let provenCookie;
+  await withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/api/auth/login', { email: ownerEmail, password })).status, 403);
+    const passwordOnly = await api('/api/auth/me', undefined, passwordOnlyCookie, headers);
+    assert.equal(passwordOnly.status, 401, passwordOnly.body);
+    const unrelated = await api('/api/auth/login', { email: readerEmail, password, workspaceId: peer }, undefined, headers);
+    assert.equal(unrelated.status, 403, unrelated.body);
+    assert.equal(JSON.parse(unrelated.body).code, 'workspace_unavailable');
+    const pending = await login(api);
+    assert.equal(pending.status, 202, pending.body);
+    assert.match(pending.headers.get('set-cookie'), /HttpOnly.*SameSite=Strict.*Secure/);
+    assert.equal(readAuthCookie({ headers: { cookie: pending.cookie } }), null);
+    const challenge = JSON.parse(pending.body).mfa;
+    assert.equal(challenge.type, 'register');
+    assert.equal((await finish(api, challenge)).status, 400);
+    assert.equal((await api('/api/auth/me', undefined, pending.cookie, headers)).status, 401);
+    const wrongOrigin = await api('/api/auth/mfa/finish', { id: challenge.id, credential: device(challenge) }, pending.cookie,
+      { ...headers, Origin: 'https://other.example.test' });
+    assert.equal(wrongOrigin.status, 403);
+    const missingOrigin = await api('/api/auth/mfa/finish', { id: challenge.id, credential: device(challenge) }, pending.cookie,
+      { Host: headers.Host, 'X-Forwarded-Proto': 'https' });
+    assert.equal(missingOrigin.status, 403);
+    const completions = await Promise.all([finish(api, challenge, pending.cookie), finish(api, challenge, pending.cookie)]);
+    assert.deepEqual(completions.map(row => row.status).sort(), [200, 400], JSON.stringify(completions.map(row => row.body)));
+    provenCookie = completions.find(row => row.status === 200).cookie;
+    assert.equal((await api('/api/auth/me', undefined, provenCookie, headers)).status, 200);
+  }, options);
+  await withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/api/auth/me', undefined, provenCookie, headers)).status, 200);
+    const switched = await api('/api/accounts/switch', { workspaceId: peer }, provenCookie, headers);
+    assert.equal(switched.status, 200, switched.body);
+    assert.equal(JSON.parse(switched.body).user.workspaceId, peer);
+    assert.equal((await api('/api/auth/me', undefined, provenCookie, headers)).status, 401);
+    const unverified = await login(api);
+    const failed = JSON.parse(unverified.body).mfa;
+    assert.equal(failed.type, 'authenticate');
+    assert.equal((await finish(api, failed, unverified.cookie, { counter: 1, verified: false })).status, 400);
+    assert.equal((await finish(api, failed, unverified.cookie, { counter: 1 })).status, 400);
+    const cancelled = await login(api);
+    const restoreCancelled = await saveChallenge(cancelled.cookie);
+    const logout = await api('/api/auth/logout', {}, cancelled.cookie, headers);
+    assert.equal(logout.status, 200, logout.body);
+    await restoreCancelled();
+    assert.equal((await finish(api, JSON.parse(cancelled.body).mfa, cancelled.cookie)).status, 400);
+    const pending = await login(api);
+    const challenge = JSON.parse(pending.body).mfa;
+    const restoreCompleted = await saveChallenge(pending.cookie);
+    const signedIn = await finish(api, challenge, pending.cookie);
+    assert.equal(signedIn.status, 200, signedIn.body);
+    await restoreCompleted();
+    assert.equal((await finish(api, challenge, pending.cookie)).status, 400);
+    const next = await login(api);
+    const counted = await finish(api, JSON.parse(next.body).mfa, next.cookie, { counter: 1 });
+    assert.equal(counted.status, 200, counted.body);
+    const stale = await login(api);
+    assert.equal((await finish(api, JSON.parse(stale.body).mfa, stale.cookie, { counter: 1 })).status, 400);
+    await assert.rejects(withPostgresTransaction(pool, async tx => {
+      await tx.query("SELECT pg_catalog.set_config('crm.auth_actor', 'owner', true)");
+      await tx.query('UPDATE crm.auth_webauthn_credentials SET sign_count=0');
+    }), { code: '23514' });
+    for (let attempt = 1; attempt < 10; attempt += 1) assert.equal((await login(api)).status, 202);
+    assert.equal((await login(api)).status, 429);
+    assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
+  }, options);
 }
 
 function demoEnvironment() {
   return { CRM_DEMO_POSTGRES: '1', CRM_OWNER_EMAIL: ownerEmail };
 }
 
-async function runConfiguredRollback(directory, operation = '--revert-demo-postgres') {
+function mfaEnvironment(origin) {
+  return origin ? { CRM_PUBLIC_ORIGIN: origin, CRM_REQUIRE_PRIVILEGED_MFA: '1' } : {};
+}
+
+async function runConfiguredRollback(directory, operation = '--revert-demo-postgres', origin) {
   const child = spawn(process.execPath, [fileURLToPath(serverModule), operation], {
-    env: { PATH: process.env.PATH, DATA_DIR: directory, WHATSAPP_ENABLED: '0', ...demoEnvironment() },
+    env: { PATH: process.env.PATH, DATA_DIR: directory, WHATSAPP_ENABLED: '0', ...demoEnvironment(), ...mfaEnvironment(origin) },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let stdout = '', stderr = '';
@@ -1090,7 +1222,7 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
-async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath } = {}) {
+async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -1099,17 +1231,20 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
       ...(demoWriter && demoEnvironment()),
+      ...mfaEnvironment(mfaOrigin),
       ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),
       CRM_TEST_PG_PASSWORD: pgPassword, ...(encrypted && { CRM_TEST_HTTP_HISTORY_FIXTURE: JSON.stringify(encrypted) }) },
     stdio: 'ignore'
   });
   const done = once(child, 'exit');
   async function api(path, input, cookies, headers = {}, method = input === undefined ? 'GET' : 'POST') {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const url = `http://127.0.0.1:${port}${path}`;
+    const requestOptions = {
       method,
       headers: { ...headers, ...(cookies && { Cookie: cookies }), ...(input !== undefined && { 'Content-Type': 'application/json' }) },
       body: input === undefined ? undefined : JSON.stringify(input), signal: AbortSignal.timeout(8000)
-    });
+    };
+    const response = headers.Host ? await requestLocalProxy(url, requestOptions) : await fetch(url, requestOptions);
     const cookie = response.headers.getSetCookie();
     const session = cookie.map(value => value.split(';', 1)[0]);
     const previous = (cookies ?? '').split('; ').filter(value => value && !session.some(next => next.split('=')[0] === value.split('=')[0]));
@@ -1126,6 +1261,24 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
     child.kill();
     await done;
   }
+}
+
+// Preserve the proxy Host header, which Fetch treats as a transport-managed header.
+function requestLocalProxy(url, { body, ...options }) {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(url, options, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        const headers = new Headers();
+        for (let i = 0; i < response.rawHeaders.length; i += 2) headers.append(response.rawHeaders[i], response.rawHeaders[i + 1]);
+        resolve({ status: response.statusCode, headers, arrayBuffer: () => Buffer.concat(chunks) });
+      });
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
 }
 
 async function collect(api, password, workspaces) {

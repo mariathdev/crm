@@ -147,6 +147,7 @@
 !storage/send-media.js
 !storage/demo-postgres-writer.js
 !storage/auth-sessions.js
+!storage/demo-webauthn.js
 !storage/demo-postgres-auth.js
 !storage/demo-auth-identity.js
 !storage/demo-legacy-identity.js

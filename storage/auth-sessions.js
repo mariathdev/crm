@@ -43,15 +43,15 @@ export function createAuthSessionRepository({ pool, keyProvider }) {
       return readToken(tx, tokenHash);
     },
 
-    async issue({ workspaceId, userId, accessVersion, expiresAt, previousHash, requirePrevious = false }) {
+    async issue({ workspaceId, userId, accessVersion, expiresAt, previousHash, requirePrevious = false, proof }, transaction) {
       if (!isPostgresWorkspaceId(workspaceId) || !userId || !isLegacyActorId(userId) || !Number.isSafeInteger(expiresAt)
         || typeof accessVersion !== 'string' || !versionPattern.test(accessVersion)
         || (requirePrevious && !previousHash)) throw new TypeError('Informe o escopo válido da sessão.');
       const token = randomBytes(32).toString('base64url');
       const tokenHash = hashAuthToken(token);
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(tokenHash),
-        { workspaceId, userId, accessVersion, expiresAt });
-      return withPostgresTransaction(pool, async tx => {
+        { workspaceId, userId, accessVersion, expiresAt, ...(proof && { proof }) });
+      async function issueInTransaction(tx) {
         if (previousHash && !await deleteToken(tx, previousHash, { activeOnly: requirePrevious }) && requirePrevious) return null;
         await scopeToken(tx, tokenHash);
         const { rowCount } = await tx.query(`INSERT INTO crm.auth_sessions
@@ -59,7 +59,8 @@ export function createAuthSessionRepository({ pool, keyProvider }) {
           SELECT $1, $2, $3, $4, $5, $6, $7 WHERE $2::bigint > ${expiresNow}`,
         [tokenHash, expiresAt, version, keyId, nonce, tag, ciphertext]);
         return rowCount === 1 ? token : null;
-      });
+      }
+      return transaction ? issueInTransaction(transaction) : withPostgresTransaction(pool, issueInTransaction);
     },
 
     revoke(tokenHash) {

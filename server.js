@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createPlatformOAuthApps } from './platform-oauth-apps.js';
 import { createAuth } from './auth.js';
+import { configureMfaOrigin } from './auth-mfa.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
 import { importDemoLegacySchedules } from './storage/demo-legacy-schedules.js';
@@ -38,10 +39,10 @@ const mfaSetting=process.env.CRM_REQUIRE_PRIVILEGED_MFA??'0';
 if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA deve ser 0 ou 1.');
 const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
+const demoMfaOrigin=process.env.CRM_DEMO_POSTGRES==='1' ? configureMfaOrigin(mfaSetting==='1',originPolicy.origin) : null;
 const demoWriter=await openDemoPostgresWriter({directory,setting:process.env.CRM_DEMO_POSTGRES,bindAddress,whatsappEnabled,
-  publicOrigin:originPolicy.origin,ownerEmail:process.env.CRM_OWNER_EMAIL});
+  publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
-if(demoWriter&&mfaSetting==='1')throw new Error('A migração de WebAuthn ainda requer a autoridade de autenticação original.');
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
 const importDemoSchedules = process.argv.includes('--import-demo-schedules');
@@ -100,6 +101,7 @@ const auth=demoWriter ? await demoWriter.openAuth() : createAuth(authOptions);
 if (demoWriter) {
   await demoWriter.purgeExpiredAuthState();
   for (const { id } of auth.allWorkspaces()) await demoWriter.prepareWorkspace(id);
+  await demoWriter.activateWebAuthn();
 }
 const loginOrigin=originPolicy.origin||`http://127.0.0.1:${port}`;
 const bootstrap=auth.bootstrapUrl;

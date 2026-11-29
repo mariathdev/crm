@@ -26,9 +26,54 @@ export function configureMfaOrigin(required, configuredOrigin) {
   return url;
 }
 
-export function createMfaStore({ db, clock, originUrl, recovery, challengeTtl, proofTtl }) {
+export function requiresMfaProof(user) {
+  return Boolean(user && (user.role === 'owner' || user.permissions.some(id => privilegedCapabilities.has(id))));
+}
+
+export function createWebAuthnCeremony(originUrl, challengeTtl) {
   const origin = originUrl?.origin;
   const rpID = originUrl?.hostname;
+  return {
+    options({ mode, bytes, user, credentials }) {
+      const base = { rpID, challenge: bytes, timeout: challengeTtl, userVerification: 'required' };
+      return mode === 'register'
+        ? generateRegistrationOptions({
+          rpID, rpName: 'Follow Leadz CRM', userName: user.email, userDisplayName: user.name, userID: Buffer.from(user.id),
+          challenge: bytes, timeout: challengeTtl, attestationType: 'none', supportedAlgorithmIDs: algorithms,
+          authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
+          excludeCredentials: credentials.map(descriptor)
+        })
+        : generateAuthenticationOptions({ ...base, allowCredentials: credentials.map(descriptor) });
+    },
+    async verify(challenge, response, credential) {
+      try {
+        const clientData = decodeClientDataJSON(response.response.clientDataJSON);
+        if (clientData.crossOrigin || clientData.topOrigin) return null;
+        const expected = { response, expectedChallenge: challenge.challenge, expectedOrigin: origin,
+          expectedRPID: rpID, requireUserVerification: true };
+        if (challenge.mode === 'register') {
+          const attestation = decodeAttestationObject(Buffer.from(response.response.attestationObject, 'base64url'));
+          if (attestation.get('fmt') !== 'none') return null;
+          const { verified, registrationInfo } = await verifyRegistrationResponse({
+            ...expected, requireUserPresence: true, supportedAlgorithmIDs: algorithms
+          });
+          return verified && registrationInfo.userVerified ? registrationInfo : null;
+        }
+        if (!credential || response.id !== credential.id) return null;
+        if (response.response.userHandle != null && response.response.userHandle !== Buffer.from(challenge.user_id).toString('base64url')) return null;
+        const { verified, authenticationInfo } = await verifyAuthenticationResponse({ ...expected, credential: assertionCredential(credential) });
+        if (!verified || !authenticationInfo.userVerified || authenticationInfo.credentialDeviceType !== credential.device_type) return null;
+        return { ...authenticationInfo, priorCounter: credential.counter };
+      } catch {
+        return null;
+      }
+    }
+  };
+}
+
+export function createMfaStore({ db, clock, originUrl, recovery, challengeTtl, proofTtl }) {
+  const origin = originUrl?.origin;
+  const ceremony = createWebAuthnCeremony(originUrl, challengeTtl);
 
   function initialize() {
     db.exec(`
@@ -66,7 +111,7 @@ export function createMfaStore({ db, clock, originUrl, recovery, challengeTtl, p
   }
 
   function requiresProof(user) {
-    return Boolean(origin && user && (user.role === 'owner' || user.permissions.some(id => privilegedCapabilities.has(id))));
+    return Boolean(origin && requiresMfaProof(user));
   }
 
   function credentials(userId) {
@@ -89,16 +134,7 @@ export function createMfaStore({ db, clock, originUrl, recovery, challengeTtl, p
     const stored = credentials(user.id);
     const mode = operation === 'backup' || stored.length === 0 ? 'register' : 'authenticate';
     const bytes = randomBytes(32);
-    const baseOptions = { rpID, challenge: bytes, timeout: challengeTtl, userVerification: 'required' };
-    const options = mode === 'register'
-      ? generateRegistrationOptions({
-        rpID, rpName: 'Follow Leadz CRM', userName: record.email, userDisplayName: user.name,
-        userID: Buffer.from(record.id), challenge: bytes, timeout: challengeTtl,
-        attestationType: 'none', supportedAlgorithmIDs: algorithms,
-        authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
-        excludeCredentials: stored.map(descriptor)
-      })
-      : generateAuthenticationOptions({ ...baseOptions, allowCredentials: stored.map(descriptor) });
+    const options = ceremony.options({ mode, bytes, user, credentials: stored });
     const token = randomBytes(32).toString('base64url');
     const binding = { id: randomUUID(), cookie_hash: sha256(token), challenge: bytes.toString('base64url'), operation,
       mode, user_id: user.id, workspace_id: user.workspaceId, revision: user.permissionRevision,
@@ -124,30 +160,11 @@ export function createMfaStore({ db, clock, originUrl, recovery, challengeTtl, p
   }
   const discardMembership = (workspaceId, userId) => db.prepare('DELETE FROM auth_mfa_challenges WHERE workspace_id=? AND user_id=?').run(workspaceId, userId);
 
-  async function verify(challenge, response) {
-    try {
-      const clientData = decodeClientDataJSON(response.response.clientDataJSON);
-      if (clientData.crossOrigin || clientData.topOrigin) return null;
-      const expected = { response, expectedChallenge: challenge.challenge, expectedOrigin: origin,
-        expectedRPID: rpID, requireUserVerification: true };
-      if (challenge.mode === 'register') {
-        const attestation = decodeAttestationObject(Buffer.from(response.response.attestationObject, 'base64url'));
-        if (attestation.get('fmt') !== 'none') return null;
-        const { verified, registrationInfo } = await verifyRegistrationResponse({
-          ...expected, requireUserPresence: true, supportedAlgorithmIDs: algorithms
-        });
-        return verified && registrationInfo.userVerified ? registrationInfo : null;
-      }
-      const credential = db.prepare('SELECT * FROM auth_mfa_credentials WHERE id=? AND user_id=? AND origin=?')
-        .get(response.id, challenge.user_id, origin);
-      if (!credential) return null;
-      if (response.response.userHandle != null && response.response.userHandle !== Buffer.from(challenge.user_id).toString('base64url')) return null;
-      const { verified, authenticationInfo } = await verifyAuthenticationResponse({ ...expected, credential: assertionCredential(credential) });
-      if (!verified || !authenticationInfo.userVerified || authenticationInfo.credentialDeviceType !== credential.device_type) return null;
-      return { ...authenticationInfo, priorCounter: credential.counter };
-    } catch {
-      return null;
-    }
+  function verify(challenge, response) {
+    const credential = challenge.mode !== 'register' && typeof response?.id === 'string'
+      ? db.prepare('SELECT * FROM auth_mfa_credentials WHERE id=? AND user_id=? AND origin=?').get(response.id, challenge.user_id, origin)
+      : null;
+    return ceremony.verify(challenge, response, credential);
   }
 
   function apply(challenge, proof) {

@@ -132,6 +132,7 @@ if [[ "$migration_exists" == f ]]; then
        AND to_regclass('crm.auth_sessions') IS NULL
        AND to_regclass('crm.auth_identity') IS NULL
        AND to_regclass('crm.auth_membership_history') IS NULL
+       AND to_regclass('crm.auth_webauthn_policy') IS NULL
        AND to_regclass('crm.ai_provider_configurations') IS NULL")"
   [[ "$migration_rolled_back" == t ]]
   printf 'DDL e histórico revertidos após falha\n'
@@ -142,7 +143,7 @@ first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 48 ]]
+[[ ${#applied_versions[@]} == 49 ]]
 [[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
 [[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
 [[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
@@ -191,8 +192,9 @@ mapfile -t applied_versions <<< "$first_application"
 [[ "${applied_versions[45]}" == 46\|auth-sessions\|* ]]
 [[ "${applied_versions[46]}" == 47\|auth-identity\|* ]]
 [[ "${applied_versions[47]}" == 48\|auth-membership-history\|* ]]
+[[ "${applied_versions[48]}" == 49\|auth-webauthn\|* ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 048 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações 001 a 049 aplicadas uma vez e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -228,9 +230,11 @@ BEGIN
                       'crm.manual_scheduled_sends'::regclass, 'crm.inbox_contact_authority'::regclass, 'crm.inbox_media_refs'::regclass,
                       'crm.auth_sessions'::regclass, 'crm.auth_identity'::regclass, 'crm.auth_workspace_catalog'::regclass,
                       'crm.auth_workspace_membership'::regclass, 'crm.auth_login_attempts'::regclass,
-                      'crm.auth_membership_history'::regclass)
+                      'crm.auth_membership_history'::regclass, 'crm.auth_webauthn_policy'::regclass,
+                      'crm.auth_webauthn_credentials'::regclass, 'crm.auth_webauthn_challenges'::regclass,
+                      'crm.auth_webauthn_audit'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 60 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 64 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END
@@ -292,6 +296,7 @@ SQL
 PGREQUIREAUTH=scram-sha-256 PGPASSWORD="$fixture_backup_password" \
   pg_dump --no-password --host=127.0.0.1 \
   --username=crm_backup --dbname=crm_fixture --schema=crm \
-  --exclude-table=crm.auth_sessions --exclude-table=crm.auth_login_attempts --inserts \
+  --exclude-table=crm.auth_sessions --exclude-table=crm.auth_login_attempts \
+  --exclude-table=crm.auth_webauthn_challenges --inserts \
   | awk '/^INSERT INTO crm.workspace_records / { rows++ } END { exit rows != 5 }'
 printf 'Cópia lógica sintética exportou as duas empresas com o papel de leitura\n'

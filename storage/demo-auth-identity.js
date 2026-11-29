@@ -42,6 +42,33 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
     finally { key.fill(0); }
   }
 
+  async function guardAttempts(tx, request, kind, subjectId) {
+    const address = String(request?.socket?.remoteAddress ?? 'local').slice(0, 128);
+    const peer = await authIndex('auth-rate-index', ['peer', address]);
+    const subject = await authIndex('auth-rate-index', [kind, address, subjectId]);
+    await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))', [peer]);
+    await scope(tx, 'crm.auth_rate_peer', peer);
+    await scope(tx, 'crm.auth_rate_subject', subject);
+    const now = clock();
+    const cutoff = now - loginWindow;
+    const { rows: attempts } = await tx.query('SELECT rate_key,attempt_count FROM crm.auth_login_attempts WHERE started_at > $1', [cutoff]);
+    if (attempts.some(row => row.attempt_count >= (row.rate_key === peer ? 500 : 10))) {
+      throw new AuthError(429, 'Muitas tentativas de acesso. Aguarde 15 minutos antes de tentar novamente.');
+    }
+    return {
+      count: () => tx.query(`INSERT INTO crm.auth_login_attempts (rate_key,attempt_count,started_at) VALUES ($1,1,$3),($2,1,$3)
+        ON CONFLICT (rate_key) DO UPDATE SET
+        attempt_count=CASE WHEN auth_login_attempts.started_at > $4 THEN auth_login_attempts.attempt_count+1 ELSE 1 END,
+        started_at=CASE WHEN auth_login_attempts.started_at > $4 THEN auth_login_attempts.started_at ELSE EXCLUDED.started_at END`,
+      [peer, subject, now, cutoff]),
+      async clear(relatedKind = kind) {
+        const key = relatedKind === kind ? subject : await authIndex('auth-rate-index', [relatedKind, address, subjectId]);
+        await scope(tx, 'crm.auth_rate_subject', key);
+        await tx.query('DELETE FROM crm.auth_login_attempts WHERE rate_key=$1', [key]);
+      }
+    };
+  }
+
   async function openUser(row) {
     if (!row) return null;
     const user = await encryption.open(identityContext(row.id, row.login_digest), row);
@@ -200,20 +227,11 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
       return accessIdentity(user, profile, installation);
     }
 
-    async function verifyPasswordIdentity(data, request) {
+    async function verifyPasswordIdentity(data, request, { strictWorkspace = false } = {}) {
       const email = normalizedEmail(data?.email);
-      const address = String(request?.socket?.remoteAddress ?? 'local').slice(0, 128);
-      const peer = await authIndex('auth-rate-index', ['peer', address]);
-      const subject = await authIndex('auth-rate-index', ['login', address, email]);
       const loginDigest = await authIndex('auth-email-index', email);
       const result = await withPostgresTransaction(pool, async tx => {
-        await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))', [peer]);
-        await scope(tx, 'crm.auth_rate_peer', peer);
-        await scope(tx, 'crm.auth_rate_subject', subject);
-        const now = clock();
-        const cutoff = now - loginWindow;
-        const { rows: attempts } = await tx.query('SELECT rate_key,attempt_count FROM crm.auth_login_attempts WHERE started_at > $1', [cutoff]);
-        if (attempts.some(row => row.attempt_count >= (row.rate_key === peer ? 500 : 10))) return 'limited';
+        const attempt = await guardAttempts(tx, request, 'login', email);
         await scope(tx, 'crm.auth_login', loginDigest);
         const { rows: [row] } = await tx.query(`SELECT id,login_digest,${envelopeColumns} FROM crm.auth_identity WHERE login_digest=$1`, [loginDigest]);
         const profile = await openUser(row);
@@ -221,24 +239,22 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
         const validPassword = typeof password === 'string' && password.length <= 256
           && equalHex(passwordHash(password, profile?.salt ?? dummySalt), profile?.passwordHash ?? dummyHash);
         async function reject(reason) {
-          await tx.query(`INSERT INTO crm.auth_login_attempts (rate_key,attempt_count,started_at) VALUES ($1,1,$3),($2,1,$3)
-            ON CONFLICT (rate_key) DO UPDATE SET
-            attempt_count=CASE WHEN auth_login_attempts.started_at > $4 THEN auth_login_attempts.attempt_count+1 ELSE 1 END,
-            started_at=CASE WHEN auth_login_attempts.started_at > $4 THEN auth_login_attempts.started_at ELSE EXCLUDED.started_at END`,
-          [peer, subject, now, cutoff]);
+          await attempt.count();
           return reason;
         }
         if (!validPassword || !profile?.active || !profile.passwordHash) return reject('denied');
         const memberships = (await readMemberships(tx, { userId: profile.id })).filter(member => member.active);
-        const member = memberships.find(item => item.workspaceId === data.workspaceId)
+        const preferred = memberships.find(item => item.workspaceId === data.workspaceId);
+        if (strictWorkspace && data.workspaceId !== undefined && !preferred) return reject('workspace-unavailable');
+        const member = preferred
           ?? workspaces.map(workspace => memberships.find(item => item.workspaceId === workspace.id)).find(Boolean);
         if (!member) return reject('no-workspace');
         const installation = profile.id === 'owner' ? profile : await readUser(tx, 'owner');
-        await tx.query('DELETE FROM crm.auth_login_attempts WHERE rate_key=$1', [subject]);
+        await attempt.clear();
         return accessIdentity(userDto(member, profile, workspaceById.get(member.workspaceId)), profile, installation);
       });
-      if (result === 'limited') throw new AuthError(429, 'Muitas tentativas de acesso. Aguarde 15 minutos antes de tentar novamente.');
       if (result === 'denied') throw new AuthError(401, 'E-mail ou senha incorretos.', 'invalid_credentials');
+      if (result === 'workspace-unavailable') throw new AuthError(403, 'Este usuário não possui acesso a esta conta de trabalho.', 'workspace_unavailable');
       if (result === 'no-workspace') throw new AuthError(403, 'Este usuário não possui acesso a uma conta de trabalho ativa.');
       return result;
     }
@@ -290,7 +306,8 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, userId, after.permissionRevision, ...envelopeFields(audit)]);
         return { member: memberDto(after, profile) };
       }),
-      verifyPasswordIdentity
+      verifyPasswordIdentity,
+      guardAttempts
     };
   }
 

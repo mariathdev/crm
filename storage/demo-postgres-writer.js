@@ -10,7 +10,7 @@ import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxMediaRefs } from './inbox-media-refs.js';
 import { createPipelineCatalogRepository } from './pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
-import { withWorkspaceTransaction } from './postgres.js';
+import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
 import { createManualSendAuthorization } from './manual-send-worker.js';
 import { createSendIntentRepository } from './send-intents.js';
@@ -22,13 +22,14 @@ import { createAuthSessionRepository } from './auth-sessions.js';
 import { createDemoPostgresAuth } from './demo-postgres-auth.js';
 import { createDemoAuthIdentity } from './demo-auth-identity.js';
 import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-legacy-identity.js';
+import { createDemoWebAuthn, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/permissions', '/api/team']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
-export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, ownerEmail }) {
+export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -36,7 +37,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     if (file) throw new Error('O diretório está reservado ao escritor PostgreSQL de demonstração.');
     return null;
   }
-  if (process.platform !== 'linux' || bindAddress !== '127.0.0.1' || whatsappEnabled || publicOrigin || !ownerEmail?.endsWith('.test')) {
+  if (process.platform !== 'linux' || bindAddress !== '127.0.0.1' || whatsappEnabled
+    || (publicOrigin && (mfaOrigin?.origin !== publicOrigin || !mfaOrigin.hostname.endsWith('.test'))) || !ownerEmail?.endsWith('.test')) {
     throw new Error('O ensaio exige Linux, loopback, proprietário sintético e WhatsApp desativado.');
   }
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
@@ -82,6 +84,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
+    await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
     holder?.release(true);
     await pool.end();
@@ -129,16 +132,21 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     // Authorization can run while the writer transaction waits for the current session.
     async openAuth() {
       const identity = await authIdentity.openRuntime();
-      return createDemoPostgresAuth({ identity, sessions: createAuthSessionRepository({ pool: authPool, keyProvider }) });
+      const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
+      const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool, identity, sessions });
+      return createDemoPostgresAuth({ identity, sessions, mfa });
     },
+    activateWebAuthn: () => mfaOrigin
+      ? withPostgresTransaction(writerPool, tx => prepareDemoWebAuthnPolicy(tx, mfaOrigin.origin, { activate: true })) : undefined,
     importAuthIdentity: () => authIdentity.importSnapshot(readDemoLegacyIdentity(directory, ownerEmail)),
     async planReturnIdentity() {
+      if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
       const changes = await authIdentity.planReturnSnapshot(snapshot);
       return { snapshot, changes };
     },
     applyReturnIdentity: plan => applyDemoLegacyIdentityReturn(directory, ownerEmail, plan),
-    purgeExpiredAuthState: () => authPool.query('SELECT crm.purge_expired_auth_state()'),
+    purgeExpiredAuthState: () => authPool.query('SELECT crm.purge_expired_auth_state(), crm.purge_expired_webauthn_challenges()'),
     resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
     indexInboxMedia: workspaceId => mediaRefs.indexExisting(workspaceId),
     async prepareWorkspace(workspaceId) {
@@ -157,6 +165,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
+      if (mfaOrigin && method === 'POST' && path === '/api/auth/mfa/finish') return;
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (attachments && method === 'GET' && /^\/api\/(?:audio|media)\/\d+$/.test(path)) return;
