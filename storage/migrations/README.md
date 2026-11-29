@@ -112,6 +112,14 @@ Execute `planLegacyCompanyProfile` com o manifesto aceito da cópia SQLite conge
 
 O relatório indica o logotipo em uso e mantém a ordem de criação de documentos e logotipos anteriores. Tamanho, tipo, assinatura das imagens, limite de extração e duplicidade de hashes armazenados são verificados na cópia. O estado `ready` indica que os metadados estão disponíveis. Consulte os diagnósticos por ordinal antes da carga. Os diagnósticos preservam a privacidade dos nomes, identificadores dos arquivos, hashes, texto e conteúdo binário. A carga privada deve recalcular o hash dos bytes antes de importar o arquivo. O marcador de origem no relatório indica que a chave deverá ser conferida sob custódia na carga privada. [Inventário](../legacy-company-profile.js)
 
+## Carga e restauro cifrado dos perfis
+
+Execute `createCompanyProfileRepository({ pool, keyProvider }).importProfile` no destino isolado com identidade já importada. Informe o diretório da cópia congelada, o manifesto aceito, a seleção com `workspaceId`, `sourceManifestSha256` e `companyProfilePlanSha256`, e a custódia de operações da empresa. Perfil ausente ou empresa sem caixa retorna estado técnico e dispensa gravação. Quando há perfil, o marcador autentica a empresa mesmo se a configuração precisar de revisão.
+
+O destino guarda a decisão histórica de compartilhamento, os vínculos verificados, os diagnósticos e o conteúdo original em envelope autenticado. O conteúdo original conserva a codificação da cópia SQLite, a classe de armazenamento e a representação em Base64 do perfil e da data. Um perfil ambíguo conserva a evidência cifrada. A autoria de outra empresa fica pendente. A associação do logotipo aguarda a carga dos arquivos. A publicação para agentes permanece pausada.
+
+Inclua `crm.company_profiles`, `crm.import_batches` e `crm.imported_memberships` no mesmo backup. Use `readProfile` com a mesma seleção e o chaveiro com acesso às chaves históricas para conferir o restauro. O método de recuperação devolve conteúdo privado e é destinado ao processo autorizado de migração. A retomada compara o envelope existente com a mesma origem. [Migração](025-company-profiles.sql) · [Repositório](../company-profiles.js)
+
 ## Aplicação e reversão
 
 `bootstrap.sql` provisiona os papéis sem login e o esquema em um banco dedicado. O perfil de teste o executa na inicialização do cluster. A identidade de migração aplica os arquivos numerados, registrados em ordem em `apply.sql`.

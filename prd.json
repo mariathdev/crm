@@ -871,8 +871,21 @@
         "Ensaiar isolamento, rollback, reexecução concorrente, rotação e restauro com publicação pausada."
       ],
       "priority": 67,
+      "passes": true,
+      "notes": "Plano 04-42 aprovado em revisão independente. Restauro de três perfis com checkpoints, autoria verificada e publicação pausada. O vínculo relacional do logotipo depende da carga dos arquivos."
+    },
+    {
+      "id": "MIG-41",
+      "title": "Importar logotipos e documentos cifrados",
+      "description": "Autenticar a cópia por empresa e importar materiais verificados com conteúdo e metadados cifrados, sob checkpoint por ordinal.",
+      "acceptanceCriteria": [
+        "Recalcular o hash dos bytes a partir do ordinal da cópia autenticada e registrar divergências sem conteúdo privado.",
+        "Preservar materiais com e sem perfil, o logotipo histórico, a ordem e o texto extraído com publicação pausada.",
+        "Ensaiar isolamento, falha transacional, retomada, rotação e restauro."
+      ],
+      "priority": 68,
       "passes": false,
-      "notes": "Plano 04-42. A carga dos arquivos confirmará o vínculo relacional do logotipo."
+      "notes": "Plano 04-43. Os registros que exigem revisão ficam sob custódia da origem."
     }
   ]
 }

@@ -1,83 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { extractKnowledge } from './ai-platform.js';
-import { createAuth } from './auth.js';
-import { openCrm } from './crm.js';
-import { createOperations } from './operations.js';
-import { legacyCompanyProfilePlanSha256, planLegacyCompanyProfile } from './storage/legacy-company-profile.js';
+import { legacyCompanyProfilePlanSha256, planLegacyCompanyProfile, readLegacyPrivateCompanyProfile } from './storage/legacy-company-profile.js';
 import { inventoryLegacyCopy } from './storage/legacy-inventory.js';
-import { at, edit, owner } from './tests/legacy-calendar-fixture.js';
-import { temporaryDirectory } from './tests/private-storage-fixture.js';
-
-const marker = 'MIG39_PERFIL_PRIVADO';
-const document = Buffer.from('MIG39_DOCUMENTO_PRIVADO');
-const website = 'https://mig39-private.example.test/';
-const selectedId = 'mig39-private-selected-id';
-const documentId = 'mig39-private-document-id';
-const operationsFile = 'operations.sqlite';
-const png = Buffer.from('89504e470d0a1a0a01', 'hex');
-const jpeg = Buffer.from('ffd8ff01', 'hex');
-const upload = (name, bytes, kind) => ({ name, data: bytes.toString('base64'), kind });
-
-async function seed(directory, workspaceId, actor, shareWithAgents) {
-  openCrm(join(directory, 'inbox.sqlite')).close();
-  let minute = 0;
-  const operations = createOperations({ directory, workspaceId, extractKnowledge, now: () => Date.parse(at(1, minute++)) });
-  let selected;
-  let textFile;
-  let prior;
-  let imageDocument;
-  try {
-    operations.updateCompany({ name: marker, guidelines: marker, website, shareWithAgents }, actor);
-    if (shareWithAgents) {
-      prior = await operations.addCompanyFile(upload(marker + '.jpg', jpeg, 'logo'), actor);
-      imageDocument = await operations.addCompanyFile(upload(marker + '.jpg', jpeg), actor);
-    }
-    textFile = await operations.addCompanyFile(upload(marker + '.txt', document), actor);
-    assert.equal((await operations.addCompanyFile(upload('duplicate.txt', document), actor)).id, textFile.id);
-    selected = await operations.addCompanyFile(upload(marker + '.png', png, 'logo'), actor);
-    const context = operations.companyContext();
-    if (shareWithAgents) assert.ok(context.includes(document.toString()));
-    else assert.equal(context, '');
-  } finally { operations.close(); }
-  edit(directory, operationsFile, database => {
-    const rename = database.prepare('UPDATE op_company_files SET id = ? WHERE id = ?');
-    rename.run(selectedId, selected.id);
-    rename.run(documentId, textFile.id);
-    database.prepare("UPDATE op_company SET payload = json_set(payload, '$.logoId', ?)").run(selectedId);
-  });
-  return { prior, imageDocument };
-}
-
-async function fixture(t) {
-  const { directory } = temporaryDirectory(t, 'follow-crm-mig39-');
-  const email = 'owner@example.test';
-  const password = 'Senha sintética de empresa';
-  const auth = createAuth({ directory, ownerEmail: email });
-  try {
-    const client = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
-    const token = new URLSearchParams(new URL(auth.bootstrapUrl).hash.slice(1)).get('setup');
-    const session = auth.setup({ email, token, password }, client);
-    const request = { ...client, headers: { cookie: session.cookies.map(cookie => cookie.split(';')[0]).join('; ') } };
-    const member = auth.createTeamMember({ name: marker, email: 'member@example.test', password, jobRole: 'sdr' }, request).member;
-    const workspace = name => auth.createWorkspace({ name }, request).workspace.id;
-    const peer = workspace('Segunda empresa');
-    const absent = workspace('Empresa sem operações');
-    const unprovisioned = workspace('Empresa sem caixa');
-    const peerDirectory = auth.workspaceDirectory(peer);
-    mkdirSync(peerDirectory, { recursive: true });
-    const empty = auth.workspaceDirectory(absent);
-    mkdirSync(empty, { recursive: true });
-    openCrm(join(empty, 'inbox.sqlite')).close();
-    const root = await seed(directory, 'default', member, true);
-    await seed(peerDirectory, peer, owner, false);
-    auth.updateTeamMember(member.id, { active: false }, request);
-    return { directory, peerDirectory, peer, absent, unprovisioned, member, ...root };
-  } finally { auth.close(); }
-}
+import { at } from './tests/legacy-calendar-fixture.js';
+import { companyProfileFixture as fixture, document, documentId, marker, operationEdit, operationsFile, png, selectedId,
+  selectProfile, website } from './tests/legacy-company-profile-fixture.js';
 
 async function plan(directory) {
   const manifest = await inventoryLegacyCopy(directory);
@@ -85,7 +15,6 @@ async function plan(directory) {
 }
 
 const find = (report, workspaceId = 'default') => report.workspaces.find(workspace => workspace.workspaceId === workspaceId);
-const operationEdit = (directory, callback) => edit(directory, operationsFile, callback);
 const profile = (directory, sql, ...args) => operationEdit(directory, db => db.prepare(sql).run(...args));
 
 function assertPrivate(report, extra = []) {
@@ -245,4 +174,69 @@ test('inventory rejects a swapped snapshot and a view posing as the material tab
     assertPrivate(error.message);
     return true;
   });
+});
+
+test('private read authenticates the accepted root and workspace before returning the original profile bytes', async t => {
+  const { directory, peerDirectory, peer, absent, unprovisioned, keys, member } = await fixture(t);
+  const rawTime = '2026-11-28T22:06:00-03:00';
+  const rawPayload = `{ "name": "${marker}", "shareWithAgents": true, "updatedBy": "${member.id}", "logoId": "${selectedId}" }\n`;
+  profile(directory, 'UPDATE op_company SET payload = ?, updated_at = ?', rawPayload, rawTime);
+  const { manifest, report } = await plan(directory);
+  const selected = selectProfile('default', report);
+  const getLegacyKey = t.mock.fn(({ workspaceId }) => keys.get(workspaceId));
+  const result = await readLegacyPrivateCompanyProfile(directory, manifest, selected, { getLegacyKey });
+  assert.equal(result.status, 'ready');
+  const { source, authorId, diagnostics, ...projected } = result.profile;
+  assert.equal(authorId, member.id);
+  assert.deepEqual(projected, find(report).profile);
+  assert.deepEqual(diagnostics, []);
+  assert.deepEqual(source, { encoding: 'UTF-8', payload: { type: 'text', base64: Buffer.from(rawPayload).toString('base64') },
+    updatedAt: { type: 'text', base64: Buffer.from(rawTime).toString('base64') } });
+  assert.deepEqual(getLegacyKey.mock.calls.map(call => call.arguments), [[{
+    workspaceId: 'default', sourceManifestSha256: report.manifestSha256
+  }]]);
+
+  for (const [workspaceId, status] of [[absent, 'absent'], [unprovisioned, 'unprovisioned']]) {
+    assert.deepEqual(await readLegacyPrivateCompanyProfile(directory, manifest, selectProfile(workspaceId, report)),
+      { status, profile: null });
+  }
+  await assert.rejects(readLegacyPrivateCompanyProfile(directory, manifest, selected, { getLegacyKey: () => keys.get(peer) }),
+    { code: 'LEGACY_COMPANY_PROFILE_INVALID' });
+  await assert.rejects(readLegacyPrivateCompanyProfile(directory, manifest, selected, { getLegacyKey: () => { throw new Error(marker); } }),
+    error => error.code === 'LEGACY_OPERATION_KEY_UNAVAILABLE' && !error.message.includes(marker) && error.cause === undefined);
+  await assert.rejects(readLegacyPrivateCompanyProfile(directory, manifest, { ...selected, companyProfilePlanSha256: 'e'.repeat(64) }, { getLegacyKey }),
+    { code: 'LEGACY_COMPANY_PROFILE_INVALID' });
+  copyFileSync(join(peerDirectory, operationsFile), join(directory, operationsFile));
+  await assert.rejects(readLegacyPrivateCompanyProfile(directory, manifest, selected, { getLegacyKey }),
+    { code: 'LEGACY_INVENTORY_MISMATCH' });
+  const moved = await plan(directory);
+  await assert.rejects(readLegacyPrivateCompanyProfile(directory, moved.manifest, selectProfile('default', moved.report),
+    { getLegacyKey: () => keys.get(peer) }), { code: 'LEGACY_COMPANY_PROFILE_INVALID' });
+  assert.equal(getLegacyKey.mock.callCount(), 1);
+});
+
+test('private read retains pending profile evidence byte for byte with exposure handled by the archive', async t => {
+  const { directory, custody, peer, peerDirectory } = await fixture(t);
+  const malformed = Buffer.from([0, 255, 195, 0, 97]);
+  const updatedAt = 'instante ainda sem conciliação';
+  profile(directory, 'UPDATE op_company SET payload = ?, updated_at = ?', malformed, updatedAt);
+  const { manifest, report } = await plan(directory);
+  const recovered = await readLegacyPrivateCompanyProfile(directory, manifest, selectProfile('default', report), custody);
+  assert.equal(recovered.status, 'requires_review');
+  assert.equal(recovered.profile.shareWithAgents, null);
+  assert.equal(recovered.profile.authorId, null);
+  assert.equal(recovered.profile.logoOrdinal, null);
+  assert.deepEqual(recovered.profile.source.payload, { type: 'blob', base64: malformed.toString('base64') });
+  assert.deepEqual(recovered.profile.source.updatedAt, { type: 'text', base64: Buffer.from(updatedAt).toString('base64') });
+  assert.deepEqual(recovered.profile.diagnostics.map(issue => issue.code), ['profile_update_invalid', 'profile_payload_invalid']);
+  operationEdit(peerDirectory, db => db.exec("DELETE FROM op_meta WHERE key = 'meeting_webhook'"));
+  const withoutMarker = await plan(directory);
+  const lookup = t.mock.fn(custody.getLegacyKey);
+  await assert.rejects(readLegacyPrivateCompanyProfile(directory, withoutMarker.manifest, selectProfile(peer, withoutMarker.report),
+    { getLegacyKey: lookup }), { code: 'LEGACY_COMPANY_PROFILE_INVALID' });
+  assert.equal(lookup.mock.callCount(), 0);
+  operationEdit(peerDirectory, db => db.exec('DELETE FROM op_company'));
+  const empty = await plan(directory);
+  assert.deepEqual(await readLegacyPrivateCompanyProfile(directory, empty.manifest, selectProfile(peer, empty.report)),
+    { status: 'absent', profile: null });
 });

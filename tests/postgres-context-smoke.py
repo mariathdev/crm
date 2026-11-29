@@ -26,6 +26,7 @@ CALENDAR_EVENTS_RESTORE_READY = "PostgreSQL: compromissos de agenda prontos para
 MEETING_TRANSCRIPTS_RESTORE_READY = "PostgreSQL: transcrições e trechos prontos para exportação."
 MEETING_RECEIPTS_RESTORE_READY = "PostgreSQL: recibos de transcrição prontos para exportação."
 MEETING_REQUESTS_RESTORE_READY = "PostgreSQL: solicitações de transcrição prontas para exportação."
+COMPANY_PROFILES_RESTORE_READY = "PostgreSQL: perfis de empresa prontos para exportação."
 
 
 def verify():
@@ -292,6 +293,23 @@ def verify():
         print("PostgreSQL: cópia cifrada confirmou seis alertas, quatro tarefas e quatro checkpoints de alertas.")
         run(*psql, "-d", "crm_operation_alerts_restore_fixture", "-c", "NOTIFY crm_test_operation_alerts_restore_complete")
 
+    def restore_company_profiles():
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_company_profile_fixture",
+            "--data-only", "--inserts", "--table=crm.import_batches", "--table=crm.imported_memberships",
+            "--table=crm.company_profiles", stdout=subprocess.PIPE,
+        ).stdout
+        markers = (b"MIG39_PERFIL_PRIVADO", b"MIG40_LOGO_PENDENTE_PRIVADO", b"mig39-private.example.test",
+                   b"mig39-private-selected-id", b"shareWithAgents")
+        if (dump.count(b"INSERT INTO crm.company_profiles ") != 3
+                or dump.count(b"'perfis-empresa'") != 3
+                or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A cópia de perfis diverge dos checkpoints ou contém conteúdo legível.")
+        run(*psql, "-d", "crm_company_profile_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: cópia cifrada confirmou três perfis de empresa e seus checkpoints.")
+        run(*psql, "-d", "crm_company_profile_restore_fixture", "-c", "NOTIFY crm_test_company_profile_restore_complete")
+
     def restore_calendar_settings():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -436,6 +454,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_request_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_request_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_meeting_import_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_profile_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_company_profile_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -497,6 +517,9 @@ def verify():
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_request_fixture TO crm_backup")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_meeting_import_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_meeting_import_fixture TO crm_runtime, crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_company_profile_fixture, crm_company_profile_restore_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_company_profile_fixture, crm_company_profile_restore_fixture TO crm_runtime",
+            "-c", "GRANT CONNECT ON DATABASE crm_company_profile_fixture TO crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -659,6 +682,10 @@ def verify():
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
             "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-meeting-import.test.js",
             env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-company-profiles.test.js"],
+                          COMPANY_PROFILES_RESTORE_READY, restore_company_profiles,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 

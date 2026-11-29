@@ -205,3 +205,11 @@ SELECT NOT EXISTS (
   \ir 024-meeting-transcript-requests.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (24, 'meeting-transcript-requests');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 25
+) AS apply_025 \gset
+\if :apply_025
+  \ir 025-company-profiles.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (25, 'company-profiles');
+\endif

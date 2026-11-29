@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { inspectAcceptedLegacyOperations } from './legacy-inventory.js';
 import { hasOperationTable, isOperationsFile, legacyTextFitsSql, legacyTrimCharactersSql, legacyUtf8TextFitsSql,
-  operationsVaultMarker, reconcileLegacyOperationScope } from './legacy-operations-source.js';
+  operationsVaultMarker, reconcileLegacyOperationScope, withLegacyOperationKey } from './legacy-operations-source.js';
 import { legacyUtcMillis } from './legacy-snapshot.js';
+import { isPostgresWorkspaceId } from './postgres.js';
 
 const maxFileBytes = 8 * 1024 * 1024;
 const maxExtractedUnits = 200000;
+const maxProfileBytes = 1024 * 1024;
+const maxSourceTimestampBytes = 1024;
 const documentMimes = new Set(['text/plain', 'text/csv', 'application/json', 'application/pdf', 'image/png', 'image/jpeg',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
 const logoMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -92,7 +95,7 @@ function readFiles(database, hasFiles, diagnose) {
 }
 
 function readProfile(database, hasProfile, ids, members, diagnose) {
-  if (!hasProfile) return null;
+  if (!hasProfile) return { profile: null, authorId: null };
   const statement = database.prepare(`WITH profile AS (
     SELECT id,updated_at,CASE WHEN typeof(payload) = 'text' AND json_valid(payload) THEN payload END AS valid_json
       FROM main.op_company
@@ -112,20 +115,22 @@ function readProfile(database, hasProfile, ids, members, diagnose) {
     FROM profile LIMIT 2`);
   statement.setReadBigInts(true);
   const found = statement.all();
-  if (!found.length) return null;
+  if (!found.length) return { profile: null, authorId: null };
   if (found.length !== 1 || found[0].id !== 1n) throw invalid();
   const [row] = found;
   const note = code => diagnose(code, 'profile', 1);
   const updatedAt = instant(row.updated_at, note, 'profile_update_invalid');
   if (row.payload_type !== 'object' || row.governance_duplicate !== 0n) {
     note(row.payload_type !== 'object' ? 'profile_payload_invalid' : 'profile_governance_duplicate');
-    return { ordinal: 1, updatedAt, shareWithAgents: null, sharing: 'requires_review', author: 'unknown', logo: 'requires_review', logoOrdinal: null };
+    return { authorId: null, profile: { ordinal: 1, updatedAt, shareWithAgents: null, sharing: 'requires_review',
+      author: 'unknown', logo: 'requires_review', logoOrdinal: null } };
   }
 
   const sharing = row.sharing_type === null ? 'default_private' : ['true', 'false'].includes(row.sharing_type) ? 'explicit' : 'requires_review';
   const shareWithAgents = sharing === 'requires_review' ? null : row.sharing_type === 'true';
   if (sharing === 'requires_review') note('profile_sharing_invalid');
   let author = 'unattributed';
+  let authorId = null;
   if (row.author_type !== null && row.author_type !== 'null') {
     if (row.author_type !== 'text' || !technicalId(row.author_id)) {
       author = 'unknown';
@@ -133,7 +138,10 @@ function readProfile(database, hasProfile, ids, members, diagnose) {
     } else if (!members.has(row.author_id)) {
       author = 'outside_scope';
       note('profile_author_outside_scope');
-    } else author = members.get(row.author_id) ? 'active' : 'inactive';
+    } else {
+      authorId = row.author_id;
+      author = members.get(authorId) ? 'active' : 'inactive';
+    }
   }
 
   let logo = 'none';
@@ -153,7 +161,7 @@ function readProfile(database, hasProfile, ids, members, diagnose) {
     }
     logo = logoOrdinal !== null ? 'linked' : 'requires_review';
   }
-  return { ordinal: 1, updatedAt, shareWithAgents, sharing, author, logo, logoOrdinal };
+  return { authorId, profile: { ordinal: 1, updatedAt, shareWithAgents, sharing, author, logo, logoOrdinal } };
 }
 
 function projectWorkspace(database, accepted, members) {
@@ -161,11 +169,11 @@ function projectWorkspace(database, accepted, members) {
   const tables = new Set(counts.keys());
   const hasProfile = hasOperationTable(database, tables, 'op_company', invalid);
   const hasFiles = hasOperationTable(database, tables, 'op_company_files', invalid);
-  if (!hasProfile && !hasFiles) return { status: 'absent' };
+  if (!hasProfile && !hasFiles) return { projection: { status: 'absent' }, authorId: null };
   const diagnostics = [];
   const diagnose = (code, domain, ordinal) => diagnostics.push({ code, domain, ordinal });
   const { files, ids } = readFiles(database, hasFiles, diagnose);
-  const profile = readProfile(database, hasProfile, ids, members, diagnose);
+  const { profile, authorId } = readProfile(database, hasProfile, ids, members, diagnose);
   if (!profile) {
     for (const file of files) {
       if (file.kind !== 'logo') continue;
@@ -178,7 +186,7 @@ function projectWorkspace(database, accepted, members) {
     documents: files.filter(file => file.kind === 'document').length };
   if ((counts.get('op_company') ?? '0') !== String(totals.profiles) || (counts.get('op_company_files') ?? '0') !== String(totals.files)) throw invalid();
   const origin = operationsVaultMarker(database, tables, invalid) ? 'custody_required' : 'marker_absent';
-  return { status: 'ready', origin, totals, profile, files, diagnostics };
+  return { projection: { status: 'ready', origin, totals, profile, files, diagnostics }, authorId };
 }
 
 export function legacyCompanyProfilePlanSha256(sourceManifestSha256) {
@@ -197,10 +205,61 @@ export async function planLegacyCompanyProfile(directory, acceptedInventory) {
       continue;
     }
     const projection = await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => {
-      try { return projectWorkspace(database, accepted, members.get(workspaceId)); }
+      try { return projectWorkspace(database, accepted, members.get(workspaceId)).projection; }
       catch { throw invalid(); }
     });
     workspaces.push({ workspaceId, ...projection });
   }
   return { formatVersion: 1, manifestSha256, planSha256: legacyCompanyProfilePlanSha256(manifestSha256), workspaces };
+}
+
+function privateSource(database) {
+  const { encoding } = database.prepare('PRAGMA main.encoding').get();
+  const row = database.prepare(`SELECT typeof(payload) AS payload_type, typeof(updated_at) AS updated_type,
+    CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN CAST(payload AS BLOB) END AS payload_bytes,
+    CASE WHEN length(CAST(updated_at AS BLOB)) <= ? THEN CAST(updated_at AS BLOB) END AS updated_bytes
+    FROM main.op_company WHERE id = 1`).get(maxProfileBytes, maxSourceTimestampBytes);
+  function encode(bytes, type) {
+    if (type === 'null') return { type, base64: null };
+    if (!(bytes instanceof Uint8Array)) throw invalid();
+    try { return { type, base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64') }; }
+    finally { bytes.fill(0); }
+  }
+  if (!row) throw invalid();
+  return { encoding, payload: encode(row.payload_bytes, row.payload_type), updatedAt: encode(row.updated_bytes, row.updated_type) };
+}
+
+/** Read a single workspace profile, preserving malformed legacy data only after checking custody. */
+export async function readLegacyPrivateCompanyProfile(directory, acceptedInventory, selection, { getLegacyKey } = {}) {
+  const { workspaceId, sourceManifestSha256, companyProfilePlanSha256 } = selection ?? {};
+  if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe a empresa do perfil legado.');
+  const manifest = structuredClone(acceptedInventory);
+  const { manifestSha256, members } = await reconcileLegacyOperationScope(directory, manifest, invalid, { includeLeads: false });
+  const workspace = manifest.workspaces.find(({ id }) => id === workspaceId);
+  if (!workspace || sourceManifestSha256 !== manifestSha256
+    || companyProfilePlanSha256 !== legacyCompanyProfilePlanSha256(manifestSha256)) throw invalid();
+  const scope = { workspaceId, sourceManifestSha256: manifestSha256 };
+  const absent = { status: 'absent', profile: null };
+  if (!workspace.provisioned) return { status: 'unprovisioned', profile: null };
+  const accepted = workspace.databases.find(({ file }) => isOperationsFile(file));
+  if (accepted?.status !== 'present') return absent;
+  return inspectAcceptedLegacyOperations(directory, workspaceId, accepted, async database => {
+    let marker;
+    try {
+      const tables = new Set(accepted.tables.map(({ name }) => name));
+      if (!hasOperationTable(database, tables, 'op_company', invalid)) return absent;
+      const count = accepted.tables.find(({ name }) => name === 'op_company').rows;
+      if (count === '0') return absent;
+      if (count !== '1') throw invalid();
+      marker = operationsVaultMarker(database, tables, invalid, { includeValue: true });
+    } catch { throw invalid(); }
+    return withLegacyOperationKey(marker, scope, getLegacyKey, invalid, () => {
+      try {
+        const { projection, authorId } = projectWorkspace(database, accepted, members.get(workspaceId));
+        const diagnostics = projection.diagnostics.filter(({ domain }) => domain === 'profile');
+        const status = diagnostics.length ? 'requires_review' : 'ready';
+        return { status, profile: { ...projection.profile, authorId, diagnostics, source: privateSource(database) } };
+      } catch { throw invalid(); }
+    });
+  });
 }
