@@ -663,8 +663,21 @@
         "Rejeitar dados excedentes e apresentar contagens por estado sem dados de clientes ou provedores."
       ],
       "priority": 51,
+      "passes": true,
+      "notes": "Plano 04-26 aprovado no PostgreSQL descartável e em revisão independente. Retomou quatro checkpoints após rotação, conciliou dez e detectou checkpoint excedente inserido durante o ensaio."
+    },
+    {
+      "id": "MIG-25",
+      "title": "Conciliar tarefas, versões e alertas do legado",
+      "description": "Preparar tarefas e alertas para carga cifrada, com autoria, responsável, lead e versão vinculados ao manifesto e à mesma empresa.",
+      "acceptanceCriteria": [
+        "Preservar estados, prazos, prioridades, atribuições e tarefas com lead opcional.",
+        "Conferir alertas lidos e vigentes, versões superadas e unicidade de sugestões aceitas.",
+        "Comparar a projeção com o cliente legado em duas empresas usando relógio fixo e relatório sem conteúdo privado."
+      ],
+      "priority": 52,
       "passes": false,
-      "notes": "Plano 04-26. Depende da carga comercial e das três cargas de conversão."
+      "notes": "Plano 04-27. Depende do manifesto de identidade e da caixa comercial da mesma empresa."
     }
   ]
 }

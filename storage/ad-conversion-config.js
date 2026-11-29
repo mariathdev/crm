@@ -32,6 +32,10 @@ export function adConversionConfigPosition(workspaceId, selection) {
   return { workspaceId, sourceManifestSha256, catalogPlanSha256, commercialPlanSha256, adPlanSha256, historyBatchSize, batchId };
 }
 
+export function adConversionConfigCheckpoint(scope, expectedCount) {
+  return { batchId: scope.batchId, domain, transformVersion, manifestSha256: scope.adPlanSha256, batchNumber: 1, expectedCount };
+}
+
 function isCounter(value) {
   if (typeof value !== 'string') return false;
   if (value === '0') return true;
@@ -225,7 +229,7 @@ export function createAdConversionConfigRepository({ pool, keyProvider }) {
       const records = prepare(structuredClone(config));
       const catalog = await catalogs.verifyCatalog(workspaceId, scope.catalogPlanSha256);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealRecords(encryption, scope, catalog.batchId, records));
-      const batch = { batchId: scope.batchId, domain, transformVersion, manifestSha256: scope.adPlanSha256, batchNumber: 1, expectedCount: records.length };
+      const batch = adConversionConfigCheckpoint(scope, records.length);
       const checkpoint = await applyImportBatch(pool, workspaceId, batch, tx => writeConfig(tx, scope, catalog, sealed));
       if (checkpoint.replayed && !isDeepStrictEqual((await readVerified(scope, catalog)).prepared, records)) throw mismatch();
       return checkpoint;

@@ -15,7 +15,7 @@ function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de vendas de conversões.'), { code: 'IMPORT_AD_SALES_MISMATCH' });
 }
 
-function position(workspaceId, selection) {
+export function adSalePosition(workspaceId, selection) {
   const config = adConversionConfigPosition(workspaceId, selection);
   const { salesPlanSha256, batchNumber, batchSize = 100 } = selection;
   if (!Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > maxInt || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) {
@@ -24,6 +24,10 @@ function position(workspaceId, selection) {
   if (legacyAdSalesPlanSha256(config.adPlanSha256, batchSize) !== salesPlanSha256) throw mismatch();
   const batchId = deterministicImportBatchId(['follow-leadz.crm.ad-sale-batch', transformVersion, workspaceId, salesPlanSha256, batchNumber]);
   return { ...config, configBatchId: config.batchId, salesPlanSha256, batchNumber, batchSize, batchId };
+}
+
+export function adSaleCheckpoint({ batchId, batchNumber, salesPlanSha256 }, expectedCount) {
+  return { batchId, batchNumber, domain, transformVersion, manifestSha256: salesPlanSha256, expectedCount };
 }
 
 function textId(value) {
@@ -178,7 +182,7 @@ export function createAdConversionSalesRepository({ pool, keyProvider }) {
 
   return {
     async readBatch(workspaceId, selection) {
-      const scope = position(workspaceId, selection);
+      const scope = adSalePosition(workspaceId, selection);
       const config = await configs.verifyPausedConfig(workspaceId, scope);
       const sales = await checkedPage(scope, config);
       return sales.map(({ data, row }) => ({ ...data, requiresReview: row.requiresReview }));
@@ -197,7 +201,7 @@ export function createAdConversionSalesRepository({ pool, keyProvider }) {
       const snapshots = [];
       const sales = new Map();
       for (const [batchNumber, ids] of byPage) {
-        const snapshot = await readVerified(position(workspaceId, { ...reference, batchNumber }), config);
+        const snapshot = await readVerified(adSalePosition(workspaceId, { ...reference, batchNumber }), config);
         snapshots.push(snapshot);
         for (const { data, row } of snapshot.prepared) {
           if (ids.has(data.ordinal)) sales.set(data.ordinal, { id: data.id, eventKey: data.snapshot.eventId,
@@ -211,15 +215,13 @@ export function createAdConversionSalesRepository({ pool, keyProvider }) {
       } };
     },
     async applySaleImport(workspaceId, selection, sales) {
-      const scope = position(workspaceId, selection);
+      const scope = adSalePosition(workspaceId, selection);
       const entries = readSaleInput(structuredClone(sales), scope);
       const config = await configs.verifyPausedConfig(workspaceId, scope);
       const references = await verifyEvents(scope, entries);
       const prepared = bindSales(entries, config, references.events);
       const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealSales(encryption, scope, prepared));
-      const { batchId, batchNumber, salesPlanSha256: manifestSha256 } = scope;
-      const checkpoint = await applyImportBatch(pool, workspaceId,
-        { batchId, batchNumber, domain, transformVersion, manifestSha256, expectedCount: sealed.length },
+      const checkpoint = await applyImportBatch(pool, workspaceId, adSaleCheckpoint(scope, sealed.length),
         tx => writeSales(tx, scope, config, references, sealed));
       if (checkpoint.replayed && !isDeepStrictEqual(await checkedPage(scope, config), prepared)) throw mismatch();
       return checkpoint;

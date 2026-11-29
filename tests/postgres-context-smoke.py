@@ -276,6 +276,7 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_sales_restore_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_deliveries_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_deliveries_restore_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_ad_import_fixture TEMPLATE crm_fixture")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_restore_fixture TO crm_runtime")
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_media_restore_fixture FROM PUBLIC",
@@ -305,6 +306,8 @@ def verify():
         run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_ad_deliveries_fixture, crm_ad_deliveries_restore_fixture FROM PUBLIC",
             "-c", "GRANT CONNECT ON DATABASE crm_ad_deliveries_fixture, crm_ad_deliveries_restore_fixture TO crm_runtime",
             "-c", "GRANT CONNECT ON DATABASE crm_ad_deliveries_fixture TO crm_backup")
+        run(*psql, "-d", "postgres", "-c", "REVOKE CONNECT ON DATABASE crm_ad_import_fixture FROM PUBLIC",
+            "-c", "GRANT CONNECT ON DATABASE crm_ad_import_fixture TO crm_runtime, crm_backup")
         try:
             run(*psql, "-d", "crm_fixture", "-f", "-", input=(f"ALTER ROLE crm_runtime LOGIN PASSWORD '{password}';\n"
                 f"ALTER ROLE crm_backup LOGIN PASSWORD '{backup_password}';\n"),
@@ -429,6 +432,8 @@ def verify():
                            "node", "--test", "--test-reporter=spec", "tests/postgres-legacy-ad-conversion-deliveries.test.js"],
                           AD_DELIVERIES_RESTORE_READY, restore_ad_deliveries,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+            "node", "--test", "tests/postgres-legacy-ad-conversion-import.test.js", env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
     finally:
         run("down", "--remove-orphans")
 

@@ -24,7 +24,7 @@ function keyUnavailable() {
   return Object.assign(new Error('A chave de identidade das entregas está indisponível.'), { code: 'RECORD_KEY_UNAVAILABLE' });
 }
 
-function position(workspaceId, selection) {
+export function adDeliveryPosition(workspaceId, selection) {
   const config = adConversionConfigPosition(workspaceId, selection);
   const { salesPlanSha256, salesBatchSize = 100, deliveriesPlanSha256, batchNumber, batchSize = 100 } = selection;
   if (![salesBatchSize, batchSize].every(value => Number.isInteger(value) && value >= 1 && value <= 100)
@@ -33,6 +33,10 @@ function position(workspaceId, selection) {
     || legacyAdDeliveryPlanSha256(salesPlanSha256, batchSize) !== deliveriesPlanSha256) throw mismatch();
   const batchId = deterministicImportBatchId(['follow-leadz.crm.ad-delivery-batch', transformVersion, workspaceId, deliveriesPlanSha256, batchNumber]);
   return { ...config, configBatchId: config.batchId, salesPlanSha256, salesBatchSize, deliveriesPlanSha256, batchNumber, batchSize, batchId };
+}
+
+export function adDeliveryCheckpoint({ batchId, batchNumber, deliveriesPlanSha256 }, expectedCount) {
+  return { batchId, batchNumber, domain, transformVersion, manifestSha256: deliveriesPlanSha256, expectedCount };
 }
 
 function textId(value) {
@@ -224,20 +228,18 @@ export function createAdConversionDeliveriesRepository({ pool, keyProvider }) {
 
   return {
     async readBatch(workspaceId, selection) {
-      const scope = position(workspaceId, selection);
+      const scope = adDeliveryPosition(workspaceId, selection);
       return withIdentityKey(pool, keyProvider, scope, false, async identity => (await readVerified(scope, identity))
         .map(({ data, row }) => ({ ...data, sourceDispatch: data.dispatch, dispatch: row.dispatch, dispatchPaused: true, requiresReview: row.requiresReview })));
     },
     async applyDeliveryImport(workspaceId, selection, deliveries) {
-      const scope = position(workspaceId, selection);
+      const scope = adDeliveryPosition(workspaceId, selection);
       const entries = prepareInputs(structuredClone(deliveries), scope);
       const parents = await parentsFor(scope, entries);
       return withIdentityKey(pool, keyProvider, scope, true, async identity => {
         const prepared = bindDeliveries(entries, parents, identity);
         const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealDeliveries(encryption, scope, prepared));
-        const { batchId, batchNumber, deliveriesPlanSha256: manifestSha256 } = scope;
-        const checkpoint = await applyImportBatch(pool, workspaceId,
-          { batchId, batchNumber, domain, transformVersion, manifestSha256, expectedCount: sealed.length },
+        const checkpoint = await applyImportBatch(pool, workspaceId, adDeliveryCheckpoint(scope, sealed.length),
           tx => writeDeliveries(tx, scope, parents, sealed, identity.pin));
         if (checkpoint.replayed && !isDeepStrictEqual(await readVerified(scope, identity), prepared)) throw mismatch();
         return checkpoint;

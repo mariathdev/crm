@@ -76,6 +76,7 @@
 !storage/ad-conversion-config.js
 !storage/ad-conversion-sales.js
 !storage/ad-conversion-deliveries.js
+!storage/legacy-ad-conversion-import.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js

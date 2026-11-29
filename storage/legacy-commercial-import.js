@@ -4,9 +4,9 @@ import { commercialTouchCheckpoint, createCommercialTouchRepository, importLegac
 import { createHandlingSessionRepository, handlingSessionCheckpoint, importLegacyHandlingSessions } from './handling-sessions.js';
 import { checkpointProjection, readImportAudit } from './import-audit.js';
 import { createLeadPipelineLinkRepository, importLegacyLeadPipelineLinks, leadPipelineCheckpoint } from './lead-pipeline-links.js';
-import { planLegacyCommercialEvents } from './legacy-commercial-events.js';
+import { planLegacyCommercialEvents, readLegacyCommercialEventBatch } from './legacy-commercial-events.js';
 import { planLegacyInboxPrerequisites, verifyLegacyInboxPrerequisites } from './legacy-inbox-import.js';
-import { planLegacyPipelines } from './legacy-pipelines.js';
+import { planLegacyPipelines, readLegacyPipelineCatalog } from './legacy-pipelines.js';
 import { createPipelineCatalogRepository, importLegacyPipelineCatalog, pipelineCatalogCheckpoint } from './pipeline-catalog.js';
 import { createPipelineRulesRepository, importLegacyPipelineRules, pipelineRulesCheckpoint } from './pipeline-rules.js';
 import { isPostgresWorkspaceId } from './postgres.js';
@@ -94,8 +94,7 @@ function verifyPartial({ counts, checkpoints }, expected) {
   }
 }
 
-/** Carga offline para uma cópia congelada e um destino isolado já usado pela migração da caixa. */
-export async function importLegacyCommercial({ pool, auditPool, keyProvider }, directory, acceptedInventory, {
+async function prepareCommercial({ pool, keyProvider }, directory, acceptedInventory, {
   batchSize = 100, pageSize = 80, historyBatchSize = 100
 } = {}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 || !Number.isInteger(historyBatchSize)
@@ -115,10 +114,6 @@ export async function importLegacyCommercial({ pool, auditPool, keyProvider }, d
   const { manifestSha256, planSha256: catalogPlanSha256 } = catalogPlan;
   const { planSha256: commercialPlanSha256 } = historyPlan;
   const { planSha256: inboxPlanSha256, workspaces } = prerequisites.plan;
-  const workspaceIds = workspaces.map(({ workspaceId }) => workspaceId);
-  const initial = await atPosition({ stage: 'destination' }, () => auditDestination(pool, auditPool, workspaceIds));
-  await atPosition({ stage: 'inbox' }, () => verifyLegacyInboxPrerequisites(pool, auditPool, prerequisites));
-
   const options = { pool, keyProvider };
   const catalogs = createPipelineCatalogRepository(options);
   const rules = createPipelineRulesRepository(options);
@@ -137,13 +132,16 @@ export async function importLegacyCommercial({ pool, auditPool, keyProvider }, d
     const base = { workspaceId, catalogPlanSha256, sourceManifestSha256: manifestSha256 };
     const counts = expectedCounts(catalog, inbox, history);
     const operations = [];
-    function add(stage, checkpoint, operation) {
-      operations.push({ position: { workspaceId, stage, batchNumber: checkpoint.batchNumber }, checkpoint: checkpointProjection(checkpoint), operation });
+    function add(stage, checkpoint, operation, verify) {
+      operations.push({ position: { workspaceId, stage, batchNumber: checkpoint.batchNumber }, checkpoint: checkpointProjection(checkpoint), operation, verify });
     }
     if (status === 'ready') {
       const selectedCatalog = { workspaceId, planSha256: catalogPlanSha256 };
       add('catalog', pipelineCatalogCheckpoint(workspaceId, catalogPlanSha256, counts.pipelines + counts.stages),
-        () => importLegacyPipelineCatalog(catalogs, directory, manifest, selectedCatalog));
+        () => importLegacyPipelineCatalog(catalogs, directory, manifest, selectedCatalog), async () => {
+          const source = await readLegacyPipelineCatalog(directory, manifest, selectedCatalog);
+          await catalogs.verifyCatalog(workspaceId, catalogPlanSha256, source);
+        });
       add('rules', pipelineRulesCheckpoint(workspaceId, catalogPlanSha256, counts.rules),
         () => importLegacyPipelineRules(rules, directory, manifest, selectedCatalog));
       for (const { batchNumber, leadIds } of batches) {
@@ -154,8 +152,12 @@ export async function importLegacyCommercial({ pool, auditPool, keyProvider }, d
       for (const [kind, importPage, repository, checkpointFor] of historyLoaders) {
         for (const { batchNumber, records } of history[kind]) {
           const selection = { ...base, commercialPlanSha256, batchSize: historyBatchSize, batchNumber };
+          const verify = kind === 'events' ? async () => {
+            const { events } = await readLegacyCommercialEventBatch(directory, manifest, selection);
+            if (!isDeepStrictEqual(await repository.readBatch(workspaceId, selection), events)) throw destinationMismatch();
+          } : undefined;
           add(kind, checkpointFor(workspaceId, commercialPlanSha256, batchNumber, records.length),
-            () => importPage(repository, directory, manifest, selection));
+            () => importPage(repository, directory, manifest, selection), verify);
         }
       }
     }
@@ -164,6 +166,42 @@ export async function importLegacyCommercial({ pool, auditPool, keyProvider }, d
     return { expected, operations, report: { workspaceId, status, totals: { ...counts, checkpoints: checkpoints.length },
       archivedLinks: Number(catalog.archivedLeadCount ?? 0), reversedSessions: Number(history.reversedSessions ?? 0), replayed: 0 } };
   });
+  return { tasks, prerequisites, manifestSha256, inboxPlanSha256, catalogPlanSha256, commercialPlanSha256, batchSize, pageSize, historyBatchSize };
+}
+
+async function commercialDestination({ pool, auditPool }, prepared) {
+  const workspaceIds = prepared.tasks.map(({ report }) => report.workspaceId);
+  return atPosition({ stage: 'destination' }, () => auditDestination(pool, auditPool, workspaceIds));
+}
+
+async function compareDestination(tasks, found, stage) {
+  for (const { report: { workspaceId }, expected } of tasks) {
+    await atPosition({ workspaceId, stage }, () => {
+      if (!isDeepStrictEqual(found.get(workspaceId), expected)) throw destinationMismatch();
+    });
+  }
+}
+
+/** Reconcile prerequisite checkpoints and authenticate the catalogue and events without writing. */
+export async function verifyLegacyCommercialPrerequisites(ports, directory, inventory, options) {
+  const prepared = await prepareCommercial(ports, directory, inventory, options);
+  await compareDestination(prepared.tasks, await commercialDestination(ports, prepared), 'preflight');
+  await atPosition({ stage: 'inbox' }, () => verifyLegacyInboxPrerequisites(ports.pool, ports.auditPool, prepared.prerequisites));
+  for (const { operations } of prepared.tasks) {
+    for (const { position, verify } of operations) {
+      if (verify) await atPosition(position, verify);
+    }
+  }
+  const { manifestSha256, catalogPlanSha256, commercialPlanSha256, historyBatchSize } = prepared;
+  return { manifestSha256, catalogPlanSha256, commercialPlanSha256, historyBatchSize };
+}
+
+/** Carga offline para uma cópia congelada e um destino isolado já usado pela migração da caixa. */
+export async function importLegacyCommercial(ports, directory, acceptedInventory, options) {
+  const prepared = await prepareCommercial(ports, directory, acceptedInventory, options);
+  const { tasks, prerequisites, ...settings } = prepared;
+  const initial = await commercialDestination(ports, prepared);
+  await atPosition({ stage: 'inbox' }, () => verifyLegacyInboxPrerequisites(ports.pool, ports.auditPool, prerequisites));
   // Check all companies before the first write, including those with an existing partial run or no provisioned inbox.
   for (const { report: { workspaceId }, expected } of tasks) {
     await atPosition({ workspaceId, stage: 'preflight' }, () => verifyPartial(initial.get(workspaceId), expected.checkpoints));
@@ -178,12 +216,6 @@ export async function importLegacyCommercial({ pool, auditPool, keyProvider }, d
     }
   }
   // Cada porta confere IDs, vínculos e conteúdo. A auditoria global rejeita linhas ou lotes além desses registros.
-  const final = await atPosition({ stage: 'destination' }, () => auditDestination(pool, auditPool, workspaceIds));
-  for (const { report: { workspaceId }, expected } of tasks) {
-    if (!isDeepStrictEqual(final.get(workspaceId), expected)) {
-      await atPosition({ workspaceId, stage: 'reconcile' }, () => { throw destinationMismatch(); });
-    }
-  }
-  return { manifestSha256, inboxPlanSha256, catalogPlanSha256, commercialPlanSha256, batchSize, pageSize, historyBatchSize,
-    workspaces: tasks.map(task => task.report) };
+  await compareDestination(tasks, await commercialDestination(ports, prepared), 'reconcile');
+  return { ...settings, workspaces: tasks.map(task => task.report) };
 }
