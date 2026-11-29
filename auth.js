@@ -38,6 +38,44 @@ const nameFor = (value, label = 'Nome', max = 80) => {
   return value.trim();
 };
 
+function roleFor(value) {
+  const legacy = { admin: 'administrador', agent: 'atendente', administrator: 'administrador', manager: 'gerente', attendant: 'atendente' };
+  const id = legacy[value] ?? value;
+  if (!roles.some(role => role.id === id)) fail(400, 'Escolha uma função disponível.');
+  return id;
+}
+function permissionsFor(value) {
+  try { return normalizePermissions(value); } catch (error) { fail(400, error.message, 'invalid_permissions'); }
+}
+function delegate(actor, permissions) {
+  if (!canDelegate(actor, permissions)) fail(403, 'Você só pode conceder permissões que possui nesta empresa.', 'permission_delegation_denied');
+}
+const editableMembershipFields = new Set(['name', 'role', 'jobRole', 'permissions', 'active']);
+
+export function updatedTeamMembership(actor, current, data, team) {
+  if (!current) fail(404, 'Este usuário não participa desta conta.');
+  if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !editableMembershipFields.has(key))) {
+    fail(400, 'Altere apenas nome, função, permissões ou acesso nesta conta.');
+  }
+  const name = data.name === undefined ? current.name : nameFor(data.name);
+  const jobRole = roleFor(data.jobRole ?? (data.role === undefined ? current.jobRole : data.role));
+  // A label change never grants the corresponding preset implicitly.
+  const permissions = permissionsFor(data.permissions ?? current.permissions);
+  if (data.active !== undefined && typeof data.active !== 'boolean') fail(400, 'Informe se o acesso está ativo.');
+  const active = data.active ?? current.active;
+  const permissionsChanged = JSON.stringify(permissions) !== JSON.stringify(current.permissions);
+  if (permissionsChanged || (active && !current.active)) delegate(actor, permissions);
+  if (current.protectedOwner && (!active || permissionsChanged)) {
+    fail(409, 'O acesso do responsável pela empresa é protegido.', 'protected_owner');
+  }
+  if (current.active && hasPermission(current, 'team.manage') && (!active || !permissions.includes('team.manage'))
+    && team.filter(member => member.active && hasPermission(member, 'team.manage')).length <= 1) {
+    fail(409, 'Mantenha pelo menos um responsável ativo com permissão de gerenciar a equipe.', 'last_team_manager');
+  }
+  return { ...current, name, role: jobRole === 'administrador' ? 'admin' : 'agent', jobRole, permissions, active,
+    permissionRevision: current.permissionRevision + 1 };
+}
+
 /** Central identities and memberships. Each workspace has an independent CRM directory. */
 export function createAuth({
   directory, ownerEmail, port = 3000, recovery = false,
@@ -229,18 +267,6 @@ export function createAuth({
   }
   function storedPermissions(row) {
     try { return normalizeStoredMembershipPermissions(JSON.parse(row.permissions ?? '[]')); } catch { return []; }
-  }
-  function roleFor(value) {
-    const legacy = { admin: 'administrador', agent: 'atendente', administrator: 'administrador', manager: 'gerente', attendant: 'atendente' };
-    const id = legacy[value] ?? value;
-    if (!roles.some(role => role.id === id)) fail(400, 'Escolha uma função disponível.');
-    return id;
-  }
-  function permissionsFor(value) {
-    try { return normalizePermissions(value); } catch (error) { fail(400, error.message, 'invalid_permissions'); }
-  }
-  function delegate(actor, permissions) {
-    if (!canDelegate(actor, permissions)) fail(403, 'Você só pode conceder permissões que possui nesta empresa.', 'permission_delegation_denied');
   }
   function roleLabel(id) { return roles.find(role => role.id === id)?.label ?? id; }
   function userFrom(row) {
@@ -588,23 +614,10 @@ export function createAuth({
   function updateTeamMember(id, data, request) {
     return transaction(() => {
       const actor = requireAdmin(request);
-      const current = team(actor.workspaceId).find(member => member.id === id);
-      if (!current) fail(404, 'Este usuário não participa desta conta.');
-      const allowed = new Set(['name', 'role', 'jobRole', 'permissions', 'active']);
-      if (!data || typeof data !== 'object' || Object.keys(data).some(key => !allowed.has(key))) fail(400, 'Altere apenas nome, função, permissões ou acesso nesta conta.');
-      const name = data.name === undefined ? current.name : nameFor(data.name);
-      const jobRole = roleFor(data.jobRole ?? (data.role === undefined ? current.jobRole : data.role));
-      // A label change never grants the corresponding preset implicitly.
-      const permissions = permissionsFor(data.permissions ?? current.permissions);
-      if (data.active !== undefined && typeof data.active !== 'boolean') fail(400, 'Informe se o acesso está ativo.');
-      const active = data.active ?? current.active;
-      const permissionsChanged = JSON.stringify(permissions) !== JSON.stringify(current.permissions);
-      if (permissionsChanged || (active && !current.active)) delegate(actor, permissions);
-      if (current.protectedOwner && (!active || permissionsChanged)) fail(409, 'O acesso do responsável pela empresa é protegido.', 'protected_owner');
-      if (current.active && hasPermission(current, 'team.manage') && (!active || !permissions.includes('team.manage'))
-        && team(actor.workspaceId).filter(member => member.active && hasPermission(member, 'team.manage')).length <= 1) fail(409, 'Mantenha pelo menos um responsável ativo com permissão de gerenciar a equipe.', 'last_team_manager');
+      const members = team(actor.workspaceId);
+      const { name, role, jobRole, permissions, active } = updatedTeamMembership(actor, members.find(member => member.id === id), data, members);
       db.prepare('UPDATE auth_memberships SET name=?,role=?,job_role=?,permissions=?,active=?,permission_revision=permission_revision+1 WHERE workspace_id=? AND user_id=?')
-        .run(name, jobRole === 'administrador' ? 'admin' : 'agent', jobRole, JSON.stringify(permissions), Number(active), actor.workspaceId, id);
+        .run(name, role, jobRole, JSON.stringify(permissions), Number(active), actor.workspaceId, id);
       if (!active) revokeMembershipSessions(actor.workspaceId, id, actor.id);
       return { member: team(actor.workspaceId).find(member => member.id === id) };
     });
@@ -870,9 +883,6 @@ export function createAuth({
     get bootstrapUrl() { const value = bootstrap; bootstrap = undefined; return value; },
     status: authStatus,
     readSession, requireWorkspace, requirePermission, hasPermission, canDelegate, setup, login, logout, logoutAll, connected, connectIdentity, switchIdentity,
-    revokeBrowserSessions() {
-      transaction(() => db.exec('DELETE FROM auth_connected; DELETE FROM auth_sessions; DELETE FROM auth_bundles; DELETE FROM auth_mfa_challenges;'));
-    },
     workspaceUser: (workspaceId, userId) => userFrom({ workspace_id: workspaceId, user_id: userId }),
     isPlatformAdmin: id => Boolean(db.prepare("SELECT 1 FROM auth_users WHERE id=? AND global_role='owner' AND active=1").get(id)),
     sessionBinding: request => { const row = sessionRow(request); return trustedAccess(request) && authorizedUser(row) ? row.token_hash : null; },

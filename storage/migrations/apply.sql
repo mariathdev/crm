@@ -389,3 +389,11 @@ SELECT NOT EXISTS (
   \ir 047-auth-identity.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (47, 'auth-identity');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 48
+) AS apply_048 \gset
+\if :apply_048
+  \ir 048-auth-membership-history.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (48, 'auth-membership-history');
+\endif

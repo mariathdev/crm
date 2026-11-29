@@ -24,7 +24,8 @@ function report(text='',error=false) {if(!feedback)return;feedback.textContent=t
 function message(node,text='',error=false){node.textContent=text;node.hidden=!text;node.dataset.error=String(error);}
 function roleLabel(id){return state.roles.find(role=>role.id===id)?.label||({admin:'Administrador',agent:'Atendente'}[id])||id||'Personalizado';}
 function memberRole(member){return member.jobRole||(member.role==='admin'?'administrador':'atendente');}
-function canReadMail(){return state.canManage&&state.grantablePermissions.includes('settings.view');}
+function canUseInvitations(){return state.canManage&&state.invitationsAvailable!==false;}
+function canReadMail(){return canUseInvitations()&&state.grantablePermissions.includes('settings.view');}
 function canEditMail(){return canReadMail()&&state.grantablePermissions.includes('settings.manage');}
 function badge(text,tone='neutral'){const node=el('span',text,'tc-badge');node.dataset.tone=tone;return node;}
 function avatar(name){return el('span',String(name||'?').trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase(),'tc-avatar');}
@@ -46,7 +47,7 @@ function init(){
   feedback=el('p',undefined,'tc-feedback');feedback.hidden=true;feedback.setAttribute('role','status');
   const panel=el('div',undefined,'tc-panel'),toolbar=el('div',undefined,'tc-toolbar');
   tabs=el('div',undefined,'tc-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Equipe e convites');
-  for(const [value,label]of [['people','Pessoas'],['invitations','Convites']]){const node=button(label,()=>{tab=value;statusFilter.value='all';render();},'tc-tab');node.id='tc-tab-'+value;node.dataset.tab=value;node.setAttribute('role','tab');node.setAttribute('aria-controls','tc-list-content');node.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();tab=event.key==='Home'?'people':event.key==='End'?'invitations':tab==='people'?'invitations':'people';statusFilter.value='all';render();tabs.querySelector('[data-tab="'+tab+'"]').focus();});tabs.append(node);}
+  for(const [value,label]of [['people','Pessoas'],['invitations','Convites']]){const node=button(label,()=>{tab=value;statusFilter.value='all';render();},'tc-tab');node.id='tc-tab-'+value;node.dataset.tab=value;node.setAttribute('role','tab');node.setAttribute('aria-controls','tc-list-content');node.addEventListener('keydown',event=>{if(!canUseInvitations()||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();tab=event.key==='Home'?'people':event.key==='End'?'invitations':tab==='people'?'invitations':'people';statusFilter.value='all';render();tabs.querySelector('[data-tab="'+tab+'"]').focus();});tabs.append(node);}
   const filters=el('div',undefined,'tc-filters'),searchLabel=el('label',undefined,'tc-search');search=input('search','Buscar por nome ou e-mail');search.setAttribute('aria-label','Buscar pessoas e convites');search.addEventListener('input',renderList);searchLabel.append(icon('search'),search);
   statusFilter=makeSelect([['all','Todos os status'],['active','Ativos'],['inactive','Sem acesso']],'Filtrar por status');statusFilter.addEventListener('change',renderList);filters.append(searchLabel,statusFilter);toolbar.append(tabs,filters);
   content=el('div',undefined,'tc-list-content');content.id='tc-list-content';content.setAttribute('role','tabpanel');
@@ -56,14 +57,15 @@ function init(){
 }
 function renderStats(){
   stats.replaceChildren();
-  const middle=state.canManage?['Convites pendentes',state.invitations.filter(invitation=>invitation.status==='pending').length,'Aguardando o primeiro acesso','send']:['Seus acessos liberados',(session?.permissions||[]).length,'Definidos pelo administrador','shield'];
+  const middle=canUseInvitations()?['Convites pendentes',state.invitations.filter(invitation=>invitation.status==='pending').length,'Aguardando o primeiro acesso','send']:['Seus acessos liberados',(session?.permissions||[]).length,'Definidos pelo administrador','shield'];
   for(const [name,value,detail,glyph]of [['Pessoas com acesso',state.members.filter(person=>person.active).length,'Conectadas à sua operação','users'],middle,['Funções disponíveis',state.roles.length,'Com permissões personalizáveis','shield']]){const card=el('article',undefined,'tc-stat');const copy=el('div');copy.append(el('span',name),el('strong',String(value)),el('small',detail));card.append(copy,symbol(glyph));stats.append(card);}
 }
 function render(){
   if(!root)return;
-  renderStats();inviteButton.hidden=!state.canManage;mailButton.hidden=!canReadMail();
-  if(!state.canManage)tab='people';
-  for(const node of tabs.children){const active=node.dataset.tab===tab;node.hidden=node.dataset.tab==='invitations'&&!state.canManage;node.setAttribute('aria-selected',String(active));node.tabIndex=active?0:-1;node.textContent=node.dataset.tab==='people'?`Pessoas (${state.members.length})`:`Convites (${state.invitations.length})`;}
+  const invitationsAvailable=canUseInvitations();
+  renderStats();inviteButton.hidden=!invitationsAvailable;mailButton.hidden=!canReadMail();
+  if(!invitationsAvailable)tab='people';
+  for(const node of tabs.children){const active=node.dataset.tab===tab;node.hidden=node.dataset.tab==='invitations'&&!invitationsAvailable;node.setAttribute('aria-selected',String(active));node.tabIndex=active?0:-1;node.textContent=node.dataset.tab==='people'?`Pessoas (${state.members.length})`:`Convites (${state.invitations.length})`;}
   const current=statusFilter.value;statusFilter.replaceChildren();
   for(const [value,label]of tab==='people'?[['all','Todos os status'],['active','Ativos'],['inactive','Sem acesso']]:[['all','Todos os status'],['pending','Pendentes'],['accepted','Aceitos'],['expired','Expirados'],['revoked','Revogados'],['failed','Falha no envio']]){const option=el('option',label);option.value=value;statusFilter.append(option);}statusFilter.value=[...statusFilter.options].some(option=>option.value===current)?current:'all';
   content.setAttribute('aria-labelledby','tc-tab-'+tab);renderList();
@@ -76,7 +78,7 @@ function renderList(){
 function empty(title,copy,action){const node=el('div',undefined,'tc-empty');node.append(symbol(tab==='people'?'users':'send'),el('h2',title),el('p',copy));if(action)node.append(action);content.append(node);}
 function renderPeople(){
   const filter=statusFilter.value,people=state.members.filter(person=>matches(person)&&(filter==='all'||(filter==='active'?person.active:!person.active)));
-  if(!people.length){empty('Nenhuma pessoa encontrada',search.value?'Experimente buscar outro nome ou e-mail.':'Convide as pessoas que vão fazer parte da sua operação.',state.canManage&&!search.value?actionIcon('Convidar pessoa','users',()=>openMemberEditor(),'tc-button tc-primary'):null);return;}
+  if(!people.length){empty('Nenhuma pessoa encontrada',search.value?'Experimente buscar outro nome ou e-mail.':'Confira os filtros da lista.',canUseInvitations()&&!search.value?actionIcon('Convidar pessoa','users',()=>openMemberEditor(),'tc-button tc-primary'):null);return;}
   const table=el('table',undefined,'tc-table'),thead=el('thead'),heading=el('tr');
   for(const text of ['Pessoa','Função e permissões','Status','']){const th=el('th',text);th.scope='col';if(!text)th.append(el('span','Ações','tc-sr-only'));heading.append(th);}thead.append(heading);const tbody=el('tbody');
   for(const person of people){const row=el('tr');const identity=el('td'),personBox=el('div',undefined,'tc-person'),details=el('div');const name=el('div',undefined,'tc-person-name');name.append(el('strong',person.name||person.email));if(person.id===session?.id)name.append(badge('Você'));if(person.protectedOwner)name.append(badge('Responsável','blue'));details.append(name,el('span',person.email));personBox.append(avatar(person.name||person.email),details);identity.append(personBox);
@@ -107,9 +109,9 @@ async function load({silent=false}={}){
   try{
     session=window.crmAccess?.user?.()||window.crmSessionUser?.()||session||await window.crmSessionReady;
     const [permissions,team]=await Promise.all([api('/permissions'),api('/team')]);
-    const invitations=team.canManage?await api('/team/invitations'):{invitations:[]};
+    const invitations=team.canManage&&team.invitationsAvailable!==false?await api('/team/invitations'):{invitations:[]};
     if(request!==epoch||root.hidden)return;
-    state={...state,...permissions,...team,invitations:Array.isArray(invitations)?invitations:invitations.invitations||[],mailReadiness:invitations.mail||null};
+    state={...state,...permissions,...team,invitationsAvailable:team.invitationsAvailable!==false,invitations:Array.isArray(invitations)?invitations:invitations.invitations||[],mailReadiness:invitations.mail||null};
     render();
   }catch(error){if(request===epoch){report(error.message,true);if(!state.catalog.length){content.replaceChildren();empty('Não foi possível carregar a equipe','Verifique sua conexão e tente novamente.',button('Tentar novamente',()=>load(),'tc-button tc-primary'));}}}
   finally{if(request===epoch)root.removeAttribute('aria-busy');}

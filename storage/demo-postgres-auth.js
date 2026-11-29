@@ -1,6 +1,7 @@
 import { AuthError, assertWorkspaceIdentity } from '../auth.js';
 import { formatAuthCookie, hashAuthToken, readAuthCookie, sessionTtlMs } from '../auth-session.js';
 import { isPostgresWorkspaceId } from './postgres.js';
+import { hasPermission, permissionMetadata } from '../permissions.js';
 
 const tokenHashFor = request => {
   const token = readAuthCookie(request);
@@ -10,18 +11,22 @@ const sessionRequired = () => new AuthError(401, 'Entre na sua conta para contin
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
 export function createDemoPostgresAuth({ identity, sessions, clock = Date.now }) {
-  async function readSessionContext(request) {
+  async function readSessionContext(request, tx) {
     const hash = tokenHashFor(request);
-    const scope = hash && await sessions.read(hash);
+    const scope = hash && await sessions.read(hash, tx);
     if (!scope) return null;
-    const member = await identity.browserIdentity(scope.workspaceId, scope.userId);
+    const member = await identity.browserIdentity(scope.workspaceId, scope.userId, tx);
     return member?.accessVersion === scope.accessVersion ? { user: member.user, hash, expiresAt: scope.expiresAt } : null;
   }
 
-  async function requireContext(request) {
-    const session = await readSessionContext(request);
+  async function requireContext(request, tx) {
+    const session = await readSessionContext(request, tx);
     if (!session) throw sessionRequired();
     return session;
+  }
+
+  function requireCapability(user, capability) {
+    if (!hasPermission(user, capability)) throw new AuthError(403, 'Seu acesso não permite esta ação nesta empresa.', 'permission_denied');
   }
 
   async function requireWorkspace(request, expectedWorkspace) {
@@ -80,6 +85,33 @@ export function createDemoPostgresAuth({ identity, sessions, clock = Date.now })
       try {
         if (method === 'GET' && path === '/api/auth/status') json(response, 200, identity.status());
         else if (method === 'GET' && path === '/api/auth/me') json(response, 200, { user: (await requireContext(request)).user });
+        else if (method === 'GET' && path === '/api/permissions') {
+          await requireWorkspace(request);
+          json(response, 200, permissionMetadata());
+        }
+        else if (method === 'GET' && path === '/api/team') {
+          const user = await requireWorkspace(request);
+          requireCapability(user, 'team.view');
+          const members = await identity.team(user.workspaceId);
+          const current = await requireWorkspace(request, user.workspaceId);
+          requireCapability(current, 'team.view');
+          json(response, 200, { members, canManage: hasPermission(current, 'team.manage'),
+            grantablePermissions: current.permissions, invitationsAvailable: false });
+        } else if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) {
+          const user = await requireWorkspace(request);
+          requireCapability(user, 'team.manage');
+          let userId;
+          try { userId = decodeURIComponent(path.split('/').at(-1)); }
+          catch { throw new AuthError(400, 'Informe um identificador de usuário válido.'); }
+          const data = await readJson(request);
+          const result = await identity.updateTeamMember({ workspaceId: user.workspaceId, userId, data,
+            requireActor: async tx => {
+              const { user: current } = await requireContext(request, tx);
+              assertWorkspaceIdentity(request, current, user.workspaceId);
+              return current;
+            } });
+          json(response, 200, result);
+        }
         else if (method === 'POST' && (path === '/api/auth/login' || path === '/api/accounts/switch')) {
           const data = await readJson(request, 8192);
           const { user, cookie } = path === '/api/auth/login' ? await login(data, request) : await switchWorkspace(data.workspaceId, request);

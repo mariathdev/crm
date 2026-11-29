@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import pg from 'pg';
 import { createAuth } from '../auth.js';
-import { membershipContext } from '../storage/demo-auth-identity.js';
 import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
@@ -512,24 +511,23 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     legacyOwnerCookie = cookieHeader(identity.login({ email: ownerEmail, password }, loginRequest).cookies);
     schedulerId = identity.team('default').find(item => item.email === schedulerEmail).id;
   } finally { identity.close(); }
-  async function changePostgresScheduler(active) {
-    const context = membershipContext('default', schedulerId);
-    await withWorkspaceTransaction(pool, 'default', async tx => {
+  function schedulerEnvelope() {
+    return withWorkspaceTransaction(pool, 'default', async tx => {
       const { rows: [row] } = await tx.query(`SELECT envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
-        FROM crm.auth_workspace_membership WHERE workspace_id=$1 AND user_id=$2 FOR UPDATE`, ['default', schedulerId]);
-      const previous = await encryption.open(context, row);
-      const sealed = await encryption.seal(context, { ...previous, active, permissionRevision: previous.permissionRevision + 1 });
-      const updated = await tx.query(`UPDATE crm.auth_workspace_membership SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
-        WHERE workspace_id=$1 AND user_id=$2`, ['default', schedulerId, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext]);
-      assert.equal(updated.rowCount, 1);
+        FROM crm.auth_workspace_membership WHERE workspace_id=$1 AND user_id=$2`, ['default', schedulerId]);
+      return row;
     });
   }
-  function changeLegacyScheduler(active) {
-    const legacyAuth = createAuth({ directory: dataDirectory, ownerEmail });
-    try {
-      legacyAuth.updateTeamMember(schedulerId, { active }, { ...loginRequest, headers: { cookie: legacyOwnerCookie } });
-    } finally { legacyAuth.close(); }
+  async function replaceSchedulerEnvelope({ version, keyId, nonce, tag, ciphertext }) {
+    const result = await withWorkspaceTransaction(pool, 'default', tx => tx.query(
+      `UPDATE crm.auth_workspace_membership SET envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
+       WHERE workspace_id=$1 AND user_id=$2`, ['default', schedulerId, version, keyId, nonce, tag, ciphertext]));
+    assert.equal(result.rowCount, 1);
   }
+  const originalScheduler = await schedulerEnvelope();
+  const patchScheduler = (api, cookie, data) => api('/api/team/' + schedulerId, data, cookie, {}, 'PATCH');
+  const sourceIdentityDigest = () => createHash('sha256').update(readFileSync(legacyAuthFile)).digest('hex');
+  const frozenIdentity = sourceIdentityDigest();
   async function withoutLegacyAuth(run) {
     renameSync(legacyAuthFile, legacyAuthFile + '.hold');
     try { return await run(); }
@@ -562,6 +560,10 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await assert.rejects(pool.query('SELECT crm.reset_auth_sessions()'), { code: '42501' });
     assert.equal((await api('/api/auth/me', undefined, owner.cookie)).status, 200);
     assert.equal((await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, restricted.cookie)).status, 403);
+    assert.equal((await api('/api/team', undefined, restricted.cookie)).status, 403);
+    assert.equal((await patchScheduler(api, restricted.cookie, { active: false })).status, 403);
+    assert.equal((await api('/api/team/owner', { active: false }, owner.cookie, {}, 'PATCH')).status, 409);
+    assert.equal((await patchScheduler(api, owner.cookie, { active: 'false' })).status, 400);
     assert.equal((await pool.query('SELECT count(*)::integer AS total FROM crm.auth_identity')).rows[0].total, 0);
     for (const [email, status] of [['rate-prova@example.test', 401], [disabledMemberEmail, 403]]) {
       const attempts = await Promise.all(Array.from({ length: 10 }, () => api('/api/auth/login', { email, password })));
@@ -584,6 +586,10 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
         assert.equal((await api('/api/auth/logout', {}, cookie)).status, 409);
         assert.equal(await sessionRow(cookie), undefined);
         assert.equal((await sessionRow(switched.cookie)).expires_at, storedSession.expires_at);
+        assert.equal((await patchScheduler(api, switched.cookie, { active: false })).status, 404);
+        const peerTeam = await api('/api/team', undefined, switched.cookie);
+        assert.equal(peerTeam.status, 200, peerTeam.body);
+        assert.deepEqual(JSON.parse(peerTeam.body).members.map(member => member.id), ['owner']);
         cookie = switched.cookie;
       }
       const response = await api('/api/leads/2', payloads[index], cookie, key);
@@ -673,6 +679,12 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(blocked.status, 201, blocked.body);
     assert.equal(JSON.parse(scheduled.body).status, 'pending');
     assert.equal(JSON.parse(blocked.body).status, 'pending');
+    const revoked = await patchScheduler(api, ownerCookie, { active: false });
+    assert.equal(revoked.status, 200, revoked.body);
+    assert.equal(JSON.parse(revoked.body).member.permissionRevision, 2);
+    assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
+    assert.equal((await pool.query('SELECT 1 FROM crm.auth_membership_history')).rowCount, 0);
+    await assert.rejects(withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.auth_membership_history')), { code: '42501' });
     const logout = await api('/api/auth/logout', {}, cookie);
     assert.equal(logout.status, 200, logout.body);
     assert.equal(await sessionRow(cookie), undefined);
@@ -686,12 +698,16 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(failedWithPending.code, 1);
   assert.ok(failedWithPending.stderr.includes('DEMO_ROLLBACK_PENDING'));
   assert.deepEqual(sourceDigests(), frozen);
-  await changePostgresScheduler(false);
-  const divergentIdentity = await runConfiguredRollback(dataDirectory);
-  assert.equal(divergentIdentity.code, 1);
-  assert.ok(divergentIdentity.stderr.includes('DEMO_IDENTITY_MISMATCH'));
-  assert.deepEqual(sourceDigests(), frozen);
-  changeLegacyScheduler(false);
+  assert.equal(sourceIdentityDigest(), frozenIdentity);
+  const revokedScheduler = await schedulerEnvelope();
+  await replaceSchedulerEnvelope(originalScheduler);
+  try {
+    const divergentIdentity = await runConfiguredRollback(dataDirectory);
+    assert.equal(divergentIdentity.code, 1);
+    assert.ok(divergentIdentity.stderr.includes('DEMO_IDENTITY_MISMATCH'));
+    assert.deepEqual(sourceDigests(), frozen);
+    assert.equal(sourceIdentityDigest(), frozenIdentity);
+  } finally { await replaceSchedulerEnvelope(revokedScheduler); }
   const intents = createSendIntentRepository({ pool, keyProvider: fixtureKeys(configuration.secret, configuration.directory),
     recordConfirmation: async () => assert.fail('A associação sem autorização foi executada.') });
   const unmarked = await intents.enqueue('default', { kind: 'manual-message', commandId: randomUUID(), availableAt: timestamp,
@@ -739,14 +755,34 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     assert.equal(unaffected.status, 200, unaffected.body);
     assert.ok(!JSON.parse(unaffected.body).schedules.some(row => row.id === unmarked.jobId));
     assert.equal((await api('/api/leads/3/scheduled/' + unmarked.jobId, undefined, defaultOwner.cookie, {}, 'DELETE')).status, 409);
-    await changePostgresScheduler(true);
+    const enabled = await patchScheduler(api, defaultOwner.cookie, { active: true, jobRole: 'comercial', permissions: ['leads.view'] });
+    assert.equal(enabled.status, 200, enabled.body);
+    assert.equal(JSON.parse(enabled.body).member.permissionRevision, 3);
     assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
     const freshScheduler = await api('/api/auth/login', { email: schedulerEmail, password });
     assert.equal(freshScheduler.status, 200, freshScheduler.body);
     assert.equal((await api('/api/auth/me', undefined, freshScheduler.cookie)).status, 200);
+    const edits = await Promise.all([
+      patchScheduler(api, defaultOwner.cookie, { active: false }),
+      patchScheduler(api, defaultOwner.cookie, { name: 'Atendente revisado' })
+    ]);
+    assert.deepEqual(edits.map(edit => edit.status), [200, 200]);
+    assert.deepEqual(edits.map(edit => JSON.parse(edit.body).member.permissionRevision).sort(), [4, 5]);
+    assert.equal((await api('/api/auth/me', undefined, freshScheduler.cookie)).status, 401);
+    const { rows: events } = await withWorkspaceTransaction(pool, 'default', tx => tx.query(
+      'SELECT revision, ciphertext FROM crm.auth_membership_history WHERE user_id=$1 ORDER BY revision', [schedulerId]));
+    assert.deepEqual(events.map(row => row.revision), ['2', '3', '4', '5']);
+    assert.ok(events.every(row => !row.ciphertext.includes(Buffer.from('Atendente revisado'))));
     assert.equal(existsSync(legacyAuthFile), false);
   }, { demoWriter: true, ffmpegPath: join(dataDirectory, 'ffmpeg-unavailable') }));
-  changeLegacyScheduler(true);
+  const latestScheduler = await schedulerEnvelope();
+  await replaceSchedulerEnvelope(originalScheduler);
+  try {
+    await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+      assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 500);
+      assert.equal((await api('/api/auth/login', { email: schedulerEmail, password })).status, 500);
+    }, { demoWriter: true }));
+  } finally { await replaceSchedulerEnvelope(latestScheduler); }
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
@@ -899,7 +935,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   for (const restored of [5, 0]) {
     const report = await runConfiguredRollback(dataDirectory);
     assert.equal(report.code, 0, report.stderr);
-    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 6 }) });
+    assert.deepEqual(JSON.parse(report.stdout), { workspaces: 2, restored, ...(restored && { restoredSchedules: 6, restoredMemberships: 1 }) });
     assert.ok(existsSync(marker));
   }
   await withServer(dataDirectory, null, async api => {
@@ -914,6 +950,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/me', undefined, legacyOwnerCookie)).status, 401);
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    assert.equal((await api('/api/auth/login', { email: schedulerEmail, password })).status, 403);
+    const team = await api('/api/team', undefined, owner.cookie);
+    const scheduler = JSON.parse(team.body).members.find(member => member.id === schedulerId);
+    assert.equal(scheduler.active, false);
+    assert.equal(scheduler.permissionRevision, 5);
+    assert.equal(scheduler.jobRole, 'comercial');
+    assert.equal(scheduler.name, 'Atendente revisado');
+    assert.deepEqual(scheduler.permissions, ['leads.view']);
     let cookie = owner.cookie;
     for (const [index, workspace] of workspaces.entries()) {
       if (index) cookie = (await api('/api/accounts/switch', { workspaceId: workspace.id }, cookie)).cookie;

@@ -61,12 +61,11 @@ if(demoOperations) {
     let report;
     if (importDemoIdentity) report = await demoWriter.importAuthIdentity();
     else if (revertDemo) {
-      await demoWriter.assertReturnIdentity();
+      const identityReturn = await demoWriter.planReturnIdentity();
       report = await demoWriter.restoreHistory(workspaces);
       await demoWriter.resetSessions();
-      const legacyAuth = createAuth(authOptions);
-      try { legacyAuth.revokeBrowserSessions(); }
-      finally { legacyAuth.close(); }
+      const restoredMemberships = demoWriter.applyReturnIdentity(identityReturn);
+      if (restoredMemberships) report.restoredMemberships = restoredMemberships;
     }
     else if (importDemoSchedules) report = await importDemoLegacySchedules(workspaces, runtimeFor);
     else if (indexDemoMedia) {

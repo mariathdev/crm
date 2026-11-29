@@ -557,6 +557,29 @@ with tempfile.TemporaryDirectory(prefix='follow-team-qa-') as temporary:
                 check('SMTP failure stays visible in the invitation form and is never shown as a sent email',
                       ui_failed['deliveryStatus'] == 'failed')
                 sink.reject = False
+                team_only = owner.new_page()
+                team_only.on('pageerror', lambda error: page_errors.append(str(error)))
+                invitation_reads = []
+
+                def team_without_invitations(route):
+                    response = route.fetch()
+                    route.fulfill(response=response, json={**response.json(), 'invitationsAvailable': False})
+
+                def unexpected_invitation_read(route):
+                    invitation_reads.append(route.request.method)
+                    route.fulfill(status=409, json={'error': 'Convites indisponíveis.'})
+
+                team_only.route('**/api/team', team_without_invitations)
+                team_only.route('**/api/team/invitations', unexpected_invitation_read)
+                team_only.goto(BASE, wait_until='networkidle')
+                team_only.locator('#nav-team').click()
+                expect(team_only.get_by_role('button', name='Editar acesso').first).to_be_visible()
+                expect(team_only.get_by_role('button', name='Convidar pessoa', exact=True)).to_have_count(0)
+                expect(team_only.get_by_role('tab', name=re.compile('Convites'))).to_have_count(0)
+                team_only.get_by_role('button', name='Editar acesso').first.click()
+                expect(team_only.locator('dialog.tc-member-dialog[open]')).to_be_visible()
+                check('The team editor loads when invitation management is unavailable', not invitation_reads)
+                team_only.close()
             check('No browser JavaScript runtime errors occurred', not page_errors)
             print(json.dumps({'passed': len(checks), 'pageErrors': page_errors}, ensure_ascii=False))
             browser.close()
