@@ -25,11 +25,20 @@ function field(label, input, help) { const wrap = make('label', undefined, 'wf-f
 function textInput(value = '', placeholder = '') { const e = make('input'); e.value = value ?? ''; e.placeholder = placeholder; return e; }
 function selectInput(entries, value) { const e = make('select'); for (const [id, label] of entries) { const o = make('option', label); o.value = id; e.append(o); } e.value = value ?? ''; return e; }
 function textarea(value = '', placeholder = '', rows = 4) { const e = make('textarea'); e.value = value ?? ''; e.placeholder = placeholder; e.rows = rows; return e; }
-async function api(path, method = 'GET', data) {
- const response = await fetch('/api' + path, { method, headers: data === undefined ? {} : { 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
+async function api(path, method = 'GET', data, extraHeaders = {}) {
+ const headers = data === undefined ? extraHeaders : { ...extraHeaders, 'Content-Type': 'application/json' };
+ const response = await fetch('/api' + path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
  if (response.status === 401) { location.assign('/login'); throw new Error('Entre novamente para continuar.'); }
  let result; try { result = await response.json(); } catch { throw new Error('O servidor não respondeu como esperado.'); }
  if (!response.ok) throw new Error(result.error || result.message || 'Não foi possível concluir esta ação.');
+ return result;
+}
+async function writeDraft(path, method, payload) {
+ const slot=method+' '+path,request=JSON.stringify(payload),existing=pendingDraftWrites.get(slot);
+ const key=existing?.request===request?existing.key:crypto.randomUUID();
+ pendingDraftWrites.set(slot,{request,key});
+ const result=await api(path,method,payload,{'Idempotency-Key':key});
+ if(pendingDraftWrites.get(slot)?.key===key)pendingDraftWrites.delete(slot);
  return result;
 }
 const section = make('section', undefined, 'wf-workspace'); section.id = 'workflows-workspace'; section.hidden = true; section.setAttribute('aria-label', 'Automações'); $('.workspace').append(section);
@@ -38,6 +47,8 @@ let selectedId, linkFrom, dirty = false, busy = false, zoom = 1, currentTab = 'a
 let viewport, scene, lines, inspector, listContainer, statusLine, countLabel, saveButton, undoStack = [], redoStack = [], selectionPanel = 'block';
 let opened = false, renderRequest = 0, dashboardError = '', loadRequest = 0;
 let archiveOnly = null, archiveCursors = [0], nextArchivePage = null, archiveDialog, loadingDashboard = false;
+let draftMode = false, createFlowDialog;
+const pendingDraftWrites = new Map();
 let pointerGesture, blockPicker, suppressPointerClick;
 const canEditFlow = () => Boolean(window.crmAccess?.can('automations.manage') ?? window.crmSessionUser?.()?.permissions?.includes('automations.manage'));
 const canAddType = type => Boolean(types[type]) && canEditFlow() && (type !== 'http' || Boolean(window.crmAccess?.can('integrations.manage') ?? window.crmSessionUser?.()?.permissions?.includes('integrations.manage')));
@@ -122,26 +133,38 @@ async function loadSupporting() {
  if(!stages.length)stages=(pipelines.find(item=>item.isDefault)||pipelines[0])?.stages||[];
 }
 window.openWorkflowStudio = async () => {
- announcement(); if (flow && dirty) { try { await loadSupporting(); } catch {} renderEditor(); return; }
+ announcement();
+ if(flow&&dirty){
+  const editor=flow,request=++renderRequest;
+  try{await loadSupporting();}catch{}
+  if(request===renderRequest&&editor===flow)renderEditor();
+  return;
+ }
  flow = undefined; selectedId = undefined; dirty = false;
- await loadWorkflowPage([0]);
+ await loadWorkflowPage([0],draftMode);
 };
-async function loadWorkflowPage(cursors) {
+async function loadWorkflowPage(cursors, drafts = false) {
  const request = ++loadRequest;
+ renderRequest++;
  loadingDashboard = true;
  renderDashboard(true);
  try {
   const after = cursors.at(-1);
-  const snapshot = await api('/workflows' + (after ? '?after=' + after : ''));
+  const query = new URLSearchParams();
+  if(drafts)query.set('drafts','1');
+  if(after)query.set('after',after);
+  const snapshot = await api('/workflows' + (query.size ? '?' + query : ''));
   if (request !== loadRequest) return;
   const archived = snapshot.archiveOnly === true;
-  if (!archived && !Array.isArray(snapshot)) throw new Error('Catálogo de automações indisponível.');
+  const writingDrafts = snapshot.draftOnly === true;
+  if (!archived && !writingDrafts && !Array.isArray(snapshot)) throw new Error('Catálogo de automações indisponível.');
   if (!archived) await loadSupporting();
   if (request !== loadRequest) return;
   archiveOnly = archived;
+  draftMode = writingDrafts;
   archiveCursors = cursors;
   nextArchivePage = snapshot.nextAfter ?? null;
-  if (archiveOnly) currentTab = 'all';
+  if (archiveOnly||draftMode) currentTab = 'all';
   flows = Array.isArray(snapshot) ? snapshot : snapshot.flows;
   dashboardError = '';
   renderDashboard();
@@ -165,6 +188,19 @@ function dashboardHeader(loading) {
   const summary = make('div');
   summary.append(make('h1', 'Automações arquivadas'),make('p','Gatilhos e efeitos pausados neste ambiente.','wf-muted'));
   intro.append(summary);
+  if(!loading)intro.append(button('Rascunhos',()=>switchWorkflowCatalog(true),'wf-outline-button'));
+  return intro;
+ }
+ if(draftMode){
+  const summary=make('div');
+  summary.append(make('h1','Rascunhos de automação'),make('p','Gatilhos e efeitos pausados neste ambiente.','wf-muted'));
+  intro.append(summary);
+  if(!loading){
+   const actions=make('div',undefined,'wf-row-actions');
+   actions.append(button('Catálogo arquivado',()=>switchWorkflowCatalog(false),'wf-outline-button'));
+   if(canEditFlow())actions.append(button('Criar automação',createDialog,'wf-primary'));
+   intro.append(actions);
+  }
   return intro;
  }
  const text = make('div'); text.append(make('p', 'AUTOMAÇÕES QUE MOVEM SEU NEGÓCIO', 'wf-eyebrow'), make('h1', 'Cada conversa, um próximo passo.'), make('p', 'Desenhe jornadas com mensagens, inteligência e ações conectadas.', 'wf-muted'));
@@ -175,6 +211,10 @@ function dashboardHeader(loading) {
   intro.append(create);
  }
  return intro;
+}
+function switchWorkflowCatalog(drafts){
+ search='';
+ void loadWorkflowPage([0],drafts);
 }
 function renderDashboard(loading = false) {
  cancelPointerGesture();closeBlockPicker();
@@ -188,17 +228,17 @@ function renderDashboard(loading = false) {
  }
  const metrics = make('div', undefined, 'wf-summary');
  for (const [name, value, caption] of [['Fluxos criados', flows.length, 'Jornadas do seu workspace'], ['Automações ativas', flows.filter(item => item.enabled).length, 'Prontas para receber seus contatos'], ['Blocos disponíveis', Object.keys(types).length, 'Do primeiro olá às suas integrações']]) { const item = make('div'); item.append(make('span', name), make('strong', String(value)), make('small', caption)); metrics.append(item); }
- if(!archiveOnly)section.append(metrics);
+ if(!archiveOnly&&!draftMode)section.append(metrics);
  const heading = make('div', undefined, 'wf-list-toolbar'), tabs = make('div', undefined, 'wf-filter-tabs');
  for (const [id, label] of [['all', 'Todos os fluxos'], ['active', 'Ativos'], ['draft', 'Rascunhos']]) { const e = button(label, () => { currentTab = id; renderDashboard(); }); e.setAttribute('aria-pressed', String(currentTab === id)); tabs.append(e); }
- const input = textInput(search, 'Buscar automação…'); input.type = 'search'; input.setAttribute('aria-label', 'Buscar automações'); input.oninput = () => { search = input.value; renderFlowList(); }; const searchBox = make('div', undefined, 'wf-dashboard-search'); searchBox.append(ico('search'), input); if(!archiveOnly)heading.append(tabs); heading.append(searchBox); section.append(heading);
+ const input = textInput(search, 'Buscar automação…'); input.type = 'search'; input.setAttribute('aria-label', 'Buscar automações'); input.oninput = () => { search = input.value; renderFlowList(); }; const searchBox = make('div', undefined, 'wf-dashboard-search'); searchBox.append(ico('search'), input); if(!archiveOnly&&!draftMode)heading.append(tabs); heading.append(searchBox); section.append(heading);
  statusLine = make('p', dashboardError, 'wf-status'); statusLine.setAttribute('role', dashboardError ? 'alert' : 'status'); statusLine.dataset.error = String(Boolean(dashboardError)); section.append(statusLine);
  listContainer = make('div', undefined, 'wf-flow-grid'); section.append(listContainer);
  renderFlowList();
- if(archiveOnly){
+ if(archiveOnly||draftMode){
   const pagination=make('div',undefined,'wf-list-toolbar');
-  if(archiveCursors.length>1)pagination.append(button('Página anterior',()=>loadWorkflowPage(archiveCursors.slice(0,-1)),'wf-outline-button'));
-  if(Number.isInteger(nextArchivePage))pagination.append(button('Próxima página',()=>loadWorkflowPage([...archiveCursors,nextArchivePage]),'wf-outline-button'));
+  if(archiveCursors.length>1)pagination.append(button('Página anterior',()=>loadWorkflowPage(archiveCursors.slice(0,-1),draftMode),'wf-outline-button'));
+  if(Number.isInteger(nextArchivePage)||typeof nextArchivePage==='string')pagination.append(button('Próxima página',()=>loadWorkflowPage([...archiveCursors,nextArchivePage],draftMode),'wf-outline-button'));
   if(pagination.childElementCount)section.append(pagination);
   return;
  }
@@ -208,7 +248,7 @@ function renderDashboard(loading = false) {
 function renderFlowList() {
  const visible = flows.filter(item => (currentTab === 'all' || (currentTab === 'active' ? item.enabled : !item.enabled)) && item.name.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')));
  listContainer.replaceChildren();
- if (!visible.length) { const empty = make('div', undefined, 'wf-empty-dashboard'); empty.append(make('div', undefined, 'wf-feature-icon'), make('h2', search || archiveOnly ? 'Nenhuma jornada encontrada' : 'Seu próximo fluxo começa aqui'), make('p', search ? 'Experimente outro nome ou filtro.' : archiveOnly ? 'Os fluxos importados aparecem neste catálogo.' : 'Crie uma experiência de atendimento com o jeito do seu negócio.')); if(!archiveOnly)empty.append(button('Criar minha primeira automação', () => createDialog(), 'wf-primary')); empty.firstChild.append(ico('workflow')); listContainer.append(empty); return; }
+ if (!visible.length) { const empty = make('div', undefined, 'wf-empty-dashboard'); empty.append(make('div', undefined, 'wf-feature-icon'), make('h2', search || archiveOnly || draftMode ? 'Nenhuma jornada encontrada' : 'Seu próximo fluxo começa aqui'), make('p', search ? 'Experimente outro nome ou filtro.' : archiveOnly ? 'Os fluxos importados aparecem neste catálogo.' : draftMode ? 'Os rascunhos desta empresa aparecem aqui.' : 'Crie uma experiência de atendimento com o jeito do seu negócio.')); if(!archiveOnly&&canEditFlow())empty.append(button('Criar minha primeira automação', () => createDialog(), 'wf-primary')); empty.firstChild.append(ico('workflow')); listContainer.append(empty); return; }
  for (const item of visible) {
   const card = make('article', undefined, 'wf-flow-card'), top = make('div', undefined, 'wf-flow-card-top'), symbol = make('span', undefined, 'wf-flow-symbol'); symbol.append(ico(item.trigger?.type === 'webhook' ? 'plug' : 'workflow'));
   top.append(symbol, make('span', item.archived ? 'Arquivada' : item.enabled ? 'Ativo' : 'Rascunho', 'wf-badge ' + (item.enabled ? 'is-active' : '')));
@@ -218,7 +258,11 @@ function renderFlowList() {
   const footer = make('div', undefined, 'wf-flow-card-footer'); footer.append(make('span', `${item.graph?.nodes?.length || item.nodeCount || 0} blocos`));
   const actions = make('div', undefined, 'wf-row-actions');
   if(item.archived)actions.append(button('Consultar fluxo',()=>openArchivedFlow(item),'wf-small-button'));
-  else actions.append(iconButton('copy', 'Duplicar ' + item.name, () => duplicateFlow(item)), iconButton('trash', 'Excluir ' + item.name, () => deleteFlow(item)), button('Abrir fluxo', () => openFlow(item.id), 'wf-small-button'));
+  else {
+   if(canEditFlow())actions.append(iconButton('copy','Duplicar '+item.name,()=>duplicateFlow(item)),
+    iconButton('trash','Excluir '+item.name,()=>deleteFlow(item)));
+   actions.append(button('Abrir fluxo',()=>openFlow(item.id),'wf-small-button'));
+  }
   footer.append(actions);
   card.append(top, open, details, footer); listContainer.append(card);
  }
@@ -287,17 +331,68 @@ async function renderArchivedHistory(region,dialog,request,definition,cursors){
   if(dialog.open&&request===loadRequest)region.replaceChildren(make('p',error.message,'wf-status'));
  }
 }
-async function deleteFlow(item) { if (!window.confirm(`Excluir a automação “${item.name}”? As execuções pendentes serão interrompidas.`)) return; try { await api('/workflows/' + item.id, 'DELETE'); flows = flows.filter(flow => flow.id !== item.id); renderDashboard(); notify('Automação excluída.'); } catch (error) { notify(error.message, true); } }
-async function duplicateFlow(item) { try { const source = item.graph ? item : await api('/workflows/' + item.id); const copy = await api('/workflows', 'POST', { name: source.name.slice(0, 90) + ' · cópia', trigger: deep(source.trigger), graph: deep(source.graph), enabled: false }); flows.unshift(copy); await openFlow(copy.id); notify('Cópia criada como rascunho.'); } catch (error) { notify(error.message, true); } }
+const workflowPath=(id,drafts=draftMode)=>'/workflows/'+encodeURIComponent(id)+(drafts?'?drafts=1':'');
+async function deleteFlow(item) {
+ const confirmed=window.confirm(item.nativeDraft?`Retirar o rascunho “${item.name}”?`:`Excluir a automação “${item.name}”? As execuções pendentes serão interrompidas.`);
+ if(!confirmed)return;
+ const generation=loadRequest;
+ try{
+  if(item.nativeDraft)await writeDraft(workflowPath(item.id,true),'DELETE',{version:item.version});
+  else await api(workflowPath(item.id,false),'DELETE');
+  if(generation!==loadRequest)return;
+  flows=flows.filter(flow=>flow.id!==item.id);
+  renderDashboard();
+  notify('Automação excluída.');
+ }catch(error){if(generation===loadRequest)notify(error.message,true);}
+}
+async function createFlow(payload,drafts=draftMode){
+ const result=drafts?await writeDraft('/workflows','POST',payload):await api('/workflows','POST',payload);
+ return result.flow||result;
+}
+async function duplicateFlow(item) {
+ const generation=loadRequest;
+ try{
+  const opened=item.graph?item:await api(workflowPath(item.id,Boolean(item.nativeDraft)));
+  const source=opened.flow||opened;
+  if(generation!==loadRequest)return;
+  const copy=await createFlow({name:source.name.slice(0,90)+' · cópia',trigger:deep(source.trigger),
+   graph:deep(source.graph),enabled:false},Boolean(item.nativeDraft));
+  if(generation!==loadRequest)return;
+  flows.unshift(copy);
+  await openFlow(copy.id);
+  notify('Cópia criada como rascunho.');
+ }catch(error){if(generation===loadRequest)notify(error.message,true);}
+}
 function modal(title, className = '') { const dialog = make('dialog', undefined, 'wf-dialog ' + className); const top = make('div', undefined, 'wf-dialog-heading'); top.append(make('h2', title), iconButton('x', 'Fechar', () => dialog.close())); dialog.append(top); document.body.append(dialog); dialog.addEventListener('close', () => dialog.remove()); dialog.addEventListener('click', event => { if (event.target !== dialog) return; const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); }); return dialog; }
 function createDialog() {
+ if(!canEditFlow()||archiveOnly!==false)return;
  const dialog = modal('O que sua próxima automação vai fazer?', 'wf-create-dialog'); dialog.append(make('p', 'Escolha um ponto de partida. Você pode personalizar todos os blocos.', 'wf-muted'));
+ createFlowDialog=dialog;
+ dialog.addEventListener('close',()=>{if(createFlowDialog===dialog)createFlowDialog=undefined;},{once:true});
  const name = textInput('Nova automação', 'Nome da automação'); name.maxLength = 100; dialog.append(field('Nome da jornada', name));
  const options = make('div', undefined, 'wf-template-grid'); let kind = 'blank';
  for (const [id, symbol, title, desc] of [['blank', 'plus', 'Começar do zero', 'Uma tela em branco para suas ideias.'], ['welcome', 'messages', 'Receber e qualificar', 'Boas-vindas e escolhas para conhecer o lead.'], ['followup', 'clock', 'Acompanhar interesse', 'Mensagem, espera e condição para dar continuidade.'], ['webhook', 'plug', 'Conectar um sistema', 'Uma entrada externa para iniciar a conversa.']]) {
   const option = button('', () => { kind = id; for (const item of options.children) item.setAttribute('aria-pressed', String(item === option)); }, 'wf-template'); option.setAttribute('aria-pressed', String(id === kind)); option.append(ico(symbol), make('strong', title), make('span', desc)); options.append(option);
  }
- dialog.append(options); const status = make('p', '', 'wf-status'); status.setAttribute('role', 'status'); const create = button('Criar e abrir construtor', async () => { create.disabled = true; try { const payload = template(kind, name.value.trim()); const saved = await api('/workflows', 'POST', payload); flows.unshift(saved); dialog.close(); await openFlow(saved.id); } catch (error) { status.textContent = error.message; status.dataset.error = 'true'; } finally { create.disabled = false; } }, 'wf-primary'); const foot = make('div', undefined, 'wf-dialog-footer'); foot.append(status, create); dialog.append(foot); dialog.showModal(); name.select();
+ const generation=loadRequest,targetDraftMode=draftMode;
+ let attempt;
+ const status=make('p','','wf-status');status.setAttribute('role','status');
+ const create=button('Criar e abrir construtor',async()=>{
+  if(generation!==loadRequest)return;
+  create.disabled=true;
+  try{
+   const title=name.value.trim();
+   if(!attempt||attempt.kind!==kind||attempt.title!==title)attempt={kind,title,payload:template(kind,title)};
+   const saved=await createFlow(attempt.payload,targetDraftMode);
+   if(generation!==loadRequest||!dialog.open)return;
+   flows.unshift(saved);
+   dialog.close();
+   await openFlow(saved.id);
+  }catch(error){status.textContent=error.message;status.dataset.error='true';}
+  finally{create.disabled=false;}
+ },'wf-primary');
+ const foot=make('div',undefined,'wf-dialog-footer');foot.append(status,create);
+ dialog.append(options,foot);dialog.showModal();name.select();
 }
 function template(kind, name) {
  if (!name) throw new Error('Dê um nome à sua automação.');
@@ -316,8 +411,8 @@ function template(kind, name) {
 async function openFlow(id) {
  if (flow?.id !== id && !checkUnsaved()) return;
  const request = ++renderRequest; notify('Abrindo automação…');
- try { const result = await api('/workflows/' + id); if (request !== renderRequest) return; flow = result.flow || result; flow.trigger ||= { type: 'manual', keyword: '' }; if (flow.graph) for (const node of flow.graph.nodes) { node.x = Number(node.x) || 330; node.y = Number(node.y) || 100; } dirty = false; selectedId = undefined; selectionPanel = 'trigger'; linkFrom = undefined; zoom = .85; undoStack = []; redoStack = []; renderEditor(); }
- catch (error) { notify(error.message, true); }
+ try { const result = await api(workflowPath(id)); if (request !== renderRequest) return; flow = result.flow || result; flow.trigger ||= { type: 'manual', keyword: '' }; if (flow.graph) for (const node of flow.graph.nodes) { node.x = Number(node.x) || 330; node.y = Number(node.y) || 100; } dirty = false; selectedId = undefined; selectionPanel = 'trigger'; linkFrom = undefined; zoom = .85; undoStack = []; redoStack = []; renderEditor(); }
+ catch (error) { if(request===renderRequest)notify(error.message,true); }
 }
 function backToDashboard() { if (!checkUnsaved()) return; flow = undefined; dirty = false; window.openWorkflowStudio(); }
 function serializeFlow() {
@@ -329,7 +424,24 @@ async function saveFlow() {
  if(!canEditFlow()){notify('Seu acesso permite visualizar este fluxo.',true);return false;}
  if (busy || !flow) return false;
  busy = true; saveButton.disabled = true; notify('Salvando automação…');
- try { const result = await api('/workflows/' + flow.id, 'PUT', serializeFlow()); flow = result.flow || result; dirty = false; const index = flows.findIndex(item => item.id === flow.id); if (index >= 0) flows[index] = deep(flow); else flows.unshift(deep(flow)); notify(flow.enabled ? 'Fluxo salvo e ativo.' : 'Rascunho salvo. Nenhum gatilho automático está ativo.'); drawScene();renderInspector(); return true; }
+ const request=renderRequest,previousState=JSON.stringify(flow);
+ try {
+  const payload=serializeFlow();
+  const result=flow.nativeDraft
+   ? await writeDraft(workflowPath(flow.id,true),'PUT',{name:payload.name,graph:payload.graph,trigger:payload.trigger,version:payload.version})
+   : await api(workflowPath(flow.id,false),'PUT',payload);
+  if(request!==renderRequest||!flow)return false;
+  const saved=result.flow||result;
+  const changedWhileSaving=flow.nativeDraft&&previousState!==JSON.stringify(flow);
+  if(changedWhileSaving){flow.version=saved.version;dirty=true;}
+  else{flow=saved;dirty=false;}
+  const index=flows.findIndex(item=>item.id===saved.id);
+  if(index>=0)flows[index]=deep(saved);
+  else flows.unshift(deep(saved));
+  if(changedWhileSaving){notify('A versão foi salva. Há novas alterações neste rascunho.');return true;}
+  notify(flow.enabled?'Fluxo salvo e ativo.':'Rascunho salvo. Nenhum gatilho automático está ativo.');
+  drawScene();renderInspector();return true;
+ }
  catch (error) { notify(error.message, true); return false; }
  finally { busy = false; if (saveButton) saveButton.disabled = false; }
 }
@@ -339,9 +451,16 @@ function renderEditor() {
  const header = make('div', undefined, 'wf-editor-heading'), headLeft = make('div', undefined, 'wf-editor-heading-left');
  const back = iconButton('back', 'Voltar às automações', backToDashboard); const titleWrap = make('div'); titleWrap.append(make('p', 'CONSTRUTOR DE JORNADAS', 'wf-eyebrow')); const name = textInput(nowName()); name.className = 'wf-title-input'; name.maxLength = 100; name.setAttribute('aria-label', 'Nome da automação'); name.onfocus = snapshot; name.oninput = () => { flow.name = name.value; dirty = true; notify('Alterações ainda não salvas'); }; titleWrap.append(name); headLeft.append(back, titleWrap);
  const actions = make('div', undefined, 'wf-editor-actions'); const enabled = make('label', undefined, 'wf-active-toggle'), check = make('input'); check.type = 'checkbox'; check.checked = Boolean(flow.enabled); check.onchange = () => { snapshot(); flow.enabled = check.checked; markDirty(check.checked ? 'Salve para ativar esta jornada.' : 'Salve para pausar os novos gatilhos.'); }; enabled.append(check, make('span', 'Ativar fluxo'));
- const preview = button('Testar', previewDialog, 'wf-test-button'); preview.prepend(ico('play')); saveButton = button('Salvar fluxo', saveFlow, 'wf-primary'); saveButton.prepend(ico('check')); actions.append(enabled, preview, saveButton); header.append(headLeft, actions); section.append(header);
+ const preview = button('Testar', previewDialog, 'wf-test-button'); preview.prepend(ico('play')); saveButton = button('Salvar fluxo', saveFlow, 'wf-primary'); saveButton.prepend(ico('check'));
+ if(!flow.nativeDraft)actions.append(enabled,preview);
+ if(canEditFlow())actions.append(saveButton);
+ header.append(headLeft, actions); section.append(header);
  const sub = make('div', undefined, 'wf-editor-subbar'); statusLine = make('p', dirty ? 'Alterações ainda não salvas' : 'Todas as alterações salvas', 'wf-status'); statusLine.setAttribute('role', 'status');
- const subActions = make('div'); subActions.append(button('Prévia dos caminhos',staticPreviewDialog), button('Tela cheia', async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await section.requestFullscreen(); } catch { notify('O navegador não permitiu a tela cheia. Você pode usar o canvas normalmente.'); } }), button('Gatilho de entrada', () => { selectionPanel = 'trigger'; selectedId = undefined; renderInspector(); drawScene(); }), button('Histórico', logsDialog)); sub.append(statusLine, subActions); section.append(sub);
+ const subActions = make('div');
+ if(!flow.nativeDraft)subActions.append(button('Prévia dos caminhos',staticPreviewDialog));
+ subActions.append(button('Tela cheia', async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await section.requestFullscreen(); } catch { notify('O navegador não permitiu a tela cheia. Você pode usar o canvas normalmente.'); } }), button('Gatilho de entrada', () => { selectionPanel = 'trigger'; selectedId = undefined; renderInspector(); drawScene(); }));
+ if(!flow.nativeDraft)subActions.append(button('Histórico',logsDialog));
+ sub.append(statusLine, subActions); section.append(sub);
  const editor = make('div', undefined, 'wf-editor'); const palette = make('aside', undefined, 'wf-palette'); palette.setAttribute('aria-label', 'Biblioteca de blocos');
  const paletteHead = make('div', undefined, 'wf-palette-heading'); paletteHead.append(make('strong', 'Blocos da jornada'), make('p', 'Arraste para o canvas ou clique para adicionar.')); palette.append(paletteHead);
  const groups = [['CONVERSA', ['message', 'choice', 'media', 'ai']], ['LÓGICA & TEMPO', ['delay', 'condition', 'handoff', 'stop']], ['AÇÕES & INTEGRAÇÕES', ['tag', 'stage', 'http']]];
@@ -498,7 +617,22 @@ function startDrag(event,node,card) {
  const cancel=e=>{if(e?.type==='lostpointercapture'&&e.target!==card)return;cleanup();if(gesture.moved){rollback();drawScene();}};gesture.cancel=cancel;
  document.addEventListener('pointermove',move,true);document.addEventListener('pointerup',up,true);document.addEventListener('pointercancel',cancel,true);card.addEventListener('lostpointercapture',cancel);
 }
-function undo() { if(!canEditFlow())return;closeBlockPicker();if (!undoStack.length) return notify('Nenhuma alteração para desfazer.'); redoStack.push(deep(flow)); flow = undoStack.pop(); selectedId = getNode(selectedId) ? selectedId : undefined; dirty = true; drawScene(); renderInspector(); notify('Última alteração desfeita.'); }
+function undo() {
+ if(!canEditFlow())return;
+ closeBlockPicker();
+ if(!undoStack.length)return notify('Nenhuma alteração para desfazer.');
+ redoStack.push(deep(flow));
+ const version=flow.version;
+ flow=undoStack.pop();
+ if(flow.nativeDraft)flow.version=version;
+ const title=section.querySelector('.wf-title-input');
+ if(title)title.value=flow.name;
+ selectedId=getNode(selectedId)?selectedId:undefined;
+ dirty=true;
+ drawScene();
+ renderInspector();
+ notify('Última alteração desfeita.');
+}
 function arrange() { if(!canEditFlow())return;closeBlockPicker();if (!allNodes().length) return; snapshot(); const seen = new Set(), queue = [[flow.graph.start, 0, 0]], rows = new Map(); while (queue.length) { const [id, depth] = queue.shift(); if (!id || seen.has(id)) continue; const node = getNode(id); if (!node) continue; seen.add(id); const row = rows.get(depth) || 0; rows.set(depth, row + 1); node.x = 310 + depth * 310; node.y = 80 + row * 340; outputs(node).forEach(out => { if (out.target) queue.push([out.target, depth + 1]); }); } allNodes().filter(node => !seen.has(node.id)).forEach((node, index) => { node.x = 310 + (index % 3) * 310; node.y = 600 + Math.floor(index / 3) * 340; }); markDirty('Blocos organizados.'); fit(); }
 function fit() {
  if(!viewport)return;
@@ -562,6 +696,7 @@ function renderInspector() {
 }
 function renderMedia(node) {
  const available = savedReplies.filter(item => item.attachment || item.audio_id); const legacy = node.audioId && !node.quickId ? [['legacy', 'Arquivo preservado da versão anterior']] : []; const picker = selectInput([['', 'Selecione um arquivo salvo'], ...legacy, ...available.map(item => [String(item.id), item.title + (item.attachment?.kind ? ' · ' + item.attachment.kind : '')])], node.quickId ? String(node.quickId) : legacy.length ? 'legacy' : ''); picker.onchange = () => { snapshot(); if (picker.value === 'legacy') node.quickId = null; else { node.quickId = picker.value ? Number(picker.value) : null; delete node.audioId; } markDirty(); }; inspector.append(field('Arquivo do bloco', picker));
+ if(flow.nativeDraft)return;
  const upload = make('div', undefined, 'wf-upload'), input = make('input'); input.type = 'file'; input.accept = 'image/jpeg,image/png,video/mp4'; input.hidden = true;
  const choose = button('Enviar imagem ou vídeo', () => input.click(), 'wf-outline-button'); choose.prepend(ico('image')); upload.append(choose, input, make('small', 'JPG, PNG ou MP4 · até 24 MB. Também é possível arrastar o arquivo aqui.'));
  async function read(file) { if (!file || !file.size) return; if (file.size > 24 * 1024 * 1024) return notify('O arquivo precisa ter até 24 MB.', true); if (!/\.(jpe?g|png|mp4)$/i.test(file.name)) return notify('Escolha JPG, PNG ou MP4.', true); choose.disabled = true; choose.textContent = 'Enviando arquivo…'; try { const data = await fileData(file); const result = await api('/workflow-assets', 'POST', { name: file.name, mime: file.type, data, mode: 'media' }); snapshot(); node.quickId = Number(result.quickId || result.id); if (!node.quickId) throw new Error('O arquivo foi recebido, mas não retornou um identificador.'); savedReplies = await api('/quick-replies'); markDirty('Arquivo enviado. Salve o fluxo para usá-lo.'); renderInspector(); } catch (error) { notify(error.message, true); } finally { choose.disabled = false; choose.textContent = 'Enviar imagem ou vídeo'; } }
@@ -573,6 +708,10 @@ function renderTrigger() {
  const type = selectInput([['first', 'Primeira mensagem do contato'], ['keyword', 'Palavra-chave recebida'], ['webhook', 'Webhook de entrada'], ['manual', 'Iniciar manualmente']], flow.trigger.type); type.onchange = () => { snapshot(); flow.trigger.type = type.value; markDirty(); renderInspector(); }; inspector.append(field('Quando começar', type));
  if (flow.trigger.type === 'keyword') { const keyword = textInput(flow.trigger.keyword || '', 'Ex.: orçamento'); keyword.maxLength = 100; keyword.onfocus = snapshot; keyword.oninput = () => { flow.trigger.keyword = keyword.value; markDirty(); }; inspector.append(field('Palavra-chave exata', keyword, 'A comparação ignora maiúsculas, minúsculas e espaços nas pontas.')); }
  const start = selectInput([['', 'Selecione o primeiro bloco'], ...allNodes().map(node => [node.id, node.title || types[node.type].name])], flow.graph?.start || ''); start.onchange = () => { if (!flow.graph) return; snapshot(); flow.graph.start = start.value; markDirty(); }; inspector.append(field('Primeiro bloco', start));
+ if(flow.nativeDraft){
+  inspector.append(make('p','O gatilho fica salvo no rascunho. A execução está pausada.','wf-inspector-help'));
+  return;
+ }
  if (flow.trigger.type === 'webhook') {
   const webhook = make('div', undefined, 'wf-webhook-card'); webhook.append(make('strong', 'Uma porta de entrada para seus sistemas'), make('p', 'Envie um POST para esta URL para iniciar o fluxo. Trate o endereço como uma credencial e compartilhe apenas com a ferramenta que vai enviar os dados.'));
   const endpoint = textarea('', 'Carregando endereço…', 3); endpoint.readOnly = true; endpoint.setAttribute('aria-label', 'URL do webhook de entrada'); webhook.append(endpoint);
@@ -676,19 +815,22 @@ document.addEventListener('crm:workspace-open',event=>{
  if(event.detail?.id===section.id)return;
  activeInteractiveTestDialog?.close();
  archiveDialog?.close();
+ createFlowDialog?.close();
 });
 document.addEventListener('crm:permissions-changed',()=>{
  activeInteractiveTestDialog?.close();
  archiveDialog?.close();
+ createFlowDialog?.close();
+ pendingDraftWrites.clear();
  const access=window.crmAccess;
  const canView=!access||access.can('automations.view')||access.can('automations.manage');
- if(archiveOnly||loadingDashboard||!canView){
+ if(archiveOnly||draftMode||loadingDashboard||!canView){
   loadRequest++;
   renderRequest++;
   flows=[];
   flow=undefined;
   dirty=false;
-  if(canView&&!section.hidden)void loadWorkflowPage([0]);
+  if(canView&&!section.hidden)void loadWorkflowPage([0],draftMode);
   else section.replaceChildren();
  }
 });

@@ -146,7 +146,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_company_profiles","operation_company_profile_revisions",
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
-                    "workflow_runs", "workflow_run_directory")
+                    "workflow_runs", "workflow_run_directory", "operation_workflow_drafts", "operation_workflow_draft_revisions")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -164,7 +164,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Empresa com perfil PostgreSQL revisado","Serviço protegido no PostgreSQL",
                             "Material nativo de validação.txt","Documento novo cifrado do perfil empresarial.",
                             "Automação sintética arquivada","https://automacao.example.com/fixture","synthetic-workflow-archive-only",
-                            "Dados privados da execução sintética arquivada.")
+                            "Dados privados da execução sintética arquivada.", "Rascunho PostgreSQL com revisão cifrada",
+                            "Dados privados do rascunho nativo", "synthetic-native-draft-only")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -188,6 +189,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_company_archive_material_removal_state",), (b"operation_company_archive_material_state_fk",)),
             ((b"workflow_definitions", b"workflow_runs", b"workflow_run_directory"), (b"workflow_definition_directory_parent_fk",)),
             ((b"workflow_runs",), (b"workflow_run_directory_parent_fk",)),
+            ((b"operation_workflow_draft_revisions",), (b"operation_workflow_draft_current_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))

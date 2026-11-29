@@ -1682,6 +1682,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
       assert.equal((await api('/api/workflows', undefined, denied.cookie)).status, 403);
+      assert.equal((await api('/api/workflows?drafts=1', undefined, denied.cookie)).status, 403);
       assert.equal((await api('/api/workflows/'+emailArchive.workflowWithRun.id+'/logs?ordinal=1',
         undefined, denied.cookie)).status, 403);
       const privateEvent = await api('/api/calendar-events/' + emailArchive.calendar.event.id, undefined, denied.cookie);
@@ -1716,6 +1717,19 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedTaskReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedTaskReturn.code, 1);
   assert.match(blockedTaskReturn.stderr, /DEMO_TASK_RETURN_UNAVAILABLE/);
+  let workflowDraftWrites;
+  renameSync(workflowSource, workflowSource + '.hold');
+  try {
+    workflowDraftWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+      const owner = await api('/api/auth/login', { email: ownerEmail, password });
+      return exerciseWorkflowDrafts(api, owner.cookie);
+    }, { demoWriter: true }));
+  } finally { renameSync(workflowSource + '.hold', workflowSource); }
+  const archiveBeforeReturn = readFileSync(workflowSource);
+  const blockedDraftReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
+  assert.equal(blockedDraftReturn.code, 1);
+  assert.match(blockedDraftReturn.stderr, /DEMO_WORKFLOW_DRAFT_RETURN_UNAVAILABLE/);
+  assert.deepEqual(readFileSync(workflowSource), archiveBeforeReturn);
   const origin = 'https://crm.example.test';
   const activeFactor = await withoutLegacyAuth(() =>
     exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
@@ -1727,7 +1741,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites });
   }
 }
 
@@ -1901,7 +1915,7 @@ async function verifyHttpWorkflowArchive(api, cookie, { workflow: expected, work
   assert.equal((await api(path + '?ordinal=' + manual.ordinal, undefined, cookie)).status, 404);
   assert.equal((await api('/api/workflows?after=' + listed.ordinal, undefined, cookie)).status, 200);
   assert.equal((await api('/api/workflows?after=-1', undefined, cookie)).status, 400);
-  assert.equal((await api('/api/workflows', { name: 'Prévia sem escrita de automações' }, cookie)).status, 409);
+  assert.equal((await api('/api/workflows', { name: 'Rascunho sem chave' }, cookie)).status, 400);
   const historyPath = '/api/workflows/' + manual.id + '/logs?ordinal=' + manual.ordinal;
   const history = await api(historyPath, undefined, cookie);
   assert.equal(history.status, 200, history.body);
@@ -1911,6 +1925,71 @@ async function verifyHttpWorkflowArchive(api, cookie, { workflow: expected, work
   assert.doesNotMatch(history.body, /leadId|account|context/);
   assert.equal((await api(path + '/logs?ordinal=' + manual.ordinal, undefined, cookie)).status, 404);
   assert.equal((await api(path + '/logs', undefined, cookie)).status, 400);
+}
+
+async function exerciseWorkflowDrafts(api, cookie) {
+  const title = 'Rascunho PostgreSQL com revisão cifrada';
+  const requestBody = 'Dados privados do rascunho nativo';
+  const input = { name: title, trigger: { type: 'webhook' }, graph: { start: 'out', nodes: [
+    { id: 'out', type: 'http', title: 'Configuração sintética', url: 'https://drafts.example.com/fixture',
+      headers: { Authorization: 'synthetic-native-draft-only' }, body: requestBody, next: 'end' },
+    { id: 'end', type: 'stop' }
+  ] } };
+  const command = (path, data, method='POST', key=randomUUID()) =>
+    api(path, data, cookie, { 'Idempotency-Key': key }, method);
+  const createKey = randomUUID();
+  const [created, repeated] = await Promise.all([
+    command('/api/workflows', input, 'POST', createKey), command('/api/workflows', input, 'POST', createKey)
+  ]);
+  for (const response of [created, repeated]) assert.equal(response.status, 201, response.body);
+  const draft = JSON.parse(created.body).flow;
+  assert.deepEqual(JSON.parse(repeated.body).flow, draft);
+  assert.equal(draft.version, 1);
+  assert.equal(draft.enabled, false);
+  assert.equal((await command('/api/workflows', {...input, name: 'Comando diferente'}, 'POST', createKey)).status, 409);
+  assert.equal((await command('/api/workflows', {...input, enabled: true})).status, 409);
+  const path = '/api/workflows/'+draft.id;
+  const [one, two] = await Promise.all([
+    command(path+'?drafts=1', {name: title+' A', version: 1}, 'PUT'),
+    command(path+'?drafts=1', {name: title+' B', version: 1}, 'PUT')
+  ]);
+  assert.deepEqual([one.status, two.status].sort(), [200, 409]);
+  const saved = JSON.parse((one.status === 200 ? one : two).body).flow;
+  assert.equal(saved.version, 2);
+  assert.equal(saved.graph.nodes[0].body, requestBody);
+  const originalReceipt = await command('/api/workflows', input, 'POST', createKey);
+  assert.equal(originalReceipt.status, 201, originalReceipt.body);
+  assert.deepEqual(JSON.parse(originalReceipt.body).flow, draft);
+  assert.equal((await command(path+'/run', {leadId: 1})).status, 409);
+  assert.equal((await api(path+'/webhook', undefined, cookie)).status, 409);
+  const retiredInput = { name: 'Rascunho retirado durante o ensaio' }, retiredCreateKey = randomUUID();
+  const second = await command('/api/workflows', retiredInput, 'POST', retiredCreateKey);
+  assert.equal(second.status, 201, second.body);
+  const removedId = JSON.parse(second.body).flow.id;
+  const removePath = '/api/workflows/'+removedId+'?drafts=1', removeKey = randomUUID();
+  for (const result of [await command(removePath, { version: 1 }, 'DELETE', removeKey),
+    await command(removePath, { version: 1 }, 'DELETE', removeKey)]) assert.equal(result.status, 200, result.body);
+  assert.equal((await command('/api/workflows', retiredInput, 'POST', retiredCreateKey)).status, 404);
+  await verifyWorkflowDrafts(api, cookie, { saved, removedId });
+  return { saved, removedId };
+}
+
+async function verifyWorkflowDrafts(api, cookie, { saved, removedId }) {
+  const listing = await api('/api/workflows?drafts=1', undefined, cookie);
+  assert.equal(listing.status, 200, listing.body);
+  const {flows, draftOnly} = JSON.parse(listing.body);
+  assert.equal(draftOnly,true);
+  assert.deepEqual(flows.map(flow=>flow.id),[saved.id]);
+  assert.equal(flows[0].version, 2);
+  assert.equal(flows[0].nodeCount, 2);
+  assert.doesNotMatch(listing.body,/Authorization|synthetic-native-draft-only|drafts\.example/);
+  const after = await api('/api/workflows?drafts=1&after='+saved.id, undefined, cookie);
+  assert.equal(after.status, 200, after.body);
+  assert.deepEqual(JSON.parse(after.body).flows, []);
+  const opened = await api('/api/workflows/'+saved.id+'?drafts=1', undefined, cookie);
+  assert.equal(opened.status, 200, opened.body);
+  assert.deepEqual(JSON.parse(opened.body).flow, saved);
+  assert.equal((await api('/api/workflows/'+removedId+'?drafts=1', undefined, cookie)).status, 404);
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
@@ -2406,7 +2485,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites }) {
+  eventWrites, materialWrites, workflowDraftWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -2447,6 +2526,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie,
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
       await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
+      await verifyWorkflowDrafts((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, workflowDraftWrites);
       const material=await api('/api/company-files/'+materialWrites.document.id+'/download',undefined,signed.cookie,headers);
       assert.equal(material.status,200,material.body);
       assert.equal(material.body,materialWrites.text);

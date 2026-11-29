@@ -546,10 +546,33 @@ const server=createServer(async(request,response)=>{
       const saved = crm.addQuickReply(input.name.slice(0,64), '', media);
       return json(response, 201, { quickId: saved.id, attachment: saved.attachment });
     }
-    const workflowArchiveRoute = /^\/api\/workflows(?:\/([a-f0-9-]{36})(\/logs)?)?$/.exec(path);
-    if(runtime.readWorkflowArchive&&method==='GET'&&workflowArchiveRoute){
+    const workflowArchiveRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(\/logs)?)?$/.exec(path);
+    if(runtime.readWorkflowArchive&&workflowArchiveRoute){
       const id=workflowArchiveRoute[1]??null;
       const isHistory=Boolean(workflowArchiveRoute[2]);
+      const draftMode=params.get('drafts')==='1';
+      const requireViewer=async tx=>{
+        const member=await currentMember(request,tx);
+        enforceRoutePermissions({user:member,path,method,params});
+        return member;
+      };
+      if(!isHistory&&runtime.mutateWorkflowDraft&&(['PUT','DELETE'].includes(method)&&id||method==='POST'&&!id)){
+        const input=await readWorkspaceJson(request,512*1024);
+        const flow=await runtime.mutateWorkflowDraft({id,input,commandId:request.headers['idempotency-key'],retire:method==='DELETE'},requireViewer);
+        await currentMember();
+        return json(response,method==='POST'?201:200,method==='DELETE'?{deleted:true}:{flow});
+      }
+      if(method!=='GET')throw new RequestError(405,'Método indisponível para automações.');
+      if(draftMode&&runtime.readWorkflowDrafts&&!isHistory){
+        const after=params.get('after');
+        if(after!==null&&(id||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(after))){
+          throw new RequestError(400,'Informe uma página válida de rascunhos.');
+        }
+        const result=await runtime.readWorkflowDrafts({id,after},requireViewer);
+        await currentMember();
+        if(id&&!result)throw new RequestError(404,'Rascunho de automação indisponível para este acesso.');
+        return json(response,200,id?{flow:result}:{...result,draftOnly:true});
+      }
       const integer=(value,minimum)=>{
         if(value===null)return null;
         if(!/^(?:0|[1-9]\d{0,9})$/.test(value)||Number(value)<minimum||Number(value)>2147483647){
@@ -559,11 +582,6 @@ const server=createServer(async(request,response)=>{
       };
       const ordinal=id?integer(params.get('ordinal'),1):null;
       const after=!id||isHistory?integer(params.get('after'),0)??0:0;
-      const requireViewer=async tx=>{
-        const member=await currentMember(request,tx);
-        enforceRoutePermissions({user:member,path,method,params});
-        return member;
-      };
       if(isHistory){
         if(ordinal===null)throw new RequestError(400,'Informe o ordinal da automação arquivada.');
         const result=await runtime.readWorkflowHistory({id,ordinal,after},requireViewer);

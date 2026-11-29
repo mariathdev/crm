@@ -1,0 +1,141 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { operationText } from '../operations-validation.js';
+import { hasPermission } from '../permissions.js';
+import { RequestError } from '../server-utils.js';
+import { prepareWorkflowInput, visibleWorkflow } from '../workflow-access.js';
+import { validateGraph, validateWorkflowTrigger } from '../workflow.js';
+import { createRecordEncryption } from './record-encryption.js';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const expectedFields = ['name', 'graph', 'trigger', 'enabled', 'version'];
+const triggerTypes = new Set(['first', 'keyword', 'webhook', 'manual']);
+const common = `d.id,r.revision::text,r.command_id AS "commandId",r.actor_user_id AS "actorId",r.retired,r.envelope_version AS version`;
+const contents = `${common},r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext`;
+const summary = `${common},r.summary_key_id AS "keyId",r.summary_nonce AS nonce,r.summary_tag AS tag,r.summary_ciphertext AS ciphertext`;
+const joined = `FROM crm.operation_workflow_drafts d JOIN crm.operation_workflow_draft_revisions r
+  ON r.workspace_id=d.workspace_id AND r.workflow_id=d.id`;
+const current = `${joined} AND r.revision=d.current_revision`;
+const unavailable = () => new RequestError(404, 'Rascunho de automação indisponível para este acesso.');
+const conflict = () => new RequestError(409, 'Esta chave já pertence a outra operação de automação.');
+const invalid = () => Object.assign(new Error('A revisão da automação diverge dos dados autenticados.'), { code: 'WORKFLOW_DRAFT_INVALID' });
+
+function context(workspaceId, row, purpose) {
+  const { id, revision, commandId, actorId, retired } = row;
+  return { workspaceId, purpose, recordId: JSON.stringify([id, revision, commandId, actorId, retired]) };
+}
+
+function validateCommand({ id, input, commandId, retire }) {
+  if (id && !uuid.test(id)) throw unavailable();
+  if (!uuid.test(commandId ?? '')) throw new RequestError(400, 'Informe uma chave válida para a operação de automação.');
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some(field => !expectedFields.includes(field) || (retire && field !== 'version'))) {
+    throw new RequestError(400, 'Confira os campos da automação.');
+  }
+  if (input.enabled !== undefined && input.enabled !== false) {
+    throw new RequestError(409, 'Os gatilhos permanecem pausados durante a validação.');
+  }
+  if (id && !(Number.isSafeInteger(input.version) && input.version > 0
+    || typeof input.version === 'string' && /^[1-9][0-9]{0,18}$/.test(input.version))) {
+    throw new RequestError(400, 'Informe a versão atual da automação.');
+  }
+  if (!id && (input.version !== undefined || retire)) throw new RequestError(400, 'Confira a operação de automação.');
+}
+
+function normalizeDraft(member, input, previous) {
+  const prepared = prepareWorkflowInput(member, input, previous);
+  const name = operationText(prepared.name, 100, 'Nome', previous?.name ?? '');
+  if (!name || !name.isWellFormed() || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new RequestError(400, 'Informe o nome da automação.');
+  }
+  return { name, trigger: validateWorkflowTrigger(prepared.trigger ?? previous?.trigger),
+    graph: validateGraph(prepared.graph === undefined ? previous?.graph : prepared.graph, { strict: false }) };
+}
+
+function decodeDetails(value) {
+  const { createdAt, updatedAt, name, graph, trigger, fingerprint } = value;
+  if (Object.keys(value).length !== 6 || !name || typeof name !== 'string' || name.length > 100 || !name.isWellFormed()
+    || !/^[0-9a-f]{64}$/.test(fingerprint ?? '') || !Number.isFinite(Date.parse(createdAt)) || !Number.isFinite(Date.parse(updatedAt))
+    || !isDeepStrictEqual(validateGraph(graph, { strict: false }), graph)
+    || !isDeepStrictEqual(validateWorkflowTrigger(trigger), trigger)) throw invalid();
+  return { name, graph, trigger, createdAt, updatedAt };
+}
+
+function draftView(row, fields) {
+  const revision = Number(row.revision);
+  return { ...fields, id: row.id, enabled: false, nativeDraft: true, retired: row.retired,
+    version: Number.isSafeInteger(revision) ? revision : row.revision };
+}
+
+export function createOperationWorkflowDrafts(keyProvider) {
+  const encryption = createRecordEncryption(keyProvider);
+  const open = (workspaceId, row) => encryption.open(context(workspaceId, row, 'operation-workflow-draft'), row);
+  const read = async (tx, workspaceId, id) => (await tx.query(`SELECT ${contents} ${current}
+    WHERE d.workspace_id=$1 AND d.id=$2`, [workspaceId, id])).rows[0];
+
+  async function decode(workspaceId, member, row) {
+    return visibleWorkflow(member, draftView(row, decodeDetails(await open(workspaceId, row))));
+  }
+
+  return {
+    async readInTransaction(tx, workspaceId, member, id) {
+      const row = await read(tx, workspaceId, id);
+      return row && !row.retired ? decode(workspaceId, member, row) : null;
+    },
+    async listInTransaction(tx, workspaceId, after = null) {
+      const size = 50;
+      const { rows } = await tx.query(`SELECT ${summary} ${current}
+        WHERE d.workspace_id=$1 AND ($2::uuid IS NULL OR d.id>$2) AND NOT r.retired ORDER BY d.id LIMIT $3`,
+      [workspaceId, after, size + 1]);
+      const page = rows.slice(0, size);
+      const flows = [];
+      for (const row of page) {
+        const { name, trigger, nodeCount } = await encryption.open(context(workspaceId, row, 'operation-workflow-draft-summary'), row);
+        if (typeof name !== 'string' || !name || name.length > 100 || !triggerTypes.has(trigger)
+          || !Number.isInteger(nodeCount) || nodeCount < 0 || nodeCount > 100) throw invalid();
+        flows.push(draftView(row, { name, trigger: { type: trigger }, nodeCount }));
+      }
+      return { flows, nextAfter: rows.length > size ? page.at(-1).id : null };
+    },
+    async mutateInTransaction(tx, workspaceId, member, { id = null, input, commandId, retire = false }) {
+      if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite editar automações.');
+      validateCommand({ id, input, commandId, retire });
+      const fingerprint = createHash('sha256').update(JSON.stringify([id, member.id, retire,
+        expectedFields.map(field => [field, Object.hasOwn(input, field), input[field] ?? null])])).digest('hex');
+      await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
+        [JSON.stringify(['operation-workflow-draft-command', workspaceId, commandId])]);
+      const { rows: [receipt] } = await tx.query(`SELECT ${contents} ${joined} WHERE d.workspace_id=$1 AND r.command_id=$2`,
+        [workspaceId, commandId]);
+      if (receipt) {
+        if (receipt.actorId !== member.id || (await open(workspaceId, receipt)).fingerprint !== fingerprint) throw conflict();
+        const head = await read(tx, workspaceId, receipt.id);
+        if (!head || (head.retired && !retire)) throw unavailable();
+        return decode(workspaceId, member, receipt);
+      }
+      if (id) await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, id]);
+      const row = id ? await read(tx, workspaceId, id) : null;
+      if (id && (!row || row.retired)) throw unavailable();
+      if (row && row.revision !== String(input.version)) throw new RequestError(409, 'A automação mudou. Reabra o rascunho.');
+      const before = row ? decodeDetails(await open(workspaceId, row)) : null;
+      const draft = retire ? { name: before.name, graph: before.graph, trigger: before.trigger } : normalizeDraft(member, input, before);
+      const updatedAt = new Date().toISOString();
+      const data = { ...draft, createdAt: before?.createdAt ?? updatedAt, updatedAt, fingerprint };
+      const revision = String(BigInt(row?.revision ?? '0') + 1n);
+      const saved = { id: id ?? randomUUID(), revision, commandId, actorId: member.id, retired: retire };
+      const sealed = await encryption.seal(context(workspaceId, saved, 'operation-workflow-draft'), data);
+      const card = await encryption.seal(context(workspaceId, saved, 'operation-workflow-draft-summary'),
+        { name: draft.name, trigger: draft.trigger.type, nodeCount: draft.graph?.nodes.length ?? 0 });
+      if (!row) await tx.query('INSERT INTO crm.operation_workflow_drafts (workspace_id,id,current_revision) VALUES ($1,$2,$3)',
+        [workspaceId, saved.id, revision]);
+      await tx.query(`INSERT INTO crm.operation_workflow_draft_revisions
+        (workspace_id,workflow_id,revision,command_id,actor_user_id,retired,envelope_version,key_id,nonce,tag,ciphertext,
+          summary_key_id,summary_nonce,summary_tag,summary_ciphertext)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+      [workspaceId, saved.id, revision, commandId, member.id, retire, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext,
+        card.keyId, card.nonce, card.tag, card.ciphertext]);
+      if (row) await tx.query('UPDATE crm.operation_workflow_drafts SET current_revision=$3 WHERE workspace_id=$1 AND id=$2',
+        [workspaceId, saved.id, revision]);
+      return visibleWorkflow(member, draftView(saved, decodeDetails(data)));
+    }
+  };
+}

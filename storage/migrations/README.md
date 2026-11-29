@@ -572,3 +572,9 @@ Inclua `crm.workflow_definitions`, `crm.workflow_definition_directory` e os resp
 A migração 077 grava um resumo cifrado vinculado à versão, chave e digest do envelope da execução. A consulta abre até 50 resumos por página e exige leitura de automações, auditoria e acesso a todos os leads. Apenas os resumos com um lead acessível são devolvidos. A resposta contém horário, estado e classificação histórica do efeito. O contexto da execução permanece no envelope original.
 
 Inclua `crm.workflow_runs`, `crm.workflow_run_directory`, suas definições e seus checkpoints no mesmo backup. Para uma cópia anterior à 077, repita `importLegacyWorkflowRuns` a partir da cópia offline e das chaves históricas. O procedimento autentica a execução e sua definição antes de completar a projeção. [Migração](077-workflow-run-directory.sql) · [Ensaio de restauração](../../tests/postgres-workflow-runs.test.js)
+
+### Rascunhos de automação nativos
+
+A migração 078 guarda cada revisão e seu resumo em envelopes cifrados, separados por finalidade. A API grava rascunhos com controle de versão e chave de idempotência. Uma repetição devolve a revisão do comando original enquanto o rascunho permanece disponível. A retirada bloqueia as consultas e mantém o histórico. A revisão vigente e os predecessores são obrigatórios no restauro. A permissão de integrações controla a configuração HTTP. Gatilhos e execução permanecem pausados durante a validação.
+
+Restaure `crm.operation_workflow_drafts` e `crm.operation_workflow_draft_revisions` junto do catálogo de empresas e dos membros. O retorno à cópia legada fica bloqueado enquanto houver revisões nativas que precisem de conciliação. [Migração](078-operation-workflow-drafts.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

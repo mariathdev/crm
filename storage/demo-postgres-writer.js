@@ -29,6 +29,7 @@ import { createOperationCompanyMaterials } from './operation-company-materials.j
 import { deterministicImportBatchId } from './import-batches.js';
 import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
 import { readArchivedWorkflowHistory } from './workflow-runs.js';
+import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -173,6 +174,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const meetingArchive = createMeetingTranscriptRepository({ pool: writerPool, keyProvider });
   const calendarRecords = createOperationCalendarRecords(keyProvider);
   const calendarEvents = createOperationCalendarEvents(keyProvider);
+  const workflowDrafts = createOperationWorkflowDrafts(keyProvider);
   const companyArchive = createCompanyArchive({ pool: writerPool, keyProvider });
   const companyProfiles = createOperationCompanyProfile(keyProvider);
   const companyMaterials = createOperationCompanyMaterials(keyProvider);
@@ -204,6 +206,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
+        const hasWorkflowDrafts = await withWorkspaceTransaction(writerPool, id, async tx =>
+          (await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
+        if (hasWorkflowDrafts) throw Object.assign(new Error('Os rascunhos de automação gravados no PostgreSQL exigem conciliação antes do retorno.'),
+          { code: 'DEMO_WORKFLOW_DRAFT_RETURN_UNAVAILABLE' });
         const hasTasks = await withWorkspaceTransaction(writerPool, id, async tx =>
           (await tx.query('SELECT 1 FROM crm.operation_task_records WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasTasks) throw Object.assign(new Error('As tarefas gravadas no PostgreSQL exigem conciliação antes de retornar.'),
@@ -372,6 +378,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'POST' && path === '/api/company-files') return;
       if (method === 'DELETE' && /^\/api\/company-files\/[^/]{1,12288}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/workflows(?:\/[a-f0-9-]{36}(?:\/logs)?)?$/.test(path)) return;
+      if (method === 'POST' && path === '/api/workflows') return;
+      if (['PUT','DELETE'].includes(method) && /^\/api\/workflows\/[a-f0-9-]{36}$/.test(path)) return;
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/tasks') return;
       if (['PUT', 'PATCH'].includes(method) && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) return;
@@ -632,6 +640,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               throw new RequestError(403, 'O histórico arquivado exige acesso a todos os leads da empresa.');
             }
             return readArchivedWorkflowHistory(tx, keyProvider, workspaceId, query, canReadArchivedLead(tx, member));
+          });
+        },
+        readWorkflowDrafts({ id, after }, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            return id ? workflowDrafts.readInTransaction(tx, workspaceId, member, id)
+              : workflowDrafts.listInTransaction(tx, workspaceId, after);
+          });
+        },
+        mutateWorkflowDraft(command, requireEditor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireEditor(tx);
+            return workflowDrafts.mutateInTransaction(tx, workspaceId, member, command);
           });
         },
         readCompanyArchive(options,requireViewer) {
