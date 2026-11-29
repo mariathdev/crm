@@ -81,6 +81,7 @@
 !storage/legacy-operation-tasks.js
 !storage/operation-tasks.js
 !storage/operation-alerts.js
+!storage/legacy-operation-import.js
 !storage/pipeline-catalog.js
 !storage/pipeline-rules.js
 !storage/lead-pipeline-links.js

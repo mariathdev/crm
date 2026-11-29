@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { identityBatchId, isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyOperationTaskPlanSha256, readLegacyOperationTaskBatch } from './legacy-operation-tasks.js';
+import { legacyOperationTaskPlanSha256, readLegacyOperationTaskBatch, readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { isPostgresWorkspaceId, withWorkspaceTransaction } from './postgres.js';
 import { openImportRecord, sealImportRecord, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
@@ -27,7 +27,7 @@ export function operationTaskPosition({ workspaceId, sourceManifestSha256, tasks
     identityBatchId: identityBatchId(workspaceId, sourceManifestSha256) };
 }
 
-function checkpoint(scope, expectedCount) {
+export function operationTaskCheckpoint(scope, expectedCount) {
   return { batchId: scope.batchId, domain, manifestSha256: scope.tasksPlanSha256, batchNumber: scope.batchNumber,
     transformVersion: version, expectedCount };
 }
@@ -207,6 +207,24 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
     return batch.tasks;
   }
 
+  function importPage(chosen, { tasks, sourceManifestSha256 }) {
+    const scope = operationTaskPosition({ ...chosen, sourceManifestSha256 });
+    return withIdentity(scope, true, async identity => {
+      const entries = prepareTasks(tasks, scope, identity.digest);
+      const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealRows(encryption, scope, identity.pin, entries));
+      let saved;
+      try {
+        saved = await applyImportBatch(pool, scope.workspaceId, operationTaskCheckpoint(scope, entries.length),
+          tx => writeRows(tx, scope, identity.pin, entries, sealed));
+      } catch (error) {
+        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+        throw error;
+      }
+      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), tasks)) throw mismatch();
+      return saved;
+    });
+  }
+
   return {
     readBatch(selection) {
       const scope = operationTaskPosition(selection);
@@ -238,22 +256,11 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
-      const { tasks, sourceManifestSha256 } = await readLegacyOperationTaskBatch(directory, inventory, chosen, custody);
-      const scope = operationTaskPosition({ ...chosen, sourceManifestSha256 });
-      return withIdentity(scope, true, async identity => {
-        const entries = prepareTasks(tasks, scope, identity.digest);
-        const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealRows(encryption, scope, identity.pin, entries));
-        let saved;
-        try {
-          saved = await applyImportBatch(pool, scope.workspaceId, checkpoint(scope, entries.length),
-            tx => writeRows(tx, scope, identity.pin, entries, sealed));
-        } catch (error) {
-          if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-          throw error;
-        }
-        if (saved.replayed && !isDeepStrictEqual(await readVerified(scope, identity), tasks)) throw mismatch();
-        return saved;
-      });
+      return importPage(chosen, await readLegacyOperationTaskBatch(directory, inventory, chosen, custody));
+    },
+    async importPreparedBatch(source, selection) {
+      const chosen = { ...selection };
+      return importPage(chosen, readPreparedLegacyOperationBatch(source, chosen, 'tasks'));
     }
   };
 }

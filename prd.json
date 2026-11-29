@@ -715,8 +715,21 @@
         "Detectar registros, vínculos e checkpoints excedentes e relatar estado, leitura e conciliação sem conteúdo privado."
       ],
       "priority": 55,
+      "passes": true,
+      "notes": "Plano 04-30 aprovado em revisão independente. Retomou três checkpoints após rotação e conciliou sete de duas empresas. Origens que carecem de marcador ficam para atestado."
+    },
+    {
+      "id": "MIG-29",
+      "title": "Conciliar agendas, compromissos e estados de sincronização do legado",
+      "description": "Preparar a migração cifrada das agendas e eventos preservando escopo, horários, privacidade e estado histórico da sincronização.",
+      "acceptanceCriteria": [
+        "Vincular agendas, titulares, eventos e leads opcionais à mesma empresa e ao manifesto.",
+        "Preservar fuso, ordem, visibilidade, cancelamento e resultados de sincronização do legado.",
+        "Comparar a projeção com duas empresas sintéticas e identificar dependências de conciliação usando apenas coordenadas técnicas."
+      ],
+      "priority": 56,
       "passes": false,
-      "notes": "Plano 04-30. Depende da caixa comercial e dos repositórios de tarefas e alertas autenticados."
+      "notes": "Plano 04-31. Depende do inventário de operações e da identidade e caixa comercial da mesma raiz."
     }
   ]
 }

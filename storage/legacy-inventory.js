@@ -234,7 +234,7 @@ export async function inspectAcceptedLegacyOperations(directory, workspaceId, ac
     const database = openImmutable(filename);
     try {
       database.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;');
-      return inspect(database);
+      return await inspect(database);
     } finally { database.close(); }
   } finally {
     try { await unlink(filename); }

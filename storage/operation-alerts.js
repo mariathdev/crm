@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { isLegacyActorId, matchesImportedActivity } from './import-memberships.js';
-import { legacyOperationAlertPlanSha256, readLegacyOperationAlertBatch } from './legacy-operation-tasks.js';
+import { legacyOperationAlertDisposition, legacyOperationAlertPlanSha256, readLegacyOperationAlertBatch,
+  readPreparedLegacyOperationBatch } from './legacy-operation-tasks.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
 import { createOperationTaskRepository, operationTaskPosition } from './operation-tasks.js';
 import { withWorkspaceTransaction } from './postgres.js';
@@ -14,7 +15,7 @@ function mismatch() {
   return Object.assign(new Error('O destino diverge da página aceita de alertas.'), { code: 'IMPORT_OPERATION_ALERTS_MISMATCH' });
 }
 
-function position(selection) {
+export function operationAlertPosition(selection) {
   const scope = operationTaskPosition(selection);
   const { alertsPlanSha256 } = selection;
   if (legacyOperationAlertPlanSha256(scope.tasksPlanSha256) !== alertsPlanSha256) throw mismatch();
@@ -22,7 +23,7 @@ function position(selection) {
   return { ...scope, alertsPlanSha256, batchId };
 }
 
-function checkpoint(scope, expectedCount) {
+export function operationAlertCheckpoint(scope, expectedCount) {
   return { batchId: scope.batchId, domain, manifestSha256: scope.alertsPlanSha256, batchNumber: scope.batchNumber,
     transformVersion: version, expectedCount };
 }
@@ -48,12 +49,6 @@ function timestamp(raw, normalized) {
   } catch { throw mismatch(); }
 }
 
-function dispositionFor(data, task) {
-  if (BigInt(data.version) > BigInt(task.version)) return 'future';
-  if (task.status === 'done' || task.status === 'cancelled') return 'terminal';
-  return data.version === task.version ? 'current' : 'superseded';
-}
-
 function prepareAlerts(alerts, { batchSize, batchNumber }, tasks) {
   if (!Array.isArray(alerts) || !alerts.length || alerts.length > batchSize) throw mismatch();
   return alerts.map((data, index) => {
@@ -68,7 +63,7 @@ function prepareAlerts(alerts, { batchSize, batchNumber }, tasks) {
     try { legacyId(alertVersion); } catch { throw mismatch(); }
     timestamp(data.sourceDueAt, data.dueAt);
     if (alertVersion === task.version && (userId !== task.assigneeId || (data.dueAt !== null && data.dueAt !== task.dueAt))) throw mismatch();
-    const disposition = dispositionFor(data, task);
+    const disposition = legacyOperationAlertDisposition(alertVersion, task.status, task.version);
     if (data.current !== (disposition === 'current')) throw mismatch();
     const row = { ordinal: String(ordinal), batchPosition, taskOrdinal: String(data.taskOrdinal), taskVersion: task.version, taskStatus: task.status,
       taskAssigneeId: task.assigneeId, recipientId: userId, alertVersion, type, createdMs: timestamp(data.sourceCreatedAt, data.createdAt),
@@ -154,27 +149,35 @@ export function createOperationAlertRepository({ pool, keyProvider }) {
     return entries;
   }
 
+  async function importPage(chosen, { alerts, sourceManifestSha256 }) {
+    const scope = operationAlertPosition({ ...chosen, sourceManifestSha256 });
+    const parents = await parentsFor(scope, alerts);
+    const entries = prepareAlerts(alerts, scope, parents.tasks);
+    const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealAlerts(encryption, scope, entries));
+    let saved;
+    try {
+      saved = await applyImportBatch(pool, scope.workspaceId, operationAlertCheckpoint(scope, entries.length),
+        tx => writeRows(tx, scope, parents, entries, sealed));
+    } catch (error) {
+      if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
+      throw error;
+    }
+    if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), entries)) throw mismatch();
+    return saved;
+  }
+
   return {
     async readBatch(selection) {
-      const entries = await readVerified(position(selection));
+      const entries = await readVerified(operationAlertPosition(selection));
       return entries.map(({ data, row }) => ({ ...data, disposition: row.disposition, dispatchPaused: row.dispatchPaused }));
     },
     async importBatch(directory, inventory, selection, custody) {
       const chosen = { ...selection };
-      const { alerts, sourceManifestSha256 } = await readLegacyOperationAlertBatch(directory, inventory, chosen, custody);
-      const scope = position({ ...chosen, sourceManifestSha256 });
-      const parents = await parentsFor(scope, alerts);
-      const entries = prepareAlerts(alerts, scope, parents.tasks);
-      const sealed = await withBatchRecordEncryption(keyProvider, encryption => sealAlerts(encryption, scope, entries));
-      let saved;
-      try {
-        saved = await applyImportBatch(pool, scope.workspaceId, checkpoint(scope, entries.length), tx => writeRows(tx, scope, parents, entries, sealed));
-      } catch (error) {
-        if (['23503', '23505', '23514'].includes(error.code)) throw mismatch();
-        throw error;
-      }
-      if (saved.replayed && !isDeepStrictEqual(await readVerified(scope), entries)) throw mismatch();
-      return saved;
+      return importPage(chosen, await readLegacyOperationAlertBatch(directory, inventory, chosen, custody));
+    },
+    async importPreparedBatch(source, selection) {
+      const chosen = { ...selection };
+      return importPage(chosen, readPreparedLegacyOperationBatch(source, chosen, 'alerts'));
     }
   };
 }

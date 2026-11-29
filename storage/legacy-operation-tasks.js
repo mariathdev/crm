@@ -12,6 +12,7 @@ const statuses = ['open', 'in_progress', 'done', 'cancelled'];
 const priorities = ['low', 'normal', 'high', 'urgent'];
 const alertTypes = ['due_soon', 'overdue'];
 const operationFile = file => file === fileName || file.endsWith(`/${fileName}`);
+const preparedSources = new WeakMap();
 
 function invalid(message) {
   return Object.assign(new Error(message), { code: 'LEGACY_OPERATION_TASKS_INVALID' });
@@ -23,6 +24,12 @@ export function legacyOperationTaskPlanSha256(manifestSha256, batchSize) {
 
 export function legacyOperationAlertPlanSha256(tasksPlanSha256) {
   return createHash('sha256').update(JSON.stringify(['follow-leadz.crm.operation-alerts', formatVersion, tasksPlanSha256])).digest('hex');
+}
+
+export function legacyOperationAlertDisposition(alertVersion, taskStatus, taskVersion) {
+  if (BigInt(alertVersion) > BigInt(taskVersion)) return 'future';
+  if (taskStatus === 'done' || taskStatus === 'cancelled') return 'terminal';
+  return alertVersion === taskVersion ? 'current' : 'superseded';
 }
 
 function rows(database, sql) {
@@ -219,31 +226,41 @@ export async function planLegacyOperationTasks(directory, expectedInventory, { b
   return { formatVersion, manifestSha256, batchSize, planSha256: legacyOperationTaskPlanSha256(manifestSha256, batchSize), workspaces };
 }
 
-/** Confirm the workspace AAD using the custodian's key and the frozen SQLite copy. */
-export async function verifyLegacyOperationTaskSource(directory, expectedInventory, { workspaceId, getLegacyKey } = {}) {
-  if (!isPostgresWorkspaceId(workspaceId) || typeof getLegacyKey !== 'function') {
-    throw new TypeError('Informe a empresa e a custódia da chave de operações.');
-  }
-  const manifest = structuredClone(expectedInventory);
-  let marker;
+async function readOriginMarkers(directory, manifest, workspaceIds) {
+  const markers = new Map();
   const checked = await inventoryLegacyCopy(directory, ({ database, tables, file, workspaceId: id }) => {
-    if (id === workspaceId && operationFile(file)) [marker] = markerQuery(database, tables, 'value');
+    if (workspaceIds.has(id) && operationFile(file)) markers.set(id, markerQuery(database, tables, 'value')[0]);
   });
-  if (!isDeepStrictEqual(checked, manifest) || !marker) {
+  if (!isDeepStrictEqual(checked, manifest)) {
     throw invalid('A origem da cópia de operações não pôde ser confirmada com o manifesto aceito.');
   }
-  const sourceManifestSha256 = createHash('sha256').update(JSON.stringify(checked)).digest('hex');
+  return { markers, sourceManifestSha256: createHash('sha256').update(JSON.stringify(checked)).digest('hex') };
+}
+
+async function authenticateOrigin(marker, scope, getLegacyKey) {
+  if (!marker) throw invalid('A origem da cópia de operações não pôde ser confirmada com o manifesto aceito.');
+  if (typeof getLegacyKey !== 'function') throw new TypeError('Informe a custódia da chave de operações.');
   let provided;
-  try { provided = await getLegacyKey({ workspaceId, sourceManifestSha256 }); }
+  try { provided = await getLegacyKey({ ...scope }); }
   catch { /* Keep custody failures out of migration reports. */ }
   if (!Buffer.isBuffer(provided) || provided.length !== 32) {
     throw Object.assign(new Error('Chave legada de operações indisponível para a empresa.'), { code: 'LEGACY_OPERATION_KEY_UNAVAILABLE' });
   }
   const key = Buffer.from(provided);
-  try { authenticateLegacyOperationRecord(key, workspaceId, marker.value); }
+  try { authenticateLegacyOperationRecord(key, scope.workspaceId, marker.value); }
   catch { throw invalid('O marcador cifrado de operações não confirma a empresa da cópia.'); }
   finally { key.fill(0); }
-  return { workspaceId, sourceManifestSha256 };
+}
+
+/** Confirm the workspace AAD using the custodian's key and the frozen SQLite copy. */
+export async function verifyLegacyOperationTaskSource(directory, expectedInventory, { workspaceId, getLegacyKey } = {}) {
+  if (!isPostgresWorkspaceId(workspaceId) || typeof getLegacyKey !== 'function') {
+    throw new TypeError('Informe a empresa e a custódia da chave de operações.');
+  }
+  const { markers, sourceManifestSha256 } = await readOriginMarkers(directory, structuredClone(expectedInventory), new Set([workspaceId]));
+  const scope = { workspaceId, sourceManifestSha256 };
+  await authenticateOrigin(markers.get(workspaceId), scope, getLegacyKey);
+  return scope;
 }
 
 function privatePayload(payload) {
@@ -289,29 +306,80 @@ function privateAlerts(database, batch, _workspace, batchSize) {
   });
 }
 
-async function readPrivateOperationBatch(directory, expectedInventory, selection, { getLegacyKey } = {}, domain, project) {
+function chosenPage(selection, plan, workspace, domain) {
   const { workspaceId, tasksPlanSha256, batchSize = 100, batchNumber } = selection ?? {};
   if (!isPostgresWorkspaceId(workspaceId) || !Number.isInteger(batchNumber) || batchNumber < 1 || batchNumber > 2_147_483_647
     || typeof tasksPlanSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(tasksPlanSha256)) {
     throw new TypeError('Informe a empresa e a página do plano aceito de operações.');
   }
-  const manifest = structuredClone(expectedInventory);
-  const plan = await planLegacyOperationTasks(directory, manifest, { batchSize });
-  const workspace = plan.workspaces.find(item => item.workspaceId === workspaceId);
   const batch = workspace?.[domain]?.[batchNumber - 1];
-  if (plan.planSha256 !== tasksPlanSha256 || !batch || workspace.origin !== 'custody_required') {
+  if (plan.planSha256 !== tasksPlanSha256 || plan.batchSize !== batchSize || !batch || workspace.workspaceId !== workspaceId
+    || workspace.origin !== 'custody_required'
+    || (domain === 'alerts' && legacyOperationAlertPlanSha256(tasksPlanSha256) !== selection.alertsPlanSha256)) {
     throw invalid('A página ou a origem da cópia de operações não consta no plano aceito.');
   }
-  const { sourceManifestSha256 } = await verifyLegacyOperationTaskSource(directory, manifest, { workspaceId, getLegacyKey });
-  const accepted = manifest.workspaces.find(item => item.id === workspaceId).databases
-    .find(({ file }) => operationFile(file));
-  const records = await inspectAcceptedLegacyOperations(directory, workspaceId, accepted, database => project(database, batch, workspace, batchSize));
-  return { sourceManifestSha256, [domain]: records };
+  return batch;
+}
+
+/** Prepare one immutable plan and issue workspace sources that close when their callback finishes. */
+export async function prepareLegacyOperationImport(directory, expectedInventory, { batchSize = 100 } = {}) {
+  const manifest = structuredClone(expectedInventory);
+  const plan = await planLegacyOperationTasks(directory, manifest, { batchSize });
+  const workspaces = new Map(plan.workspaces.map(workspace => [workspace.workspaceId, workspace]));
+  return {
+    plan: structuredClone(plan),
+    checkPage(selection, domain) { chosenPage(selection, plan, workspaces.get(selection?.workspaceId), domain); },
+    async authorize(workspaceIds, { getLegacyKey } = {}, run) {
+      const scope = new Set(workspaceIds);
+      for (const id of scope) {
+        if (workspaces.get(id)?.origin !== 'custody_required') throw invalid('A empresa informada precisa de origem comprovada.');
+      }
+      if (scope.size) {
+        const { markers, sourceManifestSha256 } = await readOriginMarkers(directory, manifest, scope);
+        for (const workspaceId of scope) {
+          try { await authenticateOrigin(markers.get(workspaceId), { workspaceId, sourceManifestSha256 }, getLegacyKey); }
+          catch (error) { throw Object.assign(error, { workspaceId }); }
+        }
+      }
+      let active = true;
+      try {
+        return await run(async (workspaceId, use) => {
+          if (!active || !scope.has(workspaceId)) throw invalid('A cópia da empresa está fora da autorização atual.');
+          const workspace = workspaces.get(workspaceId);
+          const accepted = manifest.workspaces.find(item => item.id === workspaceId).databases.find(({ file }) => operationFile(file));
+          return inspectAcceptedLegacyOperations(directory, workspaceId, accepted, async database => {
+            if (!active) throw invalid('A autorização de operações foi encerrada.');
+            const source = Object.freeze({});
+            preparedSources.set(source, { database, plan, workspace, isActive: () => active });
+            try { return await use(source); }
+            finally { preparedSources.delete(source); }
+          });
+        });
+      } finally { active = false; }
+    }
+  };
+}
+
+export function readPreparedLegacyOperationBatch(source, selection, domain) {
+  const opened = preparedSources.get(source);
+  if (!opened?.isActive() || !['tasks', 'alerts'].includes(domain)) throw invalid('A página requer uma cópia de operações autenticada e aberta.');
+  const { database, plan, workspace } = opened;
+  const batch = chosenPage(selection, plan, workspace, domain);
+  const project = domain === 'tasks' ? privateTasks : privateAlerts;
+  return { sourceManifestSha256: plan.manifestSha256, [domain]: project(database, batch, workspace, plan.batchSize) };
+}
+
+async function readPrivateOperationBatch(directory, inventory, selection, custody, domain) {
+  const chosen = { ...selection };
+  const prepared = await prepareLegacyOperationImport(directory, inventory, { batchSize: chosen.batchSize });
+  prepared.checkPage(chosen, domain);
+  return prepared.authorize([chosen.workspaceId], custody,
+    open => open(chosen.workspaceId, source => readPreparedLegacyOperationBatch(source, chosen, domain)));
 }
 
 /** Authenticate the accepted copy before selecting one private task page. */
 export function readLegacyOperationTaskBatch(directory, expectedInventory, selection, custody) {
-  return readPrivateOperationBatch(directory, expectedInventory, selection, custody, 'tasks', privateTasks);
+  return readPrivateOperationBatch(directory, expectedInventory, selection, custody, 'tasks');
 }
 
 /** Authenticate the accepted copy before selecting one private alert page. */
@@ -319,5 +387,5 @@ export async function readLegacyOperationAlertBatch(directory, expectedInventory
   if (typeof selection?.tasksPlanSha256 !== 'string' || legacyOperationAlertPlanSha256(selection.tasksPlanSha256) !== selection.alertsPlanSha256) {
     throw invalid('Informe o plano aceito de alertas da mesma cópia de operações.');
   }
-  return readPrivateOperationBatch(directory, expectedInventory, { ...selection }, custody, 'alerts', privateAlerts);
+  return readPrivateOperationBatch(directory, expectedInventory, selection, custody, 'alerts');
 }
