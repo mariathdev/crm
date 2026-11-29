@@ -14,26 +14,19 @@ import { inboxFile, legacyWorkflowFixture, workflowsFile } from './legacy-workfl
 const marker = 'MIG62_RESERVA_PRIVADA';
 const eventId = label => `${marker}:${label}`;
 
-function allowDetachedLogs(database) {
-  database.exec(`ALTER TABLE workflow_logs RENAME TO prior_logs;
-    CREATE TABLE workflow_logs(id INTEGER PRIMARY KEY,flow_id TEXT NOT NULL,run_id TEXT,node_id TEXT,type TEXT,
-      status TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL);
-    INSERT INTO workflow_logs SELECT * FROM prior_logs;
-    DROP TABLE prior_logs;`);
-}
-
 async function fixture(t) {
   const source = await legacyWorkflowFixture(t);
   const { directory, peerDirectory, leads } = source;
-  edit(directory, workflowsFile, allowDetachedLogs);
   const crm = openCrm(join(directory, inboxFile));
   let digitalEffects = 0;
+  const interrupted = new Error(marker);
   const engine = createWorkflowEngine({ directory, now: () => Date.parse(at(5)), getLead: id => crm.get(id),
     async send() { digitalEffects += 1; },
     resolveIncoming(input) {
+      if (input.address.endsWith('no-contact')) throw interrupted;
       const lead = crm.receive({ ...input, account: 'demo', externalId: 'webhook:' + input.eventId,
         createdAt: at(5), suppressAutomation: true });
-      if (input.address.endsWith('orphan')) throw new Error(marker);
+      if (input.address.endsWith('orphan')) throw interrupted;
       return lead;
     } });
   let flow, webhook, token;
@@ -46,7 +39,12 @@ async function fixture(t) {
     webhook = await submit('confirmed');
     assert.equal(webhook.run.status, 'completed');
     assert.equal((await submit('confirmed')).duplicate, true);
-    await assert.rejects(submit('orphan'), { message: marker });
+    for (const label of ['no-contact', 'orphan']) {
+      await assert.rejects(submit(label), error => error === interrupted);
+      assert.deepEqual(await submit(label), { accepted: true, duplicate: true });
+    }
+    assert.equal(engine.runs(flow.id).length, 1);
+    assert.equal(engine.logs(flow.id).filter(row => row.runId === null && row.status === 'uncertain').length, 2);
     const contact = crm.get(leads.menu);
     crm.receive({ channel: 'demo', address: contact.address, externalId: eventId('inbound'), body: '1', createdAt: at(5) });
     assert.equal((await engine.inbound({ leadId: contact.id, body: '1', eventId: eventId('inbound') })).run.status, 'completed');
@@ -54,6 +52,11 @@ async function fixture(t) {
     engine.close();
     crm.close();
   }
+  edit(directory, inboxFile, database => {
+    const messages = database.prepare('SELECT body FROM messages WHERE raw_external_id=?').all(`webhook:${flow.id}:${eventId('orphan')}`);
+    assert.equal(messages.length, 1);
+    assert.equal(database.prepare('SELECT count(*) AS count FROM leads WHERE address=?').get(eventId('no-contact')).count, 0);
+  });
   for (const file of [inboxFile, workflowsFile]) copyFileSync(join(directory, file), join(peerDirectory, file));
   edit(peerDirectory, workflowsFile, database =>
     database.prepare("DELETE FROM workflow_logs WHERE run_id=? AND status='started'").run(webhook.run.id));
@@ -94,6 +97,7 @@ test('conciliates webhook, run and inbox evidence without confirming external ef
   assert.equal(confirmed.runOrdinal, linkedRun.runOrdinal);
   assert.equal(confirmed.workflowOrdinal, linkedRun.workflowOrdinal);
   assert.equal(receipt(root, directory, webhookKey('orphan')).code, 'event_webhook_run_unverified');
+  assert.equal(receipt(root, directory, webhookKey('no-contact')).code, 'event_webhook_run_unverified');
   assert.deepEqual(receipt(root, directory, inboundKey), {
     ordinal: receiptOrdinal(directory, inboundKey), status: 'reserved', kind: 'inbound',
     code: 'inbound_processing_unverified', inboxObserved: true
@@ -106,7 +110,7 @@ test('conciliates webhook, run and inbox evidence without confirming external ef
   assert.equal(receipt(other, peerDirectory, channelEvent).code, 'event_run_origin_unverified');
   assert.ok(root.logs.some(log => log.runOrdinal === confirmed.runOrdinal && log.status === 'effect_reported'
     && log.code === 'log_provider_confirmation_unverified'));
-  assert.ok(root.logs.some(log => log.workflowOrdinal === confirmed.workflowOrdinal && log.code === 'log_effect_without_run'));
+  assert.equal(root.logs.filter(log => log.workflowOrdinal === confirmed.workflowOrdinal && log.code === 'log_effect_without_run').length, 2);
   assert.ok(report.workersPaused && report.inputsPaused && report.effectsPaused);
   assert.equal(report.workspaces.find(item => item.workspaceId === absent).reservationSource, 'absent');
   for (const value of [marker, token, flow.id, runKey, inboundKey, 'Webhook', 'Fluxo iniciado.']) {

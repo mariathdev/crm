@@ -4,9 +4,9 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 83
-  completed_plans: 82
-  percent: 99
+  total_plans: 85
+  completed_plans: 83
+  percent: 98
 ---
 
 # Estado do projeto
@@ -18,15 +18,15 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
-Plan: 04-66 · registro da falha de webhook antes da execução
+Plan: 04-67 · inventário dos canais de WhatsApp para recuperação
 
-Status: O PostgreSQL arquiva as reservas e evidências e recupera os vínculos comprovados com chaves históricas. A próxima fatia corrige o registro da incerteza quando a entrada falha antes da execução.
+Status: A entrada de webhook preserva a reserva e a falha original e registra a incerteza do fluxo. A fila de migração avança para os vínculos de canal e para os agentes legados. O ensaio integrado de corte ainda depende dos domínios e da prova de escritor único.
 
-Last activity: 2026-11-29 — MIG-63 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
+Last activity: 2026-11-29 — MIG-64 verificada e aprovada em revisão independente. Homologação na VPS na revisão `a44cb24`.
 
 ## Próxima sessão
 
-O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Arquivo cifrado das reservas](phases/04-migracao/04-65-SUMMARY.md) · [Registro da falha de webhook](phases/04-migracao/04-66-PLAN.md)
+O diário e a fila de histórias registram as dependências dos lotes. [Histórias](../prd.json) · [Registro da falha de webhook](phases/04-migracao/04-66-SUMMARY.md) · [Inventário dos canais](phases/04-migracao/04-67-PLAN.md) · [Inventário de agentes](phases/04-migracao/04-68-PLAN.md)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

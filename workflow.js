@@ -238,8 +238,13 @@ export function createWorkflowEngine({ directory, getLead, send, resolveQuick = 
   function parsed(row) { return row && { id: row.id, name: row.name, account: row.account || '', enabled: Boolean(row.enabled), trigger: JSON.parse(row.trigger_json), graph: row.graph_json ? JSON.parse(row.graph_json) : null, createdAt: row.created_at, updatedAt: row.updated_at }; }
   function get(id) { return parsed(db.prepare('SELECT * FROM workflows WHERE id=?').get(id)); }
   function needFlow(id) { const flow = get(id); if (!flow) throw new WorkflowError(404, 'Fluxo não encontrado.'); return flow; }
+  function writeLog({ flowId, runId = null, nodeId = null, type = null, status, message }) {
+    db.prepare('INSERT INTO workflow_logs(flow_id,run_id,node_id,type,status,message,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(flowId, runId, nodeId, type, status, optionalText(message, 1000), iso(now()));
+  }
   function log(run, node, status, message) {
-    db.prepare('INSERT INTO workflow_logs(flow_id,run_id,node_id,type,status,message,created_at) VALUES(?,?,?,?,?,?,?)').run(run.flow_id || run.id, run.flow_id ? run.id : null, node?.id || run.node_id || null, node?.type || null, status, optionalText(message, 1000), iso(now()));
+    writeLog({ flowId: run.flow_id, runId: run.id, nodeId: node?.id || run.node_id || null,
+      type: node?.type || null, status, message });
   }
   function flowData(input, previous) {
     const enabled = input.enabled === undefined ? previous?.enabled || false : input.enabled === true;
@@ -530,7 +535,8 @@ export function createWorkflowEngine({ directory, getLead, send, resolveQuick = 
     incoming.traffic = payload.traffic || Object.fromEntries(Object.entries(payload).filter(([key]) => /^(utm_source|utm_medium|utm_campaign|utm_content|utm_term|gclid|fbclid|landing_url|landingUrl|referrer)$/.test(key)));
     // Reserve before awaiting the contact adapter: simultaneous deliveries cannot duplicate an inbound message.
     if (eventId) {
-      const inserted = db.prepare('INSERT OR IGNORE INTO workflow_events VALUES(?,?)').run(`webhook:${id}:${eventId}`, iso(now()));
+      const inserted = db.prepare('INSERT INTO workflow_events(event_key,created_at) VALUES(?,?) ON CONFLICT(event_key) DO NOTHING')
+        .run(`webhook:${id}:${eventId}`, iso(now()));
       if (!inserted.changes) return { accepted: true, duplicate: true };
     }
     try {
@@ -539,8 +545,14 @@ export function createWorkflowEngine({ directory, getLead, send, resolveQuick = 
       return { accepted: true, run: result };
     } catch (error) {
       // The adapter may have committed an inbound message before failing. Keep the receipt to avoid an unsafe replay.
-      log({ id }, null, 'uncertain', 'A entrada do webhook não foi concluída. Confira o contato e reinicie o fluxo manualmente.');
-      throw error;
+      try {
+        writeLog({ flowId: id, status: 'uncertain',
+          message: 'A entrada do webhook não foi concluída. Confira o contato e o histórico do fluxo antes de tentar novamente.' });
+      } catch {
+        console.error('Falha ao registrar a incerteza da entrada do webhook.');
+      } finally {
+        throw error;
+      }
     }
   }
   function simulate(id, input = {}) {

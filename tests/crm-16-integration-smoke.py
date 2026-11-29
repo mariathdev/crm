@@ -462,6 +462,19 @@ with tempfile.TemporaryDirectory(prefix='follow-crm-16-integrated-') as temporar
    human=api(owner,'/workflow-test-sessions','POST',{'flowId':flow_id,'mode':'scripted','message':'Olá'},expected=201)['session'];human=api(owner,f"/workflow-test-sessions/{human['id']}/messages",'POST',{'message':'Quero falar com uma pessoa da equipe','eventId':'qa-human-1'})['session'];check('A clear human request sends a transfer notice and continues the connected workflow',human['run']['status']=='completed' and human['lead']['handoff'] and any('transfer' in row['body'].lower() or 'equipe' in row['body'].lower() for row in human['messages'] if row['direction']=='out'))
    timer={'start':'delay','nodes':[{'id':'delay','type':'delay','seconds':2,'next':'message'},{'id':'message','type':'message','body':'O temporizador funcionou.','next':'stop'},{'id':'stop','type':'stop'}]};timed=api(owner,'/workflow-test-sessions','POST',{'graph':timer,'mode':'scripted'},expected=201)['session'];check('A timer stays waiting in the actual workflow state',timed['run']['status']=='waiting_delay');timed=api(owner,f"/workflow-test-sessions/{timed['id']}/advance",'POST',{'next':True})['session'];check('Advancing the test clock executes the pending timer and message',timed['run']['status']=='completed' and any(row['body']=='O temporizador funcionou.' for row in timed['messages']))
    api(builder,f'/workflow-test-sessions/{session_id}','DELETE');api(builder,f'/workflow-test-sessions/{session_id}',expected=404);check('Explicit test cleanup removes the owned sandbox')
+   hook=api(owner,'/workflows','POST',{'name':'Webhook de entrada QA','enabled':True,'trigger':{'type':'webhook'},'graph':{'start':'stop','nodes':[{'id':'stop','type':'stop'}]}},expected=201)
+   hook_details=api(owner,f"/workflows/{hook['id']}/webhook");private.append(hook_details['token'])
+   hook_payload={'address':'qa-mig64-non-phone','eventId':'qa-mig64-receipt','body':'qa-mig64-body'}
+   failed_hook=anonymous.request.post(BASE+hook_details['path'],data=hook_payload,timeout=REQUEST_TIMEOUT,max_redirects=0)
+   repeated_hook=anonymous.request.post(BASE+hook_details['path'],data=hook_payload,timeout=REQUEST_TIMEOUT,max_redirects=0)
+   hook_logs=api(owner,f"/workflows/{hook['id']}/logs");api(reader,f"/workflows/{hook['id']}/logs",expected=403)
+   check('Webhook failure keeps the original HTTP error and acknowledges a duplicate reservation',
+         failed_hook.status==400 and failed_hook.json()['error']=='Informe o telefone com código do país.'
+         and repeated_hook.status==202 and repeated_hook.json()=={'accepted':True,'duplicate':True})
+   check('Only the workflow manager sees the sanitized uncertainty and the inbox stays unchanged',
+         len(hook_logs)==1 and hook_logs[0]['status']=='uncertain' and hook_logs[0]['runId'] is None
+         and all(value not in str(hook_logs) for value in [hook_details['token'],*hook_payload.values()])
+         and len(api(owner,'/board')['leads'])==prod_count)
    pdf=get(owner,'/api/dashboard/export.pdf');check('The actual PDF route exports an authenticated binary report',pdf.status==200 and pdf.body().startswith(b'%PDF-') and pdf.headers.get('content-type')=='application/pdf');api(reader,'/dashboard/export.pdf',expected=403)
    pending=api(owner,'/integration-oauth/authorize','POST',{'provider':'google','service':'calendar'});pending_state=parse_qs(urlparse(pending['url']).query)['state'][0];private.append(pending_state)
    other=api(owner,'/accounts','POST',{'name':'Empresa isolada QA'},expected=201);other_id=other.get('workspace',other).get('id') or other.get('id');api(owner,'/accounts/switch','POST',{'workspaceId':other_id})

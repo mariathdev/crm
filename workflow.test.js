@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -169,6 +171,85 @@ test('parallel webhook retries reserve a receipt before contact creation', async
   const second = await f.engine.receiveWebhook(flow.id, token, payload);
   assert.equal(second.duplicate, true); assert.equal(calls, 1);
   finish(); await first; assert.equal(f.sent.length, 1);
+});
+
+test('keeps the original webhook failure and the reservation when the diagnostic write fails', async t => {
+  const upstream = new Error('synthetic adapter detail'), diagnostic = 'synthetic SQLite detail';
+  const errors = t.mock.method(console, 'error', () => {});
+  let calls = 0;
+  const f = await fixture(t, { resolveIncoming() { calls += 1; throw upstream; } });
+  const flow = f.engine.create({ ...enabled([{ id: 'end', type: 'stop' }]), trigger: { type: 'webhook' } });
+  const { token } = f.engine.webhookInfo(flow.id);
+  const database = new DatabaseSync(join(f.directory, 'workflows.sqlite'));
+  try {
+    database.exec(`CREATE TRIGGER unavailable_log BEFORE INSERT ON workflow_logs
+      BEGIN SELECT RAISE(ABORT, '${diagnostic}'); END`);
+    const payload = { address: 'demo-private', eventId: 'diagnostic-failure' };
+    await assert.rejects(f.engine.receiveWebhook(flow.id, token, payload), error => error === upstream);
+    database.exec('DROP TRIGGER unavailable_log');
+    assert.deepEqual(await f.engine.receiveWebhook(flow.id, token, payload), { accepted: true, duplicate: true });
+  } finally { database.close(); }
+  assert.equal(calls, 1);
+  assert.deepEqual(f.engine.runs(flow.id), []);
+  assert.deepEqual(f.sent, []);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.deepEqual(errors.mock.calls[0].arguments, ['Falha ao registrar a incerteza da entrada do webhook.']);
+});
+
+test('a second process respects a webhook reservation during the adapter call and after reopening the database', async t => {
+  const upstream = new Error('synthetic adapter interruption');
+  const committedInbound = [];
+  const { promise: adapterWaiting, resolve: waiting } = Promise.withResolvers();
+  const { promise: rejectAfter, resolve: finish } = Promise.withResolvers();
+  const f = await fixture(t, { async resolveIncoming(input) {
+    committedInbound.push(input.eventId);
+    if (input.address === 'initial') return { id: 1 };
+    waiting();
+    await rejectAfter;
+    throw upstream;
+  } });
+  const flow = f.engine.create({ ...enabled([{ id: 'send', type: 'message', body: 'Envio sintético' }]), trigger: { type: 'webhook' } });
+  const { token } = f.engine.webhookInfo(flow.id);
+  const history = { address: 'initial', eventId: 'historical-receipt' };
+  await f.engine.receiveWebhook(flow.id, token, history);
+  const previousLogs = f.engine.logs(flow.id);
+  assert.ok(previousLogs.some(row => row.runId && row.status === 'sent'));
+  f.restart();
+
+  const payload = { address: 'example-private', body: 'private webhook body', eventId: 'shared-receipt' };
+  const first = assert.rejects(f.engine.receiveWebhook(flow.id, token, payload), error => error === upstream);
+  try {
+    await adapterWaiting;
+    const program = `import { createWorkflowEngine } from './workflow.js';
+      import { readFileSync } from 'node:fs';
+      const { directory, flowId, token, payload } = JSON.parse(readFileSync(0, 'utf8'));
+      const engine = createWorkflowEngine({ directory, resolveIncoming() { throw Error('Unexpected adapter call'); } });
+      try { process.stdout.write(JSON.stringify(await engine.receiveWebhook(flowId, token, payload))); }
+      finally { engine.close(); }`;
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', program], {
+      cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'inherit'], signal: AbortSignal.timeout(10_000)
+    });
+    const closed = once(child, 'close');
+    const output = [];
+    child.stdout.on('data', chunk => output.push(chunk));
+    child.stdin.end(JSON.stringify({ directory: f.directory, flowId: flow.id, token, payload }));
+    assert.deepEqual(await closed, [0, null]);
+    assert.deepEqual(JSON.parse(Buffer.concat(output)), { accepted: true, duplicate: true });
+  } finally { finish(); await first; }
+
+  f.restart();
+  const [diagnostic, ...preserved] = f.engine.logs(flow.id);
+  assert.deepEqual(preserved, previousLogs);
+  assert.equal(diagnostic.runId, null);
+  assert.equal(diagnostic.status, 'uncertain');
+  for (const privateValue of [payload.address, payload.body, payload.eventId, token, upstream.message]) {
+    assert.ok(!JSON.stringify(diagnostic).includes(privateValue));
+  }
+  assert.deepEqual(await f.engine.receiveWebhook(flow.id, token, history), { accepted: true, duplicate: true });
+  assert.deepEqual(await f.engine.receiveWebhook(flow.id, token, payload), { accepted: true, duplicate: true });
+  assert.deepEqual(committedInbound, [`${flow.id}:${history.eventId}`, `${flow.id}:${payload.eventId}`]);
+  assert.equal(f.engine.runs(flow.id).length, 1);
+  assert.equal(f.sent.length, 1);
 });
 
 test('human takeover while AI is generating prevents a late automatic response', async t => {

@@ -1183,8 +1183,34 @@
         "Ensaiar repetição e recuperação sem nova gravação de contato ou efeito externo."
       ],
       "priority": 91,
+      "passes": true,
+      "notes": "Plano 04-66 aprovado em revisão independente. O SQLite já aceitava run_id nulo. O ensaio confirmou preservação da falha original quando o diagnóstico falha e deduplicação em dois processos."
+    },
+    {
+      "id": "MIG-65",
+      "title": "Conciliar configuração e vínculos dos canais de WhatsApp",
+      "description": "Conferir o vínculo entre canal, empresa e histórico e sinalizar a disponibilidade de sessão para a decisão de pareamento no corte.",
+      "acceptanceCriteria": [
+        "Inventariar estados e vínculos de canais legados por empresa e ordinal.",
+        "Sinalizar ambiguidade e disposição de sessão sem abrir credenciais ou conectar ao provedor.",
+        "Ensaiar duas empresas com IDs repetidos, sessão primária antiga, canal secundário e origem alterada."
+      ],
+      "priority": 92,
       "passes": false,
-      "notes": "Plano 04-66. A MIG-62 confirmou que workflow_logs.run_id é NOT NULL e que a falha de webhook sem execução tenta gravar NULL."
+      "notes": "Plano 04-67. Reusa o manifesto e a prova de escopo de canal da automação."
+    },
+    {
+      "id": "MIG-66",
+      "title": "Inventariar agentes, provedores e ações da cópia legada",
+      "description": "Classificar configuração e vínculos de IA por empresa e registrar pendências de recuperação com efeitos pausados.",
+      "acceptanceCriteria": [
+        "Conferir schema legado, empresa, agentes, provedores e vínculos de ações.",
+        "Identificar referências de agentes nos fluxos e a presença de fila sem expor material privado.",
+        "Ensaiar dados antigos e conflitantes de duas empresas, sem chamadas a modelos nem conectores."
+      ],
+      "priority": 93,
+      "passes": false,
+      "notes": "Plano 04-68. As dependências de identidade e inventário de automação já foram aceitas."
     }
   ]
 }
