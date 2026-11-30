@@ -1579,6 +1579,18 @@
       "priority": 123,
       "passes": true,
       "notes": "Plano 05-10 verificado em Chromium, no corte integrado e em revisão independente. Sessões e dados de outros canais ainda precisam entrar no relatório."
+    },
+    {
+      "id": "OPS-12",
+      "title": "Emitir eventos de pane e recuperação PostgreSQL",
+      "description": "Observar prontidão local com prazo e limiares, correlacionando um incidente com sua recuperação.",
+      "acceptanceCriteria": [
+        "Confirmar um aviso por pane sustentada e um evento de recuperação com duração.",
+        "Confirmar eventos sanitizados e execução em uma interrupção Docker isolada."
+      ],
+      "priority": 124,
+      "passes": true,
+      "notes": "Plano 07-09 verificado no Windows, em Linux sem rede e na pane da prévia descartável. Coletor e plantão seguem pendentes."
     }
   ]
 }

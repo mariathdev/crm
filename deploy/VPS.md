@@ -86,3 +86,7 @@ db_compose exec -T -u postgres postgres psql -X -q -d crm -v ON_ERROR_STOP=1 \
 ```
 
 O bootstrap cria papéis independentes para migração, aplicação, arquivo OAuth e cópia de segurança. O provisionamento Transit também se aplica a volumes existentes e cria um papel sem login próprio para publicar versões de chave. O papel de arquivo OAuth permanece sem login. Provisione as identidades operacionais antes de conectar serviços. Em uma instalação nova, o socket local usa autenticação por identidade do processo e as conexões TCP exigem SCRAM. Faça a restauração em destino isolado e confira as migrações, os objetos cifrados e o acesso por empresa. A aplicação deve assumir a escrita somente após as rotas e filas da fase 4 passarem no ensaio integrado.
+
+## Eventos de prontidão
+
+No host da prévia, `node deploy/postgres-health-observer.mjs` acompanha a porta local 4211. Use `CRM_PREVIEW_PORT` para selecionar outra porta de loopback que exponha a sonda `/health/postgres`. Três falhas consecutivas geram `postgres_unready`. Duas respostas 204 consecutivas geram `postgres_recovered` com o mesmo identificador e a duração observada. A saída JSON por linha contém somente horário, severidade, motivo e correlação operacional. Finalize com `SIGINT` ou `SIGTERM` no Linux. O coletor e o destinatário de plantão fazem parte do aceite de operação da VPS.

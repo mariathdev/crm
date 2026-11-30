@@ -1,6 +1,7 @@
 **
 !package.json
 !package-lock.json
+!deploy/postgres-health-observer.mjs
 !access-scope.js
 !ads-conversion-routes.js
 !ads-conversions.js
