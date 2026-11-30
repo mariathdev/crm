@@ -19,7 +19,8 @@ import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSo
 import { canonicalEmail, createInboxCanonicalEmailIndex } from './inbox-canonical-email.js';
 import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
-import { createArchivedEmailReader } from './email-messages.js';
+import { createArchivedEmailReader, pageEmailHistory } from './email-messages.js';
+import { createEmailOutbound, syntheticEmailMailbox, validateEmailOutbound } from './email-outbound.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
@@ -93,7 +94,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, vpsValidation = false }) {
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -154,6 +155,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_canonical_contact_emails LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.email_outbound_attempts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
@@ -263,6 +265,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const contactAddresses = createInboxContactAddresses(keyProvider);
   const emailDirectory = createEmailMailboxDirectory(keyProvider);
   const archivedEmail = createArchivedEmailReader(keyProvider);
+  const outboundEmail = createEmailOutbound({ pool: writerPool, keyProvider, relay: outboundRelay });
   const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
   const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
   const archivedAlerts = createOperationAlertRepository({ pool: writerPool, keyProvider });
@@ -300,6 +303,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     // Authorization can run while the writer transaction waits for the current session.
     async openAuth() {
       const identity = await authIdentity.openRuntime();
+      for (const { id } of identity.allWorkspaces()) await outboundEmail.reconcile(id);
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
       const emailRecovery = recoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
         relay: recoveryRelay, canRecover: tx => mfa.canRecoverOwner(tx) });
@@ -581,6 +585,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         || method === 'POST' && path === '/api/pipeline-routing/draft/preview') return;
       if (['GET', 'PUT'].includes(method) && path === '/api/pipeline-routing/activation') return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
+      if (outboundRelay && method === 'POST' && path === '/api/email/messages/send') return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
       if (['PATCH','PUT'].includes(method) && /^\/api\/email\/messages\/[a-f0-9-]{36}\/link$/.test(path)) return;
@@ -626,6 +631,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0, savedReplyVersion = 0;
       let pendingLeadAssignments = 0;
       let archiveMailVersion = 0, pendingArchiveLinks = 0;
+      let outboundReconciledAt = 0;
       let archiveMailEpoch = randomUUID();
       function withCampaignAccess(assertMember, operation, includeDisplay = false) {
         return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
@@ -934,9 +940,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           confirmLogo:async id=>logoLookup(await loadFiles())(id)
         });
       }
-      function readEmailArchive(tx, member, query, messageBatchId) {
+      function readEmailArchive(tx, member, query, messageBatchId, additionalMessages) {
         return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
-          operational: true,
+          operational: true, additionalMessages,
           loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
       }
       function mutateArchivedEmail(requireEditor, operation) {
@@ -1340,8 +1346,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           if (version !== calendarAccessVersion) throw new RequestError(409, 'A visibilidade das agendas mudou. Atualize o painel.');
         },
         listEmailDirectory(accountId, requireViewer) {
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
-            emailDirectory.listInTransaction(tx, workspaceId, await requireViewer(tx), { accountId, includeArchived: true }));
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            const validationId = syntheticEmailMailbox.id;
+            const validation = (!accountId || accountId === validationId)
+              && (outboundRelay || await outboundEmail.hasHistory(tx, workspaceId, validationId))
+              && !await emailDirectory.hasMailboxId(tx, workspaceId, validationId);
+            const accounts = await emailDirectory.listInTransaction(tx, workspaceId, member,
+              { accountId, includeArchived: true });
+            if (validation) accounts.push({ ...syntheticEmailMailbox, active: Boolean(outboundRelay), verified: Boolean(outboundRelay),
+              syncEnabled: false, busy: false });
+            return accounts;
+          });
         },
         readOperationalTasks(query, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
@@ -1397,8 +1413,52 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           } finally { tickingTaskAlerts = false; }
         },
         readArchivedEmail(query, requireViewer) {
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx => readEmailArchive(tx, await requireViewer(tx), query));
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            const accountId = syntheticEmailMailbox.id;
+            const hasValidation = (!query.accountId || query.accountId === accountId)
+              && (outboundRelay || await outboundEmail.hasHistory(tx, workspaceId, accountId))
+              && !await emailDirectory.hasMailboxId(tx, workspaceId, accountId);
+            const canReadLead = canReadArchivedLead(tx, member);
+            const eligible = hasValidation && ![true, '1', 'true'].includes(query.unmatched) && (!query.direction || query.direction === 'out');
+            if (query.accountId === accountId && hasValidation) {
+              if (query.direction && !['in','out'].includes(query.direction)) throw new RequestError(400, 'O filtro de e-mail é inválido.');
+              const leadId = query.leadId === undefined ? null : Number(query.leadId);
+              if (leadId !== null && (!Number.isSafeInteger(leadId) || leadId < 1)) throw new RequestError(400, 'Informe um contato válido.');
+              if (leadId !== null && !await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível para este acesso.');
+              const attempt = eligible && await outboundEmail.read(tx, workspaceId, { ...query, accountId, leadId },
+                canReadLead);
+              return query.id ? (attempt ? { message: attempt } : null) : { ...pageEmailHistory(attempt || [], query.page, query.limit),
+                syntheticOutbound: Boolean(outboundRelay) };
+            }
+            if (query.id && !query.accountId && eligible && query.leadId === undefined) {
+              const attempt = await outboundEmail.read(tx, workspaceId, { ...query, accountId }, canReadLead);
+              if (attempt) return { message: attempt };
+            }
+            const extra = !query.accountId && eligible
+              ? leadId => outboundEmail.read(tx, workspaceId, { ...query, accountId, leadId }, canReadLead) : undefined;
+            const result = await readEmailArchive(tx, member, query, null, extra);
+            return result && { ...result, ...(outboundRelay && hasValidation && { syntheticOutbound: true }) };
+          });
         },
+        ...(outboundRelay && {
+          async sendOutboundEmail(input, commandId, requireSender) {
+            const command = validateEmailOutbound(input, commandId);
+            const result = await outboundEmail.send(workspaceId, command, async (tx, { accountId, leadId, to }) => {
+              const member = await requireSender(tx);
+              const collision = accountId === syntheticEmailMailbox.id
+                && await emailDirectory.hasMailboxId(tx, workspaceId, accountId);
+              const lead = await loadLeadInTransaction(tx, leadId, { lock: true, commercial: true, includeDisplay: false,
+                canRead: scope => canAccessLead(member, scope) });
+              if (accountId !== syntheticEmailMailbox.id || collision || !lead || leadEmail(lead) !== to) {
+                throw new RequestError(404, 'Caixa ou destinatário indisponível para este acesso.');
+              }
+              if (lead.optedOut) throw new RequestError(409, 'O contato não autoriza o envio de mensagens.');
+              return { actorId: member.id, fromAddress: syntheticEmailMailbox.email };
+            });
+            return result;
+          }
+        }),
         archiveMailVersion: () => archiveMailVersion,
         assertArchiveMailVersion(version) {
           if (pendingArchiveLinks || archiveMailVersion !== version) throw new RequestError(409, 'O histórico de e-mails mudou. Atualize a caixa.');
@@ -1829,6 +1889,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (await durable.dispatchScheduled()) publishUpdate();
             const campaignJob = await campaignDispatch.next(workspaceId);
             if (campaignJob && await durable.dispatchCampaign(campaignJob)) publishUpdate();
+            if (outboundRelay && Date.now() - outboundReconciledAt > 60_000) {
+              const recovery = await outboundEmail.reconcile(workspaceId, { startup: false });
+              outboundReconciledAt = Date.now();
+              if (recovery.rowCount) publishUpdate();
+            }
           }
           finally { ticking = false; }
         },

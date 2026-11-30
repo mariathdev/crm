@@ -112,6 +112,28 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("O convite restaurado perdeu sua tentativa SMTP.")
         print("SMTP PostgreSQL: sete tentativas e duas solicitações restauradas com os dados protegidos.", flush=True)
 
+    def restore_outbound_mail():
+        dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
+                   "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
+                   "--table=crm.contacts", "--table=crm.email_outbound_attempts", stdout=subprocess.PIPE).stdout
+        markers = (b"lead-saida@example.test", b"email_outbound_prova_cifrada", b"crm@crm.example.test",
+                   "Saída pelo Chromium".encode("utf-8"))
+        if any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers):
+            raise RuntimeError("A cópia lógica do e-mail de saída expôs dados protegidos.")
+        target = "crm_invitation_smtp_restored"
+        run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        counts = run(*psql, "-d", target, "-At", "-c",
+                     "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
+                     stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if counts != ["accepted|2", "uncertain|2"]:
+            raise RuntimeError("A cópia restaurada divergiu dos estados de envio PostgreSQL.")
+        visible = run(*psql, "-d", target, "-At", "-c",
+                      "SET ROLE crm_runtime; SELECT count(*) FROM crm.email_outbound_attempts;",
+                      stdout=subprocess.PIPE, text=True).stdout.strip()
+        if visible != "0":
+            raise RuntimeError("A caixa expôs histórico fora do contexto da empresa.")
+        print("SMTP de saída PostgreSQL: quatro tentativas restauradas, envelope opaco e RLS verificado.", flush=True)
+
     def copy_auth_before_recovery():
         target = "crm_auth_before_recovery"
         run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
@@ -1618,6 +1640,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser"],
                               "PostgreSQL: autenticação pronta para cópia antes do aceite.", copy_auth_before_recovery, env=environment)
             restore_auth_mail()
+            restore_outbound_mail()
             return
         if transport_only:
             fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")

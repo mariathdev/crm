@@ -142,90 +142,11 @@ as_migrator --single-transaction --file=/migrations/apply.sql
 first_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
 as_migrator --single-transaction --file=/migrations/apply.sql
 second_application="$(as_migrator -Atc 'SELECT version, name, applied_at FROM crm.schema_migrations ORDER BY version')"
-mapfile -t applied_versions <<< "$first_application"
-[[ ${#applied_versions[@]} == 80 ]]
-[[ "${applied_versions[0]}" == 1\|tenant-boundary\|* ]]
-[[ "${applied_versions[1]}" == 2\|contact-message\|* ]]
-[[ "${applied_versions[2]}" == 3\|message-attachments\|* ]]
-[[ "${applied_versions[3]}" == 4\|contact-identifiers\|* ]]
-[[ "${applied_versions[4]}" == 5\|send-intents\|* ]]
-[[ "${applied_versions[5]}" == 6\|send-reconciliation\|* ]]
-[[ "${applied_versions[6]}" == 7\|import-batches\|* ]]
-[[ "${applied_versions[7]}" == 8\|import-memberships\|* ]]
-[[ "${applied_versions[8]}" == 9\|pipeline-catalog\|* ]]
-[[ "${applied_versions[9]}" == 10\|pipeline-routing\|* ]]
-[[ "${applied_versions[10]}" == 11\|lead-pipeline-links\|* ]]
-[[ "${applied_versions[11]}" == 12\|commercial-touches\|* ]]
-[[ "${applied_versions[12]}" == 13\|commercial-events\|* ]]
-[[ "${applied_versions[13]}" == 14\|handling-sessions\|* ]]
-[[ "${applied_versions[14]}" == 15\|ad-conversion-config\|* ]]
-[[ "${applied_versions[15]}" == 16\|ad-conversion-sales\|* ]]
-[[ "${applied_versions[16]}" == 17\|ad-conversion-deliveries\|* ]]
-[[ "${applied_versions[17]}" == 18\|operation-tasks\|* ]]
-[[ "${applied_versions[18]}" == 19\|operation-alerts\|* ]]
-[[ "${applied_versions[19]}" == 20\|calendar-settings\|* ]]
-[[ "${applied_versions[20]}" == 21\|calendar-events\|* ]]
-[[ "${applied_versions[21]}" == 22\|meeting-transcripts\|* ]]
-[[ "${applied_versions[22]}" == 23\|meeting-transcript-receipts\|* ]]
-[[ "${applied_versions[23]}" == 24\|meeting-transcript-requests\|* ]]
-[[ "${applied_versions[24]}" == 25\|company-profiles\|* ]]
-[[ "${applied_versions[25]}" == 26\|company-materials\|* ]]
-[[ "${applied_versions[26]}" == 27\|company-logo-links\|* ]]
-[[ "${applied_versions[27]}" == 28\|oauth-registrations\|* ]]
-[[ "${applied_versions[28]}" == 29\|oauth-grants\|* ]]
-[[ "${applied_versions[29]}" == 30\|email-mailboxes\|* ]]
-[[ "${applied_versions[30]}" == 31\|email-cursors\|* ]]
-[[ "${applied_versions[31]}" == 32\|email-messages\|* ]]
-[[ "${applied_versions[32]}" == 33\|email-attachments\|* ]]
-[[ "${applied_versions[33]}" == 34\|workflow-definitions\|* ]]
-[[ "${applied_versions[34]}" == 35\|workflow-runs\|* ]]
-[[ "${applied_versions[35]}" == 36\|workflow-event-evidence\|* ]]
-[[ "${applied_versions[36]}" == 37\|whatsapp-channel-catalog\|* ]]
-[[ "${applied_versions[37]}" == 38\|ai-agent-configurations\|* ]]
-[[ "${applied_versions[38]}" == 39\|ai-action-definitions\|* ]]
-[[ "${applied_versions[39]}" == 40\|ai-provider-configurations\|* ]]
-[[ "${applied_versions[40]}" == 41\|ai-action-run-history\|* ]]
-[[ "${applied_versions[41]}" == 42\|manual-scheduled-sends\|* ]]
-[[ "${applied_versions[42]}" == 43\|legacy-manual-schedule-links\|* ]]
-[[ "${applied_versions[43]}" == 44\|inbox-contact-authority\|* ]]
-[[ "${applied_versions[44]}" == 45\|inbox-media-refs\|* ]]
-[[ "${applied_versions[45]}" == 46\|auth-sessions\|* ]]
-[[ "${applied_versions[46]}" == 47\|auth-identity\|* ]]
-[[ "${applied_versions[47]}" == 48\|auth-membership-history\|* ]]
-[[ "${applied_versions[48]}" == 49\|auth-webauthn\|* ]]
-[[ "${applied_versions[49]}" == 50\|auth-webauthn-revocation\|* ]]
-[[ "${applied_versions[50]}" == 51\|auth-owner-recovery\|* ]]
-[[ "${applied_versions[51]}" == 52\|pipeline-stage-history\|* ]]
-[[ "${applied_versions[52]}" == 53\|inbox-contact-display\|* ]]
-[[ "${applied_versions[53]}" == 54\|inbox-legacy-media-inventory\|* ]]
-[[ "${applied_versions[54]}" == 55\|inbox-schedule-history\|* ]]
-[[ "${applied_versions[55]}" == 56\|inbox-contact-label-history\|* ]]
-[[ "${applied_versions[56]}" == 57\|inbox-contact-profile-history\|* ]]
-[[ "${applied_versions[57]}" == 58\|inbox-confirmed-drafts\|* ]]
-[[ "${applied_versions[58]}" == 59\|auth-workspace-creations\|* ]]
-[[ "${applied_versions[59]}" == 60\|inbox-contact-assignments\|* ]]
-[[ "${applied_versions[60]}" == 61\|inbox-contact-stage-moves\|* ]]
-[[ "${applied_versions[61]}" == 62\|inbox-demo-contact-addresses\|* ]]
-[[ "${applied_versions[62]}" == 63\|inbox-contact-capture\|* ]]
-[[ "${applied_versions[63]}" == 64\|email-mailbox-directory\|* ]]
-[[ "${applied_versions[64]}" == 65\|email-contact-authority\|* ]]
-[[ "${applied_versions[65]}" == 66\|email-attachment-directory\|* ]]
-[[ "${applied_versions[66]}" == 67\|operation-task-records\|* ]]
-[[ "${applied_versions[67]}" == 68\|operation-task-notifications\|* ]]
-[[ "${applied_versions[68]}" == 69\|calendar-directory\|* ]]
-[[ "${applied_versions[69]}" == 70\|meeting-transcript-archive-indexes\|* ]]
-[[ "${applied_versions[70]}" == 71\|operation-calendar-records\|* ]]
-[[ "${applied_versions[71]}" == 72\|operation-calendar-events\|* ]]
-[[ "${applied_versions[72]}" == 73\|company-material-directory\|* ]]
-[[ "${applied_versions[73]}" == 74\|operation-company-profile\|* ]]
-[[ "${applied_versions[74]}" == 75\|operation-company-materials\|* ]]
-[[ "${applied_versions[75]}" == 76\|workflow-definition-directory\|* ]]
-[[ "${applied_versions[76]}" == 77\|workflow-run-directory\|* ]]
-[[ "${applied_versions[77]}" == 78\|operation-workflow-drafts\|* ]]
-[[ "${applied_versions[78]}" == 79\|saved-reply-archive\|* ]]
-[[ "${applied_versions[79]}" == 80\|operation-saved-replies\|* ]]
+expected_versions="$(sed -nE "s/^  INSERT INTO crm[.]schema_migrations [(]version, name[)] VALUES [(]([0-9]+), '([a-z0-9-]+)'[)];$/\1|\2/p" /migrations/apply.sql)"
+applied_versions="$(printf '%s\n' "$first_application" | cut -d'|' -f1,2)"
+[[ -n "$expected_versions" && "$expected_versions" == "$applied_versions" ]]
 [[ "$first_application" == "$second_application" ]]
-printf 'Migrações 001 a 080 aplicadas uma vez e repetidas sem alteração\n'
+printf 'Migrações aplicadas na ordem declarada e repetidas sem alteração\n'
 
 as_admin -c 'TRUNCATE TABLE crm.workspace_records'
 as_runtime --file=/fixtures/postgres-isolation.sql
@@ -284,9 +205,9 @@ BEGIN
                       'crm.saved_reply_archive_roots'::regclass, 'crm.saved_reply_archives'::regclass,
                       'crm.saved_reply_archive_attachments'::regclass,'crm.operation_saved_replies'::regclass,
                       'crm.operation_saved_reply_attachments'::regclass,'crm.operation_saved_reply_retirements'::regclass,
-                      'crm.operation_saved_reply_retirement_state'::regclass)
+                      'crm.operation_saved_reply_retirement_state'::regclass, 'crm.email_outbound_attempts'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 108 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 109 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

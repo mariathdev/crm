@@ -2239,8 +2239,21 @@
         "Exibir o histórico e preservar a evidência no reinício e no restauro."
       ],
       "priority": 174,
+      "passes": true,
+      "notes": "Plano 04-96. PostgreSQL 109, STARTTLS e Chromium em desktop/celular, quatro tentativas restauradas e 30 regressões independentes. O executor independente segue no plano 04-97."
+    },
+    {
+      "id": "MIG-95",
+      "title": "Desacoplar o executor SMTP do aceite HTTP",
+      "description": "Processar intenções cifradas no PostgreSQL em um executor independente e preparar sua recuperação.",
+      "acceptanceCriteria": [
+        "Persistir o comando e devolver seu identificador sem depender do SMTP.",
+        "Reavaliar destinatário e acesso no executor e bloquear a duplicação.",
+        "Distinguir intenção em espera, reserva inconclusiva e pausa de recuperação."
+      ],
+      "priority": 175,
       "passes": false,
-      "notes": "Plano 04-96 em execução. As autorizações dos provedores reais seguem pendentes."
+      "notes": "Plano 04-97 em execução. O transporte permanece sintético até o aceite de provedores."
     }
   ]
 }

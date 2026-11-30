@@ -113,13 +113,13 @@ function createSmtpTransport({ localTestPort, resolver, transportFactory }) {
     } catch (error) { throw safeFailure(error); }
     finally { try { transport?.close?.(); } catch {} }
   }
-  async function send(settings, to, subject, text, html) {
+  async function send(settings, to, subject, text, html, messageId) {
     return withTransport(settings, async transport => {
-      const result = await transport.sendMail({ from: { name: settings.fromName, address: settings.fromEmail }, to: { address: to }, subject: `[CRM] ${subject}`, text, html, disableFileAccess: true, disableUrlAccess: true });
+      const result = await transport.sendMail({ from: { name: settings.fromName, address: settings.fromEmail }, to: { address: to }, subject: `[CRM] ${subject}`, text, html, messageId, disableFileAccess: true, disableUrlAccess: true });
       const recipientMatches = entry => String(typeof entry === 'string' ? entry : entry?.address || '').trim().toLowerCase() === to;
       if (!Array.isArray(result?.accepted) || !result.accepted.some(recipientMatches) || result.rejected?.some(recipientMatches)) fail(502, 'O servidor SMTP não aceitou o destinatário. O convite não foi confirmado como enviado.', 'smtp_not_accepted');
-      const messageId = typeof result.messageId === 'string' && !controls.test(result.messageId) ? result.messageId.slice(0, 250) : null;
-      return { status: 'accepted', accepted: true, sentAt: new Date().toISOString(), messageId };
+      const acceptedId = typeof result.messageId === 'string' && !controls.test(result.messageId) ? result.messageId.slice(0, 250) : null;
+      return { status: 'accepted', accepted: true, sentAt: new Date().toISOString(), messageId: acceptedId };
     });
   }
   return { withTransport, send };
@@ -157,6 +157,10 @@ export function createSyntheticAuthRelay({ port, origin }) {
     return address;
   }
   return {
+    outbound({ fromAddress, to, subject, text, messageId }) {
+      return send({ ...settings, fromEmail: syntheticAddress(fromAddress) }, syntheticAddress(to),
+        subject, text, undefined, messageId);
+    },
     async invitation(invite) {
       const address = syntheticAddress(invite.email);
       const link = new URL(`/invite/${encodeURIComponent(invite.workspaceId)}#token=${invite.token}`, origin);

@@ -1,0 +1,139 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { RequestError } from '../server-utils.js';
+import { canonicalEmail } from './inbox-canonical-email.js';
+import { withWorkspaceTransaction } from './postgres.js';
+import { createRecordEncryption } from './record-encryption.js';
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const coordinates = 'id,command_id,contact_id,account_id,state,started_at';
+const envelope = 'envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
+const context = (workspaceId, row) => ({ workspaceId, purpose: 'email-outbound',
+  recordId: JSON.stringify([row.id, row.command_id, String(row.contact_id), row.account_id]) });
+const messageId = id => '<' + id + '@crm.example.test>';
+const badMessage = () => new RequestError(400, 'Confira a caixa, o contato, o assunto e o texto do e-mail.');
+const unavailable = () => new RequestError(404, 'E-mail ou caixa indisponível para este acesso.');
+const textField = (value, maximum) => typeof value === 'string' && value.isWellFormed() && value.length <= maximum ? value.trim() : '';
+export const syntheticEmailMailbox = Object.freeze({ id: 'cf3aaaf3-8536-4863-973b-aebf2fca4845', name: 'Caixa de validação',
+  email: 'crm@crm.example.test', shared: true, active: true, native: false, provider: 'custom', syntheticOutbound: true });
+
+export function syntheticOutboundAddress(value) {
+  if (typeof value !== 'string') return null;
+  const address = canonicalEmail(value);
+  return address?.endsWith('.test') ? address : null;
+}
+
+export function validateEmailOutbound(input, commandId) {
+  const { accountId, leadId, to, subject, text, attachments, inReplyTo } = input;
+  const subjectText = textField(subject, 300).replace(/^(?:\[CRM\]\s*)+/i, '').trim();
+  const body = textField(text, 50000);
+  const toAddress = syntheticOutboundAddress(to);
+  if (typeof commandId !== 'string' || !uuid.test(commandId) || typeof accountId !== 'string' || !uuid.test(accountId)
+    || !Number.isSafeInteger(leadId) || leadId <= 0 || !toAddress || !subjectText || !body
+    || /[\u0000-\u001f\u007f]/.test(subject) || body.includes('\u0000')) throw badMessage();
+  if (inReplyTo || (attachments !== undefined && (!Array.isArray(attachments) || attachments.length))) {
+    throw new RequestError(409, 'Esta caixa de validação aceita mensagens novas em texto.');
+  }
+  return { commandId, accountId, leadId, to: toAddress, subject: subjectText, text: body };
+}
+
+function present(row, { fromAddress, to, subject, text }, detail) {
+  return { id: row.id, accountId: row.account_id, leadId: Number(row.contact_id), direction: 'out',
+    messageId: messageId(row.id), date: row.started_at.toISOString(), status: row.state === 'started' ? 'sending' : row.state,
+    from: [{ address: fromAddress }], to: [{ address: to }], subject: '[CRM] ' + subject,
+    textSnippet: text.slice(0, 200), ...(detail && { text }), attachments: [], outbound: true };
+}
+
+export function createEmailOutbound({ pool, keyProvider, relay }) {
+  const encryption = createRecordEncryption(keyProvider);
+  const transaction = (workspaceId, operation) => withWorkspaceTransaction(pool, workspaceId, operation);
+  const decrypt = (workspaceId, row) => encryption.open(context(workspaceId, row), row);
+
+  return {
+    async hasHistory(tx, workspaceId, accountId) {
+      const { rowCount } = await tx.query('SELECT 1 FROM crm.email_outbound_attempts WHERE workspace_id=$1 AND account_id=$2 LIMIT 1',
+        [workspaceId, accountId]);
+      return rowCount !== 0;
+    },
+    async send(workspaceId, command, authorize) {
+      if (!relay) throw unavailable();
+      const { accountId, leadId, commandId, ...payload } = command;
+      const { row, record, replayed } = await transaction(workspaceId, async tx => {
+        const { actorId, fromAddress } = await authorize(tx, command);
+        const record = { actorId, fromAddress, ...payload };
+        const { rows: [prior] } = await tx.query(`SELECT ${coordinates},${envelope} FROM crm.email_outbound_attempts
+          WHERE workspace_id=$1 AND command_id=$2`, [workspaceId, commandId]);
+        if (prior) {
+          if (prior.account_id !== accountId || prior.contact_id !== String(leadId)
+            || !isDeepStrictEqual(await decrypt(workspaceId, prior), record)) {
+            throw new RequestError(409, 'Este comando já pertence a outro envio.');
+          }
+          return { row: prior, record, replayed: true };
+        }
+        const row = { id: randomUUID(), command_id: commandId, contact_id: leadId, account_id: accountId };
+        const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(workspaceId, row), record);
+        const { rows: [created] } = await tx.query(`INSERT INTO crm.email_outbound_attempts
+          (workspace_id,id,command_id,contact_id,account_id,state,envelope_version,key_id,nonce,tag,ciphertext)
+          VALUES ($1,$2,$3,$4,$5,'started',$6,$7,$8,$9,$10) RETURNING id,contact_id,account_id,state,started_at`,
+        [workspaceId, row.id, commandId, leadId, accountId, version, keyId, nonce, tag, ciphertext]);
+        return { row: created, record, replayed: false };
+      });
+      if (replayed) return { message: present(row, record, true), replayed };
+      const expectedId = messageId(row.id);
+      let state = 'uncertain';
+      try {
+        const result = await relay({ ...payload, fromAddress: record.fromAddress, messageId: expectedId });
+        if (result?.accepted === true && result.messageId === expectedId) state = 'accepted';
+      } catch { /* SMTP may have accepted the message before the connection failed. */ }
+      const { rows: [closed] } = await transaction(workspaceId, tx => tx.query(`UPDATE crm.email_outbound_attempts
+        SET state=$3,ended_at=GREATEST(started_at,pg_catalog.clock_timestamp())
+        WHERE workspace_id=$1 AND id=$2 AND state='started' RETURNING state`, [workspaceId, row.id, state]));
+      return { message: present({ ...row, state: closed?.state ?? 'uncertain' }, record, true), replayed };
+    },
+
+    async read(tx, workspaceId, { accountId, leadId = null, id = null, search }, canReadLead) {
+      if (id && !uuid.test(id)) return null;
+      const term = typeof search === 'string' ? search.slice(0, 200).trim().toLowerCase() : '';
+      const messages = [];
+      let scanned = 0, bytes = 0;
+      let cursorDate = null;
+      let cursorId = null;
+      const access = new Map();
+      for (;;) {
+        const { rows } = await tx.query(`SELECT ${coordinates},started_at::text AS cursor_date,
+            pg_catalog.octet_length(ciphertext) AS envelope_bytes FROM crm.email_outbound_attempts
+          WHERE workspace_id=$1 AND account_id=$2 AND ($3::bigint IS NULL OR contact_id=$3)
+            AND ($4::uuid IS NULL OR id=$4)
+            AND ($5::timestamptz IS NULL OR (started_at,id)<($5,$6::uuid))
+          ORDER BY started_at DESC,id DESC LIMIT 40`, [workspaceId, accountId, leadId, id, cursorDate, cursorId]);
+        for (const row of rows) {
+          scanned += 1;
+          if (scanned > 400) throw new RequestError(422, 'Escolha um contato para reduzir o histórico consultado.');
+          if (!access.has(row.contact_id)) access.set(row.contact_id, await canReadLead(Number(row.contact_id)));
+          if (!access.get(row.contact_id)) continue;
+          bytes += row.envelope_bytes;
+          if (bytes > 8 * 1024 * 1024) {
+            throw new RequestError(422, 'Escolha um contato para reduzir o histórico consultado.');
+          }
+          if (!await canReadLead(Number(row.contact_id))) continue;
+          const { rows: [sealed] } = await tx.query(`SELECT ${envelope} FROM crm.email_outbound_attempts
+            WHERE workspace_id=$1 AND id=$2`, [workspaceId, row.id]);
+          const record = await decrypt(workspaceId, { ...row, ...sealed });
+          if (term && ![record.to, record.fromAddress, record.subject, record.text].some(value => value.toLowerCase().includes(term))) continue;
+          if (id) return present(row, record, true);
+          messages.push(present(row, record, false));
+        }
+        if (rows.length < 40) break;
+        ({ cursor_date: cursorDate, id: cursorId } = rows.at(-1));
+      }
+      return id ? null : messages;
+    },
+
+    reconcile(workspaceId, { startup = true } = {}) {
+      return transaction(workspaceId, tx => tx.query(`UPDATE crm.email_outbound_attempts
+        SET state='uncertain',ended_at=GREATEST(started_at,pg_catalog.clock_timestamp())
+        WHERE workspace_id=$1 AND state='started'
+          AND ($2::boolean OR started_at < pg_catalog.statement_timestamp() - INTERVAL '2 minutes')`, [workspaceId, startup]));
+    }
+  };
+}

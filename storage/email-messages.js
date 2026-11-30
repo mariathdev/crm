@@ -15,6 +15,15 @@ import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { archiveEnvelopeProof, createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
 
 const domain = 'mensagens-email';
+export function pageEmailHistory(messages, page, limit) {
+  const time = value => Date.parse(value) || 0;
+  messages.sort((a, b) => time(b.date) - time(a.date) || time(b.createdAt) - time(a.createdAt) || a.id.localeCompare(b.id));
+  const pageSize = Math.max(1, Math.min(100, Math.floor(Number(limit) || 40)));
+  const pageNumber = Number.isSafeInteger(Number(page)) ? Math.max(1, Number(page)) : 1;
+  const start = Math.min(100000, (pageNumber - 1) * pageSize);
+  return { messages: messages.slice(start, start + pageSize), total: messages.length,
+    hasMore: start + pageSize < messages.length, page: pageNumber, limit: pageSize, archiveOnly: true };
+}
 const version = 1;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const failureMessages = new Map([
@@ -280,7 +289,7 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
     async readInTransaction(tx, workspaceId, member,
       { id = null, accountId = null, direction = '', search = '', page, limit, leadId, unmatched } = {},
       canReadLead, { messageBatchId = null, loadAttachments, operational = false, includeLinkCoordinates = false,
-        exportMaximumBytes = null } = {}) {
+        exportMaximumBytes = null, additionalMessages } = {}) {
       requireCapability(member, 'email.view');
       const exporting = exportMaximumBytes !== null;
       if (exporting && (id || !canReadLead || !loadAttachments || !Number.isSafeInteger(exportMaximumBytes) || exportMaximumBytes < 0)) {
@@ -383,15 +392,12 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
       }
       if (id) return messages.length ? { message: messages[0], archiveOnly: true } : null;
       const time = value => Date.parse(value) || 0;
-      messages.sort((a, b) => exporting
-        ? time(a.date) - time(b.date) || time(a.createdAt) - time(b.createdAt) || a.id.localeCompare(b.id)
-        : time(b.date) - time(a.date) || time(b.createdAt) - time(a.createdAt) || a.id.localeCompare(b.id));
-      if (exporting) return { messages, archiveOnly:true };
-      const pageSize = Math.max(1, Math.min(100, Math.floor(Number(limit) || 40)));
-      const pageNumber = Number.isSafeInteger(Number(page)) ? Math.max(1, Number(page)) : 1;
-      const start = Math.min(100000, (pageNumber - 1) * pageSize);
-      return { messages: messages.slice(start, start + pageSize), total: messages.length,
-        hasMore: start + pageSize < messages.length, page: pageNumber, limit: pageSize, archiveOnly: true };
+      if (exporting) {
+        messages.sort((a, b) => time(a.date) - time(b.date) || time(a.createdAt) - time(b.createdAt) || a.id.localeCompare(b.id));
+        return { messages, archiveOnly:true };
+      }
+      if (additionalMessages && includeLinked && direction !== 'in') messages.push(...await additionalMessages(selectedLead));
+      return pageEmailHistory(messages, page, limit);
     }
   };
 }

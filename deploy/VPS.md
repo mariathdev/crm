@@ -129,6 +129,8 @@ O perfil opcional `campaignArchiveTransit` do arquivo privado do escritor usa o 
 
 Mantenha as versões históricas disponíveis para abrir envelopes e conferir o manifesto. Quando o perfil está ativo, as novas gravações do arquivo exigem a chave ativa do Transit. Para ler arquivos anteriores, conserve o `keyId` e o `secret` originais do escritor. Monte o diretório privado do token se a rotação usar substituição atômica do arquivo. A homologação publicada usa a configuração sintética vigente. O ensaio da opção de custódia usa OpenBao e PostgreSQL isolados.
 
+A caixa de validação do plano 04-96 funciona no perfil PostgreSQL local com WebAuthn, origem HTTPS `.test` e a variável `CRM_DEMO_OUTBOUND_SMTP_PORT` apontando para um relay STARTTLS no loopback. O relay só aceita remetente e destino sintéticos. A homologação da VPS mantém essa opção desativada. As tentativas pendentes ficam sem confirmação após reinício, e a fila nunca repete o mesmo comando. O backup PostgreSQL inclui os envelopes e o estado de entrega.
+
 ### Transporte TLS do banco
 
 O perfil de ensaio aceita `CRM_REQUIRE_POSTGRES_TLS=1`. Forneça um hostname DNS que corresponda ao certificado do PostgreSQL e o caminho absoluto `tls.caFile` no arquivo privado de configuração do escritor. Monte o PEM da autoridade em modo somente leitura para a aplicação. Guarde a chave privada do servidor sob a identidade do PostgreSQL, em arquivo `0600`. Configure `ssl` no PostgreSQL e use entradas `hostssl` com SCRAM e recusa de transporte claro no `pg_hba.conf`. A rede do banco continua interna.

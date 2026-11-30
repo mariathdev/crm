@@ -274,6 +274,24 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   return respond(email.listMessages({...query,allowedAccountIds:allowedAccounts.map(value=>value.id),allowedLeadIds,allowUnmatched:true}));
  }
  if(path==='/api/email/messages/send'&&method==='POST'){
+  if(runtime.sendOutboundEmail){
+   const input=await read(320*1024);
+   const accessVersion=runtime.leadAccessVersion();
+   const result=await runtime.sendOutboundEmail(input,request.headers['idempotency-key'],async tx=>{
+    const member=await currentMember(request,tx);
+    enforceRoutePermissions({user:member,path,method,params});
+    return member;
+   });
+   runtime.publishUpdate();
+   try {
+    await currentMember();
+    runtime.assertLeadAccessVersion(accessVersion);
+   } catch {
+    throw Object.assign(new RequestError(409,'O acesso mudou durante o envio. Confira a caixa antes de tentar novamente.'),
+     {code:'email_send_uncertain'});
+   }
+   return respond(result,result.replayed?200:201);
+  }
   const input=await read(16*1024*1024);lead(input.leadId);mailbox(input.accountId);
   const result=await email.send({...input,leadId:Number(input.leadId)},actor);runtime.publishUpdate();return respond(result,201);
  }

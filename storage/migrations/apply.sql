@@ -877,3 +877,11 @@ SELECT NOT EXISTS (
   \ir 108-campaign-archive-audiences.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (108, 'campaign-archive-audiences');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 109
+) AS apply_109 \gset
+\if :apply_109
+  \ir 109-email-outbound.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (109, 'email-outbound');
+\endif

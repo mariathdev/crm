@@ -27,6 +27,31 @@ export function createEmailMailboxDirectory(keyProvider) {
       FROM crm.email_mailbox_directory WHERE workspace_id=$1 AND mailbox_batch_id=$2`, [workspaceId, batchId]);
     return stored;
   }
+  async function* entries(tx, workspaceId, includeArchived) {
+    const ids = new Set();
+    let afterOrdinal = 0, afterId = null;
+    for (;;) {
+      const { rows } = await tx.query(`SELECT mailbox.batch_id AS id,mailbox.ordinal,mailbox.lifecycle,mailbox.visibility,mailbox.connection_kind,
+        directory.envelope_version AS version,directory.key_id AS "keyId",directory.nonce,directory.tag,directory.ciphertext
+        FROM crm.email_mailboxes mailbox
+        LEFT JOIN crm.email_mailbox_directory directory ON directory.workspace_id=mailbox.workspace_id
+          AND directory.mailbox_batch_id=mailbox.batch_id
+        WHERE mailbox.workspace_id=$1 AND ($2::boolean OR mailbox.lifecycle='active')
+          AND (mailbox.ordinal,mailbox.batch_id)>($3,$4)
+        ORDER BY mailbox.ordinal,mailbox.batch_id LIMIT 40`, [workspaceId, includeArchived, afterOrdinal, afterId]);
+      for (const row of rows) {
+        if (row.version === null) throw Object.assign(new Error('O cadastro de caixas ainda está pendente de migração.'),
+          { status: 409, code: 'EMAIL_MAILBOX_DIRECTORY_INCOMPLETE' });
+        const account = validate(await encryption.open(context(workspaceId, row.id), row));
+        if (ids.has(account.id) || account.active !== (row.lifecycle === 'active')
+          || account.shared !== (row.visibility === 'shared') || account.native !== (row.connection_kind === 'native')) throw mismatch();
+        ids.add(account.id);
+        yield { account, batchId: row.id, connectionKind: row.connection_kind };
+      }
+      if (rows.length < 40) break;
+      ({ ordinal: afterOrdinal, id: afterId } = rows.at(-1));
+    }
+  }
 
   return {
     readEnvelope,
@@ -49,33 +74,19 @@ export function createEmailMailboxDirectory(keyProvider) {
       [workspaceId, batchId, version, keyId, nonce, tag, ciphertext]);
       return rowCount === 1;
     },
+    async hasMailboxId(tx, workspaceId, accountId) {
+      for await (const { account } of entries(tx, workspaceId, true)) {
+        if (account.id === accountId) return true;
+      }
+      return false;
+    },
     async listInTransaction(tx, workspaceId, member, { accountId = null, includeArchived = false, archiveCoordinates = false } = {}) {
       const visible = [];
-      const ids = new Set();
-      let afterOrdinal = 0, afterId = null;
-      for (;;) {
-        const { rows } = await tx.query(`SELECT mailbox.batch_id AS id,mailbox.ordinal,mailbox.lifecycle,mailbox.visibility,mailbox.connection_kind,
-          directory.envelope_version AS version,directory.key_id AS "keyId",directory.nonce,directory.tag,directory.ciphertext
-          FROM crm.email_mailboxes mailbox
-          LEFT JOIN crm.email_mailbox_directory directory ON directory.workspace_id=mailbox.workspace_id
-            AND directory.mailbox_batch_id=mailbox.batch_id
-          WHERE mailbox.workspace_id=$1 AND ($2::boolean OR mailbox.lifecycle='active')
-            AND (mailbox.ordinal,mailbox.batch_id)>($3,$4)
-          ORDER BY mailbox.ordinal,mailbox.batch_id LIMIT 40`, [workspaceId, Boolean(accountId) || includeArchived, afterOrdinal, afterId]);
-        for (const row of rows) {
-          if (row.version === null) throw Object.assign(new Error('O cadastro de caixas ainda está pendente de migração.'),
-            { status: 409, code: 'EMAIL_MAILBOX_DIRECTORY_INCOMPLETE' });
-          const account = validate(await encryption.open(context(workspaceId, row.id), row));
-          if (ids.has(account.id) || account.active !== (row.lifecycle === 'active')
-            || account.shared !== (row.visibility === 'shared') || account.native !== (row.connection_kind === 'native')) throw mismatch();
-          ids.add(account.id);
-          if ((!accountId || accountId === account.id) && canReadMailbox(member, account)) {
-            visible.push(archiveCoordinates ? { ...account, batchId: row.id, connectionKind: row.connection_kind }
-              : { ...account, syncEnabled: false, verified: false, busy: false });
-          }
+      for await (const { account, batchId, connectionKind } of entries(tx, workspaceId, Boolean(accountId) || includeArchived)) {
+        if ((!accountId || accountId === account.id) && canReadMailbox(member, account)) {
+          visible.push(archiveCoordinates ? { ...account, batchId, connectionKind }
+            : { ...account, syncEnabled: false, verified: false, busy: false });
         }
-        if (rows.length < 40) break;
-        ({ ordinal: afterOrdinal, id: afterId } = rows.at(-1));
       }
       return visible;
     }
