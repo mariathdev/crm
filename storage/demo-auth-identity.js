@@ -420,15 +420,16 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
 
   return {
     openRuntime,
-    importSnapshot: (snapshot, importFactors) => withPostgresTransaction(writePool, async tx => {
+    importSnapshot: (snapshot, importFactors, { beforeFirstWrite } = {}) => withPostgresTransaction(writePool, async tx => {
       await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
       const workspaces = await readWorkspaces(tx);
       if (workspaces.length) await compareSnapshot(tx, snapshot, workspaces);
       else {
+        await beforeFirstWrite?.(tx);
         await putSnapshot(tx, snapshot);
         await compareSnapshot(tx, snapshot, await readWorkspaces(tx));
       }
-      const factors = importFactors && await importFactors(tx, snapshot);
+      const factors = importFactors && await importFactors(tx, snapshot, { replayed: workspaces.length > 0 });
       return { users: snapshot.users.length, workspaces: snapshot.workspaces.length, memberships: snapshot.memberships.length, ...factors,
         replayed: workspaces.length > 0 };
     }),

@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 161
-  completed_plans: 160
+  total_plans: 162
+  completed_plans: 161
   percent: 99
 ---
 
@@ -17,16 +17,16 @@ progress:
 
 ## Current Position
 
-Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-18 · primeiro acesso PostgreSQL na VPS de homologação
+Phase: 8 of 8 (Avaliação independente e lançamento)
+Plan: 08-06 · promoção sintética PostgreSQL na VPS
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-19, 06-01 a 06-08, 07-01 a 07-17 e 08-01 a 08-05 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-19, 06-01 a 06-08, 07-01 a 07-18 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — Perfil PostgreSQL 107 reproduziu TLS, WebAuthn canônico e isolamento de rede do gateway.
+Last activity: 2026-11-30 — Primeiro acesso PostgreSQL passou a prova TLS e WebAuthn. A VPS tem o banco privado preparado para a revisão.
 
 ## Próxima sessão
 
-O plano 04-94 preservou as campanhas históricas no PostgreSQL com seus estados originais. O plano 04-95 confirmou o retorno entre destinos PostgreSQL com escritas posteriores ao corte e pausa das filas recuperadas. O aceite da fase 4 segue no plano 04-75. O plano 06-08 verificou a composição TLS e WebAuthn da VPS. O recorte atual da fase 7 prepara o titular e o catálogo na instalação PostgreSQL vazia para a troca da publicação.
+O plano 04-94 preservou as campanhas históricas no PostgreSQL com seus estados originais. O plano 04-95 confirmou o retorno entre destinos PostgreSQL com escritas posteriores ao corte e pausa das filas recuperadas. O aceite da fase 4 segue no plano 04-75. Os planos 06-08 e 07-18 verificaram composição TLS, WebAuthn e primeiro acesso. A promoção da revisão sintética no domínio aguarda CI, preparo do titular no destino e sondas da rota.
 
 O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O editor também reutiliza texto da biblioteca. A fase 5 permite conferir a configuração histórica de conversões. A migração 097 preserva a origem e o valor da primeira venda por funil. A ficha mostra o comprovante e as entregas históricas a quem tem acesso ao contato. A fase 6 verificou o download iCalendar de um compromisso PostgreSQL. O arquivo da agenda PostgreSQL segue o período exibido e o acesso ao contato. A migração 098 importa iCalendar em uma transação nativa e preserva o UID. A migração 099 grava e consome convites de equipe com a sessão ou o desafio WebAuthn na mesma transação. O plano 06-07 confirmou STARTTLS, preservou tentativas após reinício e reabriu a cópia cifrada no PostgreSQL. A migração 101 recupera a senha do titular após confirmação SMTP e chave WebAuthn. A migração 102 prepara uma cópia anterior ao aceite e preserva a chave WebAuthn e o histórico dos convites. O próximo recorte grava rascunhos de campanha por empresa e carteira. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 

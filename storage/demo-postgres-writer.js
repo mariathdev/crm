@@ -10,6 +10,7 @@ import { canAccessLead, hasPermission } from '../permissions.js';
 import { renderLocalWorkflowMessage } from '../workflow.js';
 import { postgresTransport } from './postgres-transport.js';
 import { assertSyntheticWriterProfile } from './postgres-deployment-profile.js';
+import { assertEmptyValidationWorkspace, confirmValidationProvision, vpsValidationIdentity } from './postgres-validation-provision.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
@@ -302,6 +303,21 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       { activate: true, syntheticEnrollment: webAuthnEnrollment === 'synthetic' })),
     importAuthIdentity: () => authIdentity.importSnapshot(readDemoLegacyIdentity(directory, ownerEmail, mfaOrigin?.origin),
       (tx, snapshot) => importDemoWebAuthnCredentials(tx, snapshot, keyProvider)),
+    provisionVpsValidation(seed) {
+      if (!vpsValidation || webAuthnEnrollment !== 'synthetic') {
+        throw Object.assign(new Error('O primeiro acesso exige o perfil sintético da VPS e inscrição WebAuthn.'), { code: 'VPS_VALIDATION_REQUIRED' });
+      }
+      const snapshot = vpsValidationIdentity(ownerEmail, seed);
+      const [workspace] = snapshot.workspaces;
+      return authIdentity.importSnapshot(snapshot, async (tx, _snapshot, { replayed }) => {
+        await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [workspace.id]);
+        await confirmValidationProvision(tx, workspace, replayed);
+        const { batchId, planSha256 } = await catalogs.seedWorkspaceInTransaction(tx, workspace);
+        await catalogs.assertWorkspaceSeedInTransaction(tx, { ...workspace, catalogBatchId: batchId, catalogPlanSha256: planSha256 });
+        await mediaRefs.prepareForNewContact(tx, workspace.id, true);
+        await scheduleHistory.prepareForNewContact(tx, workspace.id, true);
+      }, { beforeFirstWrite: tx => assertEmptyValidationWorkspace(tx, workspace.id) });
+    },
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {

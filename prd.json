@@ -2176,6 +2176,19 @@
       "priority": 169,
       "passes": true,
       "notes": "Plano 06-08. PostgreSQL 107, prova TLS, WebAuthn e Caddy em rede dupla, e sete regressões independentes. A promoção segue no plano 07-18."
+    },
+    {
+      "id": "OPS-21",
+      "title": "Provisionar o titular sintético diretamente no PostgreSQL",
+      "description": "Preparar o primeiro acesso, catálogo, inventários e comprovante com a trava exclusiva do escritor.",
+      "acceptanceCriteria": [
+        "Provisionar toda a identidade e a estrutura inicial no mesmo commit PostgreSQL.",
+        "Recusar destino ocupado, arquivo sem sigilo, valor divergente e perfil fora da VPS.",
+        "Confirmar repetição idêntica com comprovante e caminho de autenticação WebAuthn no domínio."
+      ],
+      "priority": 170,
+      "passes": true,
+      "notes": "Plano 07-18. Ensaio PostgreSQL real por TLS, cinco recusas e revisão independente. O volume da VPS permanece isolado até a promoção."
     }
   ]
 }

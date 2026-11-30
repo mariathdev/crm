@@ -11,6 +11,7 @@ import { createAuth } from './auth.js';
 import { configureMfaOrigin } from './auth-mfa.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
+import { readVpsValidationSeed } from './storage/postgres-validation-provision.js';
 import { importDemoLegacySchedules } from './storage/demo-legacy-schedules.js';
 import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
@@ -83,21 +84,27 @@ const prepareDemoRecovery = process.argv.includes('--prepare-demo-auth-recovery'
 const prepareRestoredAuth = process.argv.includes('--prepare-restored-auth');
 const importDemoCampaigns = process.argv.includes('--import-demo-campaigns');
 const verifyDemoCampaigns = process.argv.includes('--verify-demo-campaign-archive');
+const provisionVpsValidation = process.argv.includes('--provision-vps-validation');
 const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery,
-  prepareRestoredAuth, importDemoCampaigns, verifyDemoCampaigns].filter(Boolean).length;
+  prepareRestoredAuth, importDemoCampaigns, verifyDemoCampaigns, provisionVpsValidation].filter(Boolean).length;
 if(demoOperations) {
   if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const opened = new Map();
   try {
     const archiveOperation = importDemoCampaigns || verifyDemoCampaigns;
-    const identity = importDemoIdentity || prepareRestoredAuth || archiveOperation ? null : await demoWriter.openAuth();
+    const identity = importDemoIdentity || prepareRestoredAuth || archiveOperation || provisionVpsValidation ? null : await demoWriter.openAuth();
     const workspaces = identity?.allWorkspaces().map(({ id }) => ({ id, directory: identity.workspaceDirectory(id) }));
     const runtimeFor = workspaceId => {
       if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, auth: identity }));
       return opened.get(workspaceId);
     };
     let report;
-    if (prepareRestoredAuth) {
+    if (provisionVpsValidation) {
+      if (vpsValidation !== '1') throw Object.assign(new Error('O primeiro acesso exige o perfil sintético da VPS.'), { code: 'VPS_VALIDATION_REQUIRED' });
+      const paths = process.argv.slice(2).filter(argument => argument.startsWith('--owner-seed='));
+      const seed = await readVpsValidationSeed(paths.length === 1 ? paths[0].slice('--owner-seed='.length) : undefined);
+      report = await demoWriter.provisionVpsValidation(seed);
+    } else if (prepareRestoredAuth) {
       report = await demoWriter.prepareRestoredAuth();
       createPrivateBootstrapDelivery(directory).clear();
     } else if (prepareDemoRecovery) {

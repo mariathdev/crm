@@ -59,6 +59,7 @@
 !storage/postgres.js
 !storage/postgres-transport.js
 !storage/postgres-deployment-profile.js
+!storage/postgres-validation-provision.js
 !storage/postgres-transit-key-catalog.js
 !storage/postgres-commercial-dashboard.js
 !storage/inbox-native-handling.js

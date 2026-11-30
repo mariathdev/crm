@@ -27,3 +27,8 @@ networks:
   database:
     external: true
     name: followleadz-crm-postgres_database
+
+volumes:
+  data:
+    external: true
+    name: ${CRM_VPS_POSTGRES_APP_VOLUME:?Informe o volume exclusivo do escritor PostgreSQL}

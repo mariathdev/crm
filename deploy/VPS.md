@@ -134,7 +134,7 @@ Execute `python tests/postgres-context-smoke.py --transport-only` para conferir 
 
 A composição adicional liga o aplicativo à rede privada do PostgreSQL. O Caddy escuta no endereço do seu alias exclusivo da rede de borda. O gateway mantém o desafio no hostname `crm.followleadz.com.br` e encaminha ao loopback. A composição exige WebAuthn, TLS do PostgreSQL e conta sintética. WhatsApp e os relays sintéticos de e-mail permanecem desativados. [Perfil Compose](vps.postgres-app.compose.yaml) · [Bind do Caddy](https://caddyserver.com/docs/caddyfile/directives/bind)
 
-Depois de preparar o banco e validar o destino, configure `CRM_VPS_POSTGRES_WRITER_FILE` e `CRM_VPS_POSTGRES_CA_FILE` com caminhos absolutos privados no arquivo de variáveis da publicação. O arquivo do escritor deve pertencer ao UID do processo da aplicação e ter modo `0600`. Use `/run/crm-postgres-ca.pem` em `tls.caFile` e o hostname interno que consta no certificado em `host`. Os arquivos são montados somente para leitura. Preserve o volume de objetos cifrados e a custódia das chaves.
+Depois de preparar o banco e validar o destino, configure `CRM_VPS_POSTGRES_WRITER_FILE` e `CRM_VPS_POSTGRES_CA_FILE` com caminhos absolutos privados no arquivo de variáveis da publicação. Informe em `CRM_VPS_POSTGRES_APP_VOLUME` o volume externo reservado para o escritor PostgreSQL e seus objetos cifrados. O arquivo do escritor deve pertencer ao UID do processo da aplicação e ter modo `0600`. Use `/run/crm-postgres-ca.pem` em `tls.caFile` e o hostname interno que consta no certificado em `host`. Os arquivos são montados somente para leitura. Preserve a custódia das chaves.
 
 Aplique a migração 107. Ela permite a origem canônica no registro WebAuthn e preserva a origem já registrada. Durante a preparação, confira se a rede do PostgreSQL foi criada pela composição do banco e se aparece como interna. Valide a composição com os dois arquivos antes de aplicar a revisão conferida.
 
@@ -145,6 +145,21 @@ test "$(docker network inspect --format '{{.Internal}}' followleadz-crm-postgres
 ```
 
 Use a mesma composição dupla nas etapas de promoção. Mantenha a rota antiga até conferir a origem de login, a autenticação de borda e os critérios do retorno PostgreSQL no ambiente de validação.
+
+### Titular da instalação sintética vazia
+
+O primeiro acesso PostgreSQL exige o banco vazio, o perfil HTTPS canônico, TLS e `webAuthnEnrollment` igual a `synthetic` na configuração privada. Use o endereço sintético em minúsculas. Gere o arquivo de entrada fora da distribuição com `createdAt` em milissegundos UTC, `salt` aleatório de 16 bytes em hexadecimal e `password` aleatória de 32 bytes em base64url. O arquivo deve pertencer ao usuário do aplicativo e ter modo `0600`.
+
+Com o gateway fora da etapa de preparo, execute o comando com os dois arquivos Compose. Monte o arquivo somente para leitura e disponibilize o volume privado de objetos.
+
+```bash
+docker compose --env-file /opt/followleadz-crm/config/release.env \
+  -f deploy/vps.compose.yaml -f deploy/vps.postgres-app.compose.yaml \
+  run --rm --no-deps -v /corte/owner-seed.json:/run/owner-seed.json:ro app \
+  node server.js --provision-vps-validation --owner-seed=/run/owner-seed.json
+```
+
+O comando grava identidade, permissões, funil, inventários iniciais e comprovante na mesma transação. A repetição com a mesma entrada confirma o comprovante. A primeira sessão solicita a chave WebAuthn no hostname aprovado. Entregue a senha por canal privado e preserve a custódia conforme o procedimento de recuperação. [Plano de operação](../.planning/phases/07-operacao/07-18-PLAN.md)
 
 ## Eventos de prontidão
 
