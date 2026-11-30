@@ -9,7 +9,7 @@ import pg from 'pg';
 import { createAdsConversions } from '../ads-conversions.js';
 import { createAuth } from '../auth.js';
 import { openCrm } from '../crm.js';
-import { createAdConversionConfigRepository, importLegacyAdConversionConfig } from '../storage/ad-conversion-config.js';
+import { createAdConversionConfigRepository, importLegacyAdConversionConfig, readArchivedAdConfig } from '../storage/ad-conversion-config.js';
 import { planLegacyAdConversions, readLegacyAdConversionConfig } from '../storage/legacy-ad-conversions.js';
 import { planLegacyCommercialEvents } from '../storage/legacy-commercial-events.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
@@ -180,6 +180,8 @@ test('carrega e restaura configuração cifrada em três empresas com a execuç�
   const keyProvider = destinationKeys();
   const repository = (db = pool) => createAdConversionConfigRepository({ pool: db, keyProvider });
   const importConfig = (position = root, db = pool, provider = custody) => importLegacyAdConversionConfig(repository(db), directory, inventory, position, provider);
+  const archive = (workspaceId, showRules = true, db = pool) => withWorkspaceTransaction(db, workspaceId, tx =>
+    readArchivedAdConfig(tx, keyProvider, workspaceId, { showRules }), { readOnlySnapshot: true });
   const checkpoint = [];
 
   await t.test('exige chaves autorizadas, valida a raiz e reverte a configuração e o checkpoint juntos', async () => {
@@ -247,6 +249,51 @@ test('carrega e restaura configuração cifrada em três empresas com a execuç�
       assert.deepEqual(read, await repository().readConfig(position.workspaceId, position));
       assert.equal(read.dispatchPaused, true);
       assert.deepEqual(await importConfig(position, restored), { ...checkpoint[index], replayed: true });
+      assert.deepEqual(await archive(position.workspaceId, true, restored), await archive(position.workspaceId));
     }
+  });
+
+  await t.test('projeta somente metadados e recusa um recorte incompleto ou adulterado', async () => {
+    const view = await archive(root.workspaceId);
+    assert.deepEqual(view, {
+      archiveOnly: true, archivePresent: true, dispatchPaused: true, showRules: true, historicalEnabled: true,
+      connections: view.connections.map(connection => {
+        const archived = connection.name === marker + '-Arquivada';
+        return { ordinal: connection.ordinal, name: marker + (archived ? '-Arquivada' : '-Meta'),
+          provider: 'meta', enabled: !archived, archived };
+      }),
+      rules: [
+        { name: marker + '-Principal', connectionOrdinal: view.connections.find(connection => connection.enabled).ordinal, enabled: true },
+        { name: marker + '-Arquivo', connectionOrdinal: view.connections.find(connection => connection.archived).ordinal, enabled: false }
+      ]
+    });
+    assert.equal(view.connections.length, 2);
+    assert.deepEqual((await archive(root.workspaceId, false)).rules, []);
+    const peer = await archive(second.workspaceId);
+    assert.deepEqual(peer.connections, [{ ordinal: 1, name: marker + '-Google', provider: 'google', enabled: false, archived: false }]);
+    assert.deepEqual(peer.rules, []);
+    const absentConfig = await archive(absent.workspaceId);
+    assert.equal(absentConfig.archivePresent, false);
+    assert.deepEqual(absentConfig.connections, []);
+    const missing = intercept(pool, (sql, result) => {
+      if (sql.includes('WITH records AS')) result.rows.pop();
+      return result;
+    });
+    await assert.rejects(archive(root.workspaceId, true, missing), mismatch);
+    const orphan = intercept(pool, (sql, result) => {
+      if (sql.includes('FROM crm.ad_conversion_configs WHERE workspace_id = $1') && !sql.includes('WITH records AS')) result.rows = [];
+      return result;
+    });
+    await assert.rejects(archive(root.workspaceId, true, orphan), mismatch);
+    const forged = intercept(pool, (sql, result) => {
+      if (sql.includes('WITH records AS')) result.rows[1].enabled = !result.rows[1].enabled;
+      return result;
+    });
+    await assert.rejects(archive(root.workspaceId, true, forged), { code: 'RECORD_ENVELOPE_INVALID' });
+    const oversized = intercept(pool, (sql, result) => {
+      if (sql.includes('WITH records AS')) result.rows[0].ciphertext = null;
+      return result;
+    });
+    await assert.rejects(archive(root.workspaceId, true, oversized), { status: 422 });
   });
 });

@@ -20,6 +20,7 @@ import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader } from './email-messages.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
+import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
 import { createOperationTaskRecords } from './operation-task-records.js';
@@ -65,7 +66,7 @@ import { reportCommercialEvents } from './postgres-commercial-dashboard.js';
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions',
   '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools', '/api/workspace-context',
-  '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf']);
+  '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf', '/api/ads-conversions']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 const leadEmail = contact => canonicalEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
@@ -931,6 +932,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               previewRouting(rules, {}, destinations);
             });
           });
+        },
+        readAdConversionArchive(requireViewer) {
+          return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            const viewer = await requireViewer(tx);
+            const showRules = hasPermission(viewer, 'ads.manage') && hasPermission(viewer, 'integrations.manage');
+            return readArchivedAdConfig(tx, keyProvider, workspaceId, { showRules });
+          }, { readOnlySnapshot: true });
         },
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{

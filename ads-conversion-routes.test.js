@@ -5,6 +5,7 @@ import { openCrm } from './crm.js';
 import { allPermissions } from './permissions.js';
 import { enforceRoutePermissions } from './route-permissions.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
+import { RequestError } from './server-utils.js';
 
 const admin={id:'admin',name:'Administrator',permissions:allPermissions};
 const reader={id:'alice',permissions:['ads.view','leads.view']};
@@ -40,4 +41,37 @@ test('all conversion mutations require ad and integration management, and retrie
  await assert.rejects(f.call(manager,'/api/ads-conversions/deliveries/'+ids[1]+'/retry','POST',{}),{status:404});
  for(const [path,method]of [['/api/ads-conversions/settings','PUT'],['/api/ads-conversions/rules','PUT'],['/api/ads-conversions/connections','POST'],['/api/ads-conversions/connections/'+ids[0]+'/test','POST']])assert.throws(()=>enforceRoutePermissions({user:reader,path,method}),{status:403});
  for(const [path,method]of [['/api/ads-conversions','DELETE'],['/api/ads-conversions/settings','TRACE'],['/api/ads-conversions/not-registered','GET']])assert.throws(()=>enforceRoutePermissions({user:admin,path,method}),{status:403});
+});
+
+test('the PostgreSQL archive checks membership before and after reading and accepts only the exact GET', async () => {
+ const result={archiveOnly:true,dispatchPaused:true,connections:[],rules:[]};
+ const archiveTx={};
+ const seen=[];
+ const runtime={async readAdConversionArchive(verify){
+  await verify(archiveTx);
+  return result;
+ }};
+ const invoke=async (path='/api/ads-conversions',method='GET',members=[reader,reader])=>{
+  let body;
+  const headers=new Map();
+  const request={};
+  const response={setHeader:(name,value)=>headers.set(name,value),writeHead(){},end(value){body=JSON.parse(value);}};
+  const currentMember=async (input,tx)=>{
+   assert.equal(input,request);
+   seen.push(tx);
+   const member=members.shift();
+   if(!member)throw new RequestError(401,'Sessão encerrada.');
+   return member;
+  };
+  await handleAdsConversionRoutes({runtime,user:reader,path,method,request,response,currentMember});
+  return {body,headers};
+ };
+ const response=await invoke();
+ assert.deepEqual(response.body,result);
+ assert.equal(response.headers.get('Cache-Control'),'no-store');
+ assert.deepEqual(seen,[archiveTx,undefined]);
+ await assert.rejects(invoke('/api/ads-conversions','GET',[reader,{permissions:[]}]),{status:403});
+ await assert.rejects(invoke('/api/ads-conversions','GET',[reader]),{status:401});
+ await assert.rejects(invoke('/api/ads-conversions/settings','PUT'),{status:409});
+ await assert.rejects(invoke('/api/ads-conversions/deliveries','GET'),{status:409});
 });

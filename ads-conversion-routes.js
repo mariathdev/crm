@@ -9,10 +9,22 @@ const match=(path,pattern)=>new RegExp('^'+pattern+'$').exec(path);
 const safeConnection=({id,name,provider,enabled,currency,active})=>({id,name,provider,enabled,currency,active});
 
 /** Route checks supplement the server capability gate with independent lead visibility. */
-export async function handleAdsConversionRoutes({runtime,user,path,method,params,request,response,readJson=readRequestJson}){
+export async function handleAdsConversionRoutes({runtime,user,path,method,params,request,response,currentMember,readJson=readRequestJson}){
  if(!/^\/api\/ads-conversions(?:\/|$)/.test(path))return false;
- const service=runtime.adsConversions,actor=serviceActor(user),query=Object.fromEntries(params);
  const respond=(value,status=200)=>{json(response,status,value);return true;};
+ if(runtime.readAdConversionArchive){
+  if(path!=='/api/ads-conversions'||method!=='GET')throw new RequestError(409,'A configuração histórica está disponível para consulta.');
+  const requireViewer=async tx=>{
+   const member=await currentMember(request,tx);
+   if(!hasPermission(member,'ads.view')&&!hasPermission(member,'ads.manage'))requireCapability(member,'ads.view');
+   return member;
+  };
+  const archive=await runtime.readAdConversionArchive(requireViewer);
+  await requireViewer();
+  response.setHeader('Cache-Control','no-store');
+  return respond(archive);
+ }
+ const service=runtime.adsConversions,actor=serviceActor(user),query=Object.fromEntries(params);
  const read=async()=>{const value=await readJson(request,128*1024);if(!value||typeof value!=='object'||Array.isArray(value))throw new RequestError(400,'Preencha os campos da operação.');return value;};
  const manage=()=>{requireCapability(user,'ads.manage');requireCapability(user,'integrations.manage');};
  const allowedLeadIds=()=>runtime.crm.leads().filter(lead=>canAccessLead(user,lead)).map(lead=>lead.id);

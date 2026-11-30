@@ -1968,6 +1968,19 @@
       "priority": 153,
       "passes": true,
       "notes": "Plano 07-16. PostgreSQL 18.7 real em Compose interno, inspeção de pg_stat_ssl e revisão independente."
+    },
+    {
+      "id": "QA-17",
+      "title": "Conferir a configuração histórica de conversões",
+      "description": "Exibir na Central os destinos e as regras importadas do PostgreSQL para a empresa autorizada.",
+      "acceptanceCriteria": [
+        "Abrir só a projeção de metadados e condicionar as regras à gestão de anúncios e integrações.",
+        "Conferir duas empresas e recusar alteração, lote incompleto ou envelope inválido.",
+        "Preservar a pausa de entrega e abrir a configuração recuperada na interface."
+      ],
+      "priority": 154,
+      "passes": true,
+      "notes": "Plano 05-17. Seis verificações PostgreSQL com restauro, quatro da rota, Chromium 1440/390 e revisão independente."
     }
   ]
 }

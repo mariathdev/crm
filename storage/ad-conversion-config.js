@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isStoredAdRuleConditions } from '../ads-rule-conditions.js';
 import { adsTargetKey } from '../ads-target.js';
+import { RequestError } from '../server-utils.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { legacyAdConversionPlanSha256, readLegacyAdConversionConfig } from './legacy-ad-conversions.js';
 import { legacyCommercialPlanSha256 } from './legacy-commercial-events.js';
@@ -112,7 +113,7 @@ function context({ workspaceId, sourceManifestSha256, catalogPlanSha256, commerc
     commercialPlanSha256, adPlanSha256, historyBatchSize, batchId, catalogBatchId, ...Object.values(coordinates(row))]) };
 }
 
-function readRows(tx, { workspaceId, batchId }, catalogBatchId) {
+function readRows(tx, { workspaceId, batchId }, catalogBatchId, limit = null, maximumBytes = null) {
   return tx.query(`WITH records AS (
     SELECT 'config' AS kind, 1 AS ordinal, NULL::integer AS "connectionOrdinal", cursor_event_id::text AS number,
       maximum_event_id::text AS "maximumEventId", source_enabled AS enabled, NULL::boolean AS archived, source_present AS present,
@@ -124,9 +125,20 @@ function readRows(tx, { workspaceId, batchId }, catalogBatchId) {
     UNION ALL
     SELECT 'rule', id, connection_id, priority::text, NULL, enabled, NULL, NULL, NULL, envelope_version, key_id, nonce, tag, ciphertext
     FROM crm.ad_conversion_rules WHERE workspace_id = $1 AND config_batch_id = $2
+  ), selected AS (
+    SELECT * FROM records ORDER BY kind COLLATE "C", ordinal LIMIT $4::integer
   ) SELECT kind, ordinal, "connectionOrdinal", number, "maximumEventId", enabled, archived, present, "dispatchPaused", version, "keyId",
-    pg_catalog.encode(nonce, 'hex') AS nonce, pg_catalog.encode(tag, 'hex') AS tag, pg_catalog.encode(ciphertext, 'hex') AS ciphertext
-    FROM records ORDER BY kind COLLATE "C", ordinal`, [workspaceId, batchId, catalogBatchId]);
+    pg_catalog.encode(nonce, 'hex') AS nonce, pg_catalog.encode(tag, 'hex') AS tag,
+    CASE WHEN $5::integer IS NULL OR sum(pg_catalog.octet_length(ciphertext)) OVER () <= $5
+      THEN pg_catalog.encode(ciphertext, 'hex') END AS ciphertext
+    FROM selected ORDER BY kind COLLATE "C", ordinal`, [workspaceId, batchId, catalogBatchId, limit, maximumBytes]);
+}
+
+async function readCheckpoint(tx, { workspaceId, batchId, adPlanSha256 }) {
+  const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
+    WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4 AND transform_version = $5 AND batch_number = 1`,
+  [workspaceId, batchId, domain, Buffer.from(adPlanSha256, 'hex'), transformVersion]);
+  return checkpoint?.record_count;
 }
 
 async function writeConfig(tx, scope, catalog, rows) {
@@ -182,27 +194,57 @@ async function openRecords(encryption, scope, catalogBatchId, rows) {
   return { ...meta, connections, rules };
 }
 
+async function openVerifiedRecords(keyProvider, scope, catalogBatchId, rows) {
+  const decoded = await withBatchRecordEncryption(keyProvider, encryption => openRecords(encryption, scope, catalogBatchId, rows));
+  const prepared = prepare(decoded);
+  if (!isDeepStrictEqual(rows.map(coordinates), prepared.map(({ row }) => row))) throw mismatch();
+  return { decoded, prepared, rows };
+}
+
+export async function readArchivedAdConfig(tx, keyProvider, workspaceId, { showRules }) {
+  const empty = { archiveOnly: true, archivePresent: false, connections: [], rules: [], dispatchPaused: true, showRules };
+  const { rows: [root] } = await tx.query(`SELECT batch_id AS "batchId", catalog_batch_id AS "catalogBatchId",
+    pg_catalog.encode(source_manifest_sha256, 'hex') AS "sourceManifestSha256",
+    pg_catalog.encode(catalog_plan_sha256, 'hex') AS "catalogPlanSha256",
+    pg_catalog.encode(history_plan_sha256, 'hex') AS "commercialPlanSha256",
+    pg_catalog.encode(ad_plan_sha256, 'hex') AS "adPlanSha256", history_batch_size AS "historyBatchSize"
+    FROM crm.ad_conversion_configs WHERE workspace_id = $1`, [workspaceId]);
+  const checkpoints = await tx.query(`SELECT batch_id AS "batchId", record_count AS "count", transform_version AS "version",
+    batch_number AS "number", pg_catalog.encode(manifest_sha256, 'hex') AS digest
+    FROM crm.import_batches WHERE workspace_id = $1 AND domain = $2 LIMIT 2`, [workspaceId, domain]);
+  if (!root && checkpoints.rowCount === 0) return empty;
+  const [checkpoint] = checkpoints.rows;
+  if (!root || checkpoints.rowCount !== 1 || checkpoint.version !== transformVersion || checkpoint.number !== 1) throw mismatch();
+  const scope = adConversionConfigPosition(workspaceId, root);
+  if (root.batchId !== scope.batchId || checkpoint.batchId !== scope.batchId || checkpoint.digest !== scope.adPlanSha256) throw mismatch();
+  const maximumRows = 500;
+  const maximumBytes = 2 * 1024 * 1024;
+  const tooLarge = () => new RequestError(422, 'A configuração histórica excede o limite de consulta.');
+  const count = checkpoint.count;
+  if (count > maximumRows) throw tooLarge();
+  const { rows } = await readRows(tx, scope, root.catalogBatchId, maximumRows + 1, maximumBytes);
+  if (rows[0]?.kind !== 'config' || count !== rows.length) throw mismatch();
+  if (rows.some(({ ciphertext }) => ciphertext === null)) throw tooLarge();
+  const { decoded } = await openVerifiedRecords(keyProvider, scope, root.catalogBatchId, rows);
+  return { ...empty, archivePresent: decoded.present, historicalEnabled: decoded.enabled,
+    connections: decoded.connections.map(({ ordinal, name, provider, enabled, archived }) => ({ ordinal, name, provider, enabled, archived })),
+    rules: showRules ? decoded.rules.map(({ name, connectionOrdinal, enabled }) => ({ name, connectionOrdinal, enabled })) : [] };
+}
+
 /** Offline configuration storage. The caller authorizes the workspace before opening the repository. */
 export function createAdConversionConfigRepository({ pool, keyProvider }) {
   const catalogs = createPipelineCatalogRepository({ pool, keyProvider });
 
   async function readSnapshot(tx, scope, catalog) {
-    const { workspaceId, batchId, adPlanSha256 } = scope;
     await catalog.assertUnchanged(tx);
     const { rows } = await readRows(tx, scope, catalog.batchId);
-    const { rows: [checkpoint] } = await tx.query(`SELECT record_count FROM crm.import_batches
-      WHERE workspace_id = $1 AND batch_id = $2 AND domain = $3 AND manifest_sha256 = $4 AND transform_version = $5 AND batch_number = 1`,
-    [workspaceId, batchId, domain, Buffer.from(adPlanSha256, 'hex'), transformVersion]);
-    if (rows[0]?.kind !== 'config' || checkpoint?.record_count !== rows.length) throw mismatch();
+    if (rows[0]?.kind !== 'config' || await readCheckpoint(tx, scope) !== rows.length) throw mismatch();
     return rows;
   }
 
   async function readVerified(scope, catalog) {
     const rows = await withWorkspaceTransaction(pool, scope.workspaceId, tx => readSnapshot(tx, scope, catalog));
-    const decoded = await withBatchRecordEncryption(keyProvider, encryption => openRecords(encryption, scope, catalog.batchId, rows));
-    const prepared = prepare(decoded);
-    if (!isDeepStrictEqual(rows.map(coordinates), prepared.map(({ row }) => row))) throw mismatch();
-    return { decoded, prepared, rows };
+    return openVerifiedRecords(keyProvider, scope, catalog.batchId, rows);
   }
 
   return {

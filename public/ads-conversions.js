@@ -5,8 +5,8 @@ const statusLabels = { pending: 'Na fila', sending: 'Enviando', sent: 'Aceita pe
 const tones = { pending: 'blue', sending: 'blue', sent: 'green', blocked: 'amber', failed: 'red', uncertain: 'amber', cancelled: 'neutral' };
 const routeFields = [['pipeline_id','Funil comercial'],['channel','Canal do lead'],['source','Fonte da entrada'],['channelId','Número de WhatsApp'],['emailAccountId','Caixa de e-mail'],['utm_source','UTM · origem'],['utm_medium','UTM · mídia'],['utm_campaign','UTM · campanha'],['wa_ad_id','WhatsApp · ID do anúncio'],['utm_content','UTM · conteúdo'],['utm_term','UTM · termo'],['utm_id','UTM · ID'],['gclid','Google · gclid'],['gbraid','Google · gbraid'],['wbraid','Google · wbraid'],['fbclid','Meta · fbclid']];
 const operators = [['equals','é igual a'],['contains','contém'],['starts_with','começa com'],['exists','está preenchido']];
-const state = { connections: [], rules: [], savedRules: [], settings: {}, deliveries: [], summary: {}, leads: [], pipelines: [], tab: 'activity', status: '', search: '', epoch: 0, rulesDirty: false };
-let user, panel, feedback, content, actions, tabbar, refreshTimer, dataTimer, contextLoaded = false, contextAt = 0, fieldId = 0;
+const state = { connections: [], rules: [], savedRules: [], settings: {}, deliveries: [], summary: {}, leads: [], pipelines: [], tab: 'activity', status: '', search: '', epoch: 0, rulesDirty: false, archive: null };
+let user, panel, feedback, content, actions, tabbar, title, subtitle, refreshTimer, dataTimer, contextLoaded = false, contextAt = 0, fieldId = 0;
 let lead, leadPanel, leadController, leadEpoch = 0, leadTimer;
 const dialogs = new Set();
 
@@ -51,8 +51,10 @@ function providerSymbol(provider) { const node = el('span',undefined,'ads-provid
 function ensurePanel() {
   if (panel) return;
   panel = el('section',undefined,'ads-workspace'); panel.id = 'ads-conversions-workspace'; panel.hidden = true; panel.setAttribute('aria-labelledby','ads-conversions-title');
-  const header = el('header',undefined,'ads-page-header'),copy = el('div'); const title = el('h1','A venda fecha. Seu tráfego aprende.'); title.id = 'ads-conversions-title';
-  copy.append(el('p','TRÁFEGO & CONVERSÕES','ads-eyebrow'),title,el('p','Conecte o resultado comercial à conta de anúncios que trouxe cada oportunidade.','ads-subtitle'));
+  const header = el('header',undefined,'ads-page-header'),copy = el('div');
+  title = el('h1','A venda fecha. Seu tráfego aprende.'); title.id = 'ads-conversions-title';
+  subtitle = el('p','Conecte o resultado comercial à conta de anúncios que trouxe cada oportunidade.','ads-subtitle');
+  copy.append(el('p','TRÁFEGO & CONVERSÕES','ads-eyebrow'),title,subtitle);
   actions = el('div',undefined,'ads-header-actions'); header.append(copy,actions);
   feedback = el('p',undefined,'ads-feedback'); feedback.hidden = true; feedback.setAttribute('role','status');
   tabbar = el('div',undefined,'ads-tabs'); tabbar.setAttribute('role','group'); tabbar.setAttribute('aria-label','Áreas de tráfego e conversões'); content = el('div',undefined,'ads-content'); panel.append(header,feedback,tabbar,content); (document.querySelector('.workspace') || document.body).append(panel);
@@ -62,19 +64,42 @@ export async function openAdsConversionsCenter() {
   ensurePanel(); panel.hidden = false; document.dispatchEvent(new CustomEvent('crm:workspace-open',{detail:{id:panel.id,title:'Tráfego e conversões'}}));
   await refresh(); clearInterval(refreshTimer); refreshTimer = setInterval(() => { if (!panel.hidden && !document.hidden && !state.rulesDirty && !dialogs.size) void refresh(true); },30000);
 }
-export function closeAdsConversionsCenter() { if (panel) panel.hidden = true; clearInterval(refreshTimer); }
+function clearArchive() {
+  if (!state.archive) return;
+  state.archive = null;
+  content.replaceChildren();
+  actions.replaceChildren();
+}
+export function closeAdsConversionsCenter() {
+  if (panel) panel.hidden = true;
+  state.epoch++;
+  clearArchive();
+  clearInterval(refreshTimer);
+}
 async function refresh(silent = false) {
   if (!panel || !view()) return;
   const epoch = ++state.epoch; if (!silent) { content.setAttribute('aria-busy','true'); report(); }
   try {
-    const [value] = await Promise.all([api('/ads-conversions'),loadContext()]); if (epoch !== state.epoch || !panel.isConnected) return;
+    const value = await api('/ads-conversions');
+    if (epoch !== state.epoch || !panel.isConnected) return;
+    state.archive = value.archiveOnly === true ? value : null;
+    if (state.archive) { render(); return; }
+    await loadContext();
+    if (epoch !== state.epoch || !panel.isConnected) return;
     state.connections = list(value,'connections'); state.settings = value.settings || {}; state.deliveries = list(value,'deliveries'); state.summary = value.summary || {};
     if (!state.rulesDirty) { state.rules = list(value,'rules'); state.savedRules = structuredClone(state.rules); }
     render();
-  } catch (error) { if (epoch === state.epoch) { report(error.message,true); if (!content.childElementCount) content.append(empty('Não foi possível carregar as conversões','Consulte novamente para acompanhar as vendas enviadas.',button('Tentar novamente',() => refresh()))); } }
+  } catch (error) { if (epoch === state.epoch) {
+    clearArchive();
+    report(error.message,true);
+    if (!content.childElementCount) content.append(empty('Não foi possível carregar as conversões','Consulte novamente.',button('Tentar novamente',() => refresh())));
+  } }
   finally { if (epoch === state.epoch) content.removeAttribute('aria-busy'); }
 }
 function render() {
+  if (state.archive) { renderArchive(state.archive); return; }
+  title.textContent = 'A venda fecha. Seu tráfego aprende.';
+  subtitle.hidden = false;
   if (state.rulesDirty) { const rows = content.querySelector('.ads-rule-list'); if (rows) state.rules = readRuleCards(rows); }
   actions.replaceChildren(action('Atualizar','arrow',() => refresh(),'ads-button ads-secondary'));
   if (manage()) actions.append(button('Configuração avançada',() => connectionEditor(undefined,'meta',{advanced:true}),'ads-text-button'),action('Nova conexão','plug',() => connectionEditor(),'ads-button ads-primary'));
@@ -86,6 +111,45 @@ function render() {
   content.replaceChildren(automationBanner());
   if (state.tab === 'connections') renderConnections(); else if (state.tab === 'routing') renderRouting(); else renderActivity();
   if (state.rulesDirty) report('Alterações nas regras ainda não salvas.');
+}
+function renderArchive(archive) {
+  title.textContent = 'Configuração histórica de conversões';
+  subtitle.hidden = true;
+  const retainFocus = actions.contains(document.activeElement);
+  const refreshButton = action('Atualizar','arrow',() => refresh(),'ads-button ads-secondary');
+  actions.replaceChildren(refreshButton);
+  if (retainFocus) refreshButton.focus({ preventScroll:true });
+  tabbar.replaceChildren();
+  content.replaceChildren(note('Envios pausados. Os dados importados estão disponíveis para consulta.','shield'));
+  if (!archive.archivePresent) {
+    content.append(empty('Sem configuração importada','As conexões e regras recuperadas aparecem aqui.'));
+    return;
+  }
+  const accounts = el('section',undefined,'ads-panel');
+  accounts.append(el('h2','Conexões importadas'));
+  if (archive.historicalEnabled !== null) accounts.append(el('p',archive.historicalEnabled
+    ? 'O envio automático estava ativo na origem.' : 'O envio automático estava pausado na origem.','ads-muted'));
+  const grid = el('div',undefined,'ads-connection-grid');
+  const names = new Map();
+  for (const connection of archive.connections) {
+    names.set(connection.ordinal,connection.name);
+    const card = el('article',undefined,'ads-panel ads-connection-card'), top = el('div',undefined,'ads-connection-top');
+    top.append(providerSymbol(connection.provider),badge(connection.archived ? 'Arquivada' : connection.enabled ? 'Ativa na origem' : 'Pausada na origem'));
+    card.append(top,el('h3',connection.name),el('p',providerName(connection.provider),'ads-muted'));
+    grid.append(card);
+  }
+  accounts.append(names.size ? grid : el('p','Nenhuma conexão no arquivo.','ads-muted'));
+  content.append(accounts);
+  if (!archive.showRules) return;
+  const section = el('section',undefined,'ads-panel'), rules = el('ol',undefined,'ads-steps');
+  section.append(el('h2','Regras importadas'),el('p','Na ordem original de avaliação.','ads-muted'));
+  for (const rule of archive.rules) {
+    const row = el('li');
+    row.append(el('strong',rule.name),el('p',names.get(rule.connectionOrdinal)),badge(rule.enabled ? 'Ativa na origem' : 'Pausada na origem'));
+    rules.append(row);
+  }
+  section.append(archive.rules.length ? rules : el('p','Nenhuma regra no arquivo.','ads-muted'));
+  content.append(section);
 }
 function automationBanner() {
   const card = el('section',undefined,'ads-automation-band'); card.dataset.enabled = String(Boolean(state.settings.enabled)); const symbol = el('span',undefined,'ads-automation-symbol'); symbol.append(icon('bolt')); const copy = el('div',undefined,'ads-automation-copy');
@@ -261,6 +325,12 @@ document.addEventListener('crm:lead-open',event => { const current = event.detai
 document.addEventListener('crm:lead-closed',clearLeadPanel);
 document.addEventListener('crm:workspace-open',event => { if (panel && event.detail?.id !== panel.id) closeAdsConversionsCenter(); });
 document.addEventListener('crm:data-updated',() => { clearTimeout(dataTimer); dataTimer = setTimeout(() => { if (document.hidden) return; if (panel && !panel.hidden && !state.rulesDirty && !dialogs.size) void refresh(true); if (lead) void loadLeadPanel(lead).catch(() => {}); },600); });
-document.addEventListener('crm:permissions-changed',event => { user = event.detail?.user || user; contextLoaded = false; for (const dialog of dialogs) dialog.close(); if (!view()) { closeAdsConversionsCenter(); clearLeadPanel(); } else { if (panel && !panel.hidden) void refresh(true); if (lead) void loadLeadPanel(lead).catch(() => {}); } });
+document.addEventListener('crm:permissions-changed',event => {
+  user = event.detail?.user || user; contextLoaded = false; state.epoch++;
+  for (const dialog of dialogs) dialog.close();
+  clearArchive();
+  if (!view()) { closeAdsConversionsCenter(); clearLeadPanel(); }
+  else { if (panel && !panel.hidden) void refresh(true); if (lead) void loadLeadPanel(lead).catch(() => {}); }
+});
 window.openAdsConversionsCenter = openAdsConversionsCenter;
 window.closeAdsConversionsCenter = closeAdsConversionsCenter;
