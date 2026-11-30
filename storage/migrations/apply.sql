@@ -709,3 +709,11 @@ SELECT NOT EXISTS (
   \ir 087-inbox-native-handling.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (87, 'inbox-native-handling');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 88
+) AS apply_088 \gset
+\if :apply_088
+  \ir 088-email-contact-origin.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (88, 'email-contact-origin');
+\endif

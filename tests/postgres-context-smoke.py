@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import secrets
 import subprocess
 from pathlib import Path
@@ -160,6 +161,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
                             "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
+                            "Contato criado do arquivo sintético", "criacao-do-arquivo@example.test",
+                            "alterado-depois-do-vinculo@example.test", "reaproveitar@xn--comrcio-dya.test",
                             "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.",
                             "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.",
                             "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo",
@@ -226,6 +229,29 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError(f"O restauro parcial sem {tables} falhou antes de validar a referência esperada.") from failure
             else:
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
+        origin_batches = [match[1] for line in dump.splitlines()
+                          if line.startswith(b"INSERT INTO crm.inbox_contact_addresses ")
+                          if (match := re.search(rb", ('[0-9a-f-]{36}')\);$", line))]
+        if len(origin_batches) != 1:
+            raise RuntimeError("A cópia deve registrar a mensagem que originou o contato.")
+        batch = origin_batches[0]
+        links = [line for line in dump.splitlines(keepends=True)
+                 if line.startswith(b"INSERT INTO crm.email_archived_lead_links ") and batch in line]
+        if len(links) != 1:
+            raise RuntimeError("A referência de origem não resolve para um vínculo.")
+        link = links[0].split(b", ", 3)[2]
+        heads = [line for line in dump.splitlines(keepends=True)
+                 if line.startswith(b"INSERT INTO crm.email_messages ") and batch in line and link in line]
+        if len(heads) != 1:
+            raise RuntimeError("O vínculo de origem não tem o marcador correspondente no e-mail.")
+        detached = dump.replace(links[0], b"", 1).replace(heads[0], heads[0].replace(link, b"NULL", 1), 1)
+        try:
+            run(*restore, input=detached, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_email_contact_origin_link_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de verificar a origem ausente do contato.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou um contato com origem removida.")
         handling_rows = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_native_handling_sessions ")]
         third_session = [line for line in handling_rows if line.split(b", ", 3)[2] == b"3"]

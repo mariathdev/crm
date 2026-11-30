@@ -1630,6 +1630,19 @@
       "priority": 127,
       "passes": true,
       "notes": "Plano 05-13 verificado no corte integrado, no Chromium e em revisão independente."
+    },
+    {
+      "id": "QA-14",
+      "title": "Criar contatos a partir de e-mail arquivado no PostgreSQL",
+      "description": "Criar no funil padrão e persistir o vínculo de origem junto com o contato.",
+      "acceptanceCriteria": [
+        "Confirmar contraparte e caixa autorizadas, titularidade e permissão de vínculo para reuso.",
+        "Confirmar concorrência, reuso autorizado, duplicatas, edição posterior e repetição.",
+        "Restaurar os dois registros e recusar uma cópia que perdeu o vínculo de origem."
+      ],
+      "priority": 128,
+      "passes": true,
+      "notes": "Plano 05-14. Migração 088, 15 verificações integradas, Chromium 24 e revisão independente. Equivalências UTS46 históricas além de ASCII e Unicode NFC/NFD pedem reindexação antes da ativação geral."
     }
   ]
 }

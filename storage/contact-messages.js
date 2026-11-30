@@ -384,10 +384,11 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       return checkpoint;
     },
 
-    /** allowedContactIds igual a null indica que o chamador autorizou a carteira inteira. */
-    async findContactIdsByIdentifier(workspaceId, { kind, value, allowedContactIds, after = null }) {
+    /** Autorização pela lista de IDs, pela carteira inteira ou por um predicado na mesma transação. */
+    async findContactIdsByIdentifier(workspaceId, { kind, value, allowedContactIds, after = null, canReadCandidate }, transaction) {
       const index = requireLookup();
-      if (!isPostgresWorkspaceId(workspaceId) || (allowedContactIds !== null && !Array.isArray(allowedContactIds))) {
+      if (!isPostgresWorkspaceId(workspaceId) || (allowedContactIds !== null && !Array.isArray(allowedContactIds))
+        || (canReadCandidate !== undefined && (!transaction || typeof canReadCandidate !== 'function'))) {
         throw new TypeError('Informe a empresa e o escopo de contatos autorizado.');
       }
       const normalized = normalizeContactIdentifier(kind, value);
@@ -395,7 +396,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       const cursor = after === null ? null : postgresRecordId(after);
       if (scopedIds?.length === 0) return { contactIds: [], nextCursor: null };
       const entries = await index.toSearch(workspaceId, { kind, value: normalized });
-      const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
+      const select = tx => tx.query(`
         WITH active_identifiers AS (
           SELECT workspace_id,contact_id,kind,key_id,digest FROM crm.contact_identifiers original
             WHERE kind <> 'email' OR NOT EXISTS (SELECT 1 FROM crm.inbox_contact_profile_history change
@@ -418,17 +419,25 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
                c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns()}
           FROM candidates JOIN crm.contacts c ON c.workspace_id = $1 AND c.id = candidates.contact_id ${liveProfileJoin}
          ORDER BY c.id
-      `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]));
+      `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]);
+      const { rows } = transaction ? await select(transaction) : await withWorkspaceTransaction(pool, workspaceId, select);
       return withBatchRecordEncryption(keyProvider, async pageEncryption => {
         const contactIds = [];
-        for (const row of rows.slice(0, contactLookupPageSize)) {
+        const page = rows.slice(0, contactLookupPageSize);
+        let restricted = false;
+        for (const row of page) {
+          if (canReadCandidate && !await canReadCandidate(row.id)) {
+            restricted = true;
+            continue;
+          }
           const contact = await openLiveContact(pageEncryption, workspaceId, row.id, row);
           if (!contactIdentifiers(contact).some(item => item.kind === kind && item.value === normalized)) {
             throw Object.assign(new Error('O índice de contato diverge do registro cifrado.'), { code: 'CONTACT_LOOKUP_INVALID' });
           }
           contactIds.push(row.id);
         }
-        return { contactIds, nextCursor: rows.length > contactLookupPageSize ? contactIds.at(-1) : null };
+        return { contactIds, nextCursor: rows.length > contactLookupPageSize ? page.at(-1).id : null,
+          ...(canReadCandidate && { restricted }) };
       });
     },
 

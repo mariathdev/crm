@@ -1727,6 +1727,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       WHERE link.contact_id=$1`, [captureProof.id])).rowCount, 1);
   });
   await verifyEmailExportBoundaries(pool,keyProvider,emailArchive,captureProof.id);
+  emailArchive.createdContact = await withoutLegacyAuth(()=>withServer(dataDirectory,null,api=>
+    exerciseArchivedEmailCreation(api,password,emailArchive),{demoWriter:true}));
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1818,17 +1820,35 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const filename = 'Exemplo de anexo.txt', fileText = 'Anexo sintético restaurado pelo PostgreSQL.';
   const raw = await new MailComposer({ from: 'cadastro-postgres@example.test', to: address, subject, text,
     attachments: [{ filename, content: fileText, contentType: 'text/plain' }] }).compile().build();
-  const incompleteRaw = await new MailComposer({ from:address, to:'cadastro-postgres@example.test',
-    subject:'Arquivo de e-mail com referência ausente', text:'Dados sintéticos da prova de completude.' }).compile().build();
+  const creation = { name:'Contato criado do arquivo sintético', email:'criacao-do-arquivo@example.test' };
+  creation.existingEmail='reaproveitar@comércio.test'.normalize('NFD');
+  creation.existingAscii='reaproveitar@xn--comrcio-dya.test';
+  const incompleteSubject = 'Arquivo de e-mail com referência ausente';
+  const createSubject = 'E-mail que origina contato novo';
+  const reuseSubject = 'E-mail que reutiliza contato existente';
+  const ambiguousSubject = 'E-mail com várias fichas de contato';
+  const messages = new Map([['http-fixture-archive',raw]]);
+  for(const [id,to,subject] of [
+    ['http-fixture-incomplete','cadastro-postgres@example.test',incompleteSubject],
+    ['http-fixture-create',creation.email,createSubject],
+    ['http-fixture-reuse',creation.existingAscii,reuseSubject],
+    ['http-fixture-ambiguous','cadastro-postgres@example.test',ambiguousSubject]
+  ]){
+    messages.set(id,await new MailComposer({ from:address,to,subject,text:'Dados sintéticos da prova de e-mail.' }).compile().build());
+  }
   const service = createEmailService({ directory: sourceDirectory, workspaceId: 'default', crm: {},
-    nativeAdapter: () => ({ async list() { return { items:[{id:'http-fixture-archive'},{id:'http-fixture-incomplete'}] }; },
-      async raw(id) { return id==='http-fixture-incomplete'?incompleteRaw:raw; } }) });
+    nativeAdapter: () => ({ async list() { return { items:[...messages.keys()].map(id=>({id})) }; },
+      async raw(id) { return messages.get(id); } }) });
   let account, id, incompleteId, attachmentId;
   try {
     account = await service.createNativeAccount({ provider: 'microsoft', email: address, oauthAccountId: randomUUID(), shared: true }, { id: 'owner' });
-    assert.equal((await service.syncAccount(account.id)).imported, 2);
+    assert.equal((await service.syncAccount(account.id)).imported, messages.size);
     [{ id }] = service.listMessages({ accountId: account.id, direction:'in', unmatched:true }).messages;
-    [{ id:incompleteId }] = service.listMessages({ accountId:account.id, direction:'out', unmatched:true }).messages;
+    const outgoing = service.listMessages({ accountId:account.id, direction:'out', unmatched:true }).messages;
+    incompleteId=outgoing.find(message=>message.subject===incompleteSubject).id;
+    creation.id=outgoing.find(message=>message.subject===createSubject).id;
+    creation.reuseId=outgoing.find(message=>message.subject===reuseSubject).id;
+    creation.ambiguousId=outgoing.find(message=>message.subject===ambiguousSubject).id;
     [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
   const emailFixture = new DatabaseSync(join(sourceDirectory,'email.sqlite'));
@@ -1928,7 +1948,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       { getLegacyEmailKey: () => custody });
     assert.ok(mailbox.checkpoint);
   } finally { custody.fill(0); }
-  for(const ordinal of [1,2]) {
+  for(let ordinal=1;ordinal<=messages.size;ordinal++) {
     assert.ok((await createEmailMessageRepository({ pool, keyProvider }).importMessage(sourceDirectory,manifest,{...selected,ordinal})).checkpoint);
   }
   assert.ok((await createEmailAttachmentRepository({ pool, keyProvider }).importAttachment(sourceDirectory, manifest, selected)).checkpoint);
@@ -1977,7 +1997,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       (workspace_id,source_manifest_sha256,material_ordinal) VALUES ($1,$2,$3)`,
     ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
-  return { id, incompleteId, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
+  return { id, incompleteId, creation, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
     task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker, savedReplies };
 }
 
@@ -2802,6 +2822,75 @@ async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId,
   return leadId;
 }
 
+async function exerciseArchivedEmailCreation(api,password,{creation,accountId,address}) {
+  const {id,reuseId,ambiguousId,email,name,existingEmail,existingAscii}=creation;
+  const path='/api/email/messages/'+id;
+  const reusePath='/api/email/messages/'+reuseId;
+  const {cookie}=await api('/api/auth/login',{email:ownerEmail,password});
+  const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
+  const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
+  const create=(active,payload={name,email})=>api(path+'/create-lead',payload,active);
+  try {
+    const capture=await api('/api/contact-tools',{rows:[{nome:'Contato prévio com domínio em Unicode',email:existingEmail}]},cookie);
+    assert.equal(capture.status,200,capture.body);
+    const [existingContact]=JSON.parse(capture.body).results;
+    assert.equal(existingContact.status,'criado',capture.body);
+    assert.equal((await grant(['email.view','leads.view'])).status,200);
+    const viewOnly=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal((await create(viewOnly.cookie)).status,403);
+    assert.equal((await create(cookie,{name,email:address})).status,400);
+    assert.equal((await create(cookie,{name,email:''})).status,400);
+    assert.equal((await create(cookie,{name,email,pipelineId:'other'})).status,409);
+    assert.equal(JSON.parse((await api(path,undefined,cookie)).body).message.leadId,null);
+    assert.equal((await grant(['email.view','leads.create'])).status,200);
+    const cannotReadOwn=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal((await create(cannotReadOwn.cookie)).status,403);
+    assert.equal((await grant(['email.view','leads.view','leads.create'])).status,200);
+    const creator=await api('/api/auth/login',{email:readerEmail,password});
+    const reuse={name,email:existingAscii};
+    assert.equal((await api(reusePath+'/create-lead',reuse,creator.cookie)).status,404);
+    const attempts=await Promise.all([create(creator.cookie),create(creator.cookie)]);
+    assert.deepEqual(attempts.map(value=>value.status).sort(),[200,201],attempts.map(value=>value.body).join('\n'));
+    const created=JSON.parse(attempts.find(value=>value.status===201).body);
+    const replay=JSON.parse(attempts.find(value=>value.status===200).body);
+    const leadId=created.lead.id;
+    assert.equal(created.created,true);
+    assert.equal(replay.created,false);
+    assert.deepEqual(replay.lead,created.lead);
+    assert.deepEqual(created.message,{id,leadId});
+    const detail=await api('/api/leads/'+leadId,undefined,creator.cookie);
+    assert.equal(detail.status,200,detail.body);
+    const {lead}=JSON.parse(detail.body);
+    assert.equal(lead.name,name);
+    assert.equal(lead.channel,'email');
+    assert.equal(lead.pipeline_source,'email');
+    assert.equal(lead.pipeline_email_account_id,accountId);
+    assert.equal(lead.assigned_user_id,reader.id);
+    const changedProfile=await api('/api/leads/'+leadId,{profile:{email:'alterado-depois-do-vinculo@example.test'}},cookie,{},'PATCH');
+    assert.equal(changedProfile.status,200,changedProfile.body);
+    const laterReplay=await create(creator.cookie);
+    assert.equal(laterReplay.status,200,laterReplay.body);
+    assert.equal(JSON.parse(laterReplay.body).lead.id,leadId);
+    assert.equal((await grant(['email.view','leads.view','leads.create','leads.view_all'])).status,200);
+    const ableToRead=await api('/api/auth/login',{email:readerEmail,password});
+    const cannotLink=await api(reusePath+'/create-lead',reuse,ableToRead.cookie);
+    assert.equal(cannotLink.status,403,cannotLink.body);
+    assert.equal(JSON.parse((await api(reusePath,undefined,cookie)).body).message.leadId,null);
+    const existing=await api(reusePath+'/create-lead',reuse,cookie);
+    assert.equal(existing.status,200,existing.body);
+    assert.equal(JSON.parse(existing.body).created,false);
+    assert.equal(JSON.parse(existing.body).lead.id,existingContact.id);
+    const ambiguousPath='/api/email/messages/'+ambiguousId;
+    const ambiguous=await api(ambiguousPath+'/create-lead',{name,email:'cadastro-postgres@example.test'},cookie);
+    assert.equal(ambiguous.status,409,ambiguous.body);
+    assert.match(ambiguous.body,/mais de um lead/);
+    assert.equal(JSON.parse((await api(ambiguousPath,undefined,cookie)).body).message.leadId,null);
+    return {id,leadId,name,email};
+  } finally {
+    assert.equal((await grant(reader.permissions)).status,200);
+  }
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
   eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites }) {
@@ -2852,6 +2941,14 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
+      const {id,leadId,name,email}=emailArchive.createdContact;
+      const createdMail=await api('/api/email/messages/'+id,undefined,signed.cookie,headers);
+      assert.equal(createdMail.status,200,createdMail.body);
+      assert.equal(JSON.parse(createdMail.body).message.leadId,leadId);
+      const emailCreationReplay=await api('/api/email/messages/'+id+'/create-lead',{name,email},signed.cookie,headers);
+      assert.equal(emailCreationReplay.status,200,emailCreationReplay.body);
+      assert.equal(JSON.parse(emailCreationReplay.body).created,false);
+      assert.equal(JSON.parse(emailCreationReplay.body).lead.id,leadId);
       await verifyHttpTaskArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.task);
       await verifyHttpCalendarArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie,

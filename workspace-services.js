@@ -141,6 +141,28 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!found[2]&&method==='DELETE')return respond(email.removeAccount(id));
  }
  const emailArchiveRoute=match(path,'/api/email/messages(?:/'+uuid+')?');
+ const archiveCreateRoute=match(path,'/api/email/messages/'+uuid+'/create-lead');
+ if(runtime.createLeadFromArchivedEmail&&archiveCreateRoute&&method==='POST'){
+  const input=await read(4096);
+  const name=typeof input.name==='string'?input.name.trim():'';
+  if(!name||name.length>100||!name.isWellFormed()||/[\u0000-\u001f\u007f]/.test(name)
+    ||Object.keys(input).some(key=>!['name','email','pipelineId'].includes(key))
+    ||(input.email!==undefined&&(typeof input.email!=='string'||input.email.length>254))
+    ||(input.pipelineId!==undefined&&(typeof input.pipelineId!=='string'||input.pipelineId.length>100))){
+    throw new RequestError(400,'Confira o nome, o e-mail e o funil do contato.');
+  }
+  const accessVersion=runtime.leadAccessVersion();
+  const {lead,message,created,changed}=await runtime.createLeadFromArchivedEmail({id:archiveCreateRoute[1],name,
+    email:input.email,pipelineId:input.pipelineId},async tx=>{
+      const member=await currentMember(request,tx);
+      enforceRoutePermissions({user:member,path,method,params});
+      return member;
+    });
+  if(changed)runtime.publishUpdate();
+  await currentMember();
+  runtime.assertLeadAccessVersion(accessVersion);
+  return respond({lead,message,created},created?201:200);
+ }
  const archivedLinkRoute=match(path,'/api/email/messages/'+uuid+'/link');
  if(runtime.linkArchivedEmail&&archivedLinkRoute&&['PATCH','PUT'].includes(method)){
   const input=await read(4096);

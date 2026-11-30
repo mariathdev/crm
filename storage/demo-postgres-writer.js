@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { domainToUnicode } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
@@ -61,6 +62,25 @@ const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected'
   '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
+const knownEmail = value => { try { return normalizeEmail(value); } catch { return null; } };
+const leadEmail = contact => knownEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
+function archivedParticipants(message) {
+  return message.direction==='in' ? message.from : message.to;
+}
+function archivedCounterparties(message) {
+  const addresses = new Set(archivedParticipants(message).map(({address})=>knownEmail(address)).filter(Boolean));
+  addresses.delete(knownEmail(message.archiveMailboxEmail));
+  return addresses;
+}
+function archivedLookupAddresses(message, canonical) {
+  const at = canonical.lastIndexOf('@');
+  const unicode = canonical.slice(0,at+1)+domainToUnicode(canonical.slice(at+1));
+  const addresses = new Set([canonical,unicode,unicode.normalize('NFD')]);
+  for(const {address} of archivedParticipants(message)) {
+    if(knownEmail(address)===canonical)addresses.add(address.trim().toLowerCase());
+  }
+  return [...addresses].filter(value=>value.length<=254);
+}
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
@@ -117,7 +137,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.inbox_contact_addresses LIMIT 0');
+    await holder.query('SELECT email_origin_batch_id FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
@@ -401,6 +421,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (['PATCH','PUT'].includes(method) && /^\/api\/email\/messages\/[a-f0-9-]{36}\/link$/.test(path)) return;
+      if (method==='POST' && /^\/api\/email\/messages\/[a-f0-9-]{36}\/create-lead$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
       if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path) || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
@@ -494,7 +515,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       const baseline = operationalCatalogs.get(workspaceId);
       const currentCatalog = () => operationalPipelineCatalog(baseline, stageHistories.get(workspaceId));
-      async function createInboxContact(tx, actor, input, source, receivedAt) {
+      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId } = {}) {
         const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
         const catalog = operationalPipelineCatalog(baseline, history);
         const ordinal = (catalog?.pipelines.findIndex(item => item.isDefault && item.active) ?? -1) + 1;
@@ -519,7 +540,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         });
         await contactAddresses.insert(tx, workspaceId, contactId, input.channel, input.address, {
           ordinal, catalogRevision: history?.get(pipelineId)?.revision ?? null, pipelineId, stageId: stage.id, actorId: actor.id,
-          createdAt: receivedAt.getTime(), source
+          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId
         });
         return contactId;
       }
@@ -681,6 +702,27 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
           operational: true,
           loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
+      }
+      function mutateArchivedEmail(requireEditor, operation) {
+        let linkChanged = false;
+        return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+          const member=await requireEditor(tx);
+          const result=await operation(tx,member,canReadArchivedLead(tx,member));
+          if (result.changed) { linkChanged=true;pendingArchiveLinks+=1; }
+          return result;
+        }).finally(()=>{
+          if(linkChanged){
+            pendingArchiveLinks-=1;
+            archiveMailVersion+=1;
+            archiveMailEpoch=randomUUID();
+          }
+        });
+      }
+      async function emailForAssociation(tx, member, id, canReadLead) {
+        const {message} = await archivedEmail.readInTransaction(tx,workspaceId,member,{id},canReadLead,
+          {operational:true,includeLinkCoordinates:true}) ?? {};
+        if(!message)throw new RequestError(404,'E-mail indisponível para este acesso.');
+        return message;
       }
       function taskRights(tx, member) {
         const canReadLead = canReadArchivedLead(tx, member);
@@ -964,36 +1006,75 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           if (pendingArchiveLinks || archiveMailVersion !== version) throw new RequestError(409, 'O histórico de e-mails mudou. Atualize a caixa.');
         },
         linkArchivedEmail({ id, leadId }, requireEditor) {
-          let linkChanged = false;
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-            const member = await requireEditor(tx);
-            const canReadLead = canReadArchivedLead(tx, member);
+          return mutateArchivedEmail(requireEditor,async (tx,member,canReadLead)=>{
             if (!await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível para este acesso.');
-            const result = await archivedEmail.readInTransaction(tx, workspaceId, member, { id }, canReadLead,
-              { operational:true, includeLinkCoordinates:true });
-            const message = result?.message;
-            if (!message) throw new RequestError(404, 'E-mail indisponível para este acesso.');
+            const message=await emailForAssociation(tx,member,id,canReadLead);
             if (message.leadId === leadId) return { message: { id, leadId }, changed: false };
             if (message.leadId !== null || !message.archiveBatchId) throw new RequestError(409, 'O e-mail já tem vínculo. Atualize o histórico.');
             const contact = await repository.readContactInTransaction(tx, workspaceId, leadId, { maximumBytes:65536 });
-            const address = contact?.email || (contact?.channel === 'email' ? contact.address : '');
-            const participants = message.direction === 'in' ? message.from : message.to;
-            const knownAddress = value => { try { return normalizeEmail(value); } catch { return null; } };
-            const canonical = knownAddress(address);
-            if (!canonical || canonical === knownAddress(message.archiveMailboxEmail)
-              || !participants.some(({ address }) => knownAddress(address) === canonical)) {
+            if (!archivedCounterparties(message).has(leadEmail(contact))) {
               throw new RequestError(409, 'O endereço do contato precisa coincidir com o remetente ou destinatário do e-mail.');
             }
             await archivedEmail.linkInTransaction(tx, workspaceId, member, { batchId:message.archiveBatchId, contactId:String(leadId) });
-            linkChanged = true;
-            pendingArchiveLinks += 1;
             return { message: { id, leadId }, changed: true };
-          }).finally(() => {
-            if (linkChanged) {
-              pendingArchiveLinks -= 1;
-              archiveMailVersion += 1;
-              archiveMailEpoch = randomUUID();
+          });
+        },
+        createLeadFromArchivedEmail({id,name,email,pipelineId},requireCreator) {
+          return mutateArchivedEmail(requireCreator,async (tx,member,canReadLead)=>{
+            if(!canAccessLead(member,{assigned_user_id:member.id}))throw new RequestError(403,'Seu acesso não permite abrir o novo contato.');
+            const message=await emailForAssociation(tx,member,id,canReadLead);
+            if(!message.archiveBatchId)throw new RequestError(409,'Concilie a mensagem antes de criar um contato.');
+            const counterparties=archivedCounterparties(message);
+            const address=email===undefined&&counterparties.size===1 ? counterparties.values().next().value : knownEmail(email);
+            if(!address||!counterparties.has(address))throw new RequestError(400,'Informe o endereço da contraparte desta mensagem.');
+            const locate=async leadId=>{
+              if(!await canReadLead(leadId))throw new RequestError(404,'Contato indisponível para este acesso.');
+              return loadLeadInTransaction(tx,leadId,{commercial:true,includeDisplay:false});
+            };
+            let lead;
+            let created=false;
+            if(message.leadId!==null){
+              lead=await locate(message.leadId);
+              if(!lead||(message.archiveCreationAddress??leadEmail(lead))!==address){
+                throw new RequestError(409,'O e-mail já está vinculado a outro endereço.');
+              }
+            } else {
+              const matches=new Set(), origins=new Set();
+              for(const value of archivedLookupAddresses(message,address)){
+                const {contactIds,nextCursor,restricted}=await repository.findContactIdsByIdentifier(workspaceId,
+                  {kind:'email',value,allowedContactIds:null,canReadCandidate:canReadLead},tx);
+                if(restricted||nextCursor)throw new RequestError(404,'Contato indisponível para este acesso.');
+                for(const candidate of contactIds)matches.add(candidate);
+                const indexed=await contactAddresses.find(tx,workspaceId,'email',value,canReadLead);
+                if(indexed)origins.add(indexed);
+              }
+              if(matches.size>1){
+                throw new RequestError(409,'Há mais de um lead com este e-mail. Escolha um contato em Vincular lead.');
+              }
+              if([...origins].some(indexed=>!matches.has(indexed))){
+                throw new RequestError(409,'Concilie o endereço do contato antes de vincular o e-mail.');
+              }
+              if(matches.size){
+                lead=await locate(matches.values().next().value);
+                if(!hasPermission(member,'email.manage')&&!hasPermission(member,'leads.edit')){
+                  throw new RequestError(403,'Seu acesso não permite vincular o e-mail a um contato existente.');
+                }
+                if(leadEmail(lead)!==address)throw new RequestError(409,'Confira o endereço atual do contato em Vincular lead.');
+              } else {
+                const fallback=currentCatalog()?.pipelines.find(item=>item.isDefault&&item.active)?.id;
+                if(pipelineId&&pipelineId!==fallback)throw new RequestError(409,'Escolha o funil padrão para criar o contato arquivado.');
+                const leadId=await createInboxContact(tx,member,{channel:'email',address,email:address,name},'postgres:email',new Date(),
+                  {emailAccountId:message.accountId,emailOriginBatchId:message.archiveBatchId});
+                lead=await loadLeadInTransaction(tx,leadId,{commercial:true,includeDisplay:false});
+                created=true;
+              }
+              if(!lead)throw new RequestError(404,'Contato indisponível para este acesso.');
+              await archivedEmail.linkInTransaction(tx,workspaceId,member,{batchId:message.archiveBatchId,contactId:String(lead.id),
+                creationAddress:address,createdContact:created});
             }
+            const {id:leadId,name:leadName,email:contactEmail,channel,pipeline_id,stage}=lead;
+            return {changed:message.leadId===null,created,
+              lead:{id:leadId,name:leadName,email:contactEmail,channel,pipeline_id,stage},message:{id,leadId}};
           });
         },
         async readArchivedEmailAttachment(id, requireViewer) {
