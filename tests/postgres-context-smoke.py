@@ -2274,12 +2274,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "--data-only", "--inserts", "--table=crm.send_intents", "--table=crm.send_attempts", "--table=crm.messages",
             stdout=subprocess.PIPE,
         ).stdout
-        markers = (b"JOB01A_CONTEUDO_SINTETICO_", b"JOB01B_CONTEUDO_SINTETICO_", b"JOB01B_RECIBO_SINTETICO_")
-        if (job_dump.count(b"INSERT INTO crm.send_intents ") != 14
-                or job_dump.count(b"INSERT INTO crm.send_attempts ") != 7
+        markers = (b"JOB01A_CONTEUDO_SINTETICO_", b"JOB01B_CONTEUDO_SINTETICO_", b"JOB01B_RECIBO_SINTETICO_",
+                   b"19995550110@s.whatsapp.net", b"CRM_SYNTHETIC_WHATSAPP_BOUND")
+        if (job_dump.count(b"INSERT INTO crm.send_intents ") != 18
+                or job_dump.count(b"INSERT INTO crm.send_attempts ") != 9
                 or any(marker in job_dump or marker.hex().encode("ascii") in job_dump.lower() for marker in markers)):
-            raise RuntimeError("A cópia da fila diverge da contagem ou expõe conteúdo ou recibo legível.")
-        print("PostgreSQL: a cópia incluiu 14 intenções, sete tentativas e o histórico sem expor conteúdo ou recibos.")
+            raise RuntimeError("A cópia da fila diverge da contagem ou expõe dados legíveis.")
+        print("PostgreSQL: a cópia incluiu 18 intenções, nove tentativas e histórico com destinatário e recibo cifrados.")
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-import-batches.test.js", env=environment)
         import_dump = run(
