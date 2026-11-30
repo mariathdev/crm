@@ -41,8 +41,12 @@ if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA d
 const postgresRequired = process.env.CRM_REQUIRE_POSTGRES ?? '0';
 const postgresSetting = process.env.CRM_DEMO_POSTGRES;
 const postgresTlsRequired = process.env.CRM_REQUIRE_POSTGRES_TLS ?? '0';
+const syntheticInvites = process.env.CRM_DEMO_INVITATION_CAPTURE ?? '0';
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
+if (!['0','1'].includes(syntheticInvites) || (syntheticInvites === '1' && postgresSetting !== '1')) {
+  throw new Error('A captura de convites exige o modo PostgreSQL de demonstração.');
+}
 if ((postgresRequired === '1' || postgresTlsRequired === '1') && postgresSetting !== '1') {
   throw new Error('O perfil exige um escritor PostgreSQL configurado.');
 }
@@ -53,7 +57,8 @@ const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoMfaOrigin=postgresSetting==='1' ? configureMfaOrigin(mfaSetting==='1',originPolicy.origin) : null;
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
-  publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,requireTls:postgresTlsRequired==='1'});
+  publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
+  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -283,9 +288,10 @@ const server=createServer(async(request,response)=>{
   const invitationPage=/^\/invite\/(default|[a-f0-9-]{36})$/.test(path);
   if(invitationPage&&method==='GET'){response.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return response.end(await readFile(new URL('./public/invite.html',import.meta.url)));}
   if((path==='/api/invitations/inspect'||path==='/api/invitations/accept')&&method==='POST'){
+   response.setHeader('Cache-Control','no-store');
    const data=await readJson(request,16*1024);
    const previousBinding=path.endsWith('/accept')?auth.sessionBinding(request):null;
-   const result=path.endsWith('/inspect')?auth.inspectInvitation(data,request):await auth.acceptInvitation(data,request);
+   const result=await (path.endsWith('/inspect')?auth.inspectInvitation(data,request):auth.acceptInvitation(data,request));
    if(result.cookies)response.setHeader('Set-Cookie',result.cookies);
    if(path.endsWith('/accept'))closeStaleAccess(previousBinding,response);
    return json(response,result.mfa?202:200,path.endsWith('/inspect')?result:result.mfa?{mfa:result.mfa}:{user:result.user});

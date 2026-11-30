@@ -26,6 +26,24 @@ As duas caixas têm cota inicial de 1024 MiB. O SMTP é `mail.followleadz.com.br
 
 A redefinição de senha segue o procedimento administrativo descrito no README. A entrega de links de redefinição por e-mail depende de implementar e validar expiração, uso único, revogação de sessões e preservação de WebAuthn para contas privilegiadas.
 
+## Homologação local de convites PostgreSQL
+
+Na prévia Docker, em **Equipe e permissões**, use um destinatário terminado em `.test`. A resposta de emissão mostra o ID do convite e o painel confirma a captura local. O link fica no volume privado da aplicação em `synthetic-invitations/<id>.txt`, com modo `0600`. O aceite e a revogação removem a captura. O convite expira após 48 horas e o reenvio invalida o link anterior.
+
+Para abrir a jornada do convidado, use o ID retornado por `POST /api/team/invitations` no painel de rede do navegador. No PowerShell, informe esse UUID em `$crmInviteId` e abra o link sem imprimi-lo no terminal. Use um perfil de navegador separado para manter a sessão gestora.
+
+```powershell
+if ($crmInviteId -cmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$') {
+    $crmInviteRoute = docker exec follow-leadz-local-postgres-4211-app-1 cat "/var/lib/follow-leadz/synthetic-invitations/$crmInviteId.txt"
+    if ($LASTEXITCODE -eq 0 -and $crmInviteRoute -cmatch '^/invite/(default|[a-f0-9-]{36})#token=[A-Za-z0-9_-]{43}$') {
+        Start-Process -FilePath explorer.exe -ArgumentList ("http://127.0.0.1:4211" + $crmInviteRoute)
+    }
+    Remove-Variable crmInviteRoute -ErrorAction SilentlyContinue
+}
+```
+
+O adaptador de captura pertence à prévia isolada. A passagem para SMTP precisa validar entrega e confirmação inconclusiva com TLS, além do provisionamento da credencial `noreply` no ambiente da VPS.
+
 ## Encaminhamento
 
 O original fica na caixa `crm@`. O encaminhador copia o corpo MIME e os anexos para uma mensagem de `noreply@`, com uma única ocorrência de `[CRM]` no início do assunto. Ele usa SMTP autenticado com TLS na porta 465 e valida o certificado e o nome do servidor. Foi instalado como `follow-leadz-crm-forward.php` no diretório da conta cPanel, fora da raiz web, com permissão `0700`. A credencial do relay fica em arquivo `0600` dentro de um diretório `0700`. A origem local é [crm-forward.php](crm-forward.php). [Filtros e pipes cPanel](https://docs.cpanel.net/knowledge-base/email/how-to-configure-email-filters/)

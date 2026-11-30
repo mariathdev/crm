@@ -2059,6 +2059,19 @@
       "priority": 160,
       "passes": true,
       "notes": "Plano 04-89. PostgreSQL 098, 16 testes de corte e restauro, Chromium 1440/390 e 50 testes e sondagens de revisão independente."
+    },
+    {
+      "id": "MIG-88",
+      "title": "Emitir e aceitar convites nativos de equipe no PostgreSQL",
+      "description": "Registrar convites de equipe com escopo e permissões explícitos, captura privada de homologação e aceite em uma transação.",
+      "acceptanceCriteria": [
+        "Só emitir e disponibilizar o convite enquanto a sessão do gestor permite delegar as permissões.",
+        "Proteger o endereço e o segredo e recusar um token de outra empresa, vencido, revogado ou reutilizado.",
+        "Gravar identidade, vínculo, aceite e sessão ou desafio WebAuthn de modo atômico, com prova de restauro."
+      ],
+      "priority": 161,
+      "passes": true,
+      "notes": "Plano 04-90. PostgreSQL 099, corte e restauro, Chromium 1440/390 e revisão independente com 38 regressões e sondagens. A entrega SMTP externa tem aceite próprio."
     }
   ]
 }

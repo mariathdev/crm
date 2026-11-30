@@ -27,7 +27,7 @@ if (!/^[a-f0-9]{64}$/.test(password ?? '') || !Number.isInteger(externalPort) ||
 const database = 'crm_preview', host = 'postgres-preview', backendPort = 4184;
 const backendHost = `127.0.0.1:${backendPort}`, localHost = `127.0.0.1:${externalPort}`;
 const env = { PATH:process.env.PATH, DATA_DIR:directory, CRM_OWNER_EMAIL:ownerEmail, PORT:String(backendPort),
-  CRM_REQUIRE_POSTGRES:'1', CRM_DEMO_POSTGRES:'1', WHATSAPP_ENABLED:'0' };
+  CRM_REQUIRE_POSTGRES:'1', CRM_DEMO_POSTGRES:'1', CRM_DEMO_INVITATION_CAPTURE:'1', WHATSAPP_ENABLED:'0' };
 const login = join(directory, 'preview-login.txt');
 const writerConfig = join(directory, 'postgres-demo-writer.json');
 const seedStateFile = join(directory, 'preview-seed-pending.json');

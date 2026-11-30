@@ -282,8 +282,8 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
       if (!result) throw new AuthError(400, 'Confira o e-mail do titular e o link de recuperação.', 'owner_recovery_unavailable');
       return result;
     },
-    start(member, request, previousHash) {
-      return withPostgresTransaction(writePool, async tx => {
+    start(member, request, previousHash, transaction) {
+      const begin = async tx => {
         const { user, accessVersion } = member;
         const fresh = await identity.browserIdentity(user.workspaceId, user.id, tx);
         if (fresh?.accessVersion !== accessVersion) throw new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
@@ -298,7 +298,8 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
           mode: active.length ? 'authenticate' : 'register', previousHash, sourceActive }, request);
         await attempt.count();
         return result;
-      });
+      };
+      return transaction ? begin(transaction) : withPostgresTransaction(writePool, begin);
     },
     startManagement(member, request, { operation, reference, readManagement }) {
       return withPostgresTransaction(writePool, async tx => {

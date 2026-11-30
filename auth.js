@@ -50,6 +50,13 @@ function permissionsFor(value) {
 function delegate(actor, permissions) {
   if (!canDelegate(actor, permissions)) fail(403, 'Você só pode conceder permissões que possui nesta empresa.', 'permission_delegation_denied');
 }
+
+export function invitationGrant(actor, data) {
+  if (data.jobRole === undefined || data.permissions === undefined) fail(400, 'Informe a função e selecione explicitamente as permissões do convite.');
+  const jobRole = roleFor(data.jobRole), permissions = permissionsFor(data.permissions);
+  delegate(actor, permissions);
+  return { jobRole, permissions };
+}
 const editableMembershipFields = new Set(['name', 'role', 'jobRole', 'permissions', 'active']);
 
 export function updatedTeamMembership(actor, current, data, team) {
@@ -669,9 +676,7 @@ export function createAuth({
   }
   function createInvitation(data, request, options = {}) {
     const actor = requirePermission(request, 'team.manage'), { name, email } = validateIdentity(data);
-    if (data.jobRole === undefined || data.permissions === undefined) fail(400, 'Informe a função e selecione explicitamente as permissões do convite.');
-    const jobRole = roleFor(data.jobRole), permissions = permissionsFor(data.permissions);
-    delegate(actor, permissions);
+    const { jobRole, permissions } = invitationGrant(actor, data);
     cleanExpired();
     const existing = db.prepare('SELECT id FROM auth_users WHERE email=?').get(email);
     if (existing && activeMembership(actor.workspaceId, existing.id)) fail(409, 'Este usuário já participa desta conta.', 'already_member');

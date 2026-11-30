@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export function createPrivateBootstrapDelivery(dataDirectory) {
-  const directory = resolve(dataDirectory, 'setup-private');
-  const filename = resolve(directory, 'first-access.txt');
+export function createPrivateBootstrapDelivery(dataDirectory, { folder = 'setup-private', name = 'first-access.txt' } = {}) {
+  const directory = resolve(dataDirectory, folder);
+  const filename = resolve(directory, name);
 
   function prepareDirectory() {
     mkdirSync(directory, { recursive: true, mode: 0o700 });

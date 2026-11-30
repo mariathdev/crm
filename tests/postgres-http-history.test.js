@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
@@ -4020,7 +4020,7 @@ async function exerciseNativeFirstSales(api, pool, password, keyProvider, peer) 
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -4089,6 +4089,10 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(mfa.type, 'authenticate');
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
+      const restoredInvitations = await api('/api/team/invitations', undefined, signed.cookie, headers);
+      assert.equal(restoredInvitations.status, 200);
+      assert.deepEqual(JSON.parse(restoredInvitations.body).invitations, invitationProof.list);
+      assert.equal((await api('/api/invitations/inspect', { workspaceId: 'default', token: invitationProof.consumed }, undefined, headers)).status, 410);
       const firstSales = await api(firstSaleLead.path, undefined, signed.cookie, headers);
       assert.equal(firstSales.status, 200, firstSales.body);
       assert.deepEqual(JSON.parse(firstSales.body), firstSaleLead.proof);
@@ -4267,7 +4271,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(peer.status, 200, peer.body);
       assert.notEqual(JSON.parse(peer.body).lead.name, contact.name);
       assert.deepEqual(await summarize(recovered), expected);
-    }, { demoWriter: true, mfaOrigin: origin, showStartupError: true });
+    }, { demoWriter: true, mfaOrigin: origin, captureInvitations: true, showStartupError: true });
   } finally { await recovered.end(); }
 }
 
@@ -4507,7 +4511,7 @@ async function exercisePostgresWebAuthn({ dataDirectory, pool, password, origin,
       (cookie_hash,id,expires_at,envelope_version,key_id,nonce,tag,ciphertext) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
     [hash, row.id, row.expires_at, row.envelope_version, row.key_id, row.nonce, row.tag, row.ciphertext]));
   }
-  const options = { demoWriter: true, mfaOrigin: origin };
+  const options = { demoWriter: true, mfaOrigin: origin, captureInvitations: true };
   let provenCookie, sourceCookie;
   await withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/login', { email: ownerEmail, password })).status, 403);
@@ -4573,7 +4577,98 @@ async function exercisePostgresWebAuthn({ dataDirectory, pool, password, origin,
     assert.equal((await login(api)).status, 429);
     assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
   }, options);
-  return { device, sourceCookie };
+  const invitationProof = await withServer(dataDirectory, null, api =>
+    exercisePostgresInvitations(api, { dataDirectory, sourceCookie, headers, peer, password, origin, pool }), options);
+  return { device, sourceCookie, invitationProof };
+}
+
+async function exercisePostgresInvitations(api, { dataDirectory, sourceCookie, headers, peer, password, origin, pool }) {
+  const read = (path, cookies = sourceCookie, extra = {}) => api(path, undefined, cookies, { ...headers, ...extra });
+  const post = (path, input, cookies, extra = {}) => api(path, input, cookies, { ...headers, ...extra });
+  const manager = { name: 'Gestor sintético convidado', email: 'convite-099-gestor@example.test', jobRole: 'gerente',
+    permissions: ['team.view', 'team.manage', 'leads.view'] };
+  const forPayload = (id, workspaceId = 'default') => {
+    const filename = join(dataDirectory, 'synthetic-invitations', id + '.txt');
+    assert.equal(statSync(filename).mode & 0o777, 0o600);
+    const url = new URL(readFileSync(filename, 'utf8').trim(), origin);
+    assert.equal(url.pathname, '/invite/' + workspaceId);
+    return { workspaceId, token: new URLSearchParams(url.hash.slice(1)).get('token') };
+  };
+  const path = '/api/team/invitations';
+  const inspect = (payload, extra = {}) => post('/api/invitations/inspect', payload, undefined, extra);
+  const accept = (payload, password, cookies) => post('/api/invitations/accept', { ...payload, password }, cookies);
+  assert.equal((await read(path)).status, 200);
+  assert.equal((await read(path, null)).status, 401);
+  assert.equal((await post(path, { ...manager, email: 'nao-sintetico@example.com' }, sourceCookie)).status, 400);
+  const simultaneous = await Promise.all([post(path, manager, sourceCookie), post(path, manager, sourceCookie)]);
+  assert.deepEqual(simultaneous.map(row => row.status).sort(), [201, 409]);
+  const issued = simultaneous.find(row => row.status === 201);
+  assert.equal(issued.headers.get('cache-control'), 'no-store');
+  const { invitation } = JSON.parse(issued.body);
+  const original = forPayload(invitation.id);
+  assert.ok(!issued.body.includes(original.token) && !issued.body.includes(hashAuthToken(original.token)));
+  assert.equal((await inspect({ ...original, workspaceId: peer })).status, 410);
+  assert.equal((await inspect(original, { Origin: 'https://outro.example.test' })).status, 403);
+  const reissued = await post(path + '/' + invitation.id + '/resend', {}, sourceCookie);
+  assert.equal(reissued.status, 200);
+  const issuedPayload = forPayload(invitation.id);
+  assert.ok(original.token !== issuedPayload.token);
+  assert.equal((await inspect(original)).status, 410);
+  const inspection = await inspect(issuedPayload);
+  assert.equal(inspection.status, 200);
+  assert.ok(!inspection.body.includes(issuedPayload.token));
+  assert.equal(JSON.parse(inspection.body).existingUser, false);
+  assert.equal((await accept(issuedPayload, 'curta')).status, 400);
+  const redeemed = await Promise.all([accept(issuedPayload, password), accept(issuedPayload, password)]);
+  assert.deepEqual(redeemed.map(row => row.status).sort(), [202, 410]);
+  const proof = redeemed.find(row => row.status === 202);
+  assert.equal((await read('/api/auth/me', proof.cookie)).status, 401);
+  assert.ok(!existsSync(join(dataDirectory, 'synthetic-invitations', invitation.id + '.txt')));
+  const { mfa } = JSON.parse(proof.body);
+  assert.equal(mfa.type, 'register');
+  const device = syntheticWebAuthnDevice(origin);
+  const signed = await post('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa) }, proof.cookie);
+  assert.equal(signed.status, 200);
+  const signedUser = JSON.parse(signed.body).user;
+  assert.equal(signedUser.workspaceId, 'default');
+  assert.deepEqual([...signedUser.permissions].sort(), [...manager.permissions].sort());
+  assert.equal((await post(path, { ...manager, email: 'convite-099-excesso@example.test', permissions: ['team.manage', 'settings.manage'] }, signed.cookie)).status, 403);
+
+  const child = { name: 'Pessoa convidada pelo gestor', email: 'convite-099-filho@example.test', jobRole: 'sdr', permissions: ['leads.view'] };
+  const childResponse = await post(path, child, signed.cookie);
+  assert.equal(childResponse.status, 201);
+  const childId = JSON.parse(childResponse.body).invitation.id;
+  const childPayload = forPayload(childId);
+  const reduced = await api('/api/team/' + signedUser.id, { permissions: ['team.view', 'team.manage'] }, sourceCookie, headers, 'PATCH');
+  assert.equal(reduced.status, 200);
+  assert.equal((await inspect(childPayload)).status, 410);
+  assert.equal((await accept(childPayload, password)).status, 410);
+  const revoked = await api(path + '/' + childId, undefined, sourceCookie, headers, 'DELETE');
+  assert.equal(revoked.status, 200);
+  assert.equal(JSON.parse(revoked.body).invitation.status, 'revoked');
+
+  const otherOwner = await post('/api/accounts/switch', { workspaceId: peer }, sourceCookie);
+  assert.equal(otherOwner.status, 200);
+  assert.equal((await read(path, otherOwner.cookie, { 'X-Workspace-Id': 'default' })).status, 409);
+  const inOther = await read(path, otherOwner.cookie);
+  assert.deepEqual(JSON.parse(inOther.body).invitations, []);
+  const added = await post(path, { ...child, email: readerEmail }, otherOwner.cookie);
+  assert.equal(added.status, 201);
+  const existing = forPayload(JSON.parse(added.body).invitation.id, peer);
+  assert.equal(JSON.parse((await inspect(existing)).body).existingUser, true);
+  assert.equal((await accept(existing, 'senha incorreta')).status, 401);
+  const registered = await accept(existing, password);
+  assert.equal(registered.status, 200);
+  assert.equal(JSON.parse(registered.body).user.workspaceId, peer);
+  const root = await post('/api/accounts/switch', { workspaceId: 'default' }, otherOwner.cookie);
+  assert.equal(root.status, 200);
+  const list = JSON.parse((await read(path, root.cookie)).body).invitations;
+  assert.deepEqual(list.map(item => item.status).sort(), ['accepted', 'revoked']);
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    assert.equal((await tx.query('SELECT id FROM crm.auth_invitations')).rowCount, 0);
+    assert.equal((await tx.query('UPDATE crm.auth_invitations SET status=$1', ['revoked'])).rowCount, 0);
+  });
+  return { list, consumed: issuedPayload.token };
 }
 
 function demoEnvironment() {
@@ -5242,7 +5337,7 @@ async function exercisePostgresContactCapture({ dataDirectory, pool, password, p
 }
 
 async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin,
-  failDraftConfirmation = false, showStartupError = false, workspaceSeedFixture } = {}) {
+  failDraftConfirmation = false, showStartupError = false, workspaceSeedFixture, captureInvitations } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -5252,6 +5347,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
       ...(demoWriter && { ...demoEnvironment(), CRM_TEST_REJECT_SQLITE: '1' }),
+      ...(captureInvitations && { CRM_DEMO_INVITATION_CAPTURE: '1' }),
       ...(failDraftConfirmation && { CRM_TEST_FAIL_DRAFT_CONFIRMATION: '1' }),
       ...(workspaceSeedFixture && { CRM_TEST_WORKSPACE_SEED: workspaceSeedFixture }),
       ...mfaEnvironment(mfaOrigin),

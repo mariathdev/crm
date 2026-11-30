@@ -797,3 +797,11 @@ SELECT NOT EXISTS (
   \ir 098-operation-calendar-ics.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (98, 'operation-calendar-ics');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 99
+) AS apply_099 \gset
+\if :apply_099
+  \ir 099-auth-invitations.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (99, 'auth-invitations');
+\endif

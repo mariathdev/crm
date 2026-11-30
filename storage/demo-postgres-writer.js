@@ -61,6 +61,8 @@ import { createSendMediaStore } from './send-media.js';
 import { createAuthSessionRepository } from './auth-sessions.js';
 import { createDemoPostgresAuth } from './demo-postgres-auth.js';
 import { createDemoAuthIdentity } from './demo-auth-identity.js';
+import { createPostgresInvitations } from './auth-invitations.js';
+import { createPrivateBootstrapDelivery } from '../bootstrap-delivery.js';
 import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-legacy-identity.js';
 import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
 import { reportCommercialEvents } from './postgres-commercial-dashboard.js';
@@ -82,7 +84,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false }) {
+  requireTls = false, captureInvitations = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -153,6 +155,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.auth_invitations LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
@@ -258,7 +261,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
         identity, sessions, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
-      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool,
+      const invitations = captureInvitations && createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
+      const privateDelivery = ({ id }) => createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' });
+      const captureInvitation = invitations && {
+        write(invite) {
+          privateDelivery(invite).write(`/invite/${invite.workspaceId}#token=${invite.token}`);
+        },
+        clear(invite) {
+          try { privateDelivery(invite).clear(); }
+          catch { console.error('Não foi possível limpar a captura privada de um convite sintético.'); }
+        }
+      };
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation,
         seedWorkspace: catalogs.seedWorkspaceInTransaction,
         publishWorkspace(workspaceId, catalog) { operationalCatalogs.set(workspaceId, catalog); } });
     },
@@ -269,6 +283,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
+        const hasInvitations = await withWorkspaceTransaction(writerPool, id, async tx =>
+          (await tx.query('SELECT 1 FROM crm.auth_invitations WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
+        if (hasInvitations) throw Object.assign(new Error('Os convites criados no PostgreSQL precisam ser conciliados antes de retornar.'),
+          { code: 'DEMO_INVITATION_RETURN_UNAVAILABLE' });
         const hasRoutingDraft = await withWorkspaceTransaction(writerPool, id, async tx =>
           (await tx.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 1')).rowCount === 1);
         if (hasRoutingDraft) throw Object.assign(new Error('O rascunho de distribuição precisa ser conciliado antes do retorno.'), {
@@ -440,6 +458,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
+      if (captureInvitations) {
+        if (method === 'GET' && (/^\/invite\/(default|[a-f0-9-]{36})$/.test(path) || path === '/api/team/invitations')) return;
+        if (method === 'POST' && (['/api/invitations/inspect', '/api/invitations/accept', '/api/team/invitations'].includes(path)
+          || /^\/api\/team\/invitations\/[a-f0-9-]{36}\/resend$/.test(path))) return;
+        if (method === 'DELETE' && /^\/api\/team\/invitations\/[a-f0-9-]{36}$/.test(path)) return;
+      }
       if (mfaOrigin && method === 'GET' && path === '/api/auth/mfa/credentials') return;
       if (mfaOrigin && method === 'POST' && ['/api/auth/setup', '/api/auth/mfa/finish', '/api/auth/mfa/register', '/api/auth/mfa/revoke'].includes(path)) return;
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;

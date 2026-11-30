@@ -10,7 +10,7 @@ const tokenHashFor = request => {
 const sessionRequired = () => new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
-export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, seedWorkspace, publishWorkspace, clock = Date.now }) {
+export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, invitations, captureInvitation, seedWorkspace, publishWorkspace, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
@@ -118,6 +118,28 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, see
     return user;
   }
 
+  async function invitationRoute({ path, method, request, response, readJson, json, requireActor }) {
+    const actions = /^\/api\/team\/invitations\/([a-f0-9-]{36})(\/resend)?$/.exec(path);
+    response.setHeader('Cache-Control', 'no-store');
+    if (path === '/api/team/invitations' && method === 'GET') {
+      const result = await invitations.list(requireActor);
+      json(response, 200, { ...result, mail: { configured: true, verified: true, localOnly: true, synthetic: true } });
+    } else if (actions && !actions[2] && method === 'DELETE') {
+      const result = await invitations.revoke(actions[1], requireActor);
+      captureInvitation.clear(result.invitation);
+      json(response, 200, result);
+    } else if (method === 'POST' && (path === '/api/team/invitations' || actions?.[2])) {
+      mfa?.requireHttps(request, true);
+      const { invitation, issuedVersion } = actions ? await invitations.resend(actions[1], requireActor)
+        : await invitations.create(await readJson(request, 16 * 1024), requireActor);
+      const result = await invitations.deliver(invitation.workspaceId, invitation.id, issuedVersion, requireActor, captureInvitation.write);
+      const current = await requireActor();
+      if (!hasPermission(current, 'team.manage')) throw new AuthError(403, 'Seu acesso mudou durante a emissão.', 'permission_denied');
+      json(response, actions ? 200 : 201, result);
+    } else return false;
+    return true;
+  }
+
   return {
     status: identity.status,
     prepareRecovery: mfa?.prepareRecovery,
@@ -129,6 +151,23 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, see
     team: identity.team,
     requireWorkspace,
     sessionBinding: tokenHashFor,
+    ...(captureInvitation && {
+      inspectInvitation(data, request) {
+        mfa?.requireHttps(request, true);
+        return invitations.inspect(data, request);
+      },
+      async acceptInvitation(data, request) {
+        mfa?.requireHttps(request, true);
+        const { acceptedInvitation, ...result } = await invitations.accept(data, request, async (member, tx) => {
+          const result = mfa?.requiresProof(member.user)
+            ? await mfa.start(member, request, tokenHashFor(request), tx)
+            : await issueLogin(member, request, undefined, tx);
+          return { ...result, cookies: [result.cookie] };
+        });
+        captureInvitation.clear(acceptedInvitation);
+        return result;
+      }
+    }),
     async handleRoute({ path, method, request, response, readJson, json, onOwnerRecovered }) {
       try {
         if (method === 'GET' && path === '/api/auth/status') json(response, 200, identity.status());
@@ -168,6 +207,9 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, see
           checkDirectoryAccess(await requireWorkspace(request, user.workspaceId));
           json(response, 200, { members });
         }
+        else if (captureInvitation && path.startsWith('/api/team/invitations')
+          && await invitationRoute({ path, method, request, response, readJson, json,
+            requireActor: tx => requireWorkspace(request, undefined, tx) })) return true;
         else if (method === 'GET' && path === '/api/team') {
           const user = await requireWorkspace(request);
           requireCapability(user, 'team.view');
@@ -175,7 +217,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, see
           const current = await requireWorkspace(request, user.workspaceId);
           requireCapability(current, 'team.view');
           json(response, 200, { members, canManage: hasPermission(current, 'team.manage'),
-            grantablePermissions: current.permissions, invitationsAvailable: false });
+            grantablePermissions: current.permissions, invitationsAvailable: Boolean(captureInvitation) });
         } else if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) {
           const user = await requireWorkspace(request);
           requireCapability(user, 'team.manage');

@@ -264,22 +264,30 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
       return accessIdentity(user, profile, installation);
     }
 
+    async function invitationProfile(tx, email) {
+      const loginDigest = await authIndex('auth-email-index', email);
+      await scope(tx, 'crm.auth_login', loginDigest);
+      const { rows: [row] } = await tx.query(`SELECT id,login_digest,password_revision,${envelopeColumns}
+        FROM crm.auth_identity WHERE login_digest=$1`, [loginDigest]);
+      return openUser(row);
+    }
+
+    function verifyInvitationPassword(profile, password) {
+      return typeof password === 'string' && password.length <= 256
+        && equalHex(passwordHash(password, profile?.salt ?? dummySalt), profile?.passwordHash ?? dummyHash)
+        && Boolean(profile?.active && profile.passwordHash);
+    }
+
     async function verifyPasswordIdentity(data, request, { strictWorkspace = false } = {}) {
       const email = normalizedEmail(data?.email);
-      const loginDigest = await authIndex('auth-email-index', email);
       const result = await withPostgresTransaction(pool, async tx => {
         const attempt = await guardAttempts(tx, request, 'login', email);
-        await scope(tx, 'crm.auth_login', loginDigest);
-        const { rows: [row] } = await tx.query(`SELECT id,login_digest,password_revision,${envelopeColumns} FROM crm.auth_identity WHERE login_digest=$1`, [loginDigest]);
-        const profile = await openUser(row);
-        const password = data?.password;
-        const validPassword = typeof password === 'string' && password.length <= 256
-          && equalHex(passwordHash(password, profile?.salt ?? dummySalt), profile?.passwordHash ?? dummyHash);
+        const profile = await invitationProfile(tx, email);
         async function reject(reason) {
           await attempt.count();
           return reason;
         }
-        if (!validPassword || !profile?.active || !profile.passwordHash) return reject('denied');
+        if (!verifyInvitationPassword(profile, data?.password)) return reject('denied');
         const memberships = (await readMemberships(tx, { userId: profile.id })).filter(member => member.active);
         const preferred = memberships.find(item => item.workspaceId === data.workspaceId);
         if (strictWorkspace && data.workspaceId !== undefined && !preferred) return reject('workspace-unavailable');
@@ -298,6 +306,26 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
 
     return {
       status: () => ({ initialized: true, setupRequired: false }),
+      invitationProfile,
+      verifyInvitationPassword,
+      async hasInvitationMembership(tx, workspaceId, userId) {
+        const [member] = await readMemberships(tx, { workspaceId, userId });
+        return Boolean(member);
+      },
+      async acceptInvitation(tx, workspaceId, { name, email, jobRole, permissions }, existing, password) {
+        let profile = existing;
+        if (!profile) {
+          if (typeof password !== 'string' || password.length < 12 || password.length > 256) {
+            throw new AuthError(400, 'Escolha uma senha de 12 a 256 caracteres.');
+          }
+          const salt = randomBytes(16).toString('hex');
+          profile = { id: randomUUID(), email, name, salt, passwordHash: passwordHash(password, salt), globalRole: 'user', active: true };
+        }
+        const membership = { workspaceId, userId: profile.id, role: jobRole === 'administrador' ? 'admin' : 'agent', name,
+          active: true, createdAt: clock(), jobRole, permissions, protectedOwner: false, permissionRevision: 1 };
+        await putSnapshot(tx, { workspaces: [], users: existing ? [] : [profile], memberships: [membership] });
+        return browserIdentityInTransaction(tx, workspaceId, profile.id);
+      },
       async createWorkspace(name, requireActor, seedWorkspace, publishWorkspace) {
         const checkedName = nameFor(name, 'Nome da conta');
         if (!checkedName.isWellFormed()) throw new AuthError(400, 'Informe um nome de conta válido.');

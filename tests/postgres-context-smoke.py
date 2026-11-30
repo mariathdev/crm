@@ -168,7 +168,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "--data-only", "--inserts", "--schema=crm", *(f"--exclude-table=crm.{table}" for table in excluded),
             stdout=subprocess.PIPE,
         ).stdout
-        retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
+        retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "auth_invitations", "inbox_schedule_history", "pipeline_stage_history",
                     "pipeline_routing_rules", "operation_pipeline_routing_drafts", "operation_pipeline_routing_revisions",
                     "operation_pipeline_activation_heads", "operation_pipeline_activations",
                     "inbox_contact_label_history", "inbox_contact_handoff_revisions", "inbox_contact_handoff_state",
@@ -194,7 +194,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments",
                     "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
                     "operation_saved_reply_retirement_state")
-        synthetic_values = ("Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
+        synthetic_values = ("convite-099-gestor@example.test", "Gestor sintético convidado", "Pessoa convidada pelo gestor",
+                            "Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
                             "clique-sintetico-cifrado", "origem-sintetica-inicial", "origem-sintetica-final", "Etiqueta durável sintética 085",
                             "Conversa sintética para automação de etapa", "Etiqueta sintética de etapa", "etapa-workflow-fixture-090",
                             "Etiqueta após reiniciar 091",
