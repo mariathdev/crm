@@ -3097,8 +3097,34 @@
         "Preservar CSV e JSON gerais."
       ],
       "priority": 240,
+      "passes": true,
+      "notes": "Plano 05-30. Chromium baixou apenas o contato atual. Recolher, fechar e trocar de empresa abortaram a leitura e descartaram respostas tardias."
+    },
+    {
+      "id": "REL-15",
+      "title": "Publicar a revisão do esquema 136 na VPS",
+      "description": "Promover o candidato conferido com a fila de webhook e a correção de troca de empresa.",
+      "acceptanceCriteria": [
+        "Conferir o CI e o pacote exato.",
+        "Verificar backup 134, migrações 135 e 136 e TLS PostgreSQL.",
+        "Medir prontidão, autenticação da borda e site principal."
+      ],
+      "priority": 241,
       "passes": false,
-      "notes": "Plano 05-30. Jornada Chromium de download e cancelamento em implementação."
+      "notes": "Plano 08-14. Distribuição 8adf23f preparada. CI 46494525626 em andamento."
+    },
+    {
+      "id": "OPS-32",
+      "title": "Incluir tarefas autorizadas na exportação individual",
+      "description": "Reaproveitar os leitores PostgreSQL de tarefas atuais e arquivadas.",
+      "acceptanceCriteria": [
+        "Respeitar carteira, proprietário da tarefa e leitura da equipe.",
+        "Conservar a exportação geral.",
+        "Recusar um conjunto maior que o limite em vez de devolver um pacote parcial."
+      ],
+      "priority": 242,
+      "passes": false,
+      "notes": "Plano 07-29. Ensaio de tarefas de dois contatos em implementação."
     }
   ]
 }

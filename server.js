@@ -1468,10 +1468,12 @@ const server=createServer(async(request,response)=>{
         const member=await currentMember();
         runtime.assertLeadAccessVersion?.(leadAccessVersion);
         const currentLead=requireLeadAccess(member,refreshed);
+        const contactExport=runtime.readContactHistoryPage && hasPermission(member,'dashboard.export')
+          && ['email','whatsapp'].includes(currentLead.channel);
         const catalog=pool.listChannels({includeArchived:true});
         const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));
         return json(response, 200, {
-          lead: { ...visibleLead(member,currentLead), pipelineStages:crm.pipeline(runtime.loadLead ? currentLead.pipeline_id : currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
+          lead: { ...visibleLead(member,currentLead), ...(contactExport && { contactExport: true }), pipelineStages:crm.pipeline(runtime.loadLead ? currentLead.pipeline_id : currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
           ...page, messages,
           schedules,
           ai: before||!viewInbox ? undefined : runtime.aiStateForLead?.(currentLead.id)

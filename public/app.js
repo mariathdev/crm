@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { downloadContact } from './contact-tools.js';
 import { setPipelineCatalog,getPipelineCatalog,pipelineStages,getDefaultPipelineId,loadPipelineCatalog,openPipelineCenter } from './pipelines.js';
 const byId = id => document.getElementById(id);
 const demo = byId('demo');
@@ -7,6 +8,7 @@ const channel = byId('channel');
 const reply = byId('reply');
 const stage = byId('lead-stage');
 let currentLead;
+let contactExport;
 let selectedId;
 let view = 'inbox';
 let selectedPipelineId='';
@@ -56,6 +58,14 @@ let recorder;
 let recording;
 let recordedUrl;
 let recordingTimer;
+
+function cancelContactExport() {
+  contactExport?.abort();
+  contactExport = undefined;
+}
+for (const event of ['crm:permissions-changed','crm:permissions-invalidated','crm:archived-email-updated','crm:audience-changing']) {
+  document.addEventListener(event, cancelContactExport);
+}
 
 async function permittedRead(...capabilities) { const user=await window.crmSessionReady;return capabilities.some(capability=>user?.permissions?.includes(capability)); }
 
@@ -431,6 +441,7 @@ async function showLead(id) {
   stopChatRecording();
   resetChatCommands();
   document.dispatchEvent(new CustomEvent('crm:lead-closed'));
+  cancelContactExport();
   selectedId = id;
   if(replyChannelLead!==id){selectedReplyChannel='';replyChannelLead=id;}
   currentLead = undefined;
@@ -464,13 +475,20 @@ async function showLead(id) {
 }
 
 function closeChat() {
+  cancelContactExport();
   stopChatRecording();
   resetChatCommands();
   setAttachmentDraft();
   selectedId = undefined;
   currentLead = undefined;
   currentMessages=[];currentSchedules=[];olderMessages=[];leadMetrics=undefined;currentAiState=undefined;renderAiState();
-  byId('history').replaceChildren();byId('lead-profile-body')?.replaceChildren();
+  byId('history').replaceChildren();
+  const profile = byId('lead-profile-body');
+  if (profile) {
+    profile.replaceChildren();
+    delete profile.dataset.marker;
+    delete profile.dataset.lead;
+  }
   if(scheduleDialog.open)scheduleDialog.close();if(flowDialog.open)flowDialog.close();
   conversation.hidden = true;
   document.dispatchEvent(new CustomEvent('crm:lead-closed'));
@@ -1612,6 +1630,7 @@ function initChatContext() {
   select.onchange=()=>{selectedReplyChannel=select.value;renderNativeLabels();updateSend();};label.append(select);const hint=make('span',undefined,'reply-channel-hint');hint.id='reply-channel-hint';row.append(label,hint);conversation.querySelector('.controls').before(row);
   const aiState=make('aside',undefined,'lead-ai-state');aiState.id='lead-ai-state';aiState.hidden=true;aiState.dataset.permission='inbox.view';aiState.setAttribute('role','note');aiState.setAttribute('aria-label','Estado do atendimento pela IA');byId('history').before(aiState);
   const details=make('details',undefined,'lead-profile');details.id='lead-profile';const summary=make('summary');summary.append(icon('trend'),make('span','Dados, funil, responsável e origem'));const body=make('div',undefined,'lead-profile-body');body.id='lead-profile-body';details.append(summary,body);byId('history').before(details);
+  details.addEventListener('toggle',()=>{ if(!details.open) cancelContactExport(); });
 }
 async function refreshReplyChannels(){
   if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
@@ -1637,7 +1656,36 @@ async function refreshLeadContext(id){if(!await permittedRead('dashboard.view','
 async function refreshTeam(){if(!await permittedRead('inbox.view','inbox.assign'))return;try{const result=await api('/team/directory');teamMembers=Array.isArray(result)?result:result.members||[];renderLeadContext();}catch{teamMembers=[];}}
 function renderLeadContact(body){
  if(!currentLead)return;const lead=currentLead;
- const profile=make('section',undefined,'lead-contact-editor');profile.append(make('h4','Dados de contato'));const grid=make('div',undefined,'lead-contact-grid'),name=make('input'),email=make('input');name.value=lead.name||'';name.maxLength=100;name.required=true;name.id='lead-contact-name';name.dataset.permission='leads.edit';name.dataset.permissionMode='disable';email.type='email';email.value=lead.email||(lead.channel==='email'?lead.address:'');email.maxLength=254;email.id='lead-contact-email';email.dataset.permission='leads.edit';email.dataset.permissionMode='disable';email.placeholder='nome@empresa.com';const nameLabel=make('label','Nome'),emailLabel=make('label','E-mail');nameLabel.append(name);emailLabel.append(email);grid.append(nameLabel,emailLabel);const save=make('button','Salvar contato');save.type='button';save.dataset.permission='leads.edit';save.onclick=async()=>{if(!name.reportValidity()||!email.reportValidity())return;save.disabled=true;try{await api('/leads/'+lead.id,'PATCH',{profile:{name:name.value.trim(),email:email.value.trim()}});await Promise.all([refreshLead(lead.id),refreshBoard()]);}catch(error){report(conversation,error);}finally{save.disabled=false;}};profile.append(grid,save);body.append(profile);
+ const profile=make('section',undefined,'lead-contact-editor');profile.append(make('h4','Dados de contato'));const grid=make('div',undefined,'lead-contact-grid'),name=make('input'),email=make('input');name.value=lead.name||'';name.maxLength=100;name.required=true;name.id='lead-contact-name';name.dataset.permission='leads.edit';name.dataset.permissionMode='disable';email.type='email';email.value=lead.email||(lead.channel==='email'?lead.address:'');email.maxLength=254;email.id='lead-contact-email';email.dataset.permission='leads.edit';email.dataset.permissionMode='disable';email.placeholder='nome@empresa.com';const nameLabel=make('label','Nome'),emailLabel=make('label','E-mail');nameLabel.append(name);emailLabel.append(email);grid.append(nameLabel,emailLabel);const save=make('button','Salvar contato');save.type='button';save.dataset.permission='leads.edit';save.onclick=async()=>{if(!name.reportValidity()||!email.reportValidity())return;save.disabled=true;try{await api('/leads/'+lead.id,'PATCH',{profile:{name:name.value.trim(),email:email.value.trim()}});await Promise.all([refreshLead(lead.id),refreshBoard()]);}catch(error){report(conversation,error);}finally{save.disabled=false;}};profile.append(grid,save);
+ if (lead.contactExport) {
+  const download = make('button', 'Baixar dados deste contato');
+  download.type = 'button';
+  download.dataset.permission = 'dashboard.export';
+  download.onclick = async () => {
+   const user = window.crmSessionUser?.();
+   const isCurrent = () => {
+    const session = window.crmSessionUser?.();
+    return download.isConnected && download.closest('details')?.open && selectedId === lead.id && currentLead?.id === lead.id
+      && user?.id && user.id === session?.id && user.workspaceId === session.workspaceId
+      && window.crmAccess?.can('dashboard.export');
+   };
+   if (!isCurrent()) return;
+   cancelContactExport();
+   const controller = contactExport = new AbortController();
+   download.disabled = true;
+   report(conversation);
+   try {
+    await downloadContact(lead.id, controller.signal, isCurrent);
+   } catch (error) {
+    if (error.name !== 'AbortError' && isCurrent()) report(conversation, error);
+   } finally {
+    if (contactExport === controller) contactExport = undefined;
+    download.disabled = false;
+   }
+  };
+  profile.append(download);
+ }
+ body.append(profile);
  const pipeline=make('section',undefined,'lead-pipeline-editor');pipeline.append(make('h4','Jornada comercial'));const chooser=make('select');chooser.id='lead-pipeline';chooser.dataset.permission='leads.edit';chooser.dataset.permissionMode='disable';for(const item of getPipelineCatalog())chooser.append(option(item.id,item.name));chooser.value=lead.pipeline_id||'default';const stage=make('select');stage.id='lead-pipeline-entry-stage';stage.dataset.permission='leads.edit';stage.dataset.permissionMode='disable';const sync=()=>{stage.replaceChildren(option('','Primeira etapa do funil'),...pipelineStages(chooser.value).map(([id,name])=>option(id,name)));if(chooser.value===(lead.pipeline_id||'default'))stage.value=lead.stage;};sync();chooser.onchange=sync;const pipelineLabel=make('label','Funil'),stageLabel=make('label','Etapa de destino');pipelineLabel.append(chooser);stageLabel.append(stage);const move=make('button','Atualizar funil');move.type='button';move.dataset.permission='leads.edit';move.onclick=async()=>{move.disabled=true;try{await api('/leads/'+lead.id,'PATCH',{pipeline:{id:chooser.value,stageId:stage.value||undefined}});await Promise.all([refreshLead(lead.id),refreshBoard()]);}catch(error){report(conversation,error);}finally{move.disabled=false;}};if (lead.canMoveWithinPipeline === false) {
    chooser.disabled = stage.disabled = move.disabled = true;
  }
@@ -1654,7 +1702,7 @@ function renderLeadContext(){
     if (editing || unsavedOrigin) return;
   }
   const attribution=(leadMetrics?.leadId===currentLead.id?leadMetrics.attribution:undefined)??currentLead.attribution;
-  const marker=JSON.stringify([currentLead.id,currentLead.name,currentLead.email,currentLead.pipeline_id,currentLead.stage,getPipelineCatalog().map(item=>[item.id,item.name,item.stages]),currentLead.assigned_user_id,currentLead.outcome,currentLead.lost_reason,currentLead.value,teamMembers,leadMetrics?.leadId===currentLead.id?leadMetrics:null,attribution]);if(body.dataset.marker===marker)return;body.dataset.marker=marker;body.dataset.lead=String(currentLead.id);body.replaceChildren();
+  const marker=JSON.stringify([currentLead.id,currentLead.name,currentLead.email,currentLead.contactExport,currentLead.pipeline_id,currentLead.stage,getPipelineCatalog().map(item=>[item.id,item.name,item.stages]),currentLead.assigned_user_id,currentLead.outcome,currentLead.lost_reason,currentLead.value,teamMembers,leadMetrics?.leadId===currentLead.id?leadMetrics:null,attribution]);if(body.dataset.marker===marker)return;body.dataset.marker=marker;body.dataset.lead=String(currentLead.id);body.replaceChildren();
   renderLeadContact(body);
   const leadId=currentLead.id;const controls=make('div',undefined,'lead-profile-controls');const assigned=make('select');assigned.id='lead-assignee';assigned.append(option('','Não atribuído'));for(const user of teamMembers.filter(item=>item.active!==false))assigned.append(option(user.id,user.name||user.email));if(currentLead.assigned_user_id&&!teamMembers.some(item=>item.id===currentLead.assigned_user_id))assigned.append(option(currentLead.assigned_user_id,currentLead.assigned_user_name||'Usuário anterior'));assigned.value=currentLead.assigned_user_id||'';assigned.onchange=async()=>{assigned.disabled=true;try{await api('/leads/'+leadId,'PATCH',{assignment:{userId:assigned.value||null}});await Promise.all([refreshLead(leadId),refreshBoard()]);}catch(error){report(conversation,error);assigned.value=currentLead?.assigned_user_id||'';}finally{assigned.disabled=false;}};const assignment=make('label','Responsável pelo atendimento');assignment.dataset.permission='inbox.assign';assignment.append(assigned);controls.append(assignment);
   const canRecordOutcome = currentLead.canMoveWithinPipeline !== false;

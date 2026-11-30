@@ -1018,7 +1018,57 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     expect(mobile_message).to_be_visible()
                     mobile_message.press('Enter')
                     expect(page.get_by_role('heading', name='Recepcao de validacao 1')).to_be_focused()
-                    expect(page.get_by_role('button', name='Abrir lead', exact=True)).to_be_visible()
+                    open_contact=page.get_by_role('button',name='Abrir lead',exact=True)
+                    expect(open_contact).to_be_visible()
+                    open_contact.press('Enter')
+                    expect(page.locator('#lead-name')).to_have_text(contact['name'])
+                    profile_summary=page.locator('#lead-profile > summary')
+                    profile_summary.click()
+                    expect(page.locator('#lead-profile')).to_have_attribute('open','')
+                    download=page.get_by_role('button',name='Baixar dados deste contato',exact=True)
+                    expect(download).to_be_visible()
+                    with page.expect_download() as downloaded:
+                        download.press('Enter')
+                    file=downloaded.value
+                    assert file.suggested_filename=='contato-'+str(contact['id'])+'.json'
+                    exported=json.loads(file.path().read_text(encoding='utf-8'))
+                    assert [row['lead_id'] for row in exported]==[contact['id']]
+                    assert message_id in {item['id'] for item in exported[0]['historico']}
+                    stale_downloads=[]
+                    page.on('download',lambda item:stale_downloads.append(item))
+
+                    def hold_contact_export():
+                        page.evaluate("""endpoint => {
+                          const fetch = window.fetch;
+                          window.crmFixtureFetch = fetch;
+                          window.fetch = (url,options) => url===endpoint
+                            ? new Promise(resolve=>{ window.crmFixtureExport={signal:options.signal,resolve}; })
+                            : fetch(url,options);
+                        }""",'/api'+portability_path)
+                        download.press('Enter')
+                        expect(download).to_be_disabled()
+
+                    def verify_cancelled_export():
+                        page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                        assert page.evaluate('window.crmFixtureExport.signal.aborted')
+                        page.evaluate("""rows => {
+                          window.fetch=window.crmFixtureFetch;
+                          window.crmFixtureExport.resolve(Response.json({rows}));
+                        }""",exported)
+                        page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                        assert not stale_downloads
+
+                    hold_contact_export()
+                    profile_summary.click()
+                    verify_cancelled_export()
+                    profile_summary.click()
+                    hold_contact_export()
+                    page.get_by_role('button',name='Fechar conversa',exact=True).press('Enter')
+                    verify_cancelled_export()
+                    page.evaluate('id => window.crmOpenLead(id)',contact['id'])
+                    if page.locator('#lead-profile').get_attribute('open') is None:
+                        profile_summary.click()
+                    hold_contact_export()
                     default_name = next(item['name'] for item in api(owner, origin, '/accounts')['workspaces'] if item['id'] == 'default')
                     menu = page.locator('#workspace-menu')
                     page.evaluate("window.openAccountCenter('workspaces')")
@@ -1032,6 +1082,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     page.on('framenavigated',lambda frame:navigations.append(frame.url) if frame==page.main_frame else None)
 
                     def release_previous_request(switch):
+                        verify_cancelled_export()
                         stale_requests[0].fulfill(status=401,json={'code':'authentication_required','error':'Sessão anterior'})
                         delivered.append(True)
                         page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')

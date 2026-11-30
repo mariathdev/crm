@@ -1291,3 +1291,6 @@ A exportação individual reutiliza a porta autenticada, limita por contato no S
 
 2026-11-29 | Fase 7, PRI-01 e INB-01 | OPS-31 aceito
 O arquivo individual inclui o SMTP confirmado da caixa IMAP autorizada. A revisão encontrou um fallback de leitura que retornaria mensagem opaca na exportação. O ajuste devolve 409 para falha de autenticação, e o ensaio no destino PostgreSQL provou a recusa com outra chave. O Chromium conferiu corpo, assunto [CRM], isolamento, tentativa bloqueada, confirmação incerta e a mesma leitura offline. Próxima ação. Conferir o download individual da ficha e a resposta atrasada no 05-30.
+
+2026-11-29 | Fase 5, PRI-01 e MAR-01 | QA-30 aceito
+O Chromium a 390 px baixou somente o contato escolhido. A revisão apontou que recolher a ficha e iniciar a troca ainda permitiam resposta antiga, e que o legado exibia uma ação não suportada. A ficha aplica o indicador do PostgreSQL, cancela na transição e reconstrói os controles se o mesmo contato reabrir. O teste confirmou zero downloads tardios e saiu com código zero. Próxima ação. Incluir tarefas visíveis em 07-29 e preparar 08-14 quando o CI aprovar o candidato.

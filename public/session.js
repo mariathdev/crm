@@ -74,6 +74,7 @@ window.fetch = async (input, options = {}) => {
   const method = options.method ?? (input instanceof Request ? input.method : 'GET');
   const audienceSwitch = localApi && method.toUpperCase() === 'POST'
     && ['/api/accounts/switch', '/api/auth/switch-user'].includes(url.pathname);
+  if (audienceSwitch) document.dispatchEvent(new Event('crm:audience-changing'));
   const request = originalFetch(input, next);
   if (audienceSwitch) switching = request.then(() => {}, () => {});
   const response = await request;

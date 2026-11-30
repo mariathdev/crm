@@ -5,8 +5,9 @@ const status=dialog.querySelector('[role=status]');
 let exportController;
 function cancelExport() { exportController?.abort(); exportController=undefined; }
 dialog.addEventListener('close', cancelExport);
-document.addEventListener('crm:permissions-changed', cancelExport);
-document.addEventListener('crm:archived-email-updated', cancelExport);
+for (const event of ['crm:permissions-changed','crm:permissions-invalidated','crm:archived-email-updated','crm:audience-changing']) {
+  document.addEventListener(event, cancelExport);
+}
 async function api(path,body,signal){
   const response=await fetch('/api/'+path,{cache:'no-store',signal,
     ...(body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
@@ -14,6 +15,26 @@ async function api(path,body,signal){
   if(!response.ok)throw Error(data.error||'Falha na operação.');
   return data;
 }
+function offerDownload(body, type, name) {
+  const url = URL.createObjectURL(new Blob([body], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadContact(leadId, signal, isCurrent) {
+  const { rows } = await api('contact-tools?' + new URLSearchParams({ leadId }), undefined, signal);
+  if (signal.aborted || !isCurrent()) return;
+  if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.lead_id !== leadId) {
+    throw new Error('O arquivo não corresponde ao contato selecionado.');
+  }
+  offerDownload(JSON.stringify(rows, null, 2), 'application/json', 'contato-' + leadId + '.json');
+}
+
 export function parseCsv(text){
   text=text.replace(/^\uFEFF/,'');
   const sep=text.split(/\r?\n/)[0].includes(';')?';':',';
@@ -84,7 +105,7 @@ dialog.onclick=async e=>{
         }
         body='\uFEFF'+lines.join('\r\n');
       }
-      const url=URL.createObjectURL(new Blob([body],{type:op==='json'?'application/json':'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='leads.'+op;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      offerDownload(body, op==='json'?'application/json':'text/csv;charset=utf-8', 'leads.'+op);
     }else{
       const {rows}=await api('whatsapp-ad-ranking'),out=dialog.querySelector('#ad-results');out.replaceChildren();
       if(!rows.length)status.textContent='Ainda não há anúncios identificados nas conversas acessíveis.';
