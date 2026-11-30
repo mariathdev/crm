@@ -542,9 +542,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError(f"O restauro parcial sem {tables} falhou antes de validar a referência esperada.") from failure
             else:
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
-        origin_batches = [match[1] for line in dump.splitlines()
-                          if line.startswith(b"INSERT INTO crm.inbox_contact_addresses ")
-                          if (match := re.search(rb", ('[0-9a-f-]{36}'), NULL, NULL, NULL(?:, DEFAULT)?\);$", line))]
+        origin_batches = run(*psql, "-d", "crm_http_fixture", "-qAt", "-c", "SET ROLE crm_backup", "-c",
+                             "SELECT quote_literal(email_origin_batch_id::text) FROM crm.inbox_contact_addresses "
+                             "WHERE email_origin_batch_id IS NOT NULL ORDER BY workspace_id, contact_id",
+                             stdout=subprocess.PIPE).stdout.splitlines()
         if len(origin_batches) != 2:
             raise RuntimeError("A cópia deve registrar as mensagens que originaram os contatos.")
         batch = origin_batches[0]
