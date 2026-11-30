@@ -41,7 +41,8 @@ import { createInboxScheduleHistory } from './inbox-schedule-history.js';
 import { legacyDemoScheduleHistory } from './demo-legacy-schedules.js';
 import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
 import { readArchivedPipelineRules } from './pipeline-rules.js';
-import { choosePipeline } from '../pipeline-routing.js';
+import { checkedRoutingRules, choosePipeline } from '../pipeline-routing.js';
+import { createOperationPipelineRouting } from './operation-pipeline-routing.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
 import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
@@ -148,6 +149,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await holder.query('SELECT stage_step FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_native_handling_sessions LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
@@ -208,6 +210,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarRecords = createOperationCalendarRecords(keyProvider);
   const calendarEvents = createOperationCalendarEvents(keyProvider);
   const workflowDrafts = createOperationWorkflowDrafts(keyProvider);
+  const pipelineRouting = createOperationPipelineRouting(keyProvider);
   const companyArchive = createCompanyArchive({ pool: writerPool, keyProvider });
   const companyProfiles = createOperationCompanyProfile(keyProvider);
   const companyMaterials = createOperationCompanyMaterials(keyProvider);
@@ -246,6 +249,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
+        const hasRoutingDraft = await withWorkspaceTransaction(writerPool, id, async tx =>
+          (await tx.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 1')).rowCount === 1);
+        if (hasRoutingDraft) throw Object.assign(new Error('O rascunho de distribuição precisa ser conciliado antes do retorno.'), {
+          code: 'DEMO_PIPELINE_ROUTING_RETURN_UNAVAILABLE'
+        });
         const hasWorkflowDrafts = await withWorkspaceTransaction(writerPool, id, async tx =>
           (await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasWorkflowDrafts) throw Object.assign(new Error('Os rascunhos de automação gravados no PostgreSQL exigem conciliação antes do retorno.'),
@@ -420,6 +428,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/leads\/\d+\/metrics$/.test(path)) return;
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'GET' && path === '/api/pipeline-routing' || method === 'POST' && path === '/api/pipeline-routing/preview') return;
+      if (['GET', 'PUT'].includes(method) && path === '/api/pipeline-routing/draft'
+        || method === 'POST' && path === '/api/pipeline-routing/draft/preview') return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
@@ -567,6 +577,21 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const stageDetails = (catalog, id) => (catalog?.stages ?? []).filter(row => row.pipelineId === id).sort((a, b) => a.position - b.position)
         .map(({ id, name, position, outcome }) => ({ id, name, position, outcome }));
       const stagePairs = rows => rows.map(({ id, name }) => [id, name]);
+      function routingDestinations(catalog) {
+        return (catalog?.pipelines ?? []).map(({ id, name, active, isDefault }) => ({
+          id, name, active, isDefault, stages: stagePairs(stageDetails(catalog, id))
+        }));
+      }
+      function previewRouting(rules, input, destinations) {
+        const defaultId = destinations.find(pipeline => pipeline.active && pipeline.isDefault)?.id;
+        if (!defaultId) throw new RequestError(409, 'A distribuição precisa de um funil padrão ativo.');
+        return choosePipeline(rules, input, destinations, defaultId);
+      }
+      async function draftRoutingCatalog(tx) {
+        const frozen = await catalogs.readOperationalCatalog(workspaceId, { tx });
+        const revisions = frozen && await catalogs.readStageHistoryInTransaction(tx, workspaceId, frozen);
+        return { frozen, destinations: routingDestinations(operationalPipelineCatalog(frozen, revisions)) };
+      }
       const crm = {
         canonicalId: record => record.id,
         pipeline(pipelineId) {
@@ -809,16 +834,38 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               if (input === null) return { rules: [], archived: false, destinations: [] };
               throw new RequestError(409, 'Esta empresa ainda não tem regras de entrada recuperadas.');
             }
-            const { pipelines, stages } = frozen.catalog;
-            const destinations = pipelines.map(({ id, name, active, isDefault }) => ({
-              id, name, active, isDefault,
-              stages: stagePairs(stages.filter(stage => stage.pipelineId === id).sort((a, b) => a.position - b.position))
-            }));
+            const destinations = routingDestinations(frozen.catalog);
             if (input === null) return { rules, archived: true, destinations };
-            const defaultId = destinations.find(pipeline => pipeline.active && pipeline.isDefault)?.id;
-            if (!defaultId) throw new RequestError(409, 'A distribuição histórica precisa de um funil padrão ativo.');
-            return { result: choosePipeline(rules, input, destinations, defaultId), archived: true };
+            return { result: previewRouting(rules, input, destinations), archived: true };
           }, { readOnlySnapshot: true });
+        },
+        readPipelineRoutingDraft(input, requireViewer) {
+          return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            await requireViewer(tx);
+            const { frozen, destinations } = await draftRoutingCatalog(tx);
+            const draft = await pipelineRouting.readInTransaction(tx, workspaceId, frozen?.batchId);
+            if (input !== null) {
+              if (!draft) throw new RequestError(409, 'Salve o rascunho antes de simular a distribuição.');
+              const rules = checkedRoutingRules(draft.rules, destinations);
+              const result = previewRouting(rules, input, destinations);
+              const pipeline = destinations.find(item => item.id === result.pipelineId);
+              const stage = pipeline?.stages.find(([id]) => id === result.stageId);
+              if (!stage) throw new RequestError(409, 'O destino do rascunho precisa ser revisado.');
+              return { result, version: draft.version, destination: { pipeline: pipeline.name, stage: stage[1] } };
+            }
+            if (draft) return { draft, destinations };
+            const rules = await readArchivedPipelineRules(tx, keyProvider, workspaceId, frozen);
+            return { draft: { version: 0, rules: rules ?? [], updatedAt: null }, destinations };
+          }, { readOnlySnapshot: true });
+        },
+        savePipelineRoutingDraft(input, commandId, requireEditor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const actor = await requireEditor(tx);
+            const { frozen, destinations } = await draftRoutingCatalog(tx);
+            if (!frozen) throw new RequestError(409, 'Provisione o catálogo de funis antes de preparar a distribuição.');
+            return pipelineRouting.saveInTransaction(tx, workspaceId, actor, input, commandId,
+              { catalogBatchId: frozen.batchId, destinations });
+          });
         },
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{

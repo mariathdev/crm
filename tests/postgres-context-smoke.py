@@ -168,6 +168,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             stdout=subprocess.PIPE,
         ).stdout
         retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
+                    "pipeline_routing_rules", "operation_pipeline_routing_drafts", "operation_pipeline_routing_revisions",
                     "inbox_contact_label_history", "inbox_contact_handoff_revisions", "inbox_contact_handoff_state",
                     "inbox_contact_attribution_state", "inbox_contact_attribution_entries",
                     "inbox_contact_profile_history", "inbox_confirmed_drafts",
@@ -219,12 +220,42 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Resposta salva sintética da migração", "A resposta foi preservada após o corte.",
                             "Material da resposta.csv", "Bytes privados de uma mensagem salva sintética.",
                             "Mensagem salva nativa cifrada", "Texto nativo privado da biblioteca.",
-                            "Anexo nativo da biblioteca.csv", "CSV privado da escrita PostgreSQL.")
+                            "Anexo nativo da biblioteca.csv", "CSV privado da escrita PostgreSQL.",
+                            "Regra de rascunho protegida", "Campanha sintética prioritária", "distribuicao-nativa-fixture")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
             raise RuntimeError("A cópia do escritor contém dados legíveis ou diverge do inventário de restauração.")
         restore = (*psql, "-d", "crm_http_recovered_fixture", "--single-transaction", "-f", "-")
+        routing_revisions = {int(match.group(1)): line for line in dump.splitlines(keepends=True)
+                             if line.startswith(b"INSERT INTO crm.operation_pipeline_routing_revisions ")
+                             if (match := re.search(rb"\bVALUES \('default', ([12]),", line))}
+        if set(routing_revisions) != {1, 2}:
+            raise RuntimeError("O ensaio precisa registrar duas revisões do rascunho de distribuição.")
+        restore_routing = (*restore, "--set=VERBOSITY=verbose")
+        cases = ((1, (b"pipeline_routing_draft_previous_revision_fk",)),
+                 (2, (b"pipeline_routing_draft_revision_fk", b"pipeline_routing_draft_is_latest")))
+        for revision, constraints in cases:
+            torn_routing = dump.replace(routing_revisions[revision], b"", 1)
+            try:
+                run(*restore_routing, input=torn_routing, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as failure:
+                if not any(constraint in failure.stderr for constraint in constraints):
+                    raise RuntimeError("O restauro falhou antes de verificar a cadeia da distribuição.") from failure
+            else:
+                raise RuntimeError("O restauro aceitou uma revisão ausente da distribuição.")
+        routing_head = next(line for line in dump.splitlines(keepends=True)
+                            if line.startswith(b"INSERT INTO crm.operation_pipeline_routing_drafts "))
+        rewound_head, changes = re.subn(rb", 2\)(?=;\r?\n$)", b", 1)", routing_head)
+        if changes != 1:
+            raise RuntimeError("O ensaio não identificou o cabeçalho da distribuição.")
+        try:
+            run(*restore_routing, input=dump.replace(routing_head, rewound_head, 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"pipeline_routing_draft_is_latest" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir a revisão atual da distribuição.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou a revisão atual da distribuição recuada.")
         for omitted, constraints in (
             ((b"pipeline_stage_history",), (b"inbox_stage_move_catalog_fk", b"inbox_demo_contact_catalog_fk")),
             ((b"inbox_postgres_inbound",), (b"inbox_native_message_inbound_fk",)),
@@ -453,6 +484,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
               WHERE entry.workspace_id=victim.workspace_id;
         """
         run(*restore, input=dump + stale_lookup, stdout=subprocess.PIPE)
+        run(*psql, "-d", "crm_http_recovered_fixture", "-c", "NOTIFY crm_test_writer_restore_complete")
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
 
     def restore_imported_media():

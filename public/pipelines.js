@@ -9,8 +9,15 @@ const can=capability=>Boolean(window.crmAccess?.can?.(capability)??window.crmSes
 const normalizeStages=value=>(Array.isArray(value)?value:[]).map(item=>Array.isArray(item)?[item[0],item[1]]:[item.id,item.name]);
 let catalog=[],defaultId='default',loading,center,body,feedback,currentTab='pipelines',rules=[],rulesDirty=false,centerEpoch=0;
 let canManageCatalog=true,canManageRouting=true,routingArchive=false,routingAvailable=false,routingDestinations=[];
+let routingDraftVersion=0,pendingRoutingWrite;
 
-async function api(path,method='GET',data){const response=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',...(data!==undefined?{headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'Não foi possível concluir esta ação.');return result;}
+async function api(path,method='GET',data,extraHeaders={}){
+ const response=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',
+  ...(data!==undefined?{headers:{'Content-Type':'application/json',...extraHeaders},body:JSON.stringify(data)}:{})});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error(result.error||'Não foi possível concluir esta ação.');
+ return result;
+}
 export function setPipelineCatalog(value,defaultPipelineId){
  const rows=Array.isArray(value)?value:value?.pipelines;
  if(Array.isArray(rows))catalog=rows.map(item=>({...item,stages:normalizeStages(item.stages)}));
@@ -39,11 +46,15 @@ async function refreshCenter(){
   rules=[];
   routingDestinations=[];
   routingAvailable=false;
+  routingDraftVersion=0;
+  pendingRoutingWrite=undefined;
  }
  body.setAttribute('aria-busy','true');
  try{
   await loadPipelineCatalog();
   if(!current())return;
+  const draftTab=center.querySelector('[data-tab="routing-draft"]');
+  if(draftTab)draftTab.hidden=!routingArchive;
   if(!canManageRouting&&!routingArchive){
    currentTab='pipelines';
    center.querySelector('[data-tab="pipelines"]')?.setAttribute('aria-pressed','true');
@@ -57,6 +68,14 @@ async function refreshCenter(){
    routingDestinations=routingAvailable?data.destinations||[]:[];
    rulesDirty=false;
   }
+  if(currentTab==='routing-draft'){
+   const {draft,destinations}=await api('/pipeline-routing/draft');
+   if(!current())return;
+   rules=draft.rules;
+   routingDraftVersion=draft.version;
+   routingDestinations=destinations;
+   rulesDirty=false;
+  }
   renderCenter();
  }catch(error){
   if(current()){report(error.message,true);body.replaceChildren(button('Tentar novamente',refreshCenter));}
@@ -67,10 +86,39 @@ export async function openPipelineCenter(tab='pipelines'){
  if(center?.open){center.focus();return;}
  currentTab=tab==='routing'&&(can('tracking.view')||can('tracking.manage'))?'routing':'pipelines';
  center=dialog('Uma operação, vários caminhos.','Organize suas áreas comerciais e encaminhe cada nova oportunidade para o funil certo.',()=>!rulesDirty||confirm('Descartar as alterações nas regras?'));center.classList.add('pc-center');
- const tabs=make('div',undefined,'pc-tabs');for(const [id,label]of [['pipelines','Meus funis'],['routing','Regras de entrada']]){if(id==='routing'&&!can('tracking.view')&&!can('tracking.manage'))continue;const item=button(label,()=>{if(rulesDirty&&!confirm('Há regras ainda não salvas. Descartar essas alterações?'))return;rulesDirty=false;currentTab=id;for(const other of tabs.children)other.setAttribute('aria-pressed',String(other===item));void refreshCenter();},'pc-tab');item.dataset.tab=id;item.setAttribute('aria-pressed',String(currentTab===id));tabs.append(item);}
- feedback=errorBox();body=make('div',undefined,'pc-center-body');center.append(tabs,feedback,body);center.addEventListener('close',()=>{if(center.open)return;centerEpoch++;rulesDirty=false;rules=[];routingAvailable=false;routingDestinations=[];});center.showModal();await refreshCenter();
+ const tabs=make('div',undefined,'pc-tabs');
+ const destinations=[['pipelines','Meus funis'],['routing','Regras de entrada'],['routing-draft','Rascunho de distribuição']];
+ for(const [id,label] of destinations){
+  if(id!=='pipelines'&&!can('tracking.view')&&!can('tracking.manage'))continue;
+  const item=button(label,()=>{
+   if(rulesDirty&&!confirm('Há regras ainda não salvas. Descartar essas alterações?'))return;
+   rulesDirty=false;
+   currentTab=id;
+   for(const other of tabs.children)other.setAttribute('aria-pressed',String(other===item));
+   void refreshCenter();
+  },'pc-tab');
+  item.dataset.tab=id;
+  if(id==='routing-draft')item.hidden=!routingArchive;
+  item.setAttribute('aria-pressed',String(currentTab===id));
+  tabs.append(item);
+ }
+ feedback=errorBox();
+ body=make('div',undefined,'pc-center-body');
+ center.append(tabs,feedback,body);
+ center.addEventListener('close',()=>{
+  if(center.open)return;
+  centerEpoch++;rulesDirty=false;rules=[];routingAvailable=false;routingDestinations=[];
+  routingDraftVersion=0;pendingRoutingWrite=undefined;
+ });
+ center.showModal();
+ await refreshCenter();
 }
-function renderCenter(){body.replaceChildren();report();if(currentTab==='routing')renderRouting();else renderPipelines();}
+function renderCenter(){
+ body.replaceChildren();
+ report();
+ if(currentTab==='routing'||currentTab==='routing-draft')renderRouting({draft:currentTab==='routing-draft'});
+ else renderPipelines();
+}
 function renderPipelines(){
  const toolbar=make('div',undefined,'pc-list-toolbar'),text=make('div');text.append(make('h3','Funis que acompanham seu negócio'),make('p','B2B, B2C, expansão ou pós-venda. Cada operação tem suas próprias etapas.'));toolbar.append(text);if(canManageCatalog)toolbar.append(button('+ Criar funil',()=>editPipeline(),'pc-button pc-primary'));body.append(toolbar);
  const grid=make('div',undefined,'pc-grid');for(const pipeline of catalog){const card=make('article',undefined,'pc-card');if(/^#[a-f0-9]{6}$/i.test(pipeline.color||''))card.style.setProperty('--pipeline-color',pipeline.color);const heading=make('div',undefined,'pc-card-heading');const glyph=make('span',undefined,'pc-pipeline-symbol');glyph.append(icon('columns'));heading.append(glyph);if(pipeline.isDefault)heading.append(make('span','Funil padrão','pc-badge'));card.append(heading,make('h3',pipeline.name),make('p',pipeline.description||'Um caminho claro para suas oportunidades.','pc-card-description'));
@@ -120,23 +168,99 @@ function renderArchivedRouting(){
  body.append(list);
  renderRoutingPreview();
 }
-function renderRouting(){
- if(routingArchive){renderArchivedRouting();return;}
- const writable=can('pipeline.manage')&&can('tracking.manage');const heading=make('div',undefined,'pc-list-toolbar'),copy=make('div');copy.append(make('h3','Cada origem encontra seu caminho'),make('p','A primeira regra ativa que atender a todas as condições define o funil de entrada.'));heading.append(copy);if(writable)heading.append(button('+ Nova regra',()=>{ruleRows.append(ruleEditor({id:crypto.randomUUID(),name:'Nova regra',enabled:true,pipelineId:defaultId,conditions:[{field:'utm_campaign',operator:'contains',value:''}]}));markRulesDirty();},'pc-button pc-primary'));body.append(heading,note('O roteamento vale para novas entradas. Leads já trabalhados ou transferidos manualmente mantêm o funil definido pela equipe.'));
- if(!writable)body.append(note('Você pode consultar as regras. Alterações exigem as permissões de configurar funis e gerenciar a captura de leads.'));
- const form=make('form',undefined,'pc-routing-form'),ruleRows=make('div',undefined,'pc-rule-list');ruleRows.id='pipeline-rule-list';for(const rule of [...rules].sort((a,b)=>(a.priority||0)-(b.priority||0)))ruleRows.append(ruleEditor(rule));form.append(ruleRows);
- if(!rules.length)ruleRows.append(emptyRules());const footer=make('div',undefined,'pc-rule-footer'),hint=make('p','As entradas sem correspondência usam '+(catalog.find(item=>item.isDefault)?.name||'o funil padrão')+'.','pc-muted'),save=make('button','Salvar regras de entrada','pc-button pc-primary');save.type='submit';save.hidden=!writable;footer.append(hint,save);form.append(footer);form.addEventListener('input',markRulesDirty);form.addEventListener('change',markRulesDirty);if(!writable)for(const control of form.querySelectorAll('input,select,button'))control.disabled=true;form.onsubmit=async event=>{event.preventDefault();const payload=readRuleRows(ruleRows);save.disabled=true;try{await api('/pipeline-routing','PUT',{rules:payload});rulesDirty=false;rules=payload;changed();report('Regras salvas. Novas entradas seguirão esta ordem de prioridade.');}catch(error){report(error.message,true);}finally{save.disabled=false;}};body.append(form);renderRoutingPreview();
- function markRulesDirty(){rulesDirty=true;ruleRows.querySelector('.pc-rule-empty')?.remove();report('Alterações ainda não salvas. Salve para aplicar às próximas entradas.');}
+function renderRouting({draft=false}={}){
+ if(routingArchive&&!draft){renderArchivedRouting();return;}
+ const destinations=draft?routingDestinations:catalog;
+ const active=destinations.some(item=>item.active!==false&&item.isDefault);
+ const writable=can('pipeline.manage')&&can('tracking.manage')&&(!draft||active);
+ const heading=make('div',undefined,'pc-list-toolbar'),copy=make('div');
+ copy.append(make('h3',draft?'Preparar distribuição':'Cada origem encontra seu caminho'),
+  make('p','A primeira regra ativa que atender a todas as condições define o funil de entrada.'));
+ heading.append(copy);
+ let addRule;
+ if(writable){
+  addRule=button('+ Nova regra',()=>{
+   ruleRows.append(ruleEditor({id:crypto.randomUUID(),name:'Nova regra',enabled:true,pipelineId:defaultId,
+    conditions:[{field:'utm_campaign',operator:'contains',value:''}]}));
+   markRulesDirty();
+  },'pc-button pc-primary');
+  heading.append(addRule);
+ }
+ body.append(heading, draft
+  ? note('O rascunho fica disponível para revisão e simulação. Novas entradas continuam na distribuição atual.')
+  : note('O roteamento vale para novas entradas. Leads já trabalhados ou transferidos manualmente mantêm o funil definido pela equipe.'));
+ if(draft&&!active)body.append(note('Provisione um funil padrão ativo para preparar a distribuição.'));
+ else if(!writable)body.append(note('Alterações exigem as permissões de configurar funis e gerenciar a captura de leads.'));
+
+ const form=make('form',undefined,'pc-routing-form'),ruleRows=make('div',undefined,'pc-rule-list');
+ ruleRows.id='pipeline-rule-list';
+ for(const rule of [...rules].sort((a,b)=>(a.priority||0)-(b.priority||0)))ruleRows.append(ruleEditor(rule));
+ if(!rules.length)ruleRows.append(emptyRules());
+ form.append(ruleRows);
+ const footer=make('div',undefined,'pc-rule-footer');
+ const hint=make('p','As entradas sem correspondência usam '+(destinations.find(item=>item.isDefault)?.name||'o funil padrão')+'.','pc-muted');
+ const save=make('button',draft?'Salvar rascunho':'Salvar regras de entrada','pc-button pc-primary');
+ save.type='submit';
+ save.hidden=!writable;
+ footer.append(hint,save);
+ form.append(footer);
+ form.addEventListener('input',markRulesDirty);
+ form.addEventListener('change',markRulesDirty);
+ if(!writable)for(const control of form.querySelectorAll('input,select,button'))control.disabled=true;
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  if(!writable||save.disabled)return;
+  const epoch=centerEpoch;
+  const current=()=>center?.open&&epoch===centerEpoch&&form.isConnected;
+  const payload=readRuleRows(ruleRows);
+  const controls=draft?[addRule,...form.querySelectorAll('input,select,button')].filter(control=>control&&!control.disabled):[save];
+  for(const control of controls)control.disabled=true;
+  try{
+   if(draft){
+    const input={version:routingDraftVersion,rules:payload};
+    const signature=JSON.stringify(input);
+    if(pendingRoutingWrite?.signature!==signature)pendingRoutingWrite={signature,key:crypto.randomUUID()};
+    const result=await api('/pipeline-routing/draft','PUT',input,{'Idempotency-Key':pendingRoutingWrite.key});
+    if(!current())return;
+    const latest=await api('/pipeline-routing/draft');
+    if(!current())return;
+    routingDraftVersion=latest.draft.version;
+    rules=latest.draft.rules;
+    routingDestinations=latest.destinations;
+    pendingRoutingWrite=undefined;
+    rulesDirty=false;
+    renderCenter();
+    report(String(result.draft.version)===String(routingDraftVersion)
+     ? 'Rascunho salvo.' : 'Rascunho salvo. O painel mostra a revisão mais recente.');
+   }else{
+    await api('/pipeline-routing','PUT',{rules:payload});
+    if(!current())return;
+    rulesDirty=false;
+    rules=payload;
+    changed();
+    report('Regras salvas. Novas entradas seguirão esta ordem de prioridade.');
+   }
+  }catch(error){if(current())report(error.message,true);}
+  finally{for(const control of controls)control.disabled=false;}
+ };
+ body.append(form);
+ if(!draft||routingDraftVersion!==0)renderRoutingPreview({draft});
+
+ function markRulesDirty(){
+  rulesDirty=true;
+  ruleRows.querySelector('.pc-rule-empty')?.remove();
+  report(draft?'Alterações ainda não salvas.':'Alterações ainda não salvas. Salve para aplicar às próximas entradas.');
+ }
  function ruleEditor(rule){const card=make('section',undefined,'pc-rule-card');card.dataset.ruleId=rule.id||crypto.randomUUID();const top=make('div',undefined,'pc-rule-top'),enabled=make('input');enabled.type='checkbox';enabled.checked=rule.enabled!==false;enabled.dataset.ruleEnabled='true';enabled.setAttribute('aria-label','Regra ativa');const name=textInput(rule.name||'','Nome desta regra');name.maxLength=80;name.required=true;name.dataset.ruleName='true';name.setAttribute('aria-label','Nome da regra');top.append(enabled,name);for(const [step,title]of [[-1,'Aumentar prioridade'],[1,'Diminuir prioridade']]){const reorder=button(step<0?'↑':'↓',()=>{const neighbour=step<0?card.previousElementSibling:card.nextElementSibling;if(neighbour){if(step<0)neighbour.before(card);else neighbour.after(card);markRulesDirty();}},'pc-icon-button');reorder.setAttribute('aria-label',title);top.append(reorder);}const remove=button('',()=>{card.remove();markRulesDirty();},'pc-icon-button pc-danger-button');remove.append(icon('x'));remove.setAttribute('aria-label','Remover regra');top.append(remove);card.append(top);
   const conditions=make('div',undefined,'pc-rule-conditions');for(const condition of rule.conditions||[])conditions.append(conditionEditor(condition));const add=button('+ E também',()=>{conditions.append(conditionEditor({field:'utm_source',operator:'equals',value:''}));markRulesDirty();},'pc-text-button');card.append(make('p','QUANDO TODAS AS CONDIÇÕES FOREM ATENDIDAS','pc-eyebrow'),conditions,add);
-  const targetEntries=catalog.map(item=>[item.id,item.name]);if(rule.pipelineId&&!catalog.some(item=>item.id===rule.pipelineId))targetEntries.push([rule.pipelineId,'Funil arquivado ou indisponível']);const target=select(targetEntries,rule.pipelineId||defaultId);target.dataset.rulePipeline='true';target.setAttribute('aria-label','Funil de destino');const stage=select([]);stage.dataset.ruleStage='true';stage.setAttribute('aria-label','Etapa de entrada');const syncStage=()=>{const stages=pipelineStages(target.value);stage.replaceChildren(makeOption('','Primeira etapa do funil'),...stages.map(([id,name])=>makeOption(id,name)));if(target.value===rule.pipelineId&&rule.stageId&&!stages.some(([id])=>id===rule.stageId))stage.append(makeOption(rule.stageId,'Etapa preservada do funil anterior'));};syncStage();stage.value=rule.stageId||'';target.onchange=()=>{syncStage();markRulesDirty();};const destination=make('div',undefined,'pc-rule-destination');destination.append(icon('arrowUp'),field('Encaminhar para',target),field('Na etapa',stage));card.append(destination);return card;
+  const targetEntries=destinations.map(item=>[item.id,item.name]);if(rule.pipelineId&&!destinations.some(item=>item.id===rule.pipelineId))targetEntries.push([rule.pipelineId,'Funil arquivado ou indisponível']);const target=select(targetEntries,rule.pipelineId||defaultId);target.dataset.rulePipeline='true';target.setAttribute('aria-label','Funil de destino');const stage=select([]);stage.dataset.ruleStage='true';stage.setAttribute('aria-label','Etapa de entrada');const syncStage=()=>{const stages=destinations.find(item=>item.id===target.value)?.stages||[];stage.replaceChildren(makeOption('','Primeira etapa do funil'),...stages.map(([id,name])=>makeOption(id,name)));if(target.value===rule.pipelineId&&rule.stageId&&!stages.some(([id])=>id===rule.stageId))stage.append(makeOption(rule.stageId,'Etapa preservada do funil anterior'));};syncStage();stage.value=rule.stageId||'';target.onchange=()=>{syncStage();markRulesDirty();};const destination=make('div',undefined,'pc-rule-destination');destination.append(icon('arrowUp'),field('Encaminhar para',target),field('Na etapa',stage));card.append(destination);return card;
  }
  function conditionEditor(condition){const row=make('div',undefined,'pc-condition-row');row.caseSensitive=condition.caseSensitive===true;const key=select(routeFields,condition.field||'utm_source'),operator=select(routeOperators,condition.operator||'equals'),value=textInput(condition.value||'','Ex.: campanha_b2b');key.dataset.conditionField='true';operator.dataset.conditionOperator='true';value.dataset.conditionValue='true';key.setAttribute('aria-label','Campo da condição');operator.setAttribute('aria-label','Comparação');value.setAttribute('aria-label','Valor da condição');const sync=()=>{value.hidden=operator.value==='exists';value.required=operator.value!=='exists';};operator.onchange=sync;const examples={channel:'whatsapp, email ou demo',channelId:'ID do número de WhatsApp',emailAccountId:'ID da caixa de e-mail',source:'Ex.: email, capture ou webhook',utm_source:'Ex.: google, meta ou linkedin',utm_medium:'Ex.: cpc',utm_campaign:'Ex.: campanha_b2b',utm_content:'Ex.: anuncio_video_01',utm_term:'Ex.: software para empresas',utm_id:'ID da campanha',referrer:'Ex.: parceiro.com',landing_url:'Ex.: seusite.com/empresas'};const syncHint=()=>{value.placeholder=examples[key.value]||'Valor da condição';};key.onchange=syncHint;sync();syncHint();const remove=button('×',()=>{row.remove();markRulesDirty();},'pc-icon-button');remove.setAttribute('aria-label','Remover condição');row.append(key,operator,value,remove);return row;}
 }
 function makeOption(id,name){const option=make('option',name);option.value=id;return option;}
 function emptyRules(){const node=make('div',undefined,'pc-rule-empty');node.append(icon('workflow'),make('h4','Comece pela origem das suas oportunidades'),make('p','Ex.: anúncios com utm_campaign contendo “b2b” entram em Empresas. Outras campanhas podem seguir para Consumidores.'));return node;}
 function readRuleRows(rows){return [...rows.querySelectorAll('.pc-rule-card')].map((card,index)=>({id:card.dataset.ruleId,name:card.querySelector('[data-rule-name]').value.trim(),enabled:card.querySelector('[data-rule-enabled]').checked,priority:index+1,pipelineId:card.querySelector('[data-rule-pipeline]').value,stageId:card.querySelector('[data-rule-stage]').value||null,conditions:[...card.querySelectorAll('.pc-condition-row')].map(row=>({field:row.querySelector('[data-condition-field]').value,...(row.caseSensitive?{caseSensitive:true}:{}),operator:row.querySelector('[data-condition-operator]').value,...(row.querySelector('[data-condition-operator]').value!=='exists'&&{value:row.querySelector('[data-condition-value]').value.trim()})}))}));}
-function renderRoutingPreview(){
+function renderRoutingPreview({draft=false}={}){
  const details=make('details',undefined,'pc-preview');
  details.append(make('summary','Simular uma nova entrada'));
  const form=make('form',undefined,'pc-preview-form');
@@ -156,24 +280,31 @@ function renderRoutingPreview(){
  const feedback=make('p',undefined,'pc-preview-result');
  feedback.hidden=true;
  feedback.setAttribute('role','status');
- const submit=make('button',routingArchive?'Simular regras históricas':'Simular regras salvas','pc-button');
+ const submit=make('button',draft?'Simular rascunho':routingArchive?'Simular regras históricas':'Simular regras salvas','pc-button');
  submit.type='submit';
  form.append(make('p','A simulação não cria nem movimenta leads.','pc-muted'),grid,advanced,submit,feedback);
  const destinations=routingArchive?routingDestinations:catalog;
  form.onsubmit=async event=>{
   event.preventDefault();
   const previewEpoch=centerEpoch;
+  const viewedVersion=routingDraftVersion;
   const current=()=>previewEpoch===centerEpoch&&center?.open&&feedback.isConnected;
   submit.disabled=true;
   try{
    const values=Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,input.value.trim()]).filter(([,value])=>value));
    const {channelId,emailAccountId,...traffic}=values;
-   const result=await api('/pipeline-routing/preview','POST',{channel:channel.value,source:source.value.trim(),channelId,emailAccountId,traffic});
+   const endpoint=draft?'/pipeline-routing/draft/preview':'/pipeline-routing/preview';
+   const result=await api(endpoint,'POST',{channel:channel.value,source:source.value.trim(),channelId,emailAccountId,traffic});
    if(!current())return;
+   if(draft&&String(result.version)!==String(viewedVersion)){
+    throw new Error('O rascunho mudou. Reabra-o para simular a revisão atual.');
+   }
    const value=result.result||result;
    const pipeline=destinations.find(item=>item.id===value.pipelineId);
    const stage=pipeline?.stages.find(([id])=>id===value.stageId);
-   feedback.textContent='Destino: '+(pipeline?.name||value.pipelineId)+(stage?' → '+stage[1]:'')
+   const pipelineName=result.destination?.pipeline||pipeline?.name||value.pipelineId;
+   const stageName=result.destination?.stage||stage?.[1];
+   feedback.textContent='Destino: '+pipelineName+(stageName?' → '+stageName:'')
     +(value.ruleId?' · Regra correspondente encontrada.':' · Sem correspondência; usando o funil padrão.');
    feedback.dataset.error='false';
    feedback.hidden=false;

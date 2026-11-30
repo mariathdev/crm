@@ -287,7 +287,8 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
     // A prova encadeia importação, corte, dump, restauro e novas consultas no mesmo banco descartável.
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 210_000
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.',
+    timeout: process.env.CRM_TEST_RUNTIME_RESTORE === '1' ? 260_000 : 210_000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
@@ -1828,6 +1829,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(blockedDraftReturn.code, 1);
   assert.match(blockedDraftReturn.stderr, /DEMO_WORKFLOW_DRAFT_RETURN_UNAVAILABLE/);
   assert.deepEqual(readFileSync(workflowSource), archiveBeforeReturn);
+  const routingDraft = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+    const owner = await api('/api/auth/login', { email: ownerEmail, password });
+    assert.equal(owner.status, 200, owner.body);
+    return exerciseRoutingDraft(api, owner.cookie, password, routing, provisioned.id);
+  }, { demoWriter: true }));
+  const blockedRoutingReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
+  assert.equal(blockedRoutingReturn.code, 1);
+  assert.match(blockedRoutingReturn.stderr, /DEMO_PIPELINE_ROUTING_RETURN_UNAVAILABLE/);
   const origin = 'https://crm.example.test';
   const activeFactor = await withoutLegacyAuth(() =>
     exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
@@ -1839,7 +1848,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
+      routing, routingDraft });
   }
 }
 
@@ -3312,9 +3322,57 @@ async function verifyRoutingArchive(api, cookie, expected) {
   assert.equal((await simulate({ channel: 'demo', traffic: { unexpected: 'indisponível' } })).status, 400);
 }
 
+async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
+  const path = '/api/pipeline-routing/draft';
+  const loaded = await api(path, undefined, cookie);
+  assert.equal(loaded.status, 200, loaded.body);
+  assert.deepEqual(JSON.parse(loaded.body).draft, { rules: archive, version: 0, updatedAt: null });
+  const simulate = data => api(path + '/preview', data, cookie);
+  assert.equal((await simulate({ channel: 'demo' })).status, 409);
+  const rule = { id: 'distribuicao-nativa-fixture', name: 'Regra de rascunho protegida', enabled: true,
+    pipelineId: 'postgres-followup', stageId: 'followup-start',
+    conditions: [{ field: 'channel', operator: 'equals', value: 'demo' }] };
+  const input = { version: 0, rules: [rule] }, commandId = randomUUID();
+  const save = (data, key = randomUUID(), active = cookie) =>
+    api(path, data, active, { 'Idempotency-Key': key }, 'PUT');
+  const reader = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+  assert.equal((await api(path, undefined, reader.cookie)).status, 403);
+  assert.equal((await save(input, randomUUID(), reader.cookie)).status, 403);
+  assert.equal((await save({ ...input, rules: [{ ...rule, id: '' }] })).status, 400);
+  assert.equal((await save({ ...input, rules: [{ ...rule, stageId: 'etapa-inexistente' }] })).status, 400);
+  const same = await Promise.all([save(input, commandId), save(input, commandId)]);
+  for (const reply of same) assert.equal(reply.status, 200, reply.body);
+  const original = JSON.parse(same[0].body);
+  assert.deepEqual(JSON.parse(same[1].body), original);
+  assert.equal(original.draft.version, 1);
+  const race = await Promise.all(['Proposta A', 'Proposta B'].map(name =>
+    save({ version: 1, rules: [{ ...rule, name }] })));
+  assert.deepEqual(race.map(response => response.status).sort(), [200, 409]);
+  const current = JSON.parse(race.find(response => response.status === 200).body);
+  assert.equal(current.draft.version, 2);
+  assert.deepEqual(JSON.parse((await save(input, commandId)).body), original);
+  assert.equal((await save({ ...input, rules: [] }, commandId)).status, 409);
+  const result = await simulate({ channel: 'demo' });
+  assert.equal(result.status, 200, result.body);
+  const prediction = JSON.parse(result.body);
+  assert.equal(prediction.version, 2);
+  assert.deepEqual([prediction.result.pipelineId, prediction.result.stageId], [rule.pipelineId, rule.stageId]);
+  assert.deepEqual(prediction.destination, { pipeline: 'Acompanhamento comercial', stage: 'Em acompanhamento' });
+  const inbound = await api('/api/demo/inbound', { name: 'Conversa com distribuição ainda pausada',
+    address: 'entrada-com-rascunho-de-roteamento', body: 'Entrada sintética.' }, cookie);
+  assert.equal(inbound.status, 201, inbound.body);
+  assert.equal(JSON.parse(inbound.body).pipeline_id, 'postgres-default');
+  const other = await api('/api/auth/login', { email: ownerEmail, password });
+  const switched = await api('/api/accounts/switch', { workspaceId: peer }, other.cookie);
+  assert.equal(switched.status, 200, switched.body);
+  assert.deepEqual(JSON.parse((await api(path, undefined, switched.cookie)).body).draft, { version: 0, rules: [], updatedAt: null });
+  await verifyRoutingArchive(api, cookie, archive);
+  return { path, input, commandId, original, current };
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -3358,9 +3416,15 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
   assert.ok(expectedExtraIndex>100);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   try {
-    console.log('PostgreSQL: escritor pronto para cópia lógica integral.');
-    await until(() => withWorkspaceTransaction(recovered, 'default', async tx =>
-      (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts')).rowCount === 1), 30000);
+    const listener = await recovered.connect();
+    try {
+      await listener.query('LISTEN crm_test_writer_restore_complete');
+      const notification = once(listener, 'notification', { signal: AbortSignal.timeout(60_000) });
+      console.log('PostgreSQL: escritor pronto para cópia lógica integral.');
+      await notification;
+    } finally { listener.release(); }
+    assert.equal(await withWorkspaceTransaction(recovered, 'default', async tx =>
+      (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts')).rowCount), 1);
     assert.deepEqual(await summarize(recovered), expected);
     const staleIndex=await indexContents(recovered);
     assert.equal(staleIndex.flat().filter(row=>row.key_id==='fixture-stale-key').length,1);
@@ -3378,6 +3442,13 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyOfflineWhatsAppChannels((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,emailArchive.whatsapp);
       await verifyRoutingArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, routing);
+      const savedRouting = await api(routingDraft.path, undefined, signed.cookie, headers);
+      assert.equal(savedRouting.status, 200, savedRouting.body);
+      assert.deepEqual(JSON.parse(savedRouting.body).draft, routingDraft.current.draft);
+      const replayedRouting = await api(routingDraft.path, routingDraft.input, signed.cookie,
+        { ...headers, 'Idempotency-Key': routingDraft.commandId }, 'PUT');
+      assert.equal(replayedRouting.status, 200, replayedRouting.body);
+      assert.deepEqual(JSON.parse(replayedRouting.body), routingDraft.original);
       const {id,leadId,name,email}=emailArchive.createdContact;
       const createdMail=await api('/api/email/messages/'+id,undefined,signed.cookie,headers);
       assert.equal(createdMail.status,200,createdMail.body);

@@ -181,6 +181,7 @@
 !storage/operation-calendar-records.js
 !storage/operation-company-materials.js
 !storage/operation-company-profile.js
+!storage/operation-pipeline-routing.js
 !storage/operation-saved-replies.js
 !storage/operation-task-notifications.js
 !storage/operation-task-records.js

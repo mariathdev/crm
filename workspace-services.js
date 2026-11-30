@@ -90,6 +90,25 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   return respond(result);
  }
 
+ if (runtime.readPipelineRoutingDraft && (path === '/api/pipeline-routing/draft' && ['GET', 'PUT'].includes(method)
+  || path === '/api/pipeline-routing/draft/preview' && method === 'POST')) {
+  const authorize = async tx => {
+   const member = await currentMember(request, tx);
+   enforceRoutePermissions({ user: member, path, method, params });
+   return member;
+  };
+  if (method === 'PUT') {
+   const input = await read(256 * 1024);
+   const draft = await runtime.savePipelineRoutingDraft(input, request.headers['idempotency-key'], authorize);
+   await currentMember();
+   return respond({ draft });
+  }
+  const input = method === 'POST' ? routingArchiveInput(await read(48 * 1024)) : null;
+  const result = await runtime.readPipelineRoutingDraft(input, authorize);
+  await currentMember();
+  return respond(result);
+ }
+
  if(path==='/api/workspace-context'&&method==='GET'){
   const members=async()=>(await runtime.team()).filter(value=>value.active!==false).map(({id,name})=>({id,name}));
   const leadOption=({id,name,email,address,channel,pipeline_id,stage})=>({id,name,

@@ -1838,6 +1838,19 @@
       "priority": 143,
       "passes": true,
       "notes": "Plano 05-16. Corte integrado 15, seis provas PostgreSQL, Chromium 1440/390 e revisão independente com 31 testes e três sondagens."
+    },
+    {
+      "id": "MIG-80",
+      "title": "Preparar um rascunho versionado das regras de distribuição",
+      "description": "Cifrar revisões, impedir atualização perdida e simular a revisão antes de usar as regras na entrada.",
+      "acceptanceCriteria": [
+        "Validar o catálogo, a empresa, o ator e o efeito de edições concorrentes.",
+        "Recuperar o recibo original e impedir que a tela misture revisões de edição e simulação.",
+        "Restaurar a cadeia e recusar uma revisão ausente ou um cabeçalho recuado."
+      ],
+      "priority": 144,
+      "passes": true,
+      "notes": "Plano 04-82, migração 092, corte integrado, Chromium 1440/390 com duas sessões e revisão independente de 31 testes e sondagens."
     }
   ]
 }
