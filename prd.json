@@ -1708,6 +1708,19 @@
       "priority": 133,
       "passes": true,
       "notes": "Plano 04-77. Migração 090, corte integrado 15, prova em Chromium 1440/390 e revisão independente 57 testes mais oito provas."
+    },
+    {
+      "id": "MIG-76",
+      "title": "Retomar uma espera de automação manual no PostgreSQL",
+      "description": "Persistir o prazo, reautorizar o ator e confirmar o resultado junto com os efeitos locais.",
+      "acceptanceCriteria": [
+        "Demonstrar reinício, repetição da chave, restrição de pendência e consulta após recarregar.",
+        "Bloquear versão retirada, ator sem permissão e mudança parcial e adiar falhas técnicas sem prender a fila.",
+        "Recusar perda de espera ou recibo e conflito nas coordenadas autenticadas."
+      ],
+      "priority": 134,
+      "passes": true,
+      "notes": "Plano 04-78, migração 091, corte integrado 15, Chromium em duas larguras, um ensaio de fila com envelope inválido e revisão 57 testes mais seis sondagens."
     }
   ]
 }

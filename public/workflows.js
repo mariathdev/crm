@@ -743,11 +743,13 @@ function renderTrigger() {
   const nodes=allNodes();
   const tags=nodes.filter(node=>node.type==='tag').length;
   const stages=nodes.filter(node=>node.type==='stage').length;
+  const waits=nodes.filter(node=>node.type==='delay');
   const canEffect=capability=>Boolean(window.crmAccess?.can(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
   if (canEditFlow() && flow.trigger.type==='manual' && tags+stages>0 && tags<=10 && stages<=1
     && (!tags||canEffect('tags.manage')) && (!stages||canEffect('leads.edit'))
-    && nodes.every(node=>['tag','stage','stop'].includes(node.type))) {
-   renderLocalRun(stages===1);
+    && (waits.length===0||waits.length===1&&waits[0].id===flow.graph.start)
+    && nodes.every(node=>['delay','tag','stage','stop'].includes(node.type))) {
+   renderLocalRun(stages===1,waits.length===1);
   } else {
    inspector.append(make('p', 'O gatilho fica salvo no rascunho. A execução automática está pausada.', 'wf-inspector-help'));
   }
@@ -769,7 +771,7 @@ function renderTrigger() {
  if (flow.trigger.type === 'manual') { const lead = selectInput([['', 'Escolha uma conversa'], ...leads.map(item => [String(item.id), item.name + (item.channel === 'demo' ? ' · teste' : '')])], ''); const run = button('Iniciar nesta conversa', async () => { if (!lead.value) return notify('Selecione uma conversa.', true); if (dirty) return notify('Salve suas alterações antes de iniciar uma execução real.', true); if (!window.confirm('Iniciar este fluxo na conversa selecionada? Os blocos poderão enviar mensagens e executar integrações.')) return; run.disabled = true; try { await api('/workflows/' + flow.id + '/run', 'POST', { leadId: Number(lead.value) }); notify('Execução iniciada. Acompanhe em Histórico.'); } catch (error) { notify(error.message, true); } finally { run.disabled = false; } }, 'wf-outline-button'); inspector.append(field('Execução manual', lead), run); }
  inspector.append(make('p', 'Fluxos novos começam como rascunho. Ative e salve quando todos os caminhos estiverem revisados.', 'wf-inspector-help'));
 }
-function renderLocalRun(hasStage) {
+function renderLocalRun(hasStage,hasWait) {
  const runFlow = flow;
  const eligible = leads.filter(item => item.channel === 'demo' && item.created_source === 'postgres:demo');
  if (!eligible.length) {
@@ -777,15 +779,36 @@ function renderLocalRun(hasStage) {
   return;
  }
  const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
- const run = button(hasStage?'Executar fluxo':'Executar etiquetas', async () => {
+ const startLabel=hasWait?'Agendar automação':hasStage?'Executar fluxo':'Executar etiquetas';
+ const endpoint='/workflows/'+runFlow.id+'/run';
+ const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({leadId,version:runFlow.version}))).receipt;
+ let checking=false;
+ const run = button(startLabel, async () => {
   if (!lead.value) return notify('Selecione uma conversa.', true);
-  if (dirty) return notify('Salve as alterações antes de executar o fluxo.', true);
+  if (dirty&&!checking) return notify('Salve as alterações antes de executar o fluxo.', true);
   run.disabled = true;
   lead.disabled = true;
   try {
-   const { tagSteps,stageChanged } = await writeDraft('/workflows/' + runFlow.id + '/run', 'POST', {
-    leadId: Number(lead.value), version: runFlow.version
-   });
+   const result=checking ? await readReceipt(lead.value)
+     : await writeDraft(endpoint,'POST',{leadId:Number(lead.value),version:runFlow.version});
+   const {tagSteps,stageChanged,waiting,blocked,dueAt}=result??{};
+   if(waiting){
+    checking=true;
+    const date=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(dueAt));
+    run.textContent='Conferir execução';
+    if(flow===runFlow)notify('A automação está agendada para '+date+'.');
+    return;
+   }
+   checking=false;
+   run.textContent=startLabel;
+   if(!result){
+    if(flow===runFlow)notify('Nenhuma execução desta revisão foi encontrada.',true);
+    return;
+   }
+   if(blocked){
+    if(flow===runFlow)notify('A espera terminou sem aplicar os efeitos. Confira o rascunho e a carteira.',true);
+    return;
+   }
    const labels=tagSteps===1?'Um passo de etiqueta concluído.':`${tagSteps} passos de etiqueta concluídos.`;
    const movement=stageChanged===true?'A etapa foi atualizada.':'A conversa já estava na etapa escolhida.';
    if(flow===runFlow)notify(hasStage?[movement,tagSteps&&labels].filter(Boolean).join(' '):labels);
@@ -796,6 +819,23 @@ function renderLocalRun(hasStage) {
    lead.disabled = false;
   }
  }, 'wf-outline-button');
+ lead.onchange=async()=>{
+  checking=false;
+  run.textContent=startLabel;
+  const selected=lead.value;
+  if(!hasWait||!selected){run.disabled=false;return;}
+  run.disabled=true;
+  try {
+   const receipt=await readReceipt(selected);
+   if(flow!==runFlow||lead.value!==selected)return;
+   checking=Boolean(receipt);
+   if(checking)run.textContent='Conferir execução';
+  } catch(error) {
+   if(flow===runFlow&&lead.value===selected)notify(error.message,true);
+  } finally {
+   if(lead.value===selected)run.disabled=false;
+  }
+ };
  inspector.append(field('Conversa de demonstração', lead), run);
 }
 function removeNode() {

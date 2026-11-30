@@ -733,3 +733,11 @@ SELECT NOT EXISTS (
   \ir 090-operation-workflow-stage-effects.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (90, 'operation-workflow-stage-effects');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 91
+) AS apply_091 \gset
+\if :apply_091
+  \ir 091-operation-workflow-local-waits.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (91, 'operation-workflow-local-waits');
+\endif

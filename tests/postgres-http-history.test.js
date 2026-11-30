@@ -284,7 +284,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
     // A prova encadeia importação, corte, dump, restauro e novas consultas no mesmo banco descartável.
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 180_000
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 210_000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
@@ -1792,9 +1792,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, savedReplyWrites.text);
       const localRun = await exerciseLocalWorkflowRun(api, owner.cookie, password, inboundProof.id, captureProof.id, changes.saved);
       const stageRun=await exerciseLocalStageRun(api,owner.cookie,password,pool);
-      return { ...changes, localRun,stageRun };
+      const waits=await prepareLocalWorkflowWaits(api,owner.cookie,password,stageRun);
+      return { ...changes, localRun,stageRun,waits };
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
+  await withoutLegacyAuth(()=>verifyWorkflowWaitRestart({dataDirectory,pool,password,fixture:workflowDraftWrites.waits}));
   const archiveBeforeReturn = readFileSync(workflowSource);
   const blockedDraftReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
   assert.equal(blockedDraftReturn.code, 1);
@@ -2376,6 +2378,104 @@ async function exerciseLocalStageRun(api,cookie,password,pool) {
       assert.equal(retired.status,200,retired.body);
     }
   }
+}
+
+async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},stageId}) {
+  const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
+  const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
+  const rights=['automations.manage','leads.view','leads.view_all','tags.manage'];
+  assert.equal((await grant(rights)).status,200);
+  const actor=await api('/api/auth/login',{email:readerEmail,password});
+  assert.equal(actor.status,200,actor.body);
+  const entries={};
+  const shapes=[
+    ['accepted',[{id:'tag',type:'tag',label:'Etiqueta após reiniciar 091'}]],
+    ['stageOnly',[{id:'stage',type:'stage',stageId}]],
+    ['obsolete',[{id:'tag',type:'tag',label:'Etiqueta de revisão retirada'}]],
+    ['revoked',[{id:'tag',type:'tag',label:'Etiqueta de ator revogado'}]],
+    ['invalid',[{id:'tag',type:'tag',label:'Etiqueta da tentativa revertida',next:'stage'},
+      {id:'stage',type:'stage',stageId:'etapa-invalida-091'}]]
+  ];
+  for(const [key,nodes] of shapes){
+    const draft=await api('/api/workflows',{name:'Espera sintética '+key,trigger:{type:'manual'},
+      graph:{start:'wait',nodes:[{id:'wait',type:'delay',seconds:6,next:nodes[0].id},...nodes]}},
+    cookie,{'Idempotency-Key':randomUUID()});
+    assert.equal(draft.status,201,draft.body);
+    const {id,version}=JSON.parse(draft.body).flow;
+    entries[key]={id,input:{leadId,version},commandId:randomUUID(),path:'/api/workflows/'+id+'/run'};
+  }
+  for(const [key,entry] of Object.entries(entries)){
+    const active=key==='revoked'?actor.cookie:cookie;
+    const submit=(commandId)=>api(entry.path,entry.input,active,{'Idempotency-Key':commandId});
+    const accepted=await submit(entry.commandId);
+    assert.equal(accepted.status,202,accepted.body);
+    const wait=JSON.parse(accepted.body);
+    assert.equal(wait.waiting,true);
+    assert.equal(wait.commandId,entry.commandId);
+    if(key==='accepted'){
+      const again=await submit(entry.commandId);
+      assert.equal(again.status,202,again.body);
+      assert.deepEqual(JSON.parse(again.body),wait);
+      assert.equal((await submit(randomUUID())).status,409);
+      const statusPath=entry.path+'?'+new URLSearchParams(entry.input);
+      const visible=await api(statusPath,undefined,cookie);
+      assert.equal(visible.status,200,visible.body);
+      assert.deepEqual(JSON.parse(visible.body),{receipt:wait});
+      const other=await api(statusPath,undefined,actor.cookie);
+      assert.equal(other.status,200,other.body);
+      assert.deepEqual(JSON.parse(other.body),{receipt:null});
+    }
+  }
+  const retired=await api('/api/workflows/'+entries.obsolete.id+'?drafts=1',{version:entries.obsolete.input.version},cookie,
+    {'Idempotency-Key':randomUUID()},'DELETE');
+  assert.equal(retired.status,200,retired.body);
+  assert.equal((await grant(rights.filter(value=>value!=='tags.manage'))).status,200);
+  return {entries,reader};
+}
+
+async function verifyWorkflowWaitRestart({dataDirectory,pool,password,fixture:{entries,reader}}) {
+  const expectedStates=[entries.accepted.commandId,entries.stageOnly.commandId].sort();
+  const read=()=>withWorkspaceTransaction(pool,'default',async tx=>(await tx.query(`
+    SELECT command_id,state FROM crm.operation_workflow_local_waits WHERE command_id=ANY($1::uuid[])`,
+  [Object.values(entries).map(value=>value.commandId)])).rows);
+  const before=await read();
+  assert.equal(before.length,5);
+  assert.ok(before.some(row=>row.command_id===entries.accepted.commandId&&row.state==='pending'));
+  await withServer(dataDirectory,null,async api=>{
+    await until(async()=>(await read()).every(row=>row.state!=='pending'),13000);
+    const rows=await read();
+    assert.deepEqual(rows.filter(row=>row.state==='applied').map(row=>row.command_id).sort(),expectedStates);
+    assert.equal(rows.filter(row=>row.state==='blocked').length,3);
+    const {cookie}=await api('/api/auth/login',{email:ownerEmail,password});
+    const replay=entry=>api(entry.path,entry.input,cookie,{'Idempotency-Key':entry.commandId});
+    const accepted=await replay(entries.accepted);
+    assert.equal(accepted.status,200,accepted.body);
+    entries.accepted.receipt=JSON.parse(accepted.body);
+    assert.equal(entries.accepted.receipt.tagSteps,1);
+    assert.deepEqual(JSON.parse((await replay(entries.accepted)).body),entries.accepted.receipt);
+    const discovered=await api(entries.accepted.path+'?'+new URLSearchParams(entries.accepted.input),undefined,cookie);
+    assert.equal(discovered.status,200,discovered.body);
+    assert.deepEqual(JSON.parse(discovered.body),{receipt:entries.accepted.receipt});
+    const stage=await replay(entries.stageOnly);
+    assert.equal(stage.status,200,stage.body);
+    assert.equal(JSON.parse(stage.body).stageChanged,false);
+    for(const key of ['obsolete','invalid']){
+      const blocked=await replay(entries[key]);
+      assert.equal(blocked.status,200,blocked.body);
+      assert.equal(JSON.parse(blocked.body).blocked,true);
+    }
+    const result=await api('/api/leads/'+entries.accepted.input.leadId,undefined,cookie);
+    assert.equal(result.status,200,result.body);
+    const {labels}=JSON.parse(result.body).lead;
+    assert.equal(labels.filter(label=>label==='Etiqueta após reiniciar 091').length,1);
+    assert.ok(!labels.some(label=>['Etiqueta de revisão retirada','Etiqueta de ator revogado','Etiqueta da tentativa revertida'].includes(label)));
+    assert.equal((await api('/api/team/'+reader.id,{permissions:reader.permissions},cookie,{},'PATCH')).status,200);
+    for(const [key,{id,input:{version}}] of Object.entries(entries)){
+      if(key==='obsolete')continue;
+      const retired=await api('/api/workflows/'+id+'?drafts=1',{version},cookie,{'Idempotency-Key':randomUUID()},'DELETE');
+      assert.equal(retired.status,200,retired.body);
+    }
+  },{demoWriter:true});
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
@@ -3033,11 +3133,13 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
     const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,stage_step,stage_revision,ciphertext
       FROM crm.operation_workflow_local_runs ORDER BY command_id`)).rows;
+    const localWaits=(await tx.query(`SELECT command_id,workflow_id,workflow_revision,state,due_at,closed_at,ciphertext
+      FROM crm.operation_workflow_local_waits ORDER BY command_id`)).rows;
     const emailLinks = (await tx.query(`SELECT message_batch_id,link_id,contact_id,ciphertext
       FROM crm.email_archived_lead_links ORDER BY message_batch_id`)).rows;
     const sessions = (await tx.query(`SELECT contact_id,sequence,opened_ciphertext,closed_ciphertext
       FROM crm.inbox_native_handling_sessions ORDER BY contact_id,sequence`)).rows;
-    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns, emailLinks, sessions };
+    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns,localWaits, emailLinks, sessions };
   })));
   const expected = await summarize(pool);
   const indexContents=db=>Promise.all([...workspaces, provisioned].map(({id})=>withWorkspaceTransaction(db,id,async tx=>
@@ -3091,6 +3193,10 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const moved=JSON.parse((await api('/api/leads/'+stageRun.input.leadId,undefined,signed.cookie,headers)).body).lead;
       assert.equal(moved.stage,stageRun.stageId);
       assert.equal(moved.labels.filter(label=>label===stageRun.label).length,1);
+      const waited=workflowDraftWrites.waits.entries.accepted;
+      const waitReplay=await api(waited.path,waited.input,signed.cookie,{...headers,'Idempotency-Key':waited.commandId});
+      assert.equal(waitReplay.status,200,waitReplay.body);
+      assert.deepEqual(JSON.parse(waitReplay.body),waited.receipt);
       await verifyNativeSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,savedReplyWrites);
       await verifySavedReplySimulation((path,body,cookie)=>api(path,body,cookie,headers),
         signed.cookie,workflowDraftWrites.saved.id,emailArchive.savedReplies.text);

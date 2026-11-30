@@ -8,6 +8,7 @@ import { simulateWorkflowGraph, validateGraph, validateWorkflowTrigger } from '.
 import { createRecordEncryption } from './record-encryption.js';
 import { postgresRecordId } from './postgres.js';
 import { readSavedReplyReferences } from './operation-saved-replies.js';
+import { createOperationWorkflowLocalWaits } from './operation-workflow-local-waits.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const expectedFields = ['name', 'graph', 'trigger', 'enabled', 'version'];
@@ -92,21 +93,25 @@ function draftView(row, fields) {
     version: Number.isSafeInteger(revision) ? revision : row.revision };
 }
 
-function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId, labelRevision, stageStep, stageRevision }) {
+function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId, labelRevision, stageStep, stageRevision, waitCommandId }) {
   return { workspaceId, purpose: 'operation-workflow-local-run',
-    recordId: JSON.stringify([commandId, id, revision, leadId, actorId, labelRevision, ...(stageStep ? [stageRevision] : [])]) };
+    recordId: JSON.stringify([commandId, id, revision, leadId, actorId, labelRevision, ...(stageStep ? [stageRevision] : []),
+      ...(waitCommandId ? [{waitCommandId}] : [])]) };
 }
 
 function localSteps(draft) {
   const nodes = draft.graph?.nodes ?? [];
   if (draft.trigger.type !== 'manual' || !nodes.some(node => ['tag','stage'].includes(node.type))
-    || nodes.length > 12 || nodes.some(node => !['tag','stage','stop'].includes(node.type))) {
-    throw new RequestError(409, 'Use um fluxo manual com até dez etiquetas, uma etapa e um encerramento opcional.');
+    || nodes.length > 13 || nodes.some(node => !['delay','tag','stage','stop'].includes(node.type))) {
+    throw new RequestError(409, 'Use um fluxo manual com espera inicial, até dez etiquetas e uma etapa.');
   }
   const graph = validateGraph(draft.graph);
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
   const steps = [];
-  for (let node = byId.get(graph.start); node && node.type !== 'stop'; node = byId.get(node.next)) {
+  const first=byId.get(graph.start);
+  const delay=first?.type==='delay' ? first.seconds : null;
+  for (let node = delay===null ? first : byId.get(first.next); node && node.type !== 'stop'; node = byId.get(node.next)) {
+    if(node.type==='delay')throw new RequestError(409,'Coloque uma única espera no começo do fluxo.');
     if (node.type==='tag' && (!node.label.isWellFormed() || /[\u0000-\u001f\u007f]/.test(node.label))) {
       throw new RequestError(400, 'Informe etiquetas válidas no fluxo.');
     }
@@ -115,16 +120,18 @@ function localSteps(draft) {
   const tagSteps = steps.filter(node => node.type==='tag').length;
   const stageSteps = steps.length - tagSteps;
   if (!steps.length || tagSteps>10 || stageSteps>1) throw new RequestError(409,'Use até dez etiquetas e uma etapa por execução.');
-  return { steps, tagSteps, stageStep:stageSteps===1 };
+  return { steps, tagSteps, stageStep:stageSteps===1,delay };
 }
 
 function requireLocalEffects(member, { tags, stage }) {
   if (tags && !hasPermission(member, 'tags.manage')) throw new RequestError(403,'Seu acesso não permite aplicar etiquetas por automação.');
   if (stage && !hasPermission(member, 'leads.edit')) throw new RequestError(403,'Seu acesso não permite mover a etapa por automação.');
 }
+const waitResult=wait=>({commandId:wait.commandId,waiting:true,dueAt:new Date(Number(wait.dueAt)).toISOString()});
 
 export function createOperationWorkflowDrafts(keyProvider) {
   const encryption = createRecordEncryption(keyProvider);
+  const waits = createOperationWorkflowLocalWaits(keyProvider);
   const open = (workspaceId, row) => encryption.open(context(workspaceId, row, 'operation-workflow-draft'), row);
   const read = async (tx, workspaceId, id) => (await tx.query(`SELECT ${contents} ${current}
     WHERE d.workspace_id=$1 AND d.id=$2`, [workspaceId, id])).rows[0];
@@ -151,7 +158,11 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const replies = await readSavedReplyReferences(tx, keyProvider, workspaceId, references);
       return simulateWorkflowGraph(draft.graph, inputs, id => replies.get(id), simulationBudget);
     },
-    async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { editLabels, moveStage }) {
+    latestLocalWaitCommand(tx,workspaceId,actor,{id,version,leadId}) {
+      return waits.latestCommand(tx,workspaceId,{id,revision:String(version),leadId:postgresRecordId(leadId),actorId:actor.id});
+    },
+    async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { editLabels, moveStage },
+      {pending=null,replayOnly=false}={}) {
       if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite executar automações.');
       const requested = { id, revision: String(version), leadId: postgresRecordId(leadId), commandId, actorId: member.id };
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
@@ -159,19 +170,41 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const { rows: [saved] } = await tx.query(`SELECT workflow_id AS id, workflow_revision::text AS revision,
           contact_id::text AS "leadId", actor_user_id AS "actorId", command_id AS "commandId", envelope_version AS version,
           label_revision::text AS "labelRevision",stage_step AS "stageStep",stage_revision::text AS "stageRevision",
+          wait_command_id AS "waitCommandId",
           key_id AS "keyId", nonce, tag, ciphertext
         FROM crm.operation_workflow_local_runs WHERE workspace_id=$1 AND command_id=$2`, [workspaceId, commandId]);
       if (saved) {
         if (Object.keys(requested).some(key => saved[key] !== requested[key])) throw conflict();
         requireLocalEffects(member,{tags:saved.labelRevision!==null,stage:saved.stageStep});
+        if(saved.waitCommandId){
+          const evidence=await waits.read(tx,workspaceId,saved.waitCommandId);
+          if(evidence?.state!=='applied'||Object.keys(requested).some(key=>evidence[key]!==requested[key])
+            ||evidence.tags!==(saved.labelRevision!==null)||evidence.stage!==saved.stageStep)throw invalid();
+        }
         return { commandId, ...(await encryption.open(localRunContext(workspaceId, saved), saved)) };
       }
+      const waiting=pending??await waits.read(tx,workspaceId,commandId);
+      if(waiting){
+        if(Object.keys(requested).some(key=>waiting[key]!==requested[key]))throw conflict();
+        requireLocalEffects(member,waiting);
+        if(waiting.state==='blocked'&&!pending)return {commandId,blocked:true,completedAt:new Date(Number(waiting.closedAt)).toISOString()};
+        if(waiting.state!=='pending')throw invalid();
+        if(!pending)return waitResult(waiting);
+      }
+      if(replayOnly)return null;
       await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId, id]);
       const row = await read(tx, workspaceId, id);
       if (!row || row.retired) throw unavailable();
       if (row.revision !== requested.revision) throw new RequestError(409, 'A automação mudou. Reabra o rascunho.');
-      const {steps,tagSteps,stageStep}=localSteps(decodeDetails(await open(workspaceId, row)));
-      requireLocalEffects(member,{tags:tagSteps>0,stage:stageStep});
+      const {steps,tagSteps,stageStep,delay}=localSteps(decodeDetails(await open(workspaceId, row)));
+      const rights={tags:tagSteps>0,stage:stageStep};
+      requireLocalEffects(member,rights);
+      if(delay!==null&&!pending){
+        const wait=await waits.enqueue(tx,workspaceId,requested,{...rights,seconds:delay},Date.now());
+        return waitResult(wait);
+      }
+      if(pending&&(delay===null||pending.tags!==rights.tags||pending.stage!==rights.stage
+        ||Number(pending.dueAt)-Number(pending.queuedAt)!==delay*1000))throw invalid();
       let tagIndex=0,stageRevision=null;
       for (const step of steps) {
         if(step.type==='stage')stageRevision=await moveStage(step,commandId);
@@ -183,13 +216,47 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const labelRevision=label?.labelRevision??null;
       if ((tagSteps>0 && labelRevision===null) || (stageStep && stageRevision===undefined)) throw invalid();
       const result = { tagSteps, completedAt: new Date().toISOString(), ...(stageStep && {stageChanged:stageRevision!==null}) };
-      const sealed = await encryption.seal(localRunContext(workspaceId, { ...requested, labelRevision, stageStep, stageRevision }), result);
+      const waitCommandId=pending ? commandId : null;
+      const sealed = await encryption.seal(localRunContext(workspaceId,
+        { ...requested, labelRevision, stageStep, stageRevision,waitCommandId }), result);
       await tx.query(`INSERT INTO crm.operation_workflow_local_runs
         (workspace_id,command_id,workflow_id,workflow_revision,contact_id,label_revision,actor_user_id,envelope_version,key_id,nonce,tag,ciphertext,
-          stage_step,stage_revision)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [workspaceId, commandId, id, requested.revision,
-        requested.leadId, labelRevision, member.id, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext,stageStep,stageRevision]);
+          stage_step,stage_revision,wait_command_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, [workspaceId, commandId, id, requested.revision,
+        requested.leadId, labelRevision, member.id, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext,
+        stageStep,stageRevision,waitCommandId]);
       return { commandId, ...result };
+    },
+    async processLocalWaitInTransaction(tx,workspaceId,run) {
+      const now=Date.now();
+      const reserved=await waits.claim(tx,workspaceId,now);
+      if(!reserved)return null;
+      let pending,decision;
+      await tx.query('SAVEPOINT workflow_wait_effects');
+      try {
+        pending=await waits.open(workspaceId,reserved);
+        await run({id:pending.id,leadId:Number(pending.leadId),version:pending.revision,commandId:pending.commandId},
+          pending.actorId,{pending});
+        await waits.resolve(tx,workspaceId,pending,'applied',Math.max(now,Date.now()));
+        await tx.query('SET CONSTRAINTS ALL IMMEDIATE');
+        decision='applied';
+      } catch(error) {
+        await tx.query('ROLLBACK TO SAVEPOINT workflow_wait_effects');
+        if(pending&&[400,403,404,409].includes(error?.status)){
+          try {
+            await waits.resolve(tx,workspaceId,pending,'blocked',Math.max(now,Date.now()));
+            decision='blocked';
+          } catch {
+            await tx.query('ROLLBACK TO SAVEPOINT workflow_wait_effects');
+          }
+        }
+        if(!decision){
+          await waits.defer(tx,workspaceId,reserved,Math.max(now,Date.now()));
+          decision='retry';
+        }
+      }
+      await tx.query('RELEASE SAVEPOINT workflow_wait_effects');
+      return decision;
     },
     async listInTransaction(tx, workspaceId, after = null) {
       const size = 50;

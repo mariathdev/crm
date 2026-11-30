@@ -150,7 +150,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
                     "workflow_runs", "workflow_run_directory", "operation_workflow_drafts", "operation_workflow_draft_revisions",
-                    "operation_workflow_local_runs",
+                    "operation_workflow_local_runs", "operation_workflow_local_waits",
                     "inbox_native_handling_heads", "inbox_native_handling_sessions",
                     "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments",
                     "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
@@ -158,6 +158,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         synthetic_values = ("Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
                             "clique-sintetico-cifrado", "origem-sintetica-inicial", "origem-sintetica-final", "Etiqueta durável sintética 085",
                             "Conversa sintética para automação de etapa", "Etiqueta sintética de etapa", "etapa-workflow-fixture-090",
+                            "Etiqueta após reiniciar 091",
                             "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -210,9 +211,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_company_archive_material_removal_state",), (b"operation_company_archive_material_state_fk",)),
             ((b"workflow_definitions", b"workflow_runs", b"workflow_run_directory"), (b"workflow_definition_directory_parent_fk",)),
             ((b"workflow_runs",), (b"workflow_run_directory_parent_fk",)),
-            ((b"operation_workflow_draft_revisions",), (b"operation_workflow_draft_current_fk", b"operation_workflow_local_run_revision_fk")),
+            ((b"operation_workflow_draft_revisions",), (b"operation_workflow_draft_current_fk", b"operation_workflow_local_run_revision_fk",
+                                                        b"operation_workflow_local_wait_revision_fk")),
             ((b"inbox_contact_label_history",), (b"operation_workflow_local_run_label_fk",)),
-            ((b"operation_workflow_local_runs",), (b"inbox_contact_label_workflow_receipt_fk",)),
+            ((b"operation_workflow_local_runs",), (b"inbox_contact_label_workflow_receipt_fk",b"operation_workflow_local_wait_result_fk",
+                                                  b"inbox_stage_move_workflow_receipt_fk")),
             ((b"email_archived_lead_links",), (b"email_archived_lead_current_fk",)),
             ((b"inbox_native_handling_heads",), (b"inbox_native_handling_session_head_fk", b"inbox_native_handling_current_head")),
             ((b"inbox_native_handling_sessions",), (b"inbox_native_handling_head_session_fk", b"inbox_native_handling_current_head")),
@@ -280,6 +283,40 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro falhou antes de conferir o recibo ausente da etapa.") from failure
         else:
             raise RuntimeError("O restauro aceitou a movimentação de uma automação sem seu recibo.")
+        applied_waits = {line.split(b", ", 9)[1]: line for line in dump.splitlines(keepends=True)
+                         if line.startswith(b"INSERT INTO crm.operation_workflow_local_waits ")
+                         and line.split(b", ", 9)[8] == b"'applied'"}
+        stage_wait_receipts = [line for line in dump.splitlines(keepends=True)
+                               if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
+                               and line.split(b", ", 6)[1] in applied_waits
+                               and line.split(b", ", 6)[5] == b"NULL"]
+        if len(applied_waits) != 2 or len(stage_wait_receipts) != 1:
+            raise RuntimeError("A cópia precisa conter duas esperas aplicadas, uma sem etiquetas.")
+        stage_wait_receipt = stage_wait_receipts[0]
+        stage_wait = applied_waits[stage_wait_receipt.split(b", ", 2)[1]]
+        for removed, constraint in ((stage_wait_receipt,b"operation_workflow_local_wait_result_fk"),
+                                    (stage_wait,b"operation_workflow_local_run_wait_fk")):
+            try:
+                run(*restore, input=dump.replace(removed,b"",1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as failure:
+                if constraint not in failure.stderr:
+                    raise RuntimeError("O restauro falhou antes de conferir a referência da espera.") from failure
+            else:
+                raise RuntimeError("O restauro aceitou uma espera aplicada sem sua referência.")
+        actor = stage_wait.split(b", ", 6)[5]
+        another_actor = next((line.split(b", ", 6)[5] for line in dump.splitlines()
+                              if line.startswith(b"INSERT INTO crm.operation_workflow_local_waits ")
+                              and line.split(b", ", 6)[5] != actor), None)
+        if not another_actor:
+            raise RuntimeError("A cópia precisa conter uma espera de outro operador.")
+        mismatched_wait = stage_wait.replace(actor,another_actor,1)
+        try:
+            run(*restore, input=dump.replace(stage_wait,mismatched_wait,1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if all(name not in failure.stderr for name in (b"operation_workflow_local_wait_result_fk",b"operation_workflow_local_run_wait_fk")):
+                raise RuntimeError("O restauro falhou antes de conferir o ator da espera.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou uma espera e um recibo com atores diferentes.")
         handling_rows = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_native_handling_sessions ")]
         third_session = [line for line in handling_rows if line.split(b", ", 3)[2] == b"3"]

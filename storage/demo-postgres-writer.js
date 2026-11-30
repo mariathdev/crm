@@ -144,6 +144,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await holder.query('SELECT stage_step FROM crm.operation_workflow_local_runs LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_native_handling_sessions LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
@@ -437,7 +438,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const workflowRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(logs|test|run))?)?$/.exec(path);
       if (workflowRoute) {
         const [, id, action] = workflowRoute;
-        if (method === 'GET' && (!action || action === 'logs')) return;
+        if (method === 'GET' && (!action || ['logs','run'].includes(action))) return;
         if (method === 'POST' && (!id || ['test', 'run'].includes(action))) return;
         if (['PUT','DELETE'].includes(method) && id && !action) return;
       }
@@ -747,7 +748,33 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             { includeArchivePointer: true }))[0]
         };
       }
+      async function executeLocalWorkflow(tx,command,actor,resume) {
+        if(!actor || !hasPermission(actor,'automations.manage'))throw new RequestError(403,'Seu acesso não permite executar automações.');
+        const lead=await loadLeadInTransaction(tx,command.leadId,
+          {lock:true,commercial:true,canRead:candidate=>canAccessLead(actor,candidate)});
+        if(!lead)throw new RequestError(404,'Lead indisponível para este acesso.');
+        if(lead.channel!=='demo'||lead.created_source!==nativeDemoContactSource){
+          throw new RequestError(409,'Escolha um contato criado na conversa de demonstração.');
+        }
+        return workflowDrafts.runLocalInTransaction(tx,workspaceId,actor,command,{
+          editLabels:(step,execution)=>display.editLabels(tx,workspaceId,command.leadId,actor.id,step,execution),
+          async moveStage(step,commandId) {
+            if(step.pipelineId&&step.pipelineId!==lead.pipeline_id){
+              throw new RequestError(409,'Escolha uma etapa do funil atual desta conversa.');
+            }
+            const moved=await changeCommercialPosition(tx,command.leadId,lead,{stage:step.stageId},actor,commandId);
+            return moved.stageRevision;
+          }
+        },resume);
+      }
       let ticking = false, pendingUpdate;
+      let tickingWorkflowWaits=false,lastWorkflowFailure=0;
+      function reportWaitFailure() {
+        if(Date.now()-lastWorkflowFailure>=60000) {
+          lastWorkflowFailure=Date.now();
+          console.error('Falha ao conciliar a espera de automação.');
+        }
+      }
       const archiveMailEvent = () => `event: archived-email\ndata: ${archiveMailEpoch}\n\n`;
       function publishUpdate() {
         if (pendingUpdate || !subscribers.size) return;
@@ -795,25 +822,28 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             workflowDrafts.simulateInTransaction(tx, workspaceId, await requireEditor(tx), id, input));
         },
         runLocalWorkflow(command, requireActor) {
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-            const actor = await requireActor(tx);
-            const lead = await loadLeadInTransaction(tx, command.leadId,
-              { lock: true, commercial: true, canRead: candidate => canAccessLead(actor, candidate) });
-            if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
-            if (lead.channel !== 'demo' || lead.created_source !== nativeDemoContactSource) {
-              throw new RequestError(409, 'Escolha um contato criado na conversa de demonstração.');
-            }
-            return workflowDrafts.runLocalInTransaction(tx, workspaceId, actor, command, {
-              editLabels:(step,execution)=>display.editLabels(tx,workspaceId,command.leadId,actor.id,step,execution),
-              async moveStage(step,commandId) {
-                if(step.pipelineId&&step.pipelineId!==lead.pipeline_id) {
-                  throw new RequestError(409,'Escolha uma etapa do funil atual desta conversa.');
-                }
-                const moved=await changeCommercialPosition(tx,command.leadId,lead,{stage:step.stageId},actor,commandId);
-                return moved.stageRevision;
-              }
-            });
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>executeLocalWorkflow(tx,command,await requireActor(tx)));
+        },
+        readLocalWorkflowWait(command,requireActor) {
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+            const actor=await requireActor(tx);
+            if(!await canReadArchivedLead(tx,actor)(command.leadId))throw new RequestError(404,'Lead indisponível para este acesso.');
+            const commandId=await workflowDrafts.latestLocalWaitCommand(tx,workspaceId,actor,command);
+            return commandId ? executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true}) : null;
           });
+        },
+        async tickWorkflowWaits() {
+          if(tickingWorkflowWaits)return;
+          tickingWorkflowWaits=true;
+          try {
+            const decision=await withWorkspaceTransaction(writerPool,workspaceId,async tx=>
+              workflowDrafts.processLocalWaitInTransaction(tx,workspaceId,async (command,actorId,resume)=>
+                executeLocalWorkflow(tx,command,await auth.workspaceUser(workspaceId,actorId,tx),resume)));
+            if(decision==='applied')publishUpdate();
+            if(decision==='retry')reportWaitFailure();
+          } catch {
+            reportWaitFailure();
+          } finally { tickingWorkflowWaits=false; }
         },
         readSavedReplyArchive({ after, id }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {

@@ -622,19 +622,27 @@ const server=createServer(async(request,response)=>{
         return json(response,200,preview);
       }
       if(action==='run'){
-        if(method!=='POST'||!runtime.runLocalWorkflow)throw new RequestError(405,'Método indisponível para automações.');
-        const input=await readWorkspaceJson(request,4096);
+        if(!['GET','POST'].includes(method)||!runtime.runLocalWorkflow)throw new RequestError(405,'Método indisponível para automações.');
+        const input=method==='GET' ? Object.fromEntries(params) : await readWorkspaceJson(request,4096);
         const commandId=request.headers['idempotency-key'];
-        const {leadId,version}=input;
+        const leadId=method==='GET' && /^[1-9][0-9]{0,15}$/.test(input.leadId??'') ? Number(input.leadId) : input.leadId;
+        const revision=typeof input.version==='string'||Number.isSafeInteger(input.version)?String(input.version):'';
         if(Object.keys(input).some(key=>!['leadId','version'].includes(key))||!Number.isSafeInteger(leadId)||leadId<1
-          ||!(/^([1-9][0-9]{0,18})$/).test(typeof version==='string'||Number.isSafeInteger(version)?String(version):'')
-          ||typeof commandId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(commandId)){
-          throw new RequestError(400,'Informe o contato, a versão e a chave da execução.');
+          ||!(/^[1-9][0-9]{0,18}$/).test(revision)||BigInt(revision)>9223372036854775807n){
+          throw new RequestError(400,'Informe o contato e a versão da automação.');
         }
-        const receipt=await runtime.runLocalWorkflow({id,leadId,version,commandId},requireViewer);
+        if(method==='GET'){
+          const receipt=await runtime.readLocalWorkflowWait({id,leadId,version:revision},requireViewer);
+          await requireCurrentLead(leadId);
+          return json(response,200,{receipt});
+        }
+        if(typeof commandId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(commandId)){
+          throw new RequestError(400,'Informe a chave da execução.');
+        }
+        const receipt=await runtime.runLocalWorkflow({id,leadId,version:revision,commandId},requireViewer);
         await requireCurrentLead(leadId);
-        publishUpdate();
-        return json(response,200,receipt);
+        if(!receipt.waiting&&!receipt.blocked)publishUpdate();
+        return json(response,receipt.waiting?202:200,receipt);
       }
       if(!action&&runtime.mutateWorkflowDraft&&(['PUT','DELETE'].includes(method)&&id||method==='POST'&&!id)){
         const input=await readWorkspaceJson(request,512*1024);
@@ -1322,6 +1330,7 @@ server.listen(port,bindAddress,()=>{
    for (const { id } of auth.allWorkspaces()) getRuntime(id);
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickTaskAlerts().catch(()=>console.error('Falha ao conciliar alertas de tarefas.'));},1500).unref();
+   setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickWorkflowWaits();},1000).unref();
    setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
