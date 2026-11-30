@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 241
-  completed_plans: 240
+  total_plans: 243
+  completed_plans: 241
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 8 of 8 (Avaliação independente e lançamento)
-Plan: 08-15 · candidato PostgreSQL 137
+Phase: 7 of 8 (Operação e recuperação)
+Plan: 07-36 · prova de falha do PITR e restauro integral
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-31, 06-01 a 06-27, 07-01 a 07-34 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-31, 06-01 a 06-27, 07-01 a 07-35 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — A VPS roda 368af9b com PostgreSQL 18.7 no esquema 136. Os restauros lógicos e o exercício físico cifrado passaram na VPS. A prévia local fc637e6 confirmou o esquema 137. O CI hospedado recusou iniciar a nova revisão por cobrança ou limite da conta.
+Last activity: 2026-11-29 — A VPS roda 368af9b com PostgreSQL 18.7 no esquema 136. A prévia 137 voltou após o reinício do Docker e passou a persistência. O ensaio com duas empresas confirmou 1.600 requisições sem erro. O CI 46509245235 recusou iniciar por cobrança ou limite. A regressão isolada encontrou uma corrida na prova sem WAL.
 
 ## Próxima sessão
 

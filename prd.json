@@ -3215,7 +3215,33 @@
       ],
       "priority": 249,
       "passes": false,
-      "notes": "Plano 08-15. GitHub Actions recusou iniciar o CI 46506226822 por cobrança ou limite. Prévia local 137 verificada; a VPS continua no 136 aprovado."
+      "notes": "Plano 08-15. O CI 46509245235 de 33bcc3c terminou antes de qualquer etapa por cobrança ou limite. Imagem 137 preparada, guarda de retorno verificada e VPS no 136 aprovado."
+    },
+    {
+      "id": "OPS-38",
+      "title": "Medir a carga mista com PostgreSQL 137",
+      "description": "Medir latência e comportamento de duas empresas no ambiente sintético descartável.",
+      "acceptanceCriteria": [
+        "Observar leitura, entrada, envio, repetição e métricas de contato.",
+        "Conferir isolamento da assinatura SSE e do quadro.",
+        "Registrar contagens, erros e p95 em ambos os contextos."
+      ],
+      "priority": 250,
+      "passes": true,
+      "notes": "Plano 07-35. 1.600 requisições, 16 operadores sintéticos, zero erro e isolamento SSE confirmado."
+    },
+    {
+      "id": "OPS-39",
+      "title": "Confirmar falha inequívoca do PITR sem WAL",
+      "description": "Observar a recusa efetiva da recuperação e medir a jornada integral de restauro HTTP.",
+      "acceptanceCriteria": [
+        "Recuperar até o ponto escolhido e conferir isolamento.",
+        "Recusar o destino sem WAL com erro FATAL específico.",
+        "Conservar as verificações da cópia lógica HTTP e das filas."
+      ],
+      "priority": 251,
+      "passes": false,
+      "notes": "Plano 07-36. Retestes PostgreSQL em andamento."
     }
   ]
 }
