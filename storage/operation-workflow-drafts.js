@@ -137,7 +137,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
 
   async function recordHttpRun(tx,workspaceId,member,requested,step,selectPublication,reauthorizePublication) {
     requireWorkflowHttp(member);
-    const selected=await selectPublication(Object.freeze({workspaceId,workflowId:requested.id,revision:requested.revision,
+    const selected=selectPublication(Object.freeze({workspaceId,workflowId:requested.id,revision:requested.revision,
       actorId:requested.actorId,url:step.url,signal:step.signal}));
     if(!selected)throw new RequestError(409,'O destino desta automação está indisponível.');
     const target=checkedWorkflowHttpDestination(selected);
@@ -157,6 +157,18 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
   }
 
   return {
+    async selectCurrentHttpTarget(tx,workspaceId,intent,member,selectPublication) {
+      if (member?.id!==intent.actorId || !hasPermission(member,'automations.manage') ||
+        !hasPermission(member,'integrations.manage')) return null;
+      const row=await read(tx,workspaceId,intent.workflowId);
+      if (!row || row.retired || row.revision!==intent.revision) return null;
+      const draft=decodeDetails(await open(workspaceId,row));
+      const step=draft.trigger.type==='manual' && admittedWorkflowHttpNode(draft.graph);
+      if (!step) return null;
+      const selected=selectPublication(Object.freeze({workspaceId,workflowId:intent.workflowId,revision:intent.revision,
+        actorId:intent.actorId,url:step.url,signal:step.signal}));
+      return selected ? checkedWorkflowHttpDestination(selected) : null;
+    },
     async verifyRestoredRuns(tx,workspaceId) {
       return withBatchRecordEncryption(keyProvider,async records=>{
         let after=null;

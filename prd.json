@@ -2746,8 +2746,34 @@
         "Preservar a tentativa interrompida e separar a pausa da incerteza."
       ],
       "priority": 213,
+      "passes": true,
+      "notes": "Plano 04-116. PostgreSQL 129, sete intenções em duas empresas, disputa, timeout e cópia verificados."
+    },
+    {
+      "id": "PROV-18",
+      "title": "Validar automação com receptor HTTPS controlado",
+      "description": "Ligar o destino pinado e a revisão autorizada ao executor do PostgreSQL.",
+      "acceptanceCriteria": [
+        "Receber somente o sinal sintético e as coordenadas de recibo.",
+        "Revalidar a revisão após o handshake.",
+        "Conservar a incerteza depois de reiniciar."
+      ],
+      "priority": 214,
       "passes": false,
-      "notes": "Plano 04-116. Reserva e recibo no esquema 129 em verificação."
+      "notes": "Plano 06-18 em verificação com HTTPS local."
+    },
+    {
+      "id": "QA-24",
+      "title": "Conferir a publicação de automação pelo estúdio",
+      "description": "Dar ao operador o desfecho autenticado e conservar o foco com teclado.",
+      "acceptanceCriteria": [
+        "Exibir confirmação e incerteza no Chromium a 390 px.",
+        "Conservar o desfecho ao reabrir e a mesma chave da ação entre abas.",
+        "Descartar respostas de outra revisão, sessão ou contato."
+      ],
+      "priority": 215,
+      "passes": false,
+      "notes": "Plano 05-24 em verificação junto ao receptor controlado."
     }
   ]
 }

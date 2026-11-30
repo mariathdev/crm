@@ -59,6 +59,7 @@ import { createOperationCompanyMaterials } from './operation-company-materials.j
 import { deterministicImportBatchId } from './import-batches.js';
 import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
 import { readArchivedWorkflowHistory } from './workflow-runs.js';
+import { createWorkflowHttpDispatch } from './workflow-http-dispatch.js';
 import { createWorkflowHttpOutbox } from './workflow-http-outbox.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createOperationCampaigns } from './operation-campaigns.js';
@@ -115,7 +116,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -138,6 +139,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (workflowValidationTarget !== undefined && typeof workflowValidationTarget !== 'function') {
     throw new TypeError('Informe o destino de automação de validação.');
+  }
+  if (workflowValidationRelay !== undefined && (typeof workflowValidationRelay !== 'function' || !workflowValidationTarget)) {
+    throw new TypeError('O receptor da automação exige um destino de validação.');
   }
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
@@ -205,7 +209,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.calendar_effect_outbox LIMIT 0');
     await holder.query('SELECT 1 FROM crm.calendar_effect_attempts LIMIT 0');
     await holder.query('SELECT publication_id FROM crm.operation_workflow_local_runs LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.workflow_http_outbox LIMIT 0');
+    await holder.query('SELECT attempt_id FROM crm.workflow_http_outbox LIMIT 0');
     await holder.query('SELECT 1 FROM crm.oauth_validation_grants LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
@@ -239,9 +243,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       WHERE convalidated AND (
         conrelid='crm.operation_workflow_local_runs'::regclass AND conname IN
           ('operation_workflow_local_run_publication_check','workflow_run_required_publication_fk')
-        OR conrelid='crm.workflow_http_outbox'::regclass AND conname='workflow_http_run_fk'
+        OR conrelid='crm.workflow_http_outbox'::regclass AND conname IN
+          ('workflow_http_run_fk','workflow_http_attempt_state')
       )`);
-    if (workflowConstraints.rowCount!==3) throw Object.assign(new Error('Aplique a migração das execuções de automação.'),
+    if (workflowConstraints.rowCount!==4) throw Object.assign(new Error('Aplique a migração das execuções de automação.'),
       { code: 'POSTGRES_MIGRATION_REQUIRED' });
     await holder.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_pipeline_activation_heads LIMIT 0');
@@ -342,6 +347,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarEvents = createOperationCalendarEvents(keyProvider, calendarPublication);
   const calendarDispatch = createCalendarEffectDispatch({ pool:writerPool,keyProvider,outbox:calendarPublication });
   const workflowHttpOutbox=createWorkflowHttpOutbox(keyProvider);
+  const dispatchWorkflowHttp=workflowValidationRelay && createWorkflowHttpDispatch({pool:writerPool,outbox:workflowHttpOutbox});
   const workflowDrafts = createOperationWorkflowDrafts(keyProvider,workflowHttpOutbox);
   const pipelineRouting = createOperationPipelineRouting(keyProvider);
   const pipelineActivation = createOperationPipelineActivation(keyProvider);
@@ -537,9 +543,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async prepareRestoredAuth() {
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused } = await withPostgresTransaction(writerPool, async tx => {
+      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
-        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0, whatsappReceipts = 0, oauthCancelled = 0, exchangesPaused = 0, grantsPaused = 0, calendarPublicationsPaused = 0, calendarAttemptsPaused = 0, workflowEffectsPaused = 0;
+        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0, whatsappReceipts = 0, oauthCancelled = 0, exchangesPaused = 0, grantsPaused = 0, calendarPublicationsPaused = 0, calendarAttemptsPaused = 0, workflowEffectsPaused = 0, workflowAttemptsUncertain = 0;
         const imap = { verifiedGenerations: 0, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 0 };
         const imapEncryption = createRecordEncryption(keyProvider);
         for (const { id } of identity.allWorkspaces()) {
@@ -555,7 +561,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           calendarAttemptsPaused += await calendarDispatch.reconcile(tx,id,true);
           calendarPublicationsPaused += await calendarPublication.pauseRestored(tx, id, calendarEvents.verifyPublicationRevision);
           await workflowDrafts.verifyRestoredRuns(tx,id);
-          workflowEffectsPaused += await workflowHttpOutbox.pauseRestored(tx,id);
+          const workflowCopy=await workflowHttpOutbox.reconcile(tx,id,{restored:true});
+          workflowEffectsPaused += workflowCopy.paused;
+          workflowAttemptsUncertain += workflowCopy.uncertain;
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
           outboundHeld += await outboundEmail.prepareRestore(tx, id);
@@ -578,14 +586,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused };
+        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
       return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true,
         ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}),
         ...(whatsappCatalogs ? { whatsappCatalogs } : {}), ...(whatsappSessions ? { whatsappSessions } : {}),
         ...(whatsappReceipts ? { whatsappReceipts } : {}), ...(oauthCancelled ? { oauthCancelled } : {}), ...(exchangesPaused ? { exchangesPaused } : {}),
-        ...(grantsPaused ? { grantsPaused } : {}), ...(calendarPublicationsPaused ? { calendarPublicationsPaused } : {}), ...(calendarAttemptsPaused ? { calendarAttemptsPaused } : {}), ...(workflowEffectsPaused?{workflowEffectsPaused}:{}) };
+        ...(grantsPaused ? { grantsPaused } : {}), ...(calendarPublicationsPaused ? { calendarPublicationsPaused } : {}), ...(calendarAttemptsPaused ? { calendarAttemptsPaused } : {}), ...(workflowEffectsPaused?{workflowEffectsPaused}:{}),
+        ...(workflowAttemptsUncertain?{workflowAttemptsUncertain}:{}) };
     },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
@@ -1088,6 +1097,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const state=await calendarDispatch.readState(tx,workspaceId,blocker,prior.attemptId);
         return state==='cancelled'?'blocked':state==='confirmed'?'queued':state;
       }
+      async function authorizeWorkflowHttp(tx,intent,target) {
+        const member=await auth.workspaceUser(workspaceId,intent.actorId,tx);
+        if (member?.id!==intent.actorId || !hasPermission(member,'automations.manage') ||
+          !hasPermission(member,'integrations.manage')) return false;
+        const lead=await loadLeadInTransaction(tx,intent.leadId,{lock:true,commercial:true,
+          canRead:scope=>canAccessLead(member,scope)});
+        if (!lead || lead.channel!=='demo' || lead.created_source!==nativeDemoContactSource || lead.optedOut || lead.handoff) return false;
+        const current=await workflowDrafts.selectCurrentHttpTarget(tx,workspaceId,intent,member,workflowValidationTarget);
+        return Boolean(current && Object.keys(target).every(key=>target[key]===current[key]));
+      }
       function calendarEventRights(tx, member) {
         return {
           readCalendar: id => calendarRecords.readInTransaction(tx, workspaceId, member, id),
@@ -1196,7 +1215,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           }
         },resume);
       }
-      let ticking = false, pendingUpdate, lastCalendarFailureAt = 0;
+      let ticking = false, pendingUpdate, lastCalendarFailureAt = 0, lastWorkflowHttpFailureAt = 0;
       let tickingWorkflowWaits=false,lastWorkflowFailure=0;
       function reportWaitFailure() {
         if(Date.now()-lastWorkflowFailure>=60000) {
@@ -2312,6 +2331,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 if(Date.now()-lastCalendarFailureAt>=60000){
                   lastCalendarFailureAt=Date.now();
                   console.error('Falha ao processar a publicação de agenda.');
+                }
+              }
+            }
+            if (dispatchWorkflowHttp) {
+              try {
+                const {uncertain} = await withWorkspaceTransaction(writerPool,workspaceId,tx=>workflowHttpOutbox.reconcile(tx,workspaceId));
+                if (await dispatchWorkflowHttp(workspaceId,authorizeWorkflowHttp,workflowValidationRelay) || uncertain) publishUpdate();
+              } catch {
+                if (Date.now()-lastWorkflowHttpFailureAt>=60000) {
+                  lastWorkflowHttpFailureAt=Date.now();
+                  console.error('Falha ao processar a publicação de automação.');
                 }
               }
             }

@@ -1,11 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { withBatchRecordEncryption } from './record-encryption.js';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const columns=`id,workflow_id AS "workflowId",workflow_revision::text AS revision,contact_id::text AS "leadId",
-  actor_id AS "actorId",state,created_at AS "createdAt",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
+  actor_id AS "actorId",state,created_at AS "createdAt",attempt_id AS "attemptId",
+  started_at AS "startedAt",ended_at AS "endedAt",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
 const invalid=()=>Object.assign(new Error('O comprovante do efeito de automação diverge.'),{code:'WORKFLOW_HTTP_EFFECT_INVALID'});
 const coordinates=(workspaceId,row)=>({workspaceId,purpose:'workflow-http-intent',
-  recordId:JSON.stringify([row.id,row.workflowId,row.revision,row.leadId,row.actorId,row.state,row.createdAt.toISOString()])});
+  recordId:JSON.stringify([row.id,row.workflowId,row.revision,row.leadId,row.actorId,row.state,row.createdAt.toISOString(),
+    ...(row.attemptId?[row.attemptId,row.startedAt.toISOString(),row.endedAt?.toISOString()??null]:[])])});
+const referencePattern=/^[A-Za-z0-9_.:-]{1,160}$/;
+const validReference=value=>typeof value==='string' && referencePattern.test(value);
 const values=sealed=>[sealed.version,sealed.keyId,sealed.nonce,sealed.tag,sealed.ciphertext];
 
 export function admittedWorkflowHttpNode(graph) {
@@ -40,41 +45,108 @@ export function createWorkflowHttpOutbox(keyProvider) {
     [workspaceId,row.id,row.workflowId,row.revision,row.leadId,row.actorId,row.state,row.createdAt,...values(sealed)]);
   }
 
+  async function open(encryption,workspaceId,row) {
+    const value=await encryption.open(coordinates(workspaceId,row),row);
+    if(!row.attemptId)return {target:checkedWorkflowHttpDestination(value),reference:null};
+    if(!value || Object.keys(value).length!==2 ||
+      (row.state==='confirmed' ? !validReference(value.reference) : value.reference!==null))throw invalid();
+    return {target:checkedWorkflowHttpDestination(value.target),reference:value.reference};
+  }
+
+  async function transition(tx,encryption,workspaceId,row,next,value) {
+    const sealed=await encryption.seal(coordinates(workspaceId,next),next.attemptId?value:value.target);
+    const result=await tx.query(`UPDATE crm.workflow_http_outbox SET
+      state=$3,attempt_id=$4,started_at=$5,ended_at=$6,envelope_version=$7,key_id=$8,nonce=$9,tag=$10,ciphertext=$11
+      WHERE workspace_id=$1 AND id=$2 AND state=$12 AND attempt_id IS NOT DISTINCT FROM $13::uuid`,
+    [workspaceId,row.id,next.state,next.attemptId,next.startedAt,next.endedAt,...values(sealed),row.state,row.attemptId]);
+    return result.rowCount===1;
+  }
+
+  async function databaseTime(tx, minimum) {
+    const {rows:[{time}]}=await tx.query(
+      "SELECT GREATEST(date_trunc('milliseconds',clock_timestamp()),$1::timestamptz) AS time",[minimum]);
+    return time;
+  }
+
+  const runPresent=`EXISTS(SELECT 1 FROM crm.operation_workflow_local_runs run
+    WHERE run.workspace_id=intent.workspace_id AND run.command_id=intent.id AND run.publication_id=intent.id
+      AND run.workflow_id=intent.workflow_id AND run.workflow_revision=intent.workflow_revision
+      AND run.contact_id=intent.contact_id AND run.actor_user_id=intent.actor_id) AS "runPresent"`;
+  const select=`SELECT ${columns},${runPresent} FROM crm.workflow_http_outbox intent WHERE workspace_id=$1`;
+
+  async function claim(tx,workspaceId,authorize) {
+    const {rows:[row]}=await tx.query(`${select} AND state='queued' ORDER BY created_at,id LIMIT 1`,[workspaceId]);
+    if(!row)return null;
+    if(!row.runPresent)throw invalid();
+    return withBatchRecordEncryption(keyProvider,async encryption=>{
+      const proof=await open(encryption,workspaceId,row);
+      const allowed=await authorize(tx,row,proof.target);
+      const startedAt=await databaseTime(tx,row.createdAt);
+      const next={...row,state:allowed?'started':'cancelled',attemptId:randomUUID(),startedAt,endedAt:allowed?null:startedAt};
+      if(!await transition(tx,encryption,workspaceId,row,next,proof))return null;
+      return {state:next.state,id:next.id,attemptId:next.attemptId,target:proof.target};
+    });
+  }
+
+  async function maySend(tx,workspaceId,claim,authorize,leaseSeconds) {
+    const {rows:[row]}=await tx.query(`${select} AND id=$2 AND attempt_id=$3 AND state='started'`,
+      [workspaceId,claim.id,claim.attemptId]);
+    if(!row)return false;
+    if(!row.runPresent)throw invalid();
+    const {target}=await withBatchRecordEncryption(keyProvider,encryption=>open(encryption,workspaceId,row));
+    if(Object.keys(target).some(key=>target[key]!==claim.target[key]) || !await authorize(tx,row,target))return false;
+    const {rows:[{eligible}]}=await tx.query(
+      "SELECT clock_timestamp()<=$1::timestamptz+make_interval(secs=>$2) AS eligible",[row.startedAt,leaseSeconds]);
+    return eligible;
+  }
+
+  async function finish(tx,workspaceId,claim,state,reference) {
+    if(state==='confirmed' ? !validReference(reference) : !['uncertain','cancelled'].includes(state) || reference!==null)throw invalid();
+    const {rows:[row]}=await tx.query(`${select} AND id=$2 AND attempt_id=$3 AND state='started'`,
+      [workspaceId,claim.id,claim.attemptId]);
+    if(!row)return false;
+    if(!row.runPresent)throw invalid();
+    return withBatchRecordEncryption(keyProvider,async encryption=>{
+      const {target}=await open(encryption,workspaceId,row);
+      if(Object.keys(target).some(key=>target[key]!==claim.target[key]))throw invalid();
+      const endedAt=await databaseTime(tx,row.startedAt);
+      return transition(tx,encryption,workspaceId,row,{...row,state,endedAt},{target,reference});
+    });
+  }
+
   async function verify(tx,workspaceId,run) {
     const {rows:[row]}=await tx.query(`SELECT ${columns} FROM crm.workflow_http_outbox
       WHERE workspace_id=$1 AND id=$2 AND workflow_id=$3 AND workflow_revision=$4 AND contact_id=$5 AND actor_id=$6`,
     [workspaceId,run.publicationId,run.id,run.revision,run.leadId,run.actorId]);
-    if (!row) throw invalid();
-    await withBatchRecordEncryption(keyProvider,async encryption=>
-      checkedWorkflowHttpDestination(await encryption.open(coordinates(workspaceId,row),row)));
+    if(!row)throw invalid();
+    await withBatchRecordEncryption(keyProvider,encryption=>open(encryption,workspaceId,row));
   }
 
-  async function pauseRestored(tx,workspaceId) {
+  async function reconcile(tx,workspaceId,{restored=false,leaseSeconds=30}={}) {
     return withBatchRecordEncryption(keyProvider,async encryption=>{
-      let after=null,paused=0;
-      for (;;) {
-        const {rows}=await tx.query(`SELECT ${columns},EXISTS(
-          SELECT 1 FROM crm.operation_workflow_local_runs run
-          WHERE run.workspace_id=intent.workspace_id AND run.command_id=intent.id AND run.publication_id=intent.id
-            AND run.workflow_id=intent.workflow_id AND run.workflow_revision=intent.workflow_revision
-            AND run.contact_id=intent.contact_id AND run.actor_user_id=intent.actor_id) AS "runPresent"
-          FROM crm.workflow_http_outbox intent WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 32`,[workspaceId,after]);
+      let after=null,paused=0,uncertain=0;
+      for(;;){
+        const {rows}=await tx.query(`${select} AND ($2::uuid IS NULL OR id>$2)
+          AND ($3::boolean OR (state='started' AND started_at<clock_timestamp()-make_interval(secs=>$4)))
+          ORDER BY id LIMIT 32`,[workspaceId,after,restored,leaseSeconds]);
         for(const row of rows){
-          if (!row.runPresent) throw invalid();
-          const target=checkedWorkflowHttpDestination(await encryption.open(coordinates(workspaceId,row),row));
-          if(row.state==='paused')continue;
-          const sealed=await encryption.seal(coordinates(workspaceId,{...row,state:'paused'}),target);
-          const updated=await tx.query(`UPDATE crm.workflow_http_outbox
-            SET state='paused',envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7
-            WHERE workspace_id=$1 AND id=$2 AND state='queued'`,[workspaceId,row.id,...values(sealed)]);
-          if(updated.rowCount!==1)throw invalid();
-          paused++;
+          if(!row.runPresent)throw invalid();
+          const proof=await open(encryption,workspaceId,row);
+          if(row.state==='queued' && restored){
+            if(!await transition(tx,encryption,workspaceId,row,{...row,state:'paused'},proof))throw invalid();
+            paused++;
+          }
+          if(row.state==='started'){
+            const endedAt=await databaseTime(tx,row.startedAt);
+            if(!await transition(tx,encryption,workspaceId,row,{...row,state:'uncertain',endedAt},proof))throw invalid();
+            uncertain++;
+          }
         }
-        if(rows.length<32)return paused;
+        if(rows.length<32)return {paused,uncertain};
         after=rows.at(-1).id;
       }
     });
   }
 
-  return {enqueue,verify,pauseRestored};
+  return {enqueue,verify,claim,maySend,finish,reconcile};
 }

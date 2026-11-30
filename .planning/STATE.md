@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 205
-  completed_plans: 203
+  total_plans: 207
+  completed_plans: 204
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 4 of 8 (Migração dos domínios e execução das filas)
-Plan: 04-116 · reserva e recibo de automação HTTPS
+Phase: 6 of 8 (Homologação de provedores)
+Plan: 06-18 · receptor HTTPS da automação e estado no estúdio
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-23, 06-01 a 06-17, 07-01 a 07-22 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — O PostgreSQL 128 restaurou as intenções cifradas de automação em duas empresas e iniciou o escritor no Chromium.
+Last activity: 2026-11-29 — O PostgreSQL 129 confirmou reserva exclusiva e restaurou intenções de automação entre duas empresas.
 
 ## Próxima sessão
 

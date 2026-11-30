@@ -3,6 +3,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
 import pg from 'pg';
+import { createWorkflowHttpDispatch } from '../storage/workflow-http-dispatch.js';
 import { createWorkflowHttpOutbox } from '../storage/workflow-http-outbox.js';
 import { createOperationWorkflowDrafts } from '../storage/operation-workflow-drafts.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
@@ -94,6 +95,8 @@ test('workflow commits one authorized HTTPS intention by company and pauses it w
   const command={id:flow.id,leadId:27,version:flow.version,commandId};
   await assert.rejects(permissions('default',primary,withoutIntegration,command),{status:403});
   await assert.rejects(permissions('default',primary,member,command,()=>null),{status:409});
+  await assert.rejects(permissions('default',primary,member,command,async()=>destination),
+    {code:'WORKFLOW_HTTP_EFFECT_INVALID'});
   await assert.rejects(permissions('default',primary,member,command,undefined,()=>withoutIntegration),{status:403});
   await assert.rejects(permissions('default',primary,member,command,undefined,undefined,{id:27,channel:'demo',handoff:true}),{status:409});
   const firsts=await Promise.all([permissions('default',primary,member,command),permissions('default',writer(source),member,command)]);
@@ -115,6 +118,58 @@ test('workflow commits one authorized HTTPS intention by company and pauses it w
   assert.equal((await permissions(other,primary,member,{...command,id:peer.id,version:peer.version})).publicationPending,true);
   assert.equal((await scope(other,tx=>tx.query('SELECT 1 FROM crm.workflow_http_outbox WHERE workflow_id=$1',[flow.id]))).rowCount,0);
 
+
+  const authorized=(tx,intent,configuration)=>drafts.selectCurrentHttpTarget(tx,'default',intent,member,select('default'))
+    .then(current=>Boolean(current && Object.keys(configuration).every(key=>current[key]===configuration[key])));
+  const dispatch=createWorkflowHttpDispatch({pool:primary,outbox,timeoutMs:1000});
+  const competitor=createWorkflowHttpDispatch({pool:writer(source),outbox,timeoutMs:1000});
+  const accepted=request=>({...request,accepted:true,reference:'provider-confirmation'});
+  let calls=0;
+  const send=async(request,allow)=>{
+    assert.deepEqual(Object.keys(request).sort(),['attemptId','connectionId','id','registrationRevision','signal','workspaceId']);
+    assert.equal(await allow(),true);
+    assert.equal(await allow(),false);
+    calls++;
+    return accepted(request);
+  };
+  assert.deepEqual((await Promise.all([dispatch('default',authorized,send),competitor('default',authorized,send)]))
+    .filter(Boolean),[{id:commandId,state:'confirmed'}]);
+  assert.equal(calls,1);
+  const enqueue=async()=>{
+    const id=randomUUID();
+    await permissions('default',primary,member,{...command,commandId:id});
+    return id;
+  };
+  const wrongReceipt=await enqueue();
+  assert.deepEqual(await dispatch('default',authorized,async(request,allow)=>{
+    if(!await allow())return null;
+    return {...accepted(request),attemptId:randomUUID()};
+  }),{id:wrongReceipt,state:'uncertain'});
+
+  const revoked=await enqueue();
+  let allowAdmission=true;
+  assert.deepEqual(await dispatch('default',(...args)=>allowAdmission && authorized(...args),async(request,allow)=>{
+    allowAdmission=false;
+    if(await allow())return accepted(request);
+    return null;
+  }),{id:revoked,state:'cancelled'});
+
+  const timedOut=await enqueue();
+  const shortDeadline=createWorkflowHttpDispatch({pool:primary,outbox,timeoutMs:250});
+  assert.deepEqual(await shortDeadline('default',authorized,async(request,allow,signal)=>{
+    if(!await allow())return null;
+    await once(signal,'abort');
+    return accepted(request);
+  }),{id:timedOut,state:'uncertain'});
+
+  const inFlight=await enqueue();
+  const reserved=await scope('default',tx=>outbox.claim(tx,'default',authorized));
+  assert.equal(reserved.id,inFlight);
+  assert.equal(reserved.state,'started');
+  await assert.rejects(scope('default',tx=>tx.query(`
+    UPDATE crm.workflow_http_outbox SET state='paused', attempt_id=NULL, started_at=NULL, ended_at=NULL
+    WHERE workspace_id='default' AND id=$1`,[inFlight])),{code:'23514'});
+  await enqueue();
   const listener=await target.connect();
   try {
     await listener.query('LISTEN crm_workflow_http_copy_complete');
@@ -131,16 +186,19 @@ test('workflow commits one authorized HTTPS intention by company and pauses it w
   const orphan=writer(target,(sql,result)=>{
     if(sql.includes('AS "runPresent"')&&result.rows[0])result.rows[0].runPresent=false;
   });
-  await assert.rejects(withWorkspaceTransaction(orphan,'default',tx=>outbox.pauseRestored(tx,'default')),
+  await assert.rejects(withWorkspaceTransaction(orphan,'default',tx=>outbox.reconcile(tx,'default',{restored:true})),
     {code:'WORKFLOW_HTTP_EFFECT_INVALID'});
   const missingIntent=writer(target,(sql,result)=>{
     if(sql.includes('AND workflow_id=$3 AND workflow_revision=$4'))result.rows=[];
   });
   await assert.rejects(permissions('default',missingIntent,member,command),{code:'WORKFLOW_HTTP_EFFECT_INVALID'});
-  const paused=workspaceId=>withWorkspaceTransaction(restored,workspaceId,tx=>outbox.pauseRestored(tx,workspaceId));
-  assert.equal(await paused('default'),1);
-  assert.equal(await paused(other),1);
-  assert.equal(await paused('default'),0);
+  const prepare=workspaceId=>withWorkspaceTransaction(restored,workspaceId,tx=>outbox.reconcile(tx,workspaceId,{restored:true}));
+  assert.deepEqual(await prepare('default'),{paused:1,uncertain:1});
+  assert.deepEqual(await prepare(other),{paused:1,uncertain:0});
+  assert.deepEqual(await prepare('default'),{paused:0,uncertain:0});
+  const afterRestore=createWorkflowHttpDispatch({pool:restored,outbox,timeoutMs:1000});
+  assert.equal(await afterRestore('default',authorized,send),null);
+  assert.equal(calls,1);
   assert.deepEqual(await permissions('default',restored,member,command,()=>{
     assert.fail('A repeticao restaurada tentou selecionar outro destino.');
   }),firsts[0]);

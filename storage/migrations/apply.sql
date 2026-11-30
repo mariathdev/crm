@@ -1037,3 +1037,11 @@ SELECT NOT EXISTS (
   \ir 128-workflow-http-outbox.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (128, 'workflow-http-outbox');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 129
+) AS apply_129 \gset
+\if :apply_129
+  \ir 129-workflow-http-attempt.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (129, 'workflow-http-attempt');
+\endif

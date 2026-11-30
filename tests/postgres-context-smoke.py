@@ -1791,11 +1791,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                        "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", f"--dbname={source}",
                        "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
             counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
-            markers = (b"WORKFLOW_OUTBOX_SYNTHETIC_", b"qualification.validation",
+            markers = (b"WORKFLOW_OUTBOX_SYNTHETIC_", b"qualification.validation", b"provider-confirmation",
                        b"https://workflow-validation.example.org/event")
-            if counts != [2, 1, 2, 2, 2, 2, 2, 2, 2, 2] or any(
+            if counts != [2, 1, 2, 2, 2, 2, 2, 2, 7, 7] or any(
                     marker in dump or marker.hex().encode() in dump.lower() for marker in markers):
-                raise RuntimeError("A copia precisa preservar duas intencoes cifradas e seus vinculos.")
+                raise RuntimeError("A copia precisa preservar sete intencoes cifradas e seus vinculos.")
             missing = b"".join(line for line in dump.splitlines(keepends=True)
                                if not line.startswith(b"INSERT INTO crm.workflow_http_outbox "))
             try:
@@ -1806,7 +1806,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             else:
                 raise RuntimeError("A copia omitiu uma intencao vinculada.")
             run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
-            print("PostgreSQL: duas intencoes cifradas de automacao reabriram em duas empresas.", flush=True)
+            print("PostgreSQL: sete intencoes cifradas de automacao reabriram em duas empresas.", flush=True)
             run(*psql, "-d", target, "-c", "NOTIFY crm_workflow_http_copy_complete")
 
         run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
