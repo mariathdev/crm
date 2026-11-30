@@ -30,6 +30,7 @@ import { validationImapAccountId } from './email-imap-validation-profile.js';
 import { canReadMailbox } from '../workspace-service-access.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
+import { createWhatsAppManualDelivery } from './whatsapp-manual-delivery.js';
 import { createWhatsAppChannelConfiguration } from './whatsapp-channel-configuration.js';
 import { createPostgresWhatsAppAuth } from './whatsapp-postgres-auth.js';
 import { createPostgresOAuthAuthorizationState } from './oauth-authorization-state.js';
@@ -110,7 +111,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -121,7 +122,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, vpsValidation });
+  if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
+    throw new TypeError('Informe o registro de sockets de validação.');
+  }
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
   let configuration;
@@ -763,7 +767,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         });
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
-        includeName = false, includeTracking = false, forExport = false, forMetrics = false, maximumBytes } = {}) {
+        includeName = false, includeTracking = false, includeDeliveryAddress = false, forExport = false, forMetrics = false, maximumBytes } = {}) {
         const numericId = Number(id);
         if (numericId < 1 || (!Number.isSafeInteger(numericId) && !forExport)) return null;
         const publicId = Number.isSafeInteger(numericId) ? numericId : String(id);
@@ -773,7 +777,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (canRead && !await canRead(authorityScope)) return null;
         const contact = await repository.readContactInTransaction(tx, workspaceId, id, { lock, maximumBytes });
         if (!['demo', 'email', 'whatsapp'].includes(contact?.channel)) return null;
-        const scoped = { ...authorityScope, channel: contact.channel };
+        const scoped = { ...authorityScope, channel: contact.channel, ...(includeDeliveryAddress && { address: contact.address }) };
         if (forExport) return { id: publicId, channel: contact.channel, name: contact.name, address: contact.address, email: contact.email };
         if (!commercial) return includeName ? { ...scoped, name: contact.name } : scoped;
         const catalog = currentCatalog();
@@ -932,13 +936,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           })) };
         }
       };
+      const whatsappDelivery = whatsappValidationAdapter && createWhatsAppManualDelivery({
+        workspaceId, configuration: whatsappConfiguration, adapterFor: whatsappValidationAdapter
+      });
       const authorizationPorts = {
         findActor: async ({ tx, actorId }) => {
           const actor = await auth.workspaceUser(workspaceId, actorId, tx);
           return actor && { ...actor, active: true };
         },
-        findLead: ({ tx, leadId }) => loadLeadInTransaction(tx, leadId, { lock: true }),
-        findDestination: ({ lead }) => lead.channel === 'demo' ? { channelId: 'demo', accountId: 'demo', ready: true } : null,
+        findLead: ({ tx, leadId, actor }) => loadLeadInTransaction(tx, leadId, { lock: true,
+          includeDeliveryAddress: Boolean(whatsappDelivery), canRead: row => canAccessLead(actor, row) }),
+        findDestination: scope => scope.lead.channel === 'demo' ? { channelId: 'demo', accountId: 'demo', ready: true } :
+          whatsappDelivery?.findDestination(scope),
         isSuppressed: ({ lead }) => lead.optedOut
       };
       const authorize = createManualSendAuthorization(authorizationPorts);
@@ -949,7 +958,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         async authorizeCampaign(input) {
           return await authorizeCampaign(input) ?? await campaignDispatch.authorize(input);
         },
-        async send({ jobId, leadId, accountId, channelId, media }) {
+        async send(command) {
+          if (command.whatsappRecipient) return whatsappDelivery.send(command);
+          const { jobId, leadId, accountId, channelId, media } = command;
           if (media) await mediaStore.use(workspaceId, jobId, media, () => {});
           return { accepted: true, leadId, accountId, channelId, providerReference: demoProviderReference(randomUUID()) };
         },
@@ -2223,6 +2234,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         team: () => auth.team(workspaceId),
         pool: { listChannels: () => [], defaultId: () => null, status() { throw new RequestError(404, 'Canal indisponível.'); } },
         whatsapp: { account: () => 'demo' },
+        ...(whatsappDelivery && {
+          resolveDurableDelivery(record, { channelId, attachment }, authorizeLead) {
+            if (record.channel !== 'whatsapp') return this.deliveryFor(record, { channelId });
+            if (attachment) throw new RequestError(409, 'O envio de WhatsApp aceita texto nesta validação.');
+            return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+              const scoped = await loadLeadInTransaction(tx, record.id, { lock: true, includeDeliveryAddress: true,
+                canRead: row => authorizeLead(tx, row) });
+              if (!scoped) throw new RequestError(404, 'Lead indisponível para este acesso.');
+              return whatsappDelivery.resolve(tx, scoped, channelId);
+            });
+          }
+        }),
         deliveryFor(record, selection) {
           if (record?.channel !== 'demo' || (selection?.channelId && selection.channelId !== 'demo')) throw unavailable();
           return { channelId: 'demo', account: 'demo' };

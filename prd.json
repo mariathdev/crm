@@ -2629,8 +2629,21 @@
         "Comprometer a tentativa como incerta quando faltar o ACK e impedir reenvio."
       ],
       "priority": 204,
+      "passes": true,
+      "notes": "Plano 04-111. Fila, sessão restaurada, isolamento, histórico, pausa e confirmação incerta verificados no PostgreSQL."
+    },
+    {
+      "id": "MIG-110",
+      "title": "Validar envio de texto pelo Inbox no PostgreSQL",
+      "description": "Percorrer o ponto de entrada do navegador em um perfil controlado com a fila PostgreSQL e histórico.",
+      "acceptanceCriteria": [
+        "Confirmar uma mensagem enviada por teclado e reabrir o histórico após recarga.",
+        "Mostrar disponibilidade somente na empresa e canal habilitados.",
+        "Conservar a tentativa incerta quando a confirmação falhar e recusar nova chamada pelo mesmo comando."
+      ],
+      "priority": 205,
       "passes": false,
-      "notes": "Plano 04-111 em execução no PostgreSQL isolado."
+      "notes": "Plano 04-112 em execução com Chromium e transporte simulado."
     }
   ]
 }

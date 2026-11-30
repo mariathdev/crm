@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 196
-  completed_plans: 194
+  total_plans: 197
+  completed_plans: 195
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)
-Plan: 04-111 · fila de texto e histórico com a sessão PostgreSQL
+Plan: 04-112 · validar envio de texto no Inbox
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-15, 07-01 a 07-21 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — O adaptador conferiu a conta pareada no PostgreSQL e o ACK separado na prova de envio de texto.
+Last activity: 2026-11-29 — A sessão restaurada confirmou o histórico na fila PostgreSQL e preservou a tentativa incerta sem reenvio.
 
 ## Próxima sessão
 

@@ -12,7 +12,7 @@ export function createManualSendAuthorization({ findActor, findLead, findDestina
     const actor = await findActor({ ...scope, actorId });
     if (actor?.id !== actorId || actor.active !== true) return 'membership_inactive';
     if (!hasPermission(actor, capability)) return 'reply_denied';
-    const lead = await findLead({ ...scope, leadId });
+    const lead = await findLead({ ...scope, leadId, actor });
     if (String(lead?.id) !== leadId || !canAccessLead(actor, lead)) return 'lead_out_of_scope';
 
     if (lead.channel === 'whatsapp'

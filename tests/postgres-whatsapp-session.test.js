@@ -9,6 +9,10 @@ import pg from 'pg';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createWhatsAppChannelConfiguration } from '../storage/whatsapp-channel-configuration.js';
 import { createPostgresWhatsAppAuth } from '../storage/whatsapp-postgres-auth.js';
+import { createWhatsAppManualDelivery } from '../storage/whatsapp-manual-delivery.js';
+import { createDurableManualSend } from '../storage/durable-manual-send.js';
+import { createManualSendAuthorization, createManualSendWorker } from '../storage/manual-send-worker.js';
+import { createSendIntentRepository } from '../storage/send-intents.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
 import { createWhatsAppInboxProjector, createWhatsAppInboundReceipts } from '../storage/whatsapp-inbound-receipts.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
@@ -444,8 +448,65 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     assert.equal(connected.ws.listenerCount('CB:ack,class:message'), 0);
     assert.equal(connected.ws.listenerCount('close'), 0);
     assert.equal(connected.sendMessage.mock.callCount(), 3);
+
+    const registry = (workspaceId, id) => workspaceId === peer && id === channelId ? ingestAdapter : undefined;
+    const delivery = createWhatsAppManualDelivery({ workspaceId: peer, configuration: local, adapterFor: registry });
+    const otherCompany = createWhatsAppManualDelivery({ workspaceId: 'default', configuration: local, adapterFor: registry });
+    const replyAuthority = {
+      findActor: ({ actorId }) => ({ id: actorId, active: true, permissions: ['inbox.view', 'inbox.reply'] }),
+      async findLead({ tx, workspaceId, leadId }) {
+        const row = await restoredInbox.repository.readContactInTransaction(tx, workspaceId, leadId, { lock: true });
+        const access = row && await restoredInbox.authority.getInTransaction(tx, workspaceId, leadId);
+        return access && { ...row, assignedUserId: access.assignedUserId, optedOut: access.suppressed };
+      },
+      findDestination: delivery.findDestination,
+      isSuppressed: ({ lead }) => lead.optedOut
+    };
+    const authorize = createManualSendAuthorization(replyAuthority);
+    const recordConfirmation = ({ tx, workspaceId, message }) =>
+      restoredInbox.repository.appendMessageInTransaction(tx, workspaceId, message.leadId, () => ({
+        direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(),
+        metadata: { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' }
+      }));
+    const createService = () => createDurableManualSend({ workspaceId: peer, pool: restoredWriter, keyProvider,
+      authorize, send: delivery.send, recordConfirmation });
+    const service = createService();
+    const acceptedCommand = { commandId: randomUUID(), actorId: 'owner', leadId: contact, body: command.body, assertCurrent: () => {},
+      resolveDelivery: () => withWorkspaceTransaction(restoredWriter, peer, async tx =>
+        delivery.resolve(tx, await replyAuthority.findLead({ tx, workspaceId: peer, leadId: contact }))) };
+    await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', async tx =>
+      otherCompany.resolve(tx, await replyAuthority.findLead({ tx, workspaceId: 'default', leadId: contact }), channelId)), { status: 409 });
+
+    const settled = await service.accept(acceptedCommand);
+    assert.equal(settled.state, 'confirmed');
+    assert.deepEqual(await createService().accept(acceptedCommand), settled);
+    const peerHistory = await restoredInbox.repository.page(peer, contact);
+    assert.equal(peerHistory.messages.filter(message => message.externalId === settled.externalId && message.direction === 'out').length, 1);
+    const otherHistory = await restoredInbox.repository.page('default', contact);
+    assert.ok(otherHistory.messages.every(message => message.externalId !== settled.externalId));
+
+    acknowledge = () => connected.ws.emit('close');
+    const unanswered = { ...acceptedCommand, commandId: randomUUID() };
+    assert.equal((await service.accept(unanswered)).state, 'uncertain');
+    assert.equal((await createService().accept(unanswered)).state, 'uncertain');
+    assert.equal(connected.sendMessage.mock.callCount(), 5);
+    const afterUncertain = await restoredInbox.repository.page(peer, contact);
+    assert.deepEqual(afterUncertain.messages.map(message => message.id), peerHistory.messages.map(message => message.id));
+
+    const intents = createSendIntentRepository({ pool: restoredWriter, keyProvider, recordConfirmation });
+    const paused = await intents.enqueue(peer, { kind: 'manual-message', commandId: randomUUID(),
+      availableAt: '1970-01-01T00:00:00.000Z', actorId: 'owner', leadId: contact, channelId,
+      accountId: registeredAccount, body: command.body, whatsappRecipient: command.whatsappRecipient }, async () => {});
+    await withWorkspaceTransaction(restoredWriter, peer, tx => local.mutate(tx, peer,
+      { action: 'update', id: channelId, input: { paused: true } }, new Set()));
+    const run = createManualSendWorker({ repository: intents, authorize, send: delivery.send });
+    assert.deepEqual(await run(peer, { jobId: paused.jobId }), { jobId: paused.jobId, state: 'blocked', reason: 'destination_unavailable' });
+    assert.equal(connected.sendMessage.mock.callCount(), 5);
+    await withWorkspaceTransaction(restoredWriter, peer, tx => local.mutate(tx, peer,
+      { action: 'update', id: channelId, input: { paused: false } }, new Set()));
+
     connected.user.id = received.address;
     await assert.rejects(ingestAdapter.sendBoundText({ ...command, accountId: received.address }), { code: 'WHATSAPP_SESSION_STALE' });
-    assert.equal(connected.sendMessage.mock.callCount(), 3);
+    assert.equal(connected.sendMessage.mock.callCount(), 5);
   } finally { await ingestAdapter.disconnect(); }
 });

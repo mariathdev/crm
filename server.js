@@ -513,7 +513,12 @@ const server=createServer(async(request,response)=>{
       await assertCurrent();
       const result = await runtime.durableManualSend({ commandId, actorId: member.id, leadId: String(crm.canonicalId(lead)),
         channelId: data.channelId, body, upload, dueAt, assertCurrent, usedDraft: data.usedDraft === true,
-        resolveDelivery: async () => deliveryFor(await assertCurrent(), { channelId: data.channelId }) });
+        async resolveDelivery() {
+          const current = await assertCurrent();
+          if (runtime.resolveDurableDelivery) return runtime.resolveDurableDelivery(current, { channelId: data.channelId, attachment: Boolean(upload) },
+            async (tx, candidate) => canAccessLead(await currentMember(request, tx), candidate));
+          return deliveryFor(current, { channelId: data.channelId });
+        } });
       await assertCurrent();
       return result;
     } catch (error) {
