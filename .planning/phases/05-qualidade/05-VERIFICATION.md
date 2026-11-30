@@ -16,5 +16,7 @@ scope: homologacao-sintetica
 | Manual e navegação | Tipografia, paleta, assinatura, símbolo e contraste medidos no Chromium sobre a prévia PostgreSQL. [05-25](05-25-SUMMARY.md) |
 | Leitura de e-mail após uma resposta bloqueada | O assunto recebido e o estado de bloqueio permanecem localizáveis por teclado a 390 px. [05-26](05-26-SUMMARY.md) |
 | Retomada da caixa após restauro | A pessoa autorizada consulta a geração correta, confirma por teclado a 390 px e volta à consulta após o PostgreSQL aceitar a retomada. Uma leitura anterior entregue fora de ordem não altera a confirmação. [05-27](05-27-SUMMARY.md) |
+| Retomada do webhook assinado | A confirmação por teclado preserva um efeito e o foco em tela de 390 px. [05-28](05-28-SUMMARY.md) |
+| Troca de empresa com leitura antiga em andamento | Um 401 da origem preserva a sessão atual e o isolamento da caixa. [05-29](05-29-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

@@ -440,6 +440,7 @@ async function saveFlow() {
   if(changedWhileSaving){
    flow.version=saved.version;
    delete flow.validationInboxWait;
+   delete flow.validationWebhookWait;
    dirty=true;
   }
   else{flow=saved;dirty=false;}
@@ -769,10 +770,12 @@ function renderTrigger() {
   const canEffect=capability=>Boolean(window.crmAccess?.can(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
   const canRunPath=({tags, stage, message})=>(!tags||canEffect('tags.manage')) && (!stage||canEffect('leads.edit'))
     && (!message || (canEffect('inbox.view') && canEffect('inbox.reply')));
-  const inboxWait = Boolean(flow.validationInboxWait && ['first', 'keyword'].includes(flow.trigger.type) && plan?.delay != null);
-  if (canEditFlow() && (flow.trigger.type==='manual' || inboxWait) && plan?.connected && plan.fieldsComplete
+  const inboxWait = flow.validationInboxWait && ['first', 'keyword'].includes(flow.trigger.type);
+  const webhookWait = flow.validationWebhookWait && flow.trigger.type==='webhook' && canEffect('integrations.manage');
+  const sourceField = plan?.delay != null && (inboxWait ? 'inboxWait' : webhookWait ? 'webhookWait' : null);
+  if (canEditFlow() && (flow.trigger.type==='manual' || sourceField) && plan?.connected && plan.fieldsComplete
     && plan.paths.some(canRunPath)) {
-   renderLocalRun(plan,plan.paths.every(canRunPath),inboxWait);
+   renderLocalRun(plan,plan.paths.every(canRunPath),sourceField);
   } else if (canEditFlow() && canEffect('integrations.manage') && flow.validationHttp) {
    renderHttpValidationRun();
   } else {
@@ -872,7 +875,7 @@ function renderHttpValidationRun() {
  setBusy(false);
  inspector.append(field('Conversa de demonstração',lead),run,status);
 }
-function renderLocalRun({paths, condition, delay},canSchedule,inboxWait) {
+function renderLocalRun({paths, condition, delay},canSchedule,sourceField) {
  const runFlow = flow;
  const {version} = runFlow;
  const owner = window.crmSessionUser?.();
@@ -883,11 +886,11 @@ function renderLocalRun({paths, condition, delay},canSchedule,inboxWait) {
  }
  const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
  const hasWait=delay!==null;
- const receiptOnly=inboxWait || (hasWait&&!canSchedule);
+ const receiptOnly=Boolean(sourceField) || (hasWait&&!canSchedule);
  const startLabel=receiptOnly?'Conferir execução':hasWait?'Agendar automação':condition||paths[0].stage||paths[0].message?'Executar fluxo':'Executar etiquetas';
  const endpoint='/workflows/'+runFlow.id+'/run';
  const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({
-  leadId,version,...(inboxWait && {inboxWait:'1'})
+  leadId,version,...(sourceField && {[sourceField]:'1'})
  }))).receipt;
  let checking=false;
  let request=0;
@@ -911,7 +914,7 @@ function renderLocalRun({paths, condition, delay},canSchedule,inboxWait) {
   const current=()=>ticket===request && belongs(selected);
   setBusy(true);
   try {
-   await api(endpoint,'PATCH',{leadId:Number(selected),version,commandId,restoreGeneration,...(inboxWait && {inboxWait:true})});
+   await api(endpoint,'PATCH',{leadId:Number(selected),version,commandId,restoreGeneration,...(sourceField && {[sourceField]:true})});
    if(!current())return;
    setBusy(false);
    setPausedReceipt(null);

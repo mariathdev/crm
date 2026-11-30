@@ -1551,11 +1551,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const member = await requireViewer(tx);
             if (!id) return workflowDrafts.listInTransaction(tx, workspaceId, after);
             const flow = await workflowDrafts.readInTransaction(tx, workspaceId, member, id, workflowValidationTarget);
-            if (!flow || !hasPermission(member, 'automations.manage')
-              || !inboxFlowConfigured(member.id, flow.id, flow.version, flow.trigger.type)) return flow;
+            if (!flow || !hasPermission(member, 'automations.manage')) return flow;
+            const { id: workflowId, version, trigger } = flow;
+            const inbox = inboxFlowConfigured(member.id, workflowId, version, trigger.type);
+            const webhook = trigger.type === 'webhook' && workflowInputScope && hasPermission(member, 'integrations.manage')
+              && workflowInputConfigured(member.id, { id: workflowId, version, leadId: workflowInputScope.leadId },
+                workflowInputScope.connectionId) && await canReadArchivedLead(tx, member)(workflowInputScope.leadId);
+            if (!inbox && !webhook) return flow;
             const plan = localWorkflowPlan(flow.graph);
-            return plan?.fieldsComplete && plan.connected && plan.delay !== null
-              ? { ...flow, validationInboxWait: true } : flow;
+            if (!plan?.fieldsComplete || !plan.connected || plan.delay === null) return flow;
+            return { ...flow, ...(inbox ? { validationInboxWait: true } : { validationWebhookWait: true }) };
           });
         },
         mutateWorkflowDraft(command, requireEditor) {

@@ -38,11 +38,13 @@ test('a reautenticação pela empresa não é substituída por respostas antigas
   await window.crmSessionReady;
   const pending = [window.crmRefreshSession(), window.fetch('/api/conflict')];
   await Promise.all([window.fetch('/api/session-expired'), window.fetch('/api/session-expired')]);
+  assert.deepEqual(navigation, []);
+  refresh.resolve(Response.json({ code: 'authentication_required' }, { status: 401 }));
+  await assert.rejects(pending[0], /verificar seu acesso/);
   assert.deepEqual(navigation, [`/login?workspace=${workspaceId}`]);
   reauthenticate(workspaceId);
-  refresh.resolve(Response.json({ user: { id: 'outro', workspaceId: 'default' } }));
   conflict.resolve(Response.json({ code: 'session_changed' }, { status: 409 }));
-  await Promise.all(pending);
+  await pending[1];
   assert.deepEqual(navigation, [`/login?workspace=${workspaceId}`]);
   assert.equal(attributes.has('data-access-ready'), false);
 });

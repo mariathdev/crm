@@ -3045,8 +3045,8 @@
         "Conservar uma saída no PostgreSQL."
       ],
       "priority": 236,
-      "passes": false,
-      "notes": "Plano 05-28. Aguardando ensaio de teclado no destino da fila 136."
+      "passes": true,
+      "notes": "Plano 05-28. Perfil exibido somente no rascunho autorizado, confirmação a 390 px e uma saída preservada após reiniciar."
     },
     {
       "id": "QA-29",
@@ -3060,6 +3060,19 @@
       "priority": 237,
       "passes": true,
       "notes": "Plano 05-29. Regressão Chromium com 401 entregue durante a troca. A aba abriu a empresa de destino sem passar pelo login e a caixa recusou o conteúdo da origem."
+    },
+    {
+      "id": "OPS-30",
+      "title": "Exportar o contato de uma solicitação fictícia",
+      "description": "Reusar a portabilidade PostgreSQL com seleção de somente um contato.",
+      "acceptanceCriteria": [
+        "Exportar o contato e o histórico permitido.",
+        "Recusar empresa ou carteira divergentes.",
+        "Preservar a exportação geral."
+      ],
+      "priority": 238,
+      "passes": false,
+      "notes": "Plano 07-27. Ensaio individual na caixa de validação em implementação."
     }
   ]
 }

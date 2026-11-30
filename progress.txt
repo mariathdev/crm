@@ -1279,3 +1279,9 @@ O destino PostgreSQL 136 conservou a pausa em um reenvio assinado. O Chromium re
 
 2026-11-29 | Fase 5, IDT-02 e INB-01 | QA-29 aceito
 A correção centraliza a navegação após respostas de sessão antigas e verifica a credencial disponível depois da troca. O primeiro teste de corrida confundia a página já recarregada com um redirecionamento. A fixture passou a entregar o 401 na interceptação da troca e registrar os destinos navegados. O Chromium abriu a empresa padrão, manteve a recusa da caixa de origem e saiu com código zero. Próxima ação. Executar o CI completo com o esquema 136 e seguir a jornada de teclado do webhook.
+
+2026-11-29 | Fase 5, AUTO-01 e MAR-01 | QA-28 aceito
+O Chromium a 390 px abriu o rascunho com o perfil correto, selecionou a conversa e confirmou pelo teclado. O PATCH manteve o modo webhook e a geração. Uma segunda confirmação concorrente foi reconhecida como repetição. O foco voltou à consulta, com uma mensagem e recibo relido após reiniciar. O CI 46493697036 acompanha 41cdfeb. Próxima ação. Publicar o esquema 136 na prévia local e verificar a exportação de um contato no 07-27.
+
+2026-11-29 | Fase 5 e IDT-02 | Regressão unitária da sessão
+O CI 46493697036 parou no teste unitário que ainda exigia redirecionamento antes da resposta da sessão atual. Ajustado o teste para confirmar o 401 da consulta e manter a proteção contra o 409 antigo. Node local passou. Próxima ação. Executar todos os jobs na nova revisão.

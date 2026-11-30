@@ -1856,16 +1856,52 @@ def check_postgres_workflow_input_waits(origin,directory,backend,owner,page,cert
             api(owner,origin,base,404,method='PATCH',data={**patch,'inboxWait':True})
             api(owner,origin,base,400,method='PATCH',data={**patch,'inboxWait':True,'webhookWait':True})
             api(owner,origin,base,409,method='PATCH',data={**patch,'webhookWait':True,'restoreGeneration':'2'})
+        draft_path='/workflows/'+held['id']+'?drafts=1'
         with crm(restored,backend,origin,postgres=True):
+            assert 'validationWebhookWait' not in api(owner,origin,draft_path)['flow']
             api(owner,origin,status,404)
             api(owner,origin,base,404,method='PATCH',data={**patch,'webhookWait':True})
         with crm(restored,backend,origin,**options):
             assert api(owner,origin,status)['receipt']==receipt
-            responses=page.evaluate("""async ({ base, body }) => await Promise.all([0,1].map(async () => {
-              const response=await fetch('/api'+base,{method:'PATCH',headers:{'Content-Type':'application/json'},
-                body:JSON.stringify(body)});
-              return {status:response.status,...await response.json()};
-            }))""",{'base':base,'body':{**patch,'webhookWait':True}})
+            assert api(owner,origin,draft_path)['flow']['validationWebhookWait'] is True
+            viewport=page.viewport_size
+            page.set_viewport_size({'width':390,'height':844})
+            page.goto(origin+'/',wait_until='commit')
+            wait_for_browser_export(page,'openWorkflowStudio')
+            page.evaluate('async () => { await window.crmAccessReady; return window.openWorkflowStudio(); }')
+            page.get_by_role('button',name='Rascunhos',exact=True).press('Enter')
+            page.get_by_role('button',name=held['name'],exact=True).press('Enter')
+            page.locator('.wf-trigger-title').press('Enter')
+            page.get_by_label('Conversa de demonstração').select_option(str(lead))
+            resume=page.get_by_role('button',name='Retomar espera',exact=True)
+            expect(resume).to_be_visible()
+            run=page.get_by_role('button',name='Conferir execução',exact=True)
+            expected={**patch,'webhookWait':True}
+            patch_url=origin+'/api'+base
+            pending=[]
+
+            def hold_keyboard_confirmation(route):
+                if not pending and route.request.method=='PATCH':
+                    pending.append(route)
+                else:
+                    route.continue_()
+
+            page.route(patch_url,hold_keyboard_confirmation)
+            with page.expect_request(lambda request:request.url==patch_url and request.method=='PATCH') as keyboard:
+                resume.press('Enter')
+            assert keyboard.value.post_data_json==expected
+            with page.expect_response(lambda response:response.request==keyboard.value) as confirmed:
+                page.evaluate("""({base,body}) => {
+                  window.crmFixtureConfirmation=fetch('/api'+base,{method:'PATCH',headers:{'Content-Type':'application/json'},
+                    body:JSON.stringify(body)}).then(async response=>({status:response.status,...await response.json()}));
+                }""",{'base':base,'body':expected})
+                pending[0].continue_()
+            responses=[{'status':confirmed.value.status,**confirmed.value.json()},
+                       page.evaluate('() => window.crmFixtureConfirmation')]
+            page.unroute(patch_url)
+            expect(run).to_be_focused()
+            expect(resume).to_be_hidden()
+            page.set_viewport_size(viewport)
             assert all(item['status']==200 and item['resumed'] for item in responses)
             assert sorted(item['replayed'] for item in responses)==[False,True]
             deadline=time.monotonic()+20

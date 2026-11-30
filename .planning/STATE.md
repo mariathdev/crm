@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 229
-  completed_plans: 228
+  total_plans: 230
+  completed_plans: 229
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 5 of 8 (Qualidade do produto e marca)
-Plan: 05-28 · confirmação da espera do webhook pelo editor
+Phase: 7 of 8 (Operação e recuperação)
+Plan: 07-27 · exportação individual para exercício de portabilidade
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-27, 06-01 a 06-27, 07-01 a 07-26 e 08-01 a 08-13 têm verificação registrada. O recorte 05-29 também tem prova em Chromium. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-29, 06-01 a 06-27, 07-01 a 07-26 e 08-01 a 08-13 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. O Chromium confirmou a correção da troca de empresa no recorte 05-29.
+Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. O Chromium confirmou a espera do webhook no editor. O reteste unitário confirmou a expiração da sessão após a consulta da credencial atual.
 
 ## Próxima sessão
 
