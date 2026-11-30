@@ -1927,8 +1927,8 @@
         "Recuperar os vínculos entre espera, recibo e mensagem."
       ],
       "priority": 150,
-      "passes": false,
-      "notes": "Plano 04-86. Validação local com dados fictícios."
+      "passes": true,
+      "notes": "Plano 04-86, migração 096, corte PostgreSQL com recusa do esquema antigo, Chromium em duas larguras e revisão independente."
     },
     {
       "id": "OPS-18",
@@ -1942,6 +1942,19 @@
       "priority": 151,
       "passes": true,
       "notes": "Plano 07-15. PostgreSQL 18.7 e pgBackRest 2.60.1 em Compose sem rede. Revisão independente concluída."
+    },
+    {
+      "id": "MIG-85",
+      "title": "Reutilizar respostas salvas nos fluxos nativos",
+      "description": "Consultar texto ativo da biblioteca da empresa ao executar o fluxo.",
+      "acceptanceCriteria": [
+        "Abrir respostas nativas e recuperadas com o mesmo controle de escopo.",
+        "Bloquear anexos e textos retirados depois do agendamento.",
+        "Preservar o texto confirmado e o recibo após retirada ou restauro."
+      ],
+      "priority": 152,
+      "passes": false,
+      "notes": "Plano 04-87. Conversa de demonstração PostgreSQL."
     }
   ]
 }

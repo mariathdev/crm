@@ -773,3 +773,11 @@ SELECT NOT EXISTS (
   \ir 095-operation-workflow-local-messages.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (95, 'operation-workflow-local-messages');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 96
+) AS apply_096 \gset
+\if :apply_096
+  \ir 096-operation-workflow-wait-messages.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (96, 'operation-workflow-wait-messages');
+\endif

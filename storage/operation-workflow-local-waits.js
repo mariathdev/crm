@@ -11,7 +11,9 @@ const scope = (workspaceId,{commandId,id,revision,leadId,actorId,queuedAt,dueAt,
   workspaceId,purpose:'operation-workflow-local-wait',
   recordId:JSON.stringify([commandId,id,revision,leadId,actorId,queuedAt,dueAt,state,closedAt])
 });
-const waitDetails = ({ tags, stage, branching }) => ({ version: branching ? 2 : 1, tags, stage });
+const waitDetails = ({ tags, stage, branching, message }) => message
+  ? { version: 3, tags, stage, branching, message: true }
+  : { version: branching ? 2 : 1, tags, stage };
 
 export function createOperationWorkflowLocalWaits(keyProvider) {
   const encryption = createRecordEncryption(keyProvider);
@@ -19,9 +21,13 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
   async function open(workspaceId,row) {
     if(!row)return null;
     const value=await encryption.open(scope(workspaceId,row),row);
-    if(![1,2].includes(value.version)||typeof value.tags!=='boolean'||typeof value.stage!=='boolean'||!(value.tags||value.stage)
+    const message=value.version===3;
+    const branching=message?value.branching:value.version===2;
+    if(![1,2,3].includes(value.version)||typeof value.tags!=='boolean'||typeof value.stage!=='boolean'
+      ||Object.keys(value).length!==(message?5:3)||message&&(value.message!==true||typeof branching!=='boolean')
+      ||!(value.tags||value.stage||message)
       ||!Number.isSafeInteger(Number(row.dueAt))||!['pending','applied','blocked'].includes(row.state))throw invalid();
-    return { ...row,tags:value.tags,stage:value.stage,branching:value.version===2 };
+    return { ...row,tags:value.tags,stage:value.stage,branching,message };
   }
 
   return {
@@ -37,8 +43,9 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
         ORDER BY queued_at DESC,command_id DESC LIMIT 1`,[workspaceId,id,revision,leadId,actorId]);
       return row?.command_id??null;
     },
-    async enqueue(tx,workspaceId,requested,{tags,stage,branching=false,seconds},now) {
-      if(!Number.isSafeInteger(seconds)||seconds<1||seconds>604800||typeof tags!=='boolean'||typeof stage!=='boolean'||!(tags||stage))throw invalid();
+    async enqueue(tx,workspaceId,requested,{tags,stage,branching=false,message=false,seconds},now) {
+      if(!Number.isSafeInteger(seconds)||seconds<1||seconds>604800||typeof tags!=='boolean'||typeof stage!=='boolean'
+        ||typeof message!=='boolean'||!(tags||stage||message))throw invalid();
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
         [JSON.stringify(['operation-workflow-target-wait',workspaceId,requested.id,requested.revision,requested.leadId,requested.actorId])]);
       const {rows:[existing]}=await tx.query(`SELECT ${fields} FROM crm.operation_workflow_local_waits
@@ -46,12 +53,12 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
       [workspaceId,requested.id,requested.revision,requested.leadId,requested.actorId]);
       if(existing){
         const active=await open(workspaceId,existing);
-        if(active.tags!==tags||active.stage!==stage||active.branching!==branching
+        if(active.tags!==tags||active.stage!==stage||active.branching!==branching||active.message!==message
           ||Number(active.dueAt)-Number(active.queuedAt)!==seconds*1000)throw invalid();
         throw new RequestError(409,'Esta conversa já tem uma espera pendente nesta revisão do fluxo.');
       }
       const row={...requested,queuedAt:String(now),dueAt:String(now+seconds*1000),state:'pending',closedAt:null};
-      const {version,keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),waitDetails({tags,stage,branching}));
+      const {version,keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),waitDetails({tags,stage,branching,message}));
       await tx.query(`INSERT INTO crm.operation_workflow_local_waits
         (workspace_id,command_id,workflow_id,workflow_revision,contact_id,actor_user_id,queued_at,due_at,state,
           envelope_version,key_id,nonce,tag,ciphertext)

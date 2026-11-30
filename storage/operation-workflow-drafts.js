@@ -109,9 +109,9 @@ function requireLocalEffects(member, { tags, stage, message }) {
 }
 const waitResult=wait=>({commandId:wait.commandId,waiting:true,dueAt:new Date(Number(wait.dueAt)).toISOString()});
 
-function waitCoversEffects(wait, { tags, stage }) {
-  if (wait.branching) return (!tags || wait.tags) && (!stage || wait.stage);
-  return wait.tags === tags && wait.stage === stage;
+function waitCoversEffects(wait, { tags, stage, message }) {
+  if (wait.branching) return (!tags || wait.tags) && (!stage || wait.stage) && (!message || wait.message);
+  return wait.tags === tags && wait.stage === stage && wait.message === message;
 }
 
 export function createOperationWorkflowDrafts(keyProvider) {
@@ -164,7 +164,7 @@ export function createOperationWorkflowDrafts(keyProvider) {
         if(saved.waitCommandId){
           const evidence=await waits.read(tx,workspaceId,saved.waitCommandId);
           if(evidence?.state!=='applied'||Object.keys(requested).some(key=>evidence[key]!==requested[key])
-            ||!waitCoversEffects(evidence,{tags:saved.labelRevision!==null,stage:saved.stageStep}))throw invalid();
+            ||!waitCoversEffects(evidence,{tags:saved.labelRevision!==null,stage:saved.stageStep,message:saved.messageId!==null}))throw invalid();
         }
         return { commandId, ...(await encryption.open(localRunContext(workspaceId, saved), saved)) };
       }
@@ -184,17 +184,19 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const draft = decodeDetails(await open(workspaceId, row));
       const plan = draft.trigger.type === 'manual' ? localWorkflowPlan(draft.graph) : null;
       if (!plan) throw new RequestError(409,
-        'Use até dez etiquetas, uma etapa e uma mensagem de texto por caminho. A mensagem exige execução imediata.');
+        'Use a espera e a condição no início, com até dez etiquetas, uma etapa e uma mensagem de texto por caminho.');
       validateGraph(draft.graph);
       if (!plan.fieldsComplete) throw new RequestError(400, 'Confira os campos dos blocos do fluxo.');
       const { condition, delay, paths } = plan;
-      const queueRights = { tags: paths.some(path => path.tags), stage: paths.some(path => path.stage) };
+      const queueRights = { tags: paths.some(path => path.tags), stage: paths.some(path => path.stage),
+        message: paths.some(path => path.message) };
       if(delay!==null&&!pending){
         requireLocalEffects(member,queueRights);
         const wait=await waits.enqueue(tx,workspaceId,requested,{...queueRights,branching:Boolean(condition),seconds:delay},Date.now());
         return waitResult(wait);
       }
       if(pending&&(delay===null||pending.branching!==Boolean(condition)||pending.tags!==queueRights.tags||pending.stage!==queueRights.stage
+        ||pending.message!==queueRights.message
         ||Number(pending.dueAt)-Number(pending.queuedAt)!==delay*1000))throw invalid();
       const { steps, tagSteps, tags, stage: stageStep, message } = paths[condition && !conditionMatches(condition, lead, {}) ? 1 : 0];
       requireLocalEffects(member,{tags,stage:stageStep,message});

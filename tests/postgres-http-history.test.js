@@ -458,6 +458,22 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  test('recusa abrir o escritor com a restrição anterior de mensagens programadas', {
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.'
+  }, async () => {
+    const {openDemoPostgresWriter}=await import('../storage/demo-postgres-writer.js');
+    const directory=mkdtempSync(join(tmpdir(),'crm-wait-schema-'));
+    try {
+      writeFileSync(join(directory,'postgres-demo-writer.json'),JSON.stringify({
+        host:'postgres-fixture',port:5432,database:'crm_workflow_pre_096_fixture',password:pgPassword,
+        keyId:'http-fixture-v1',secret:randomBytes(32).toString('base64url')
+      }),{mode:0o600,flag:'wx'});
+      await assert.rejects(async () => {
+        const writer=await openDemoPostgresWriter({directory,setting:'1',bindAddress:'127.0.0.1',whatsappEnabled:false,ownerEmail});
+        await writer.close();
+      }, {code:'POSTGRES_MIGRATION_REQUIRED'});
+    } finally { rmSync(directory,{recursive:true,force:true}); }
+  });
   test('importa uma chave WebAuthn cadastrada no SQLite e autentica com ela no PostgreSQL', {
     skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 45000
   }, exerciseImportedWebAuthn);
@@ -2404,10 +2420,10 @@ async function exerciseLocalWorkflowMessage(api,cookie,password) {
     assert.equal(lead.labels.includes(label),false);
     assert.equal(messages.some(message=>message.direction==='out'),false);
   }
-  const wait = await createDraft({ start: 'delay', nodes: [
-    { id: 'delay', type: 'delay', seconds: 1, next: 'tag' }, ...graph.nodes
-  ] }, 'Mensagem indisponível em espera');
-  assert.equal((await run(leadId,randomUUID(),cookie,wait)).status,409);
+  const duplicate = await createDraft({ start: 'other', nodes: [
+    { id: 'other', type: 'message', body: 'Primeiro texto excede o limite de blocos.', next: 'tag' }, ...graph.nodes
+  ] }, 'Dois blocos de mensagem');
+  assert.equal((await run(leadId,randomUUID(),cookie,duplicate)).status,409);
   const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
   const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
   const operatorRights=['automations.manage','tags.manage','leads.view','leads.view_all','leads.edit','inbox.view'];
@@ -2621,7 +2637,7 @@ async function exerciseConditionalWorkflow(api, cookie, password) {
 async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},stageId}) {
   const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
   const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
-  const rights=['automations.manage','leads.view','leads.view_all','tags.manage','leads.edit'];
+  const rights=['automations.manage','leads.view','leads.view_all','tags.manage','leads.edit','inbox.view','inbox.reply'];
   assert.equal((await grant(rights)).status,200);
   const actor=await api('/api/auth/login',{email:readerEmail,password});
   assert.equal(actor.status,200,actor.body);
@@ -2631,6 +2647,11 @@ async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},sta
   const { id: conditionalLeadId } = JSON.parse(opened.body);
   const conditionalLeadPath = '/api/leads/' + conditionalLeadId;
   const initial = JSON.parse((await api(conditionalLeadPath, undefined, cookie)).body).lead;
+  const suppressedAddress='mensagem-suprimida-depois-da-espera';
+  const suppressed=await api('/api/demo/inbound',{name:'Aguardando supressão',address:suppressedAddress,
+    body:'Entrada sintética.'},cookie);
+  assert.equal(suppressed.status,201,suppressed.body);
+  const suppressedLeadId=JSON.parse(suppressed.body).id;
   const [conditionalStageId] = initial.pipelineStages.find(([id]) => id !== initial.stage);
   const marker = 'Marcador após agendar';
   const fallback = 'Etiqueta que exige permissão';
@@ -2638,6 +2659,12 @@ async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},sta
     { id: 'condition', type: 'condition', field: 'tag', operator: 'exists', value, yes: 'stage', no: 'tag' },
     { id: 'stage', type: 'stage', stageId: conditionalStageId },
     { id: 'tag', type: 'tag', label: fallback }
+  ];
+  const messageBody='Mensagem após reiniciar o PostgreSQL.';
+  const text={id:'text',type:'message',body:messageBody};
+  const messageBranch=[
+    {id:'condition',type:'condition',field:'tag',operator:'exists',value:marker,yes:'text',no:'tag'},
+    text,{id:'tag',type:'tag',label:fallback}
   ];
   const entries={};
   const shapes=[
@@ -2648,19 +2675,23 @@ async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},sta
     ['invalid',[{id:'tag',type:'tag',label:'Etiqueta da tentativa revertida',next:'stage'},
       {id:'stage',type:'stage',stageId:'etapa-invalida-091'}]],
     ['branchMoved', branch(marker)],
-    ['branchBlocked', branch('Marcador ausente')]
+    ['branchBlocked', branch('Marcador ausente')],
+    ['messageMoved', messageBranch],
+    ['messageRevoked', [text]],
+    ['messageSuppressed', [text]]
   ];
   for(const [key,nodes] of shapes){
-    const conditional = key.startsWith('branch');
+    const conditional = nodes[0].type==='condition';
     const draft=await api('/api/workflows',{name:'Espera sintética '+key,trigger:{type:'manual'},
       graph:{start:'wait',nodes:[{id:'wait',type:'delay',seconds:conditional?9:6,next:nodes[0].id},...nodes]}},
     cookie,{'Idempotency-Key':randomUUID()});
     assert.equal(draft.status,201,draft.body);
     const {id,version}=JSON.parse(draft.body).flow;
-    entries[key]={id,input:{leadId:conditional?conditionalLeadId:leadId,version},commandId:randomUUID(),path:'/api/workflows/'+id+'/run'};
+    entries[key]={id,input:{leadId:key==='messageSuppressed'?suppressedLeadId:conditional?conditionalLeadId:leadId,version},
+      commandId:randomUUID(),path:'/api/workflows/'+id+'/run'};
   }
   for(const [key,entry] of Object.entries(entries)){
-    const active=key==='revoked'||key.startsWith('branch')?actor.cookie:cookie;
+    const active=key==='revoked'||key==='messageRevoked'||key.startsWith('branch')?actor.cookie:cookie;
     const submit=(commandId)=>api(entry.path,entry.input,active,{'Idempotency-Key':commandId});
     const accepted=await submit(entry.commandId);
     assert.equal(accepted.status,202,accepted.body);
@@ -2686,33 +2717,48 @@ async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},sta
   assert.equal(retired.status,200,retired.body);
   const changed = await api(conditionalLeadPath, { label: { action: 'add', value: marker } }, cookie, {}, 'PATCH');
   assert.equal(changed.status, 200, changed.body);
-  const partialRights = rights.filter(value => value !== 'tags.manage');
+  const suppression = await api('/api/demo/inbound',{name:'Aguardando supressão',address:suppressedAddress,body:'SAIR'},cookie);
+  assert.equal(suppression.status,201,suppression.body);
+  assert.equal(JSON.parse(suppression.body).id,suppressedLeadId);
+  const partialRights = rights.filter(value => !['tags.manage','inbox.reply'].includes(value));
   assert.equal((await grant(partialRights)).status, 200);
   const partialActor = await api('/api/auth/login', { email: readerEmail, password });
   assert.equal(partialActor.status, 200, partialActor.body);
   const nextSchedule = await api(entries.branchMoved.path, entries.branchMoved.input, partialActor.cookie,
     { 'Idempotency-Key': randomUUID() });
   assert.equal(nextSchedule.status, 403, nextSchedule.body);
-  return {entries,reader,conditionalLeadPath,conditionalStageId,fallback,partialRights};
+  return {entries,reader,conditionalLeadPath,conditionalStageId,fallback,partialRights,messageBody};
 }
 
 async function verifyWorkflowWaitRestart({dataDirectory,pool,password,
-  fixture:{entries,reader,conditionalLeadPath,conditionalStageId,fallback}}) {
-  const expectedStates=[entries.accepted.commandId,entries.stageOnly.commandId,entries.branchMoved.commandId].sort();
+  fixture:{entries,reader,conditionalLeadPath,conditionalStageId,fallback,messageBody}}) {
+  const expectedStates=[entries.accepted.commandId,entries.stageOnly.commandId,entries.branchMoved.commandId,entries.messageMoved.commandId].sort();
   const read=()=>withWorkspaceTransaction(pool,'default',async tx=>(await tx.query(`
-    SELECT command_id,state FROM crm.operation_workflow_local_waits WHERE command_id=ANY($1::uuid[])`,
+    SELECT command_id,state,due_at,attempt_count FROM crm.operation_workflow_local_waits WHERE command_id=ANY($1::uuid[])`,
   [Object.values(entries).map(value=>value.commandId)])).rows);
   const before=await read();
   assert.equal(before.length,Object.keys(entries).length);
   assert.ok(before.some(row=>row.command_id===entries.accepted.commandId&&row.state==='pending'));
   assert.ok(before.some(row=>row.command_id===entries.branchMoved.commandId&&row.state==='pending'));
+  assert.ok(before.some(row=>row.command_id===entries.messageMoved.commandId&&row.state==='pending'));
   await withServer(dataDirectory,null,async api=>{
-    await until(async()=>(await read()).every(row=>row.state!=='pending'),13000);
+    const latestDue=Math.max(...before.map(row=>Number(row.due_at)));
+    const drainTime=Math.max(0,latestDue-Date.now())+1000*before.length+5000;
+    try { await until(async()=>(await read()).every(row=>row.state!=='pending'),drainTime); }
+    catch (cause) {
+      const incomplete=(await read()).filter(row=>row.state==='pending').map(row=>{
+        const scenario=Object.entries(entries).find(([,entry])=>entry.commandId===row.command_id)?.[0];
+        return `${scenario} (${row.attempt_count} tentativas de recuperação)`;
+      });
+      throw new Error('A fila de teste ainda contém ' + incomplete.join(', '),{cause});
+    }
     const rows=await read();
     assert.deepEqual(rows.filter(row=>row.state==='applied').map(row=>row.command_id).sort(),expectedStates);
     const blocked = rows.filter(row=>row.state==='blocked').map(row=>row.command_id);
-    assert.equal(blocked.length,4);
+    assert.equal(blocked.length,6);
     assert.ok(blocked.includes(entries.branchBlocked.commandId));
+    assert.ok(blocked.includes(entries.messageRevoked.commandId));
+    assert.ok(blocked.includes(entries.messageSuppressed.commandId));
     const {cookie}=await api('/api/auth/login',{email:ownerEmail,password});
     const replay=entry=>api(entry.path,entry.input,cookie,{'Idempotency-Key':entry.commandId});
     const accepted=await replay(entries.accepted);
@@ -2726,7 +2772,7 @@ async function verifyWorkflowWaitRestart({dataDirectory,pool,password,
     const stage=await replay(entries.stageOnly);
     assert.equal(stage.status,200,stage.body);
     assert.equal(JSON.parse(stage.body).stageChanged,false);
-    for(const key of ['obsolete','invalid']){
+    for(const key of ['obsolete','invalid','messageSuppressed']){
       const blocked=await replay(entries[key]);
       assert.equal(blocked.status,200,blocked.body);
       assert.equal(JSON.parse(blocked.body).blocked,true);
@@ -2748,6 +2794,17 @@ async function verifyWorkflowWaitRestart({dataDirectory,pool,password,
     const conditional = JSON.parse((await api(conditionalLeadPath, undefined, cookie)).body).lead;
     assert.equal(conditional.stage, conditionalStageId);
     assert.equal(conditional.labels.includes(fallback), false);
+    const recorded=await replay(entries.messageMoved);
+    assert.equal(recorded.status,200,recorded.body);
+    entries.messageMoved.receipt=JSON.parse(recorded.body);
+    assert.deepEqual(JSON.parse((await replay(entries.messageMoved)).body),entries.messageMoved.receipt);
+    const history=JSON.parse((await api(conditionalLeadPath,undefined,cookie)).body).messages;
+    const outbound=history.filter(message=>message.direction==='out');
+    assert.equal(outbound.length,1);
+    assert.deepEqual([outbound[0].id,outbound[0].body,outbound[0].sender_kind],
+      [entries.messageMoved.receipt.messageId,messageBody,'automation']);
+    const restrictedHistory=JSON.parse((await api('/api/leads/'+entries.messageSuppressed.input.leadId,undefined,cookie)).body).messages;
+    assert.equal(restrictedHistory.filter(message=>message.direction==='out').length,0);
     assert.equal((await api('/api/team/'+reader.id,{permissions:reader.permissions},cookie,{},'PATCH')).status,200);
     for(const [key,{id,input:{version}}] of Object.entries(entries)){
       if(key==='obsolete')continue;
@@ -3799,6 +3856,15 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const waitReplay=await api(waited.path,waited.input,signed.cookie,{...headers,'Idempotency-Key':waited.commandId});
       assert.equal(waitReplay.status,200,waitReplay.body);
       assert.deepEqual(JSON.parse(waitReplay.body),waited.receipt);
+      const textWait=workflowDraftWrites.waits.entries.messageMoved;
+      const textReplay=await api(textWait.path,textWait.input,signed.cookie,{...headers,'Idempotency-Key':textWait.commandId});
+      assert.equal(textReplay.status,200,textReplay.body);
+      assert.deepEqual(JSON.parse(textReplay.body),textWait.receipt);
+      const restoredHistory=await api('/api/leads/'+textWait.input.leadId,undefined,signed.cookie,headers);
+      assert.equal(restoredHistory.status,200,restoredHistory.body);
+      const [recordedText,...duplicates]=JSON.parse(restoredHistory.body).messages.filter(message=>message.direction==='out');
+      assert.equal(duplicates.length,0);
+      assert.deepEqual([recordedText?.id,recordedText?.body],[textWait.receipt.messageId,workflowDraftWrites.waits.messageBody]);
       const { reader: waitActor, partialRights, entries: waitEntries } = workflowDraftWrites.waits;
       const branch = waitEntries.branchMoved;
       const workflowRepository = createOperationWorkflowDrafts(fixtureKeys(configuration.secret, directory));

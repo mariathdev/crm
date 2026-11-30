@@ -33,7 +33,7 @@ function effectPath(byId, start, covered) {
 }
 
 export function localWorkflowPlan(graph) {
-  if (!graph?.nodes?.length || graph.nodes.length > 27) return null;
+  if (!graph?.nodes?.length || graph.nodes.length > 28) return null;
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
   const first = byId.get(graph.start);
   if (!first || byId.size !== graph.nodes.length) return null;
@@ -46,7 +46,6 @@ export function localWorkflowPlan(graph) {
   if (condition) covered.add(condition.id);
   const paths = starts.map(start => effectPath(byId, start, covered));
   if (!paths.every(Boolean)) return null;
-  if (delay !== null && paths.some(path => path.message)) return null;
   const conditionComplete = !condition || ['exists', 'not_exists'].includes(condition.operator) || Boolean(condition.value?.trim());
   const fieldsComplete = conditionComplete && paths.every(path => path.steps.every(effectFieldsComplete));
   return { paths, condition, delay, fieldsComplete, connected: covered.size === byId.size };

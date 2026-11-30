@@ -151,13 +151,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
+    const waitMessages = await holder.query(`SELECT 1 FROM pg_catalog.pg_constraint
+      WHERE conrelid='crm.operation_workflow_local_runs'::regclass
+        AND conname='operation_workflow_local_run_wait_messages_check' AND convalidated`);
+    if (!waitMessages.rowCount) throw Object.assign(new Error('Aplique a migração das mensagens adiadas.'),
+      { code: 'POSTGRES_MIGRATION_REQUIRED' });
     await holder.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_pipeline_activation_heads LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_native_handling_sessions LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
-  } catch {
+  } catch (error) {
     holder?.release(true);
     await pool.end();
+    if (error?.code === 'POSTGRES_MIGRATION_REQUIRED') throw error;
     throw new Error('O escritor PostgreSQL de demonstração não obteve acesso exclusivo.');
   }
   const lost = () => {

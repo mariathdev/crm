@@ -369,6 +369,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                                if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                                and line.split(b", ", 6)[1] in applied_waits
                                and line.split(b", ", 6)[5] == b"NULL"
+                               and line.rsplit(b", ", 4)[1] == b"true"
                                and line.rsplit(b", ", 3)[1] == b"NULL"]
         if len(applied_waits) < 2 or not stage_wait_receipts:
             raise RuntimeError("A cópia precisa conter esperas aplicadas, inclusive a etapa mantida.")
@@ -417,6 +418,19 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError("O restauro falhou antes de conferir a referência da mensagem da automação.") from failure
             else:
                 raise RuntimeError("O restauro aceitou uma mensagem ou um recibo de automação sem sua referência.")
+        delayed_text_receipts = [line for line in dump.splitlines(keepends=True)
+                                 if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
+                                 and line.split(b", ", 2)[1] in applied_waits and not line.rstrip().endswith(b", NULL);")]
+        if len(delayed_text_receipts) != 1:
+            raise RuntimeError("A cópia precisa conter exatamente uma mensagem registrada depois da espera.")
+        delayed_text_wait = applied_waits[delayed_text_receipts[0].split(b", ", 2)[1]]
+        try:
+            run(*restore, input=dump.replace(delayed_text_wait, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_workflow_local_run_wait_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir a espera que registrou texto.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou uma mensagem adiada sem a espera correspondente.")
         handling_rows = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_native_handling_sessions ")]
         third_session = [line for line in handling_rows if line.split(b", ", 3)[2] == b"3"]
@@ -1548,7 +1562,14 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             return
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture",
             "-c", "CREATE DATABASE crm_webauthn_import_fixture TEMPLATE crm_fixture",
-            "-c", "CREATE DATABASE crm_http_recovered_fixture TEMPLATE crm_fixture")
+            "-c", "CREATE DATABASE crm_http_recovered_fixture TEMPLATE crm_fixture",
+            "-c", "CREATE DATABASE crm_workflow_pre_096_fixture TEMPLATE crm_fixture")
+        run(*psql, "-d", "crm_workflow_pre_096_fixture", "-c", """ALTER TABLE crm.operation_workflow_local_runs
+            DROP CONSTRAINT operation_workflow_local_run_wait_messages_check,
+            ADD CONSTRAINT operation_workflow_local_run_effects_check CHECK (
+              (label_revision IS NOT NULL OR stage_step OR message_id IS NOT NULL)
+              AND (stage_revision IS NULL OR stage_step)
+              AND (message_id IS NULL OR (message_id>0 AND wait_command_id IS NULL)))""")
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD",
                            "-e", "CRM_TEST_RUNTIME_RESTORE=1",
                            "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-http-history.test.js"],
