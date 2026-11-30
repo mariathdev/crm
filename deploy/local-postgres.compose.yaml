@@ -3,6 +3,7 @@ name: follow-leadz-local-postgres
 services:
   postgres-preview:
     image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    restart: unless-stopped
     environment:
       POSTGRES_DB: crm_preview
       POSTGRES_PASSWORD: ${CRM_PREVIEW_POSTGRES_PASSWORD:?Execute o iniciador da prévia}
@@ -39,10 +40,14 @@ services:
       context: ..
       target: app
     command: [node, deploy/local-postgres-app.mjs]
+    restart: unless-stopped
     init: true
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "3"}
     environment:
       CRM_PREVIEW_APP_PASSWORD: ${CRM_PREVIEW_APP_PASSWORD:?Execute o iniciador da prévia}
       CRM_PREVIEW_PORT: ${CRM_PREVIEW_PORT:-4211}
@@ -65,6 +70,7 @@ services:
     image: follow-leadz-postgres-preview:local
     pull_policy: never
     command: [node, deploy/local-postgres-loopback.mjs]
+    restart: unless-stopped
     init: true
     read_only: true
     cap_drop: [ALL]

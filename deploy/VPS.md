@@ -31,7 +31,7 @@ Se o primeiro acesso vencer antes da inscrição, reinicie `app` e `gateway` no 
 
 ## Atualização e reversão
 
-Envie uma revisão específica do repositório privado usando `git archive`. Confira o SHA-256 após a transferência e extraia com `tar -xpf` em `/opt/followleadz-crm/releases/<revisão>` sob o diretório protegido. Manter as permissões do arquivo permite que o usuário sem privilégios dentro da imagem leia a aplicação. O arquivo `config/release.env` identifica a revisão e o caminho do verificador. Em `config/validation-users`, mantenha apenas o usuário e o hash bcrypt com modo `0440` e grupo `1000` para leitura no contêiner. Os arquivos operacionais ficam fora do Git.
+Envie uma revisão específica do repositório privado. Gere o pacote com `git -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. No checkout Git, execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar` e preserve o manifesto aprovado. Após a transferência, confira `sha256sum crm-release.tar` contra `git_archive_sha256` do manifesto e só prossiga quando coincidirem. Extraia com `tar -xpf` em `/opt/followleadz-crm/releases/<revisão>` sob o diretório protegido. Manter as permissões do arquivo permite que o usuário sem privilégios dentro da imagem leia a aplicação. O arquivo `config/release.env` identifica a revisão e o caminho do verificador. Em `config/validation-users`, mantenha apenas o usuário e o hash bcrypt com modo `0440` e grupo `1000` para leitura no contêiner. Os arquivos operacionais ficam fora do Git.
 
 Na pasta da revisão, execute:
 

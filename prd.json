@@ -1410,6 +1410,30 @@
       "priority": 109,
       "passes": true,
       "notes": "Plano 06-02 verificado com 79 testes locais. A homologação por provedor continua pendente."
+    },
+    {
+      "id": "OPS-07",
+      "title": "Retomar a prévia após interrupção do PostgreSQL",
+      "description": "Comprovar que a prévia recusa operações durante a perda do escritor e volta ao subir o banco.",
+      "acceptanceCriteria": [
+        "Confirmar que a sonda perde prontidão e uma nova escrita não recebe confirmação.",
+        "Restaurar o serviço e comparar histórico e bytes de anexo anteriores à interrupção."
+      ],
+      "priority": 110,
+      "passes": true,
+      "notes": "Plano 07-04 verificado com a mesma cópia local. A avaliação de volume, restauro externo e metas contratadas continua pendente."
+    },
+    {
+      "id": "REL-03",
+      "title": "Validar o TAR recebido para a revisão candidata",
+      "description": "Conferir a integridade do arquivo da distribuição antes da extração e registrar os insumos PostgreSQL, CI e borda.",
+      "acceptanceCriteria": [
+        "Aceitar o TAR canônico da revisão e emitir o mesmo manifesto.",
+        "Recusar um arquivo modificado ou ausente antes da promoção."
+      ],
+      "priority": 111,
+      "passes": true,
+      "notes": "Plano 08-02 verificado com a revisão 040c2ee e um TAR alterado."
     }
   ]
 }
