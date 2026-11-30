@@ -1733,7 +1733,7 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
     return workspace, delegated, recipient_password
 
 
-def check_postgres_workflow_input_waits(origin,directory,backend,owner,certificate,environment,input_scope):
+def check_postgres_workflow_input_waits(origin,directory,backend,owner,page,certificate,environment,password,input_scope):
     marker='SYNTHETIC_WEBHOOK_WAIT_EFFECT'
     workspace,delegated,_=input_scope
     member_path='/team/'+delegated['id']
@@ -1768,7 +1768,7 @@ def check_postgres_workflow_input_waits(origin,directory,backend,owner,certifica
         api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
         lead=api(owner,origin,'/demo/inbound',201,command_id=str(uuid4()),data={
             'address':'webhook-wait-lead','name':'Contato da espera HTTPS','body':'Entrada de validação'})['id']
-        short,held=draft('Espera HTTPS',6),draft('Espera HTTPS para recuperar',3600)
+        short,held=draft('Espera HTTPS',6),draft('Espera HTTPS para recuperar',12)
         api(owner,origin,member_path,method='PATCH',data={'permissions':rights})
     settings={'actorId':delegated['id'],'connectionId':connection_id,'leadId':lead,'secret':secret.hex(),'workspaceId':workspace}
     configure(short)
@@ -1805,13 +1805,61 @@ def check_postgres_workflow_input_waits(origin,directory,backend,owner,certifica
         api(owner,origin,member_path,method='PATCH',data={'permissions':delegated['permissions']})
         api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
 
+    session=owner.cookies(origin)
     with TemporaryDirectory(prefix='crm-webhook-wait-copy-') as copy:
-        config=write_fixture_database_configuration(directory,Path(copy),'crm_webhook_waits_fixture')
+        restored=Path(copy)
+        config=write_fixture_database_configuration(directory,restored,'crm_webhook_waits_fixture')
         print('PostgreSQL: espera HTTPS pronta para preparar a cópia.',flush=True)
         wait_for_fixture_database(config)
         prepared=subprocess.run(['node','server.js','--prepare-restored-auth'],cwd=ROOT,
                                 env={**environment,'DATA_DIR':copy},capture_output=True,check=True)
         assert json.loads(prepared.stdout)['authenticationPrepared'] is True
+
+        base='/workflows/'+held['id']+'/run'
+        query={'leadId':lead,'version':held['version']}
+        status=base+'?'+urlencode({**query,'webhookWait':'1'})
+        with crm(restored,backend,origin,**options):
+            owner.clear_cookies()
+            page.goto(origin+'/login?workspace='+workspace,wait_until='domcontentloaded')
+            login_form(page,OWNER,password)
+            confirmation=page.get_by_role('button',name='Confirmar chave de acesso')
+            expect(confirmation).to_be_focused()
+            confirmation.press('Enter')
+            page.wait_for_url(origin+'/')
+            assert api(owner,origin,'/auth/me')['user']['workspaceId']==workspace
+            receipt=api(owner,origin,status)['receipt']
+            assert receipt['waiting'] and receipt['paused'] and receipt['restoreGeneration']=='1'
+            assert deliver(paused)==202 and api(owner,origin,status)['receipt']==receipt and effects()==result
+            patch={**query,'commandId':receipt['commandId'],'restoreGeneration':receipt['restoreGeneration']}
+            api(owner,origin,status+'&inboxWait=1',400)
+            api(owner,origin,base,404,method='PATCH',data=patch)
+            api(owner,origin,base,404,method='PATCH',data={**patch,'inboxWait':True})
+            api(owner,origin,base,400,method='PATCH',data={**patch,'inboxWait':True,'webhookWait':True})
+            api(owner,origin,base,409,method='PATCH',data={**patch,'webhookWait':True,'restoreGeneration':'2'})
+        with crm(restored,backend,origin,postgres=True):
+            api(owner,origin,status,404)
+            api(owner,origin,base,404,method='PATCH',data={**patch,'webhookWait':True})
+        with crm(restored,backend,origin,**options):
+            assert api(owner,origin,status)['receipt']==receipt
+            responses=page.evaluate("""async ({ base, body }) => await Promise.all([0,1].map(async () => {
+              const response=await fetch('/api'+base,{method:'PATCH',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify(body)});
+              return {status:response.status,...await response.json()};
+            }))""",{'base':base,'body':{**patch,'webhookWait':True}})
+            assert all(item['status']==200 and item['resumed'] for item in responses)
+            assert sorted(item['replayed'] for item in responses)==[False,True]
+            deadline=time.monotonic()+20
+            completed=api(owner,origin,status)['receipt']
+            while time.monotonic()<deadline and not (completed:=api(owner,origin,status)['receipt']).get('messageId'):
+                time.sleep(.15)
+            assert completed.get('messageId')
+            assert sorted(effects())==sorted(result+[completed['messageId']])
+            assert deliver(paused)==202
+        with crm(restored,backend,origin,**options):
+            assert api(owner,origin,status)['receipt']==completed
+            assert api(owner,origin,base,method='PATCH',data={**patch,'webhookWait':True})['replayed']
+    owner.clear_cookies()
+    owner.add_cookies(session)
     with TemporaryDirectory(prefix='crm-webhook-wait-damaged-') as copy:
         config=write_fixture_database_configuration(directory,Path(copy),'crm_webhook_waits_damaged')
         wait_for_fixture_database(config)
@@ -2909,7 +2957,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_workflow_https(origin, directory, backend, owner, imap_link[0])
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         input_scope = check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
-        check_postgres_workflow_input_waits(origin,directory,backend,owner,certificate,environment,input_scope)
+        check_postgres_workflow_input_waits(origin,directory,backend,owner,page,certificate,environment,new_password,input_scope)
         check_postgres_workflow_inbox(origin, directory, backend, owner, imap_link[0], input_scope)
         check_postgres_workflow_inbox_waits(origin, directory, backend, owner, input_scope[0])
         check_postgres_inbox_wait_resume(origin, directory, backend, owner, page, environment, new_password, input_scope[0], imap_link[0])

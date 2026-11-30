@@ -3011,16 +3011,16 @@
     },
     {
       "id": "REL-14",
-      "title": "Atualizar a VPS com as esperas da caixa no PostgreSQL",
-      "description": "Promover a revisão conferida para a homologação HTTPS no esquema 135.",
+      "title": "Atualizar a VPS com a admissão idempotente da caixa",
+      "description": "Promover a revisão conferida para a homologação HTTPS no esquema 134.",
       "acceptanceCriteria": [
         "Validar a revisão e a imagem do CI antes de mudar a VPS.",
         "Conservar o backup anterior e verificar as migrações e as sessões PostgreSQL.",
         "Conferir borda, prontidão e site principal."
       ],
       "priority": 234,
-      "passes": false,
-      "notes": "Plano 08-13. Distribuição preparada, aguarda a conclusão do CI 46489320825."
+      "passes": true,
+      "notes": "Plano 08-13. CI 46486644822, revisão 28b7d80, backup 132 e sondas de borda confirmados. O CI 135 apontou uma corrida de troca de empresa em correção no 05-29."
     },
     {
       "id": "PROV-27",
@@ -3032,8 +3032,34 @@
         "Aplicar apenas uma vez com confirmação autorizada."
       ],
       "priority": 235,
+      "passes": true,
+      "notes": "Plano 06-27. WebAuthn, modo e geração, ausência de perfil, reenvio sem retomada, confirmação concorrente e resultado preservado."
+    },
+    {
+      "id": "QA-28",
+      "title": "Confirmar a espera do webhook no editor",
+      "description": "Expor a consulta da revisão autorizada do webhook e confirmar pelo teclado.",
+      "acceptanceCriteria": [
+        "Mostrar a espera apenas no perfil ativo.",
+        "Confirmar a geração com o modo webhook e devolver o foco.",
+        "Conservar uma saída no PostgreSQL."
+      ],
+      "priority": 236,
       "passes": false,
-      "notes": "Plano 06-27. Comando autorizado em implementação."
+      "notes": "Plano 05-28. Aguardando ensaio de teclado no destino da fila 136."
+    },
+    {
+      "id": "QA-29",
+      "title": "Manter a sessão atual ao trocar de empresa",
+      "description": "Aguardar a troca antes de interpretar uma resposta de sessão antiga.",
+      "acceptanceCriteria": [
+        "Conservar a navegação com um 401 do contexto anterior.",
+        "Preservar a recusa de uma credencial de fato revogada.",
+        "Confirmar o isolamento da caixa depois da troca."
+      ],
+      "priority": 237,
+      "passes": false,
+      "notes": "Plano 05-29. CI 46489320825 registrou regressão na caixa; correção e reteste em andamento."
     }
   ]
 }

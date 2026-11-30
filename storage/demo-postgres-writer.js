@@ -1277,6 +1277,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         return workflowInbox?.workspaceId===workspaceId && workflowInbox.actorId===actorId
           && workflowInbox.flows.some(flow=>flow.id===id && String(flow.version)===String(version) && flow.type===type);
       }
+      function workflowWaitSourceAllowed(actor,command,wait) {
+        if (command.waitSource==='inbox') {
+          return wait?.inbound && inboxFlowConfigured(actor.id,wait.id,wait.revision,wait.inbound.type);
+        }
+        return command.waitSource==='webhook' && wait?.webhook && hasPermission(actor,'integrations.manage')
+          && workflowInputConfigured(actor.id,command,wait.webhook.connectionId);
+      }
       async function applyInboxTrigger(tx,contactId,inboundId,body,first) {
         if(workspaceId!==workflowInbox?.workspaceId)return;
         const actor=await auth.workspaceUser(workspaceId,workflowInbox.actorId,tx);
@@ -1592,28 +1599,24 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             }
             const commandId=await workflowDrafts.latestLocalWaitCommand(tx,workspaceId,actor,command);
             if(!commandId)return null;
-            let inbound;
-            if(command.inboxWait){
-              const wait=await workflowDrafts.readLocalWait(tx,workspaceId,commandId);
-              if(!wait?.inbound || !inboxFlowConfigured(actor.id,wait.id,wait.revision,wait.inbound.type)) {
-                throw new RequestError(404,'Espera da caixa indisponível para este acesso.');
-              }
-              inbound=wait.inbound;
+            const wait=command.waitSource && await workflowDrafts.readLocalWait(tx,workspaceId,commandId);
+            if(command.waitSource && !workflowWaitSourceAllowed(actor,command,wait)) {
+              throw new RequestError(404,'Espera indisponível para este acesso.');
             }
-            return executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true,inbound});
+            return executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true,inbound:wait?.inbound,webhook:wait?.webhook});
           });
         },
         resumeRestoredWorkflowWait(command, requireActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const actor = await requireActor(tx);
             if (!await canReadArchivedLead(tx, actor)(command.leadId)) throw new RequestError(404, 'Lead indisponível para este acesso.');
-            const lead=command.inboxWait && await loadLeadInTransaction(tx,command.leadId,{
+            const lead=command.waitSource && await loadLeadInTransaction(tx,command.leadId,{
               commercial:true,lock:true,canRead:value=>canAccessLead(actor,value)
             });
-            const authorizeInbox=command.inboxWait ? wait=>lead?.channel==='demo' &&
+            const authorizeSource=command.waitSource ? wait=>lead?.channel==='demo' &&
               lead.created_source===nativeDemoContactSource && !lead.optedOut && !lead.handoff &&
-              inboxFlowConfigured(actor.id,wait.id,wait.revision,wait.inbound.type) : undefined;
-            return workflowDrafts.resumeRestoredWaitInTransaction(tx, workspaceId, actor, command, authorizeInbox);
+              workflowWaitSourceAllowed(actor,command,wait) : undefined;
+            return workflowDrafts.resumeRestoredWaitInTransaction(tx, workspaceId, actor, command, authorizeSource);
           });
         },
         async tickWorkflowWaits() {

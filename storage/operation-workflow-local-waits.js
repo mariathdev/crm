@@ -98,11 +98,11 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
     async assertResume(tx, workspaceId, wait) {
       if (wait.generation !== null) await verifyResume(workspaceId, wait, await readResume(tx, workspaceId, wait));
     },
-    async latestCommand(tx,workspaceId,{id,revision,leadId,actorId,inboxWait=false}) {
+    async latestCommand(tx,workspaceId,{id,revision,leadId,actorId,waitSource='manual'}) {
       const {rows:[row]}=await tx.query(`SELECT command_id FROM crm.operation_workflow_local_waits
         WHERE workspace_id=$1 AND workflow_id=$2 AND workflow_revision=$3 AND contact_id=$4 AND actor_user_id=$5
-          AND (inbound_message_id IS NOT NULL)=$6 AND NOT webhook_wait
-        ORDER BY queued_at DESC,command_id DESC LIMIT 1`,[workspaceId,id,revision,leadId,actorId,inboxWait]);
+          AND (CASE WHEN webhook_wait THEN 'webhook' WHEN inbound_message_id IS NOT NULL THEN 'inbox' ELSE 'manual' END)=$6
+        ORDER BY queued_at DESC,command_id DESC LIMIT 1`,[workspaceId,id,revision,leadId,actorId,waitSource]);
       return row?.command_id??null;
     },
     async enqueue(tx,workspaceId,requested,{tags,stage,branching=false,message=false,seconds,inbound,webhook},now) {

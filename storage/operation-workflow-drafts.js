@@ -248,25 +248,26 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       const replies = await readSavedReplyReferences(tx, keyProvider, workspaceId, references);
       return simulateWorkflowGraph(draft.graph, inputs, id => replies.get(id), simulationBudget);
     },
-    latestLocalWaitCommand(tx,workspaceId,actor,{id,version,leadId,inboxWait}) {
-      return waits.latestCommand(tx,workspaceId,{id,revision:String(version),leadId:postgresRecordId(leadId),actorId:actor.id,inboxWait});
+    latestLocalWaitCommand(tx,workspaceId,actor,{id,version,leadId,waitSource}) {
+      return waits.latestCommand(tx,workspaceId,{id,revision:String(version),leadId:postgresRecordId(leadId),actorId:actor.id,waitSource});
     },
     readLocalWait: waits.read,
-    async resumeRestoredWaitInTransaction(tx, workspaceId, member, { id, leadId, version, commandId, restoreGeneration }, authorizeInbox) {
+    async resumeRestoredWaitInTransaction(tx, workspaceId, member, { id, leadId, version, commandId, restoreGeneration }, authorizeSource) {
       if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite executar automações.');
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
         [JSON.stringify(['operation-workflow-local-run', workspaceId, commandId])]);
       const wait = await waits.read(tx, workspaceId, commandId);
       if (!wait || wait.id !== id || wait.leadId !== postgresRecordId(leadId) || wait.actorId !== member.id
-        || wait.webhook || Boolean(wait.inbound)!==Boolean(authorizeInbox)) throw unavailable();
-      if (wait.inbound && !await authorizeInbox(wait)) throw unavailable();
+        || Boolean(wait.inbound || wait.webhook)!==Boolean(authorizeSource)) throw unavailable();
+      if (authorizeSource && !await authorizeSource(wait)) throw unavailable();
       if (wait.revision !== version) throw new RequestError(409, 'A revisão desta espera mudou. Confira o histórico.');
       requireLocalEffects(member, wait);
       await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId,id]);
       const row = await read(tx, workspaceId, id);
       if (!row || row.retired) throw unavailable();
       if (row.revision !== wait.revision) throw new RequestError(409, 'A automação mudou. Revise o rascunho antes de iniciar outra execução.');
-      if(wait.inbound && decodeDetails(await open(workspaceId,row)).trigger.type!==wait.inbound.type)throw unavailable();
+      const triggerType=wait.webhook ? 'webhook' : wait.inbound?.type;
+      if(triggerType && decodeDetails(await open(workspaceId,row)).trigger.type!==triggerType)throw unavailable();
       return waits.confirmResume(tx, workspaceId, wait, restoreGeneration);
     },
     async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { lead, editLabels, moveStage, recordMessage, selectPublication, reauthorizePublication },

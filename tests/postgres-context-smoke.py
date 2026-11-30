@@ -294,7 +294,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
           WHERE wait.webhook_wait
           GROUP BY wait.state ORDER BY wait.state
         """,stdout=subprocess.PIPE,text=True).stdout.splitlines()
-        if evidence != ['applied|1|0|1','blocked|1|0|0','pending|1|1|0']:
+        if evidence != ['applied|2|1|2','blocked|1|0|0']:
             raise RuntimeError('O restauro da espera HTTPS diverge dos efeitos, da revogação e da pausa esperados.')
         try:
             run(*psql,'-d',target,'-c',
