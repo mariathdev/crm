@@ -124,16 +124,18 @@ function createBoundTransitProvider({ origin, mount = 'transit', keyName, ca, ca
   }
   const trustedCa = Buffer.isBuffer(ca) ? Buffer.from(ca) : ca;
   const agent = new Agent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4 });
+  let closed = false;
+  const pending = new Set();
 
   function readKey({ workspaceId, purpose }, requestedId) {
+    if (closed) throw unavailable();
     const controller = new AbortController();
+    pending.add(controller);
     const { signal } = controller;
     let timer;
     const deadline = new Promise((resolve, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(unavailable());
-      }, timeoutMs);
+      signal.addEventListener('abort', () => reject(unavailable()), { once: true });
+      timer = setTimeout(() => controller.abort(), timeoutMs);
     });
 
     const operation = async () => {
@@ -154,10 +156,17 @@ function createBoundTransitProvider({ origin, mount = 'transit', keyName, ca, ca
       if (typeof token !== 'string' || !tokenPattern.test(token)) throw unavailable();
       const context = buildContext({ workspaceId, purpose, keyId: id });
       const key = await openWrappedKey(url, { agent, ca: trustedCa, token, context, wrappedKey, signal });
+      if (signal.aborted) {
+        key.fill(0);
+        throw unavailable();
+      }
       return { id, key };
     };
 
-    return Promise.race([operation(), deadline]).catch(() => { throw unavailable(); }).finally(() => clearTimeout(timer));
+    return Promise.race([operation(), deadline]).catch(() => { throw unavailable(); }).finally(() => {
+      clearTimeout(timer);
+      pending.delete(controller);
+    });
   }
 
   return {
@@ -168,6 +177,11 @@ function createBoundTransitProvider({ origin, mount = 'transit', keyName, ca, ca
     async getKey(scope) {
       const keyId = checkedId(scope?.keyId);
       return (await readKey(scope, keyId)).key;
+    },
+    close() {
+      closed = true;
+      for (const controller of pending) controller.abort();
+      agent.destroy();
     }
   };
 }

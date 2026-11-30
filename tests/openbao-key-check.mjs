@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHmac, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,8 @@ import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createPostgresTransitKeyCatalog } from '../storage/postgres-transit-key-catalog.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
+import { createCampaignArchive } from '../storage/campaign-archive.js';
+import { createCampaignArchiveTransit } from '../storage/campaign-archive-transit.js';
 import { createOAuthInstallationTransitKeyProvider, createTransitKeyProvider, oauthInstallationTransitKeyContext,
   transitKeyContext } from '../storage/transit-key-provider.js';
 
@@ -25,6 +28,8 @@ const origin = 'https://127.0.0.1:8200';
 const keyName = 'crm-fixture';
 const workspaceA = 'default';
 const workspaceB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const legacyWorkspace = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const emptyWorkspace = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const version1 = 'fixture-v1';
 const version2 = 'fixture-v2';
 const unavailable = { code: 'RECORD_KEY_UNAVAILABLE' };
@@ -42,6 +47,7 @@ const database = {
 const pool = new pg.Pool(database);
 const catalogPool = new pg.Pool(database);
 const custodyPool = new pg.Pool({ ...database, user: 'crm_fixture_key_operator', password: custodianPassword, max: 2 });
+let archiveKeys;
 
 function api(ca) {
   return (path, { token, data } = {}) => new Promise((resolve, reject) => {
@@ -147,7 +153,7 @@ async function verifyTransportBounds(options, tls) {
   }
 }
 
-async function verify(call, ca, key, stop) {
+async function verify(call, ca, key, stop, certificatePath, tokenPath) {
   const initialized = await call('sys/init', { data: { secret_shares: 1, secret_threshold: 1 } });
   assert.equal(initialized.status, 200);
   let authority = initialized.body.root_token;
@@ -169,6 +175,16 @@ async function verify(call, ca, key, stop) {
   const { auth: { client_token: decryptToken } } = await provision('auth/token/create', {
     policies: ['crm-decrypt'], no_default_policy: true, renewable: false, ttl: '5m'
   }, 200);
+  const archiveKeyName = 'crm-fixture-campaign-archive';
+  await provision(`transit/keys/${archiveKeyName}`, { type: 'aes256-gcm96', derived: true }, 200);
+  await provision('sys/policies/acl/crm-campaign-archive-decrypt', {
+    policy: `path "transit/decrypt/${archiveKeyName}" { capabilities = ["update"] }`
+  });
+  const { auth: { client_token: archiveToken } } = await provision('auth/token/create', {
+    policies: ['crm-campaign-archive-decrypt'], no_default_policy: true, renewable: false, ttl: '5m'
+  }, 200);
+  assert.equal((await call(`transit/decrypt/${archiveKeyName}`, { token: decryptToken, data: {} })).status, 403);
+  assert.equal((await call(`transit/decrypt/${keyName}`, { token: archiveToken, data: {} })).status, 403);
 
   const oauthKeyName = 'crm-fixture-oauth-archive';
   const oauthScope = { workspaceId: 'platform', purpose: 'oauth-registration' };
@@ -225,9 +241,11 @@ async function verify(call, ca, key, stop) {
 
   async function issue(keyId, wrappingVersion) {
     for (const workspaceId of [workspaceA, workspaceB]) {
-      for (const purpose of ['contact', 'message', 'message-attachment', contactLookupPurpose]) {
+      for (const purpose of ['contact', 'message', 'message-attachment', contactLookupPurpose,
+        'campaign-archive', 'campaign-archive-manifest', 'campaign-archive-audience']) {
         const context = transitKeyContext({ workspaceId, purpose, keyId });
-        const generated = await provision(`transit/datakey/wrapped/${keyName}`, {
+        const serviceKey = purpose.startsWith('campaign-archive') ? archiveKeyName : keyName;
+        const generated = await provision(`transit/datakey/wrapped/${serviceKey}`, {
           bits: 256, context, associated_data: context
         }, 200);
         assert.equal(typeof generated.data.ciphertext, 'string');
@@ -271,9 +289,67 @@ async function verify(call, ca, key, stop) {
   assert.deepEqual(await findEmail(workspaceB, oldPair.contact.email), { contactIds: [], nextCursor: null });
   const otherWorkspace = contactPair('outra-empresa', '61');
   await indexedRepository.createContactWithMessage(workspaceB, otherWorkspace);
+  writeFileSync(tokenPath, archiveToken, { mode: 0o600, flag: 'wx' });
+  const localKeyId = 'private-fallback-fixture';
+  const localSecret = randomBytes(32);
+  const localKey = ({ workspaceId, purpose }) => createHmac('sha256', localSecret).update(`${workspaceId}/${purpose}`).digest();
+  archiveKeys = await createCampaignArchiveTransit({ origin, keyName: archiveKeyName, mount: 'transit', caFile: certificatePath, tokenFile: tokenPath },
+    { pool: catalogPool, localProvider: {
+      getActiveKey: () => assert.fail('O arquivo ativado não pode gravar com a chave local.'),
+      getKey: localKey
+    }, localKeyId });
+  const localArchive = createCampaignArchive({ pool, keyProvider: {
+    getActiveKey: scope => ({ id: localKeyId, key: localKey(scope) }), getKey: localKey
+  } });
+  const archive = createCampaignArchive({ pool, keyProvider: archiveKeys });
+  const workspaceSnapshot = (name, address) => ({
+    *campaigns() { yield { id: 1, title: name, account: 'demo', interval: 10,
+      endsAt: '2026-11-28T13:30:00.000Z', nextAt: '2026-11-28T13:00:00.000Z' }; },
+    *steps() { yield { record: { id: 1, campaignId: 1, contactId: 61, status: 'uncertain',
+      body: 'CAMPANHA_TRANSIT_SINTETICA', dueAt: '2026-11-28T13:00:00.000Z', account: 'demo' },
+      sourceChannel: 'whatsapp', sourceAddress: address }; }
+  });
+  const importArchive = (workspaceId, snapshot) => archive.importSnapshot(workspaceId, snapshot, async (tx, contactId, address, channel) => {
+    const contact = await repository.readContactInTransaction(tx, workspaceId, contactId, { lock: true });
+    return contact?.address === address && contact.channel === channel;
+  });
+  const writer = await pool.connect();
+  try { await writer.query("SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))"); }
+  finally { writer.release(); }
+  const emptySnapshot = { ...workspaceSnapshot('CAMPANHA_TRANSIT_LOCAL', null), *steps() {} };
+  const legacy = await localArchive.importSnapshot(legacyWorkspace, emptySnapshot, () => assert.fail('Sem contatos.'));
+  const historicalName = 'CAMPANHA_TRANSIT_HISTORICA';
+  const historicalSnapshot = workspaceSnapshot(historicalName, oldPair.contact.address);
+  const historical = await importArchive(workspaceA, historicalSnapshot);
+  assert.equal(historical.records, 2);
+  assert.equal(historical.replayed, false);
 
   await provision(`transit/keys/${keyName}/rotate`, {}, 200);
+  await provision(`transit/keys/${archiveKeyName}/rotate`, {}, 200);
   await issue(version2, 2);
+  const rotatedSnapshot = workspaceSnapshot('CAMPANHA_TRANSIT_NOVA', otherWorkspace.contact.address);
+  assert.equal((await importArchive(workspaceB, rotatedSnapshot)).records, 2);
+  assert.deepEqual(await archive.verify(workspaceA), { records: historical.records, manifest: historical.manifest });
+  assert.equal((await importArchive(workspaceA, historicalSnapshot)).replayed, true);
+  const summaries = await withWorkspaceTransaction(pool, workspaceA, tx => archive.list(tx, workspaceA, () => true));
+  assert.equal(summaries[0].title, historicalName);
+  const versions = await Promise.all([workspaceA, workspaceB].map(workspaceId => withWorkspaceTransaction(pool, workspaceId, async tx =>
+    (await tx.query(`SELECT key_id FROM crm.campaign_archives UNION SELECT key_id FROM crm.campaign_archive_steps
+      UNION SELECT key_id FROM crm.campaign_archive_audiences UNION SELECT key_id FROM crm.campaign_archive_pins`)).rows.map(row => row.key_id)
+  )));
+  assert.deepEqual(versions, [[version1], [version2]]);
+  await assert.rejects(archiveKeys.getActiveKey(aContact), unavailable);
+  chmodSync(tokenPath, 0o644);
+  try { await assert.rejects(archive.verify(workspaceA), unavailable); }
+  finally { chmodSync(tokenPath, 0o600); }
+  const emptyScope = { workspaceId: emptyWorkspace, purpose: 'campaign-archive-manifest', keyId: version2 };
+  const context = transitKeyContext(emptyScope);
+  const emptyEnvelope = await provision(`transit/datakey/wrapped/${archiveKeyName}`, { context, associated_data: context, bits: 256 }, 200);
+  await custody.publish({ ...emptyScope, id: version2, wrappedKey: emptyEnvelope.data.ciphertext, expectedActive: null });
+  const active = await archiveKeys.getActiveKey(emptyScope);
+  assert.equal(active.id, version2);
+  active.key.fill(0);
+  console.log('OpenBao: arquivo de campanhas, audiência e manifesto verificados durante a rotação.');
   lookupVersions = [version1, version2];
   assert.equal((await catalog.readActive(aContact)).id, version2);
   await assert.rejects(custody.publish({ ...aContact, ...originalKey, expectedActive: version2 }),
@@ -353,6 +429,15 @@ async function verify(call, ca, key, stop) {
   console.log('OpenBao: cadeia e nome TLS, limite do corpo, chave de tamanho inválido, prazo e recusa de redirecionamento verificados.');
 
   await stop();
+  assert.deepEqual(await archive.verify(legacyWorkspace), { records: legacy.records, manifest: legacy.manifest });
+  localSecret.fill(0);
+  await assert.rejects(archive.verify(workspaceA), unavailable);
+  await assert.rejects(importArchive(workspaceB, rotatedSnapshot), unavailable);
+  await assert.rejects(importArchive(emptyWorkspace, emptySnapshot), unavailable);
+  assert.deepEqual(await archive.verify(emptyWorkspace), { records: 0, manifest: null });
+  const unchanged = await withWorkspaceTransaction(pool, workspaceB, tx =>
+    tx.query('SELECT count(*) AS total FROM crm.campaign_archives'));
+  assert.equal(unchanged.rows[0].total, '1');
   const unavailablePair = contactPair('indisponível', '63');
   await assert.rejects(repository.getContactWithMessage(workspaceA, sharedId), unavailable);
   await assert.rejects(repository.createContactWithMessage(workspaceA, unavailablePair), unavailable);
@@ -371,7 +456,7 @@ try {
   const certificatePath = join(directory, 'tls.crt');
   execFileSync('openssl', [
     'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '1',
-    '-subj', '/CN=crm-openbao-fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-subj', '/CN=crm-openbao-fixture', '-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'basicConstraints=critical,CA:TRUE',
     '-keyout', keyPath, '-out', certificatePath
   ], { stdio: 'ignore' });
   const configPath = join(directory, 'fixture.hcl');
@@ -396,9 +481,10 @@ listener "tcp" {
   const ca = readFileSync(certificatePath);
   const call = api(ca);
   await Promise.race([started(call), closed.then(() => { throw new Error('O serviço de teste encerrou antes da inicialização.'); })]);
-  await verify(call, ca, readFileSync(keyPath), stop);
+  await verify(call, ca, readFileSync(keyPath), stop, certificatePath, join(directory, 'decrypt-token'));
 } finally {
   await stop();
+  archiveKeys?.close();
   await Promise.all([pool.end(), catalogPool.end(), custodyPool.end()]);
   rmSync(directory, { recursive: true });
 }

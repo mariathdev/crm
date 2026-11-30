@@ -41,13 +41,18 @@ def verify():
             "--username=postgres", "--role=crm_backup", "--data-only", "--inserts",
             "--table=crm.contacts", "--table=crm.messages", "--table=crm.contact_identifiers",
             "--table=crm.workspace_transit_key_versions", "--table=crm.workspace_transit_key_heads",
+            "--table=crm.import_batches", "--table=crm.campaign_archive_pins", "--table=crm.campaign_archives",
+            "--table=crm.campaign_archive_steps", "--table=crm.campaign_archive_audiences",
         ]
         dump = run(*dump_command, "--dbname=crm_fixture", stdout=subprocess.PIPE).stdout
-        markers = (b"dat06_pii_", b"antigo@example.test", b"novo@example.test", b"outra-empresa@example.test")
+        markers = (b"dat06_pii_", b"antigo@example.test", b"novo@example.test", b"outra-empresa@example.test", b"campanha_transit_")
         if (dump.count(b"INSERT INTO crm.contacts ") != 3 or dump.count(b"INSERT INTO crm.messages ") != 3
                 or dump.count(b"INSERT INTO crm.contact_identifiers ") != 4
-                or dump.count(b"INSERT INTO crm.workspace_transit_key_versions ") != 16
-                or dump.count(b"INSERT INTO crm.workspace_transit_key_heads ") != 8
+                or dump.count(b"INSERT INTO crm.workspace_transit_key_versions ") != 29
+                or dump.count(b"INSERT INTO crm.workspace_transit_key_heads ") != 15
+                or dump.count(b"INSERT INTO crm.campaign_archive_steps ") != 2
+                or any(dump.count(b"INSERT INTO crm." + table + b" ") != 3 for table in
+                       (b"campaign_archive_pins", b"campaign_archives", b"campaign_archive_audiences"))
                 or any(marker in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)
                 or b"fixture-v1" not in dump or b"fixture-v2" not in dump):
             raise RuntimeError("A cópia cifrada contém conteúdo sintético legível ou registros insuficientes.")
@@ -62,7 +67,7 @@ def verify():
         if sorted(line for line in restored.splitlines() if line.startswith(b"INSERT INTO ")) != sorted(
                 line for line in dump.splitlines() if line.startswith(b"INSERT INTO ")):
             raise RuntimeError("O restauro PostgreSQL divergiu da cópia lógica cifrada.")
-        print("PostgreSQL: restauro lógico conferiu três pares, quatro HMACs, 16 envelopes Transit e oito ponteiros ativos.")
+        print("PostgreSQL: restauro lógico conferiu três pares, quatro HMACs, 29 envelopes Transit, 15 versões ativas e três arquivos de campanha.")
     finally:
         run("down", "--rmi", "local")
 

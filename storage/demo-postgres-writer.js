@@ -42,6 +42,7 @@ import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createOperationCampaigns } from './operation-campaigns.js';
 import { createOperationCampaignDispatch } from './operation-campaign-dispatch.js';
 import { createCampaignArchive } from './campaign-archive.js';
+import { createCampaignArchiveTransit } from './campaign-archive-transit.js';
 import { readLegacyCampaignSnapshot } from './legacy-campaign-source.js';
 import { inspectAcceptedLegacyInbox } from './legacy-inventory.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
@@ -117,7 +118,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     } finally { await handle.close(); }
   }
   catch { throw new Error('Configuração inválida do escritor de demonstração.'); }
-  const { host, port, database, password, secret, keyId, objectDirectory, webAuthnEnrollment, tls } = configuration ?? {};
+  const { host, port, database, password, secret, keyId, objectDirectory, webAuthnEnrollment, tls, campaignArchiveTransit } = configuration ?? {};
   if (![host, database, keyId].every(value => typeof value === 'string' && idPattern.test(value))
     || !Number.isInteger(port) || port < 1 || port > 65535 || typeof password !== 'string' || !password
     || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)
@@ -226,12 +227,33 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', master).update(`${workspaceId}/${purpose}`).digest();
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
     getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
+  let archiveKeyProvider = keyProvider;
+  const archiveCatalogPool = campaignArchiveTransit === undefined ? null : new pg.Pool({ ...connection, max: 2,
+    connectionTimeoutMillis: 1200, statement_timeout: 2000, query_timeout: 2500, application_name: 'follow-leadz-campaign-archive-keys' });
+  archiveCatalogPool?.on('error', error => console.error('Falha em uma conexão ociosa do catálogo de chaves.', error.code || ''));
+  async function closeRuntime() {
+    archiveKeyProvider.close?.();
+    holder.removeListener('error', lost);
+    holder.removeListener('end', lost);
+    holder.release(true);
+    try { await Promise.all([pool.end(), authPool.end(), reportPool.end(), archiveCatalogPool?.end()]); }
+    finally { master.fill(0); }
+  }
+  if (archiveCatalogPool) {
+    try {
+      archiveKeyProvider = await createCampaignArchiveTransit(campaignArchiveTransit,
+        { pool: archiveCatalogPool, localProvider: keyProvider, localKeyId: keyId });
+    } catch (error) {
+      await closeRuntime();
+      throw error;
+    }
+  }
   const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
   const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail,
     assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
   const campaigns = createOperationCampaigns({ keyProvider });
   const campaignDispatch = createOperationCampaignDispatch({ pool: writerPool, keyProvider });
-  const campaignArchive = createCampaignArchive({ pool: writerPool, keyProvider });
+  const campaignArchive = createCampaignArchive({ pool: writerPool, keyProvider: archiveKeyProvider });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const canonicalEmails = createInboxCanonicalEmailIndex({ keyProvider, readLookupKeyIds:() => [keyId],
     readContact:repository.readContactInTransaction });
@@ -535,13 +557,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const intents = createSendIntentRepository({ pool: writerPool, keyProvider });
       return restoreDemoHistory({ pool: writerPool, messages: repository, intents, attachments, mediaStore }, workspaces);
     },
-    async close() {
-      holder.removeListener('error', lost);
-      holder.removeListener('end', lost);
-      holder.release(true);
-      try { await Promise.all([pool.end(), authPool.end(), reportPool.end()]); }
-      finally { master.fill(0); }
-    },
+    close: closeRuntime,
     enforce(path, method, publicPage) {
       if (method === 'GET' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path))
         || method === 'POST' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}\/activate$/.test(path))

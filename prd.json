@@ -2215,6 +2215,32 @@
       "priority": 172,
       "passes": true,
       "notes": "Plano 05-20. PostgreSQL 108, 16 testes de corte e restauração, Chromium 1440/390 e 24 regressões independentes com sete sondagens."
+    },
+    {
+      "id": "OPS-22",
+      "title": "Proteger o arquivo de campanhas com custódia Transit",
+      "description": "Abrir envelopes e manifestos do PostgreSQL com serviço e token dedicados.",
+      "acceptanceCriteria": [
+        "Conferir CA privada, autorização exclusiva e rotação no OpenBao.",
+        "Ler arquivos com a versão gravada e preservar os anteriores ao Transit.",
+        "Recusar gravação durante pane e conferir o restauro cifrado."
+      ],
+      "priority": 173,
+      "passes": true,
+      "notes": "Plano 07-19. OpenBao e transporte PostgreSQL reais, três arquivos restaurados e revisão independente. A opção foi ensaiada fora da VPS."
+    },
+    {
+      "id": "MIG-94",
+      "title": "Entregar envio sintético com histórico durável no PostgreSQL",
+      "description": "Registrar texto cifrado antes de acionar STARTTLS e preservar o resultado por empresa e carteira.",
+      "acceptanceCriteria": [
+        "Revalidar caixa, destinatário, consentimento e carteira ao reservar a tentativa.",
+        "Deduplicar o comando concorrente e registrar confirmação ou incerteza.",
+        "Exibir o histórico e preservar a evidência no reinício e no restauro."
+      ],
+      "priority": 174,
+      "passes": false,
+      "notes": "Plano 04-96 em execução. As autorizações dos provedores reais seguem pendentes."
     }
   ]
 }

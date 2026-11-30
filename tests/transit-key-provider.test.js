@@ -101,6 +101,30 @@ test('Transit aplica um prazo ao catálogo e impede que uma resposta tardia disp
   assert.equal(tokenReads, 0);
 });
 
+test('Transit cancela a consulta pendente e recusa novas operações ao fechar', async () => {
+  const options = providerOptions();
+  const deferred = Promise.withResolvers();
+  let observedSignal;
+  let tokenReads = 0;
+  const provider = createTransitKeyProvider({
+    ...options,
+    catalog: { ...options.catalog, readActive(_scope, { signal }) {
+      observedSignal = signal;
+      return deferred.promise;
+    } },
+    getToken: () => { tokenReads += 1; }
+  });
+
+  const pending = provider.getActiveKey(scope);
+  provider.close();
+  await assert.rejects(pending, unavailable);
+  assert.equal(observedSignal.aborted, true);
+  deferred.resolve(await options.catalog.readActive());
+  await assert.rejects(provider.getActiveKey(scope), unavailable);
+  await assert.rejects(provider.getKey({ ...scope, keyId }), unavailable);
+  assert.equal(tokenReads, 0);
+});
+
 test('Transit devolve erro íntegro sem preservar informação do fornecedor ou da credencial', async () => {
   const options = providerOptions();
   await assert.rejects(createTransitKeyProvider(options).getActiveKey(scope), error => {

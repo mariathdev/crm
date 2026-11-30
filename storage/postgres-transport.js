@@ -14,9 +14,15 @@ export async function postgresTransport(host, tls, required) {
   if (!tls || typeof tls !== 'object' || Array.isArray(tls) || Object.keys(tls).length !== 1
     || typeof tls.caFile !== 'string' || !isAbsolute(tls.caFile)
     || !dnsHostname.test(host) || host.length > 253 || isIP(host)) throw configurationError();
+  const ca = await readPrivateTlsAuthority(tls.caFile);
+  return { ssl: { ca, rejectUnauthorized: true, minVersion: 'TLSv1.2' }, enableChannelBinding: true };
+}
+
+export async function readPrivateTlsAuthority(caFile) {
   let handle;
   try {
-    handle = await open(tls.caFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    if (typeof caFile !== 'string' || !isAbsolute(caFile)) throw configurationError();
+    handle = await open(caFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const stat = await handle.stat();
     if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o022) || stat.size < 1 || stat.size > maxCaBytes) {
       throw configurationError();
@@ -29,7 +35,7 @@ export async function postgresTransport(host, tls, required) {
     if (!roots.length || pem.replace(certificates, '').trim() || roots.some(root => !new X509Certificate(root).ca)) {
       throw configurationError();
     }
-    return { ssl: { ca: roots, rejectUnauthorized: true, minVersion: 'TLSv1.2' }, enableChannelBinding: true };
+    return roots;
   } catch { throw configurationError(); }
   finally { await handle?.close(); }
 }

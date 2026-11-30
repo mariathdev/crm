@@ -125,6 +125,10 @@ Se o verificador recusar a prova, mantenha o destino isolado e recupere a cópia
 
 Depois de aplicar a migração 108, use a opção `--materialize-campaign-audiences` no mesmo comando para disponibilizar os resumos de arquivos importados anteriormente. A opção exige a igualdade com a prova guardada fora do banco. As importações novas geram a projeção na própria transação.
 
+O perfil opcional `campaignArchiveTransit` do arquivo privado do escritor usa o catálogo PostgreSQL de chaves embrulhadas. Configure `origin` HTTPS, `mount`, `keyName`, `caFile` e `tokenFile`. Monte os arquivos em caminhos absolutos. A autoridade certificadora deve ser privada. O token tem somente acesso à abertura de chaves do serviço e fica em arquivo `0600` do usuário da aplicação. O operador de custódia publica versões para `campaign-archive`, `campaign-archive-manifest` e `campaign-archive-audience` com a credencial própria.
+
+Mantenha as versões históricas disponíveis para abrir envelopes e conferir o manifesto. Quando o perfil está ativo, as novas gravações do arquivo exigem a chave ativa do Transit. Para ler arquivos anteriores, conserve o `keyId` e o `secret` originais do escritor. Monte o diretório privado do token se a rotação usar substituição atômica do arquivo. A homologação publicada usa a configuração sintética vigente. O ensaio da opção de custódia usa OpenBao e PostgreSQL isolados.
+
 ### Transporte TLS do banco
 
 O perfil de ensaio aceita `CRM_REQUIRE_POSTGRES_TLS=1`. Forneça um hostname DNS que corresponda ao certificado do PostgreSQL e o caminho absoluto `tls.caFile` no arquivo privado de configuração do escritor. Monte o PEM da autoridade em modo somente leitura para a aplicação. Guarde a chave privada do servidor sob a identidade do PostgreSQL, em arquivo `0600`. Configure `ssl` no PostgreSQL e use entradas `hostssl` com SCRAM e recusa de transporte claro no `pg_hba.conf`. A rede do banco continua interna.
