@@ -69,7 +69,8 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
 
  if(path==='/api/workspace-context'&&method==='GET'){
   const members=async()=>(await runtime.team()).filter(value=>value.active!==false).map(({id,name})=>({id,name}));
-  const leadOption=({id,name,email,pipeline_id,stage})=>({id,name,email,pipeline_id,stage});
+  const leadOption=({id,name,email,address,channel,pipeline_id,stage})=>({id,name,
+    email:email||((channel==='email'&&hasPermission(user,'email.view'))?address:email),pipeline_id,stage});
   if(runtime.readOperationalTasks){
    const accessVersion=runtime.leadAccessVersion();
    const viewer=await currentMember();
@@ -140,8 +141,27 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!found[2]&&method==='DELETE')return respond(email.removeAccount(id));
  }
  const emailArchiveRoute=match(path,'/api/email/messages(?:/'+uuid+')?');
+ const archivedLinkRoute=match(path,'/api/email/messages/'+uuid+'/link');
+ if(runtime.linkArchivedEmail&&archivedLinkRoute&&['PATCH','PUT'].includes(method)){
+  const input=await read(4096);
+  const {leadId}=input;
+  if(Object.keys(input).some(key=>key!=='leadId')||!Number.isSafeInteger(leadId)||leadId<1){
+    throw new RequestError(400,'Escolha um contato válido para vincular o e-mail.');
+  }
+  const accessVersion=runtime.leadAccessVersion();
+  const {message,changed}=await runtime.linkArchivedEmail({id:archivedLinkRoute[1],leadId},async tx=>{
+    const member=await currentMember(request,tx);
+    enforceRoutePermissions({user:member,path,method,params});
+    return member;
+  });
+  if(changed)runtime.publishUpdate();
+  await currentMember();
+  runtime.assertLeadAccessVersion(accessVersion);
+  return respond({message});
+ }
  if(runtime.readArchivedEmail&&method==='GET'&&emailArchiveRoute){
   const accessVersion=runtime.leadAccessVersion();
+  const mailVersion=runtime.archiveMailVersion();
   const result=await runtime.readArchivedEmail({...query,id:emailArchiveRoute[1]??null},async tx=>{
    const member=await currentMember(request,tx);
    enforceRoutePermissions({user:member,path,method,params});
@@ -149,6 +169,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   });
   await currentMember();
   runtime.assertLeadAccessVersion(accessVersion);
+  runtime.assertArchiveMailVersion(mailVersion);
   if(!result)unavailable();
   return respond(result);
  }
@@ -182,6 +203,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  found=match(path,'/api/email/attachments/'+uuid);
  if(found&&method==='GET'&&runtime.readArchivedEmailAttachment){
   const accessVersion=runtime.leadAccessVersion();
+  const mailVersion=runtime.archiveMailVersion();
   const file=await runtime.readArchivedEmailAttachment(found[1],async tx=>{
    const member=await currentMember(request,tx);
    enforceRoutePermissions({user:member,path,method,params});
@@ -193,6 +215,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   try{
    await currentMember();
    runtime.assertLeadAccessVersion(accessVersion);
+   runtime.assertArchiveMailVersion(mailVersion);
    if(response.destroyed||response.writableEnded)return true;
    response.setHeader('Cache-Control','no-store');
    response.once('finish',clear);

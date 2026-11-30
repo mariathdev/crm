@@ -715,6 +715,8 @@ const server=createServer(async(request,response)=>{
       }
       response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
       response.write('event: inbox\ndata: ready\n\n');
+      response.crmArchiveMailEvents=Boolean(runtime.archiveMailEvent&&hasPermission(user,'email.view'));
+      if(response.crmArchiveMailEvents)response.write(runtime.archiveMailEvent());
       response.crmSessionBinding=binding;
       response.crmSessionCurrent=checkAccess;
       subscribers.add(response);

@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
+import { normalizeEmail } from '../email-service.js';
 import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
 import { createContactMessageRepository } from './contact-messages.js';
@@ -119,6 +120,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
@@ -291,6 +293,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (await authority.hasAssignments(id)) {
           throw Object.assign(new Error('As atribuições de responsáveis exigem conciliação antes do retorno.'), { code: 'DEMO_ASSIGNMENT_RETURN_UNAVAILABLE' });
         }
+        const hasEmailLinks = await withWorkspaceTransaction(writerPool, id, async tx =>
+          (await tx.query('SELECT 1 FROM crm.email_archived_lead_links WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
+        if (hasEmailLinks) throw Object.assign(new Error('Os vínculos de e-mail exigem conciliação antes do retorno.'),
+          { code: 'DEMO_EMAIL_LINK_RETURN_UNAVAILABLE' });
       }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
       const changes = await authIdentity.planReturnSnapshot(snapshot);
@@ -387,6 +393,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
+      if (['PATCH','PUT'].includes(method) && /^\/api\/email\/messages\/[a-f0-9-]{36}\/link$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
       if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path) || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
@@ -424,6 +431,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     attach({ workspaceId, auth }) {
       let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0, savedReplyVersion = 0;
       let pendingLeadAssignments = 0;
+      let archiveMailVersion = 0, pendingArchiveLinks = 0;
+      let archiveMailEpoch = randomUUID();
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
@@ -652,6 +661,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       function readEmailArchive(tx, member, query, messageBatchId) {
         return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
+          operational: true,
           loadAttachments: (parent, id) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, id) });
       }
       function taskRights(tx, member) {
@@ -664,15 +674,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         };
       }
       let ticking = false, pendingUpdate;
+      const archiveMailEvent = () => `event: archived-email\ndata: ${archiveMailEpoch}\n\n`;
       function publishUpdate() {
         if (pendingUpdate || !subscribers.size) return;
         pendingUpdate = setTimeout(() => {
           pendingUpdate = undefined;
-          for (const response of subscribers) void writeAuthorizedInboxEvent(response, 'event: inbox\ndata: updated\n\n');
+          for (const response of subscribers) {
+            const frame = 'event: inbox\ndata: updated\n\n' + (response.crmArchiveMailEvents ? archiveMailEvent() : '');
+            void writeAuthorizedInboxEvent(response, frame);
+          }
         }, 100).unref();
       }
       return {
-        crm, workspaceId, loadLead, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        crm, workspaceId, loadLead, archiveMailEvent, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             await requireViewer(tx);
@@ -927,6 +941,43 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readArchivedEmail(query, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => readEmailArchive(tx, await requireViewer(tx), query));
         },
+        archiveMailVersion: () => archiveMailVersion,
+        assertArchiveMailVersion(version) {
+          if (pendingArchiveLinks || archiveMailVersion !== version) throw new RequestError(409, 'O histórico de e-mails mudou. Atualize a caixa.');
+        },
+        linkArchivedEmail({ id, leadId }, requireEditor) {
+          let linkChanged = false;
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireEditor(tx);
+            const canReadLead = canReadArchivedLead(tx, member);
+            if (!await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível para este acesso.');
+            const result = await archivedEmail.readInTransaction(tx, workspaceId, member, { id }, canReadLead,
+              { operational:true, includeLinkCoordinates:true });
+            const message = result?.message;
+            if (!message) throw new RequestError(404, 'E-mail indisponível para este acesso.');
+            if (message.leadId === leadId) return { message: { id, leadId }, changed: false };
+            if (message.leadId !== null || !message.archiveBatchId) throw new RequestError(409, 'O e-mail já tem vínculo. Atualize o histórico.');
+            const contact = await repository.readContactInTransaction(tx, workspaceId, leadId, { maximumBytes:65536 });
+            const address = contact?.email || (contact?.channel === 'email' ? contact.address : '');
+            const participants = message.direction === 'in' ? message.from : message.to;
+            const knownAddress = value => { try { return normalizeEmail(value); } catch { return null; } };
+            const canonical = knownAddress(address);
+            if (!canonical || canonical === knownAddress(message.archiveMailboxEmail)
+              || !participants.some(({ address }) => knownAddress(address) === canonical)) {
+              throw new RequestError(409, 'O endereço do contato precisa coincidir com o remetente ou destinatário do e-mail.');
+            }
+            await archivedEmail.linkInTransaction(tx, workspaceId, member, { batchId:message.archiveBatchId, contactId:String(leadId) });
+            linkChanged = true;
+            pendingArchiveLinks += 1;
+            return { message: { id, leadId }, changed: true };
+          }).finally(() => {
+            if (linkChanged) {
+              pendingArchiveLinks -= 1;
+              archiveMailVersion += 1;
+              archiveMailEpoch = randomUUID();
+            }
+          });
+        },
         async readArchivedEmailAttachment(id, requireViewer) {
           let file;
           try {
@@ -1155,6 +1206,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (assignmentChanged) {
               pendingLeadAssignments -= 1;
               leadAccessVersion += 1;
+              archiveMailEpoch = randomUUID();
             }
           });
         },

@@ -1721,5 +1721,11 @@ refreshInbox();
 pollChannel();
 const events = new EventSource('/api/events');
 events.addEventListener('inbox',()=>{refreshInbox();document.dispatchEvent(new Event('crm:data-updated'));});
+let archiveMailEpoch;
+events.addEventListener('archived-email',event=>{
+ if(event.data===archiveMailEpoch)return;
+ archiveMailEpoch=event.data;
+ document.dispatchEvent(new Event('crm:archived-email-updated'));
+});
 setInterval(pollChannel, 2000);
 setInterval(() => { if (events.readyState !== EventSource.OPEN) refreshInbox(); }, 5000);

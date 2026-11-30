@@ -693,3 +693,11 @@ SELECT NOT EXISTS (
   \ir 085-operation-workflow-local-runs.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (85, 'operation-workflow-local-runs');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 86
+) AS apply_086 \gset
+\if :apply_086
+  \ir 086-email-archived-lead-links.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (86, 'email-archived-lead-links');
+\endif

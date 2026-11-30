@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 116
-  completed_plans: 115
+  total_plans: 117
+  completed_plans: 116
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-10, 06-01 a 06-02, 07-01 a 07-09 e 08-01 a 08-03 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-11, 06-01 a 06-02, 07-01 a 07-09 e 08-01 a 08-03 têm verificação local.
 
-Last activity: 2026-11-29 — a pane e a recuperação PostgreSQL geraram eventos operacionais correlacionados.
+Last activity: 2026-11-29 — o vínculo de e-mail arquivado sobreviviu ao restauro com controle de caixa e carteira.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. A biblioteca usa anexos, o funil grava resultado e transferência, a caixa persiste intervenções e origem comercial, e a automação manual aplica etiquetas de forma durável. O dashboard e suas exportações usam eventos e respostas nativas. A operação já tem eventos correlacionados de perda e recuperação. Os demais efeitos de automação, sessões de atendimento, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. A próxima história vincula um e-mail arquivado ao contato autorizado no PostgreSQL. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. A biblioteca usa anexos, o funil grava resultado e transferência, a caixa persiste intervenções e origem comercial, e a automação manual aplica etiquetas de forma durável. O dashboard e suas exportações usam eventos e respostas nativas. A operação tem eventos correlacionados de perda e recuperação, e a caixa de e-mail preserva vínculos manuais de mensagens arquivadas. Os demais efeitos de automação, sessões de atendimento, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. A próxima história mede duração com sessões nativas. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

@@ -1689,6 +1689,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
+      emailArchive.linkedContactId = await exerciseArchivedEmailLink(api, owner.cookie, password, emailArchive, captureProof.id, inboundProof.id);
       await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
       await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
       await verifyHttpCompanyArchive(api, owner.cookie, emailArchive.company);
@@ -1718,6 +1719,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     if (existsSync(workflowSource + '.hold')) renameSync(workflowSource + '.hold', workflowSource);
     if (existsSync(savedReplySource + '.hold')) renameSync(savedReplySource + '.hold', savedReplySource);
   }
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    assert.equal((await tx.query('SELECT 1 FROM crm.email_messages WHERE operational_lead_link IS NOT NULL')).rowCount, 0);
+    await tx.query("SELECT pg_catalog.set_config('crm.email_operational_links', '1', true)");
+    assert.equal((await tx.query(`SELECT 1 FROM crm.email_messages m JOIN crm.email_archived_lead_links link
+      ON link.workspace_id=m.workspace_id AND link.message_batch_id=m.batch_id AND link.link_id=m.operational_lead_link
+      WHERE link.contact_id=$1`, [captureProof.id])).rowCount, 1);
+  });
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1807,13 +1815,13 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const subject = 'E-mail sintético arquivado pelo PostgreSQL';
   const text = 'Conteúdo confirmado com o arquivo SQLite indisponível.';
   const filename = 'Exemplo de anexo.txt', fileText = 'Anexo sintético restaurado pelo PostgreSQL.';
-  const raw = await new MailComposer({ from: 'origem-arquivo-http@example.test', to: address, subject, text,
+  const raw = await new MailComposer({ from: 'cadastro-postgres@example.test', to: address, subject, text,
     attachments: [{ filename, content: fileText, contentType: 'text/plain' }] }).compile().build();
   const service = createEmailService({ directory: sourceDirectory, workspaceId: 'default', crm: {},
     nativeAdapter: () => ({ async list() { return { items: [{ id: 'http-fixture-archive' }] }; }, async raw() { return raw; } }) });
   let account, id, attachmentId;
   try {
-    account = await service.createNativeAccount({ provider: 'microsoft', email: address, oauthAccountId: randomUUID() }, { id: 'owner' });
+    account = await service.createNativeAccount({ provider: 'microsoft', email: address, oauthAccountId: randomUUID(), shared: true }, { id: 'owner' });
     assert.equal((await service.syncAccount(account.id)).imported, 1);
     [{ id }] = service.listMessages({ accountId: account.id, unmatched: true }).messages;
     [{ id: attachmentId }] = service.getMessage(id).attachments;
@@ -2679,7 +2687,7 @@ async function exerciseNativeTaskWrites(api, pool, password, seed) {
   return { tasks: [JSON.parse(completed.body).task, changed], notification: savedNotification };
 }
 
-async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText }) {
+async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, subject, text, attachmentId, filename, fileText, linkedContactId }) {
   const detail = await api('/api/email/accounts/' + accountId, undefined, cookie);
   assert.equal(detail.status, 200, detail.body);
   const { account } = JSON.parse(detail.body);
@@ -2694,6 +2702,8 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
   const result = await api('/api/email/messages/' + id + '?' + query, undefined, cookie);
   assert.equal(result.status, 200, result.body);
   const { message } = JSON.parse(result.body);
+  assert.equal(message.leadId, linkedContactId ?? null);
+  assert.equal(message.canLinkArchived, linkedContactId ? undefined : true);
   assert.equal(message.text.trim(), text);
   assert.equal(message.folder, undefined);
   assert.equal(message.attachmentsPending, false);
@@ -2702,6 +2712,43 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
   assert.equal(download.status, 200, download.body);
   assert.equal(download.headers.get('content-type'), 'application/octet-stream');
   assert.equal(download.bytes.toString('utf8'), fileText);
+}
+
+async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId, attachmentId }, leadId, differentLead) {
+  const path = '/api/email/messages/' + id;
+  const attach = (active, selected) => api(path + '/link', { leadId:selected }, active, {}, 'PATCH');
+  const unmatched = '/api/email/messages?' + new URLSearchParams({ accountId, unmatched: '1' });
+  const reader = JSON.parse((await api('/api/team', undefined, cookie)).body).members.find(member => member.email === readerEmail);
+  const grant = permissions => api('/api/team/' + reader.id, { permissions }, cookie, {}, 'PATCH');
+  let stream;
+  try {
+    assert.equal((await grant(['email.view', 'leads.view', 'leads.edit'])).status, 200);
+    const restricted = await api('/api/auth/login', { email:readerEmail, password });
+    assert.equal(restricted.status, 200, restricted.body);
+    assert.equal((await api(path, undefined, restricted.cookie)).status, 200);
+    stream = await api.openEvents(restricted.cookie);
+    await until(() => archiveMailTokens(stream.frames).size === 1);
+    assert.equal((await attach(restricted.cookie, leadId)).status, 404);
+    assert.equal((await attach(cookie, differentLead)).status, 409);
+    const previous = await api(unmatched, undefined, cookie);
+    assert.equal(JSON.parse(previous.body).messages.some(message => message.id === id), true);
+    const requests = await Promise.all([attach(cookie, leadId), attach(cookie, leadId)]);
+    for (const reply of requests) {
+      assert.equal(reply.status, 200, reply.body);
+      assert.deepEqual(JSON.parse(reply.body), { message: { id, leadId } });
+    }
+    await until(() => archiveMailTokens(stream.frames).size === 2);
+    assert.ok(!stream.frames.includes(id) && !stream.frames.includes(attachmentId));
+    assert.equal((await attach(cookie, differentLead)).status, 409);
+    assert.equal((await api(path, undefined, restricted.cookie)).status, 404);
+    assert.equal((await api('/api/email/attachments/' + attachmentId, undefined, restricted.cookie)).status, 404);
+    const after = await api(unmatched, undefined, cookie);
+    assert.equal(JSON.parse(after.body).messages.some(message => message.id === id), false);
+    const filtered = await api('/api/email/messages?leadId=' + leadId, undefined, cookie);
+    assert.equal(filtered.status, 200, filtered.body);
+    assert.deepEqual(JSON.parse(filtered.body).messages.map(message => message.id), [id]);
+  } finally { stream?.close(); assert.equal((await grant(reader.permissions)).status, 200); }
+  return leadId;
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
@@ -2732,7 +2779,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
     const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,ciphertext
       FROM crm.operation_workflow_local_runs ORDER BY command_id`)).rows;
-    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns };
+    const emailLinks = (await tx.query(`SELECT message_batch_id,link_id,contact_id,ciphertext
+      FROM crm.email_archived_lead_links ORDER BY message_batch_id`)).rows;
+    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns, emailLinks };
   })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
@@ -3344,6 +3393,10 @@ function cookieHeader(values) {
   return values.map(value => value.split(';', 1)[0]).join('; ');
 }
 
+const archiveMailFrame = /^event: archived-email\ndata: ([0-9a-f-]{36})\n\n/gm;
+const archiveMailTokens = frames => new Set([...frames.matchAll(archiveMailFrame)].map(frame => frame[1]));
+const inboxFrames = stream => stream.frames.replace(archiveMailFrame, '');
+
 async function exercisePostgresInboxEvents(api, { owner, reader, password, peer, editLabel, intents }) {
   assert.equal((await api('/api/events')).status, 401);
   const homeLogin = await api('/api/auth/login', { email: ownerEmail, password });
@@ -3361,13 +3414,14 @@ async function exercisePostgresInboxEvents(api, { owner, reader, password, peer,
       await until(() => home.frames.includes(ready) && other.frames.includes(ready));
       assert.equal((await editLabel('add', 'Marcador efêmero de atualização')).status, 200);
       await until(() => home.frames.includes(updated));
-      assert.equal(home.frames, ready + updated);
-      assert.equal(other.frames, ready);
+      assert.equal(inboxFrames(home), ready + updated);
+      assert.equal(inboxFrames(other), ready);
+      assert.equal(archiveMailTokens(home.frames).size, 1);
       assert.equal((await editLabel('remove', 'Marcador efêmero de atualização')).status, 200);
-      await until(() => home.frames === ready + updated + updated);
+      await until(() => inboxFrames(home) === ready + updated + updated);
       assert.equal((await api('/api/accounts/switch', { workspaceId: 'default' }, otherCompany.cookie)).status, 200);
       await until(() => other.closed);
-      assert.equal(other.frames, ready);
+      assert.equal(inboxFrames(other), ready);
       assert.equal(home.closed, false);
       await exerciseExpiredScheduleEvent(api, home, owner.cookie, intents, ready + updated.repeat(3));
       const readerStream = await api.openEvents(reader.cookie);
@@ -3407,7 +3461,7 @@ async function exerciseExpiredScheduleEvent(api, stream, cookie, intents, expect
     await tx.query('INSERT INTO crm.send_attempts(workspace_id,id,intent_id,lease_id) VALUES($1,$2,$3,$4)',
       [workspace, randomUUID(), id, leaseId]);
   });
-  await until(() => stream.frames === expectedFrames);
+  await until(() => inboxFrames(stream) === expectedFrames);
   const { schedules } = JSON.parse((await api('/api/leads/2', undefined, cookie)).body);
   assert.equal(schedules.find(item => item.id === jobId)?.status, 'uncertain');
 }

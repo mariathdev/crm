@@ -937,3 +937,6 @@ O dashboard PostgreSQL usa uma fotografia autorizada para calcular e exportar in
 
 2026-11-29 | Fase 7 em paralelo | OPS-12 aceito
 O observador registrou perda e recuperação da prontidão PostgreSQL na prévia descartável, com o mesmo identificador e 8.077 ms de interrupção observada. Os eventos contêm metadados operacionais e o processo descarta o corpo HTTP. Dois testes passaram no Windows e na imagem Linux sem rede. O coletor e o destinatário de plantão seguem no aceite operacional. Próxima ação. Permitir um vínculo manual de e-mail arquivado com contato autorizado no PostgreSQL.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-11 aceito
+A migração 086 vincula e-mail arquivado ao contato por endereço exato e grava autoria cifrada. O PostgreSQL mantém o envelope e o anexo originais e exige a associação na restauração. O corte integrado confirmou 15 verificações, incluindo concorrência, carteira, anexo e confirmação SSE sem identificador de mensagem. Chromium com respostas sintéticas passou 21 verificações, inclusive IDNA e invalidação em duas larguras. A revisão independente passou 58 testes focados. Transporte e criação direta por e-mail continuam na fila. Próxima ação. Persistir sessões nativas de atendimento e medir duração nos relatórios.

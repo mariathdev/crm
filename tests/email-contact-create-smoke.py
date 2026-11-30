@@ -34,11 +34,11 @@ with sync_playwright() as p:
   request=route.request;parsed=urlparse(request.url);path=parsed.path;query=parse_qs(parsed.query);method=request.method;body=json.loads(request.post_data or '{}') if method!='GET' else{}
   if method!='GET':state['writes'].append((path,method,body))
   def finish(data,status=200):route.fulfill(status=status,content_type='application/json',body=json.dumps(data))
-  if path=='/api/email/accounts':return finish({'accounts':[account]})
+  if path=='/api/email/accounts':return finish({'accounts':[account],'archiveOnly':state.get('archiveOnly',False)})
   if path=='/api/workspace-context':return finish({'leads':state['leads'],'pipelines':[{'id':'default','name':'B2C · Consumidores','active':True},{'id':'b2b','name':'B2B · Empresas','active':True}]})
   if path=='/api/email/messages':
    rows=state['messages'];rows=[value for value in rows if(not query.get('unmatched')or not value['leadId'])and(not query.get('leadId')or value['leadId']==int(query['leadId'][0]))]
-   return finish({'messages':[{key:value for key,value in row.items() if key!='text'} for row in rows],'total':len(rows),'page':1,'hasMore':False})
+   return finish({'messages':[{key:value for key,value in row.items() if key!='text'} for row in rows],'total':len(rows),'page':1,'hasMore':False,'archiveOnly':state.get('archiveOnly',False)})
   if path.startswith('/api/email/messages/'):
    id=path.split('/')[4];value=next(row for row in state['messages'] if row['id']==id)
    if path.endswith('/create-lead'):
@@ -70,5 +70,34 @@ with sync_playwright() as p:
  page.evaluate("window.PERMS=['email.view','leads.create','leads.view'];document.dispatchEvent(new Event('crm:permissions-changed'))");page.wait_for_timeout(100);page.evaluate('window.openEmailCenter()');page.locator('.em-thread').filter(has_text='Conversa Comercial').click();expect(page.get_by_role('button',name='Criar lead deste e-mail',exact=True)).to_be_visible();expect(page.get_by_role('button',name='Vincular lead',exact=True)).to_have_count(0);check('Creating and linking contacts are controlled by their separate capabilities')
  page.get_by_role('button',name='Criar lead deste e-mail',exact=True).click();page.set_viewport_size({'width':390,'height':844});page.screenshot(path=str(args.screenshots/'create-lead-mobile.png'));check('Contact creation fits a 390px mobile viewport',page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'));page.get_by_role('button',name='Cancelar',exact=True).click()
  page.evaluate("window.PERMS=['email.view'];document.dispatchEvent(new Event('crm:permissions-changed'))");page.wait_for_timeout(100);page.evaluate('window.openEmailCenter()');page.locator('.em-thread').filter(has_text='Conversa Comercial').click();expect(page.get_by_role('button',name='Criar lead deste e-mail',exact=True)).to_have_count(0);expect(page.get_by_role('button',name='Vincular lead',exact=True)).to_have_count(0);check('Readers have no lead-creation or linking controls')
+ state['archiveOnly']=True
+ for width in (1440,390):
+  archive_id='archive-'+str(width)
+  address='EXISTENTE@example.test'
+  if width==390:
+   address='externo@exémplo.test'
+   state['leads'][0]['email']='externo@'+'exémplo.test'.encode('idna').decode('ascii')
+  archive=message(archive_id,'Arquivo '+str(width),address)
+  archive.update(archived=True,canLinkArchived=True)
+  state['messages'].append(archive)
+  page.set_viewport_size({'width':width,'height':900});page.goto(base);page.wait_for_function('window.emailReady===true');page.evaluate('window.openEmailCenter()')
+  page.locator('.em-thread').filter(has_text='Conversa Arquivo '+str(width)).click()
+  expect(page.get_by_role('button',name='Responder',exact=True)).to_have_count(0)
+  expect(page.get_by_role('button',name='Criar lead deste e-mail',exact=True)).to_have_count(0)
+  page.get_by_role('button',name='Vincular lead',exact=True).click()
+  expect(page.locator('#email-link-lead option')).to_have_count(2)
+  page.locator('#email-link-lead').select_option('7')
+  submit=page.get_by_role('button',name='Vincular e-mail',exact=True)
+  submit.focus();submit.press('Enter')
+  expect(page.locator('.em-link-dialog')).to_have_count(0)
+  expect(page.locator('.em-feedback')).to_contain_text('E-mail vinculado')
+  check(f'{width}px archive lists only an exact match and submits a link without enabling email sending',
+        ('/api/email/messages/'+archive_id+'/link','PATCH',{'leadId':7}) in state['writes'])
+  archived_row=page.locator('.em-thread').filter(has_text='Conversa Arquivo '+str(width))
+  archived_row.click();expect(page.locator('.em-reader-heading')).to_contain_text('Conversa Arquivo '+str(width))
+  state['messages'].remove(archive)
+  page.evaluate("document.dispatchEvent(new Event('crm:archived-email-updated'))")
+  expect(page.locator('.em-reader-heading')).to_have_count(0);expect(archived_row).to_have_count(0)
+  check(f'{width}px archive access invalidation removes the previous detail and list entry')
  check('Browser reports no unhandled JavaScript errors',not errors);browser.close()
 server.shutdown();server.server_close();print(json.dumps({'passed':len(checks),'pageErrors':errors,'emailsSent':0}))

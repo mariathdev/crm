@@ -612,3 +612,7 @@ Execute `provision-transit-key-custodian.sql` como administrador PostgreSQL ante
 A execução grava a revisão de automação usada, o contato, a revisão final de etiquetas e o recibo cifrado em uma transação. A autorização exige `automations.manage`, `tags.manage` e acesso à carteira. Mesmo quando as etiquetas já estão no estado esperado, o comando tem uma revisão final própria. Uma repetição válida devolve o recibo existente, inclusive após retirar o rascunho. Uma nova execução requer uma revisão vigente.
 
 Restaure `crm.operation_workflow_local_runs`, as revisões da automação e `crm.inbox_contact_label_history` juntas. O vínculo recíproco é verificado no commit do restauro. O caminho novo usa somente contatos do canal de demonstração e efeitos internos de etiquetas. O leitor anterior à 085 precisa de conciliação das revisões gravadas com o novo contexto criptográfico antes de voltar a abrir a caixa.
+
+### 086 · Vínculo de e-mail arquivado
+
+O vínculo de `crm.email_archived_lead_links` conserva o envelope original, verifica o endereço da contraparte e cifra a autoria. A transação atualiza somente o ponteiro operacional da mensagem. Restaure a mensagem, o vínculo, o contato e seus anexos dentro da mesma restauração lógica. As referências deferidas recusam mensagem com ponteiro sem vínculo. RLS esconde a mensagem vinculada de leitores PostgreSQL anteriores ao suporte do novo vínculo. O retorno operacional exige conciliação das associações confirmadas.
