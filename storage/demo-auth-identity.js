@@ -43,9 +43,9 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
     finally { key.fill(0); }
   }
 
-  async function guardAttempts(tx, request, kind, subjectId) {
+  async function guardAttempts(tx, request, kind, subjectId, { peerKind = 'peer' } = {}) {
     const address = String(request?.socket?.remoteAddress ?? 'local').slice(0, 128);
-    const peer = await authIndex('auth-rate-index', ['peer', address]);
+    const peer = await authIndex('auth-rate-index', [peerKind, address]);
     const subject = await authIndex('auth-rate-index', [kind, address, subjectId]);
     await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))', [peer]);
     await scope(tx, 'crm.auth_rate_peer', peer);

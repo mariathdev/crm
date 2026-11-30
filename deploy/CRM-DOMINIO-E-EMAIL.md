@@ -24,7 +24,7 @@ A VPS usa um volume dedicado para `https://crm.followleadz.com.br`. As credencia
 
 As duas caixas têm cota inicial de 1024 MiB. O SMTP é `mail.followleadz.com.br` na porta 587 com STARTTLS e verificação do certificado. A autenticação SMTP passou para as duas caixas. As senhas geradas ficam protegidas por DPAPI na pasta de credenciais do usuário do Windows, nos arquivos `CRM SMTP noreply.dpapi.txt` e `CRM SMTP crm.dpapi.txt`. Para hospedar o CRM, provisionar a credencial SMTP no cofre do ambiente e autorizar o envio com a identidade `noreply`. No aplicativo, a verificação e o convite já incluem `[CRM]` no assunto.
 
-A redefinição de senha segue o procedimento administrativo descrito no README. A entrega de links de redefinição por e-mail depende de implementar e validar expiração, uso único, revogação de sessões e preservação de WebAuthn para contas privilegiadas.
+A recuperação administrativa continua disponível pelo procedimento do README. O titular PostgreSQL também recupera a senha por e-mail no ensaio com relay STARTTLS, prazo de 30 minutos e confirmação da chave WebAuthn cadastrada. A troca consome o link, encerra as autorizações anteriores e preserva as credenciais WebAuthn. O envio para endereços reais depende do provisionamento da credencial `noreply` na VPS.
 
 ## Homologação local de convites PostgreSQL
 

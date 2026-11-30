@@ -21,7 +21,7 @@ import { createPostgresDashboardAnalysis, dashboardQuery } from './storage/postg
 import { applySecurityHeaders } from './security-headers.js';
 import { createPublicOriginPolicy } from './public-origin.js';
 import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
-import { createSyntheticInvitationRelay } from './mailer.js';
+import { createSyntheticAuthRelay } from './mailer.js';
 import { ensureCalendarActions,requireNativeCalendarActionBinding } from './calendar-ai-actions.js';
 import { hasPermission,canAccessLead } from './permissions.js';
 import { visibleAction,requireActionBindingAccess } from './agent-action-access.js';
@@ -61,11 +61,12 @@ if (postgresSetting === '1' && process.platform !== 'linux') {
 const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoMfaOrigin=postgresSetting==='1' ? configureMfaOrigin(mfaSetting==='1',originPolicy.origin) : null;
-const invitationRelay=invitationRelayPort === undefined ? undefined
-  : createSyntheticInvitationRelay({port:Number(invitationRelayPort),origin:originPolicy.origin});
+const authRelay=invitationRelayPort === undefined ? undefined
+  : createSyntheticAuthRelay({port:Number(invitationRelayPort),origin:originPolicy.origin});
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
-  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay});
+  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
+  recoveryRelay:authRelay?.recovery});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -1365,6 +1366,7 @@ server.listen(port,bindAddress,()=>{
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickTaskAlerts().catch(()=>console.error('Falha ao conciliar alertas de tarefas.'));},1500).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickWorkflowWaits();},1000).unref();
+   if(auth.tickRecovery)setInterval(()=>{void auth.tickRecovery().catch(()=>console.error('Falha ao processar o aviso de recuperação.'));},1000).unref();
    setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];

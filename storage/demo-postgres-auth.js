@@ -11,7 +11,7 @@ const sessionRequired = () => new AuthError(401, 'Entre na sua conta para contin
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
 export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, invitations, captureInvitation, invitationRelay,
-  seedWorkspace, publishWorkspace, clock = Date.now }) {
+  emailRecovery, seedWorkspace, publishWorkspace, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
@@ -144,8 +144,10 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     return true;
   }
 
+  const status = () => ({ ...identity.status(), ...(emailRecovery && { emailRecoveryAvailable: true }) });
   return {
-    status: identity.status,
+    status,
+    tickRecovery: emailRecovery?.tick,
     prepareRecovery: mfa?.prepareRecovery,
     recoveryExpiry: mfa?.recoveryExpiry,
     getWorkspace: identity.getWorkspace,
@@ -174,7 +176,13 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     }),
     async handleRoute({ path, method, request, response, readJson, json, onOwnerRecovered }) {
       try {
-        if (method === 'GET' && path === '/api/auth/status') json(response, 200, identity.status());
+        if (method === 'GET' && path === '/api/auth/status') json(response, 200, status());
+        else if (method === 'POST' && path === '/api/auth/recovery/request' && emailRecovery) {
+          response.setHeader('Cache-Control', 'no-store');
+          mfa.requireHttps(request, true);
+          const data = await readJson(request, 8192);
+          json(response, 202, await emailRecovery.request(data?.email, request));
+        }
         else if (method === 'GET' && path === '/api/auth/me') json(response, 200, { user: (await requireContext(request)).user });
         else if (method === 'GET' && path === '/api/auth/connected') {
           const { user, expiresAt, proof } = await requireContext(request);

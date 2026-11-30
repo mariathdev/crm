@@ -143,7 +143,7 @@ function invitationMessage(settings, workspaceId, { to, name, workspaceName, inv
   return { recipient, subject: `Seu convite para ${company || 'a equipe'} · Follow Leadz CRM`, text, html };
 }
 
-export function createSyntheticInvitationRelay({ port, origin }) {
+export function createSyntheticAuthRelay({ port, origin }) {
   const url = URL.parse(origin ?? '');
   if (!url?.hostname.endsWith('.test') || url.protocol !== 'https:' || origin !== url.origin
     || !Number.isInteger(port) || port < 1024 || port > 65535) {
@@ -151,14 +151,33 @@ export function createSyntheticInvitationRelay({ port, origin }) {
   }
   const { send } = createSmtpTransport({ localTestPort: port, resolver: lookup, transportFactory: options => nodemailer.createTransport(options) });
   const settings = normalize({ host: '127.0.0.1', port, secure: false, fromEmail: 'noreply@crm.example.test', publicBaseUrl: origin }, null);
-  return async invite => {
-    const address = email(invite.email, 'Destinatário');
+  function syntheticAddress(value) {
+    const address = email(value, 'Destinatário');
     if (!address.endsWith('.test')) fail(400, 'O relay aceita apenas destinatários sintéticos.', 'invalid_mail_address');
-    const link = new URL(`/invite/${encodeURIComponent(invite.workspaceId)}#token=${invite.token}`, origin);
-    const { recipient, subject, text, html } = invitationMessage(settings, invite.workspaceId, {
-      ...invite, to: address, url: link.href, inviterName: invite.invitedByName, permissionsSummary: invite.permissionLabels
-    });
-    return send(settings, recipient, subject, text, html);
+    return address;
+  }
+  return {
+    async invitation(invite) {
+      const address = syntheticAddress(invite.email);
+      const link = new URL(`/invite/${encodeURIComponent(invite.workspaceId)}#token=${invite.token}`, origin);
+      const { recipient, subject, text, html } = invitationMessage(settings, invite.workspaceId, {
+        ...invite, to: address, url: link.href, inviterName: invite.invitedByName, permissionsSummary: invite.permissionLabels
+      });
+      return send(settings, recipient, subject, text, html);
+    },
+    async recovery({ email: address, token, expiresAt }) {
+      const recipient = syntheticAddress(address);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+        fail(400, 'O link de recuperação expirou.', 'recovery_expired');
+      }
+      const link = new URL('/login#recovery=' + token, origin).href;
+      const title = 'Recupere o acesso ao Follow Leadz CRM';
+      const instruction = 'Defina a nova senha e confirme com sua chave de acesso já cadastrada.';
+      const notice = 'Se você não solicitou a recuperação, ignore esta mensagem. O link é pessoal e expira em até 30 minutos.';
+      const text = `${title}\n\n${instruction}\n${link}\n\n${notice}`;
+      const html = shell(`<h1>${title}</h1><p>${instruction}</p><p><a href="${escapeHtml(link)}">Redefinir senha</a></p><p>${notice}</p>`, title);
+      return send(settings, recipient, 'Recuperação de conta · Follow Leadz CRM', text, html);
+    }
   };
 }
 

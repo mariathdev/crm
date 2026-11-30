@@ -229,21 +229,26 @@ def invitation_relay(directory):
             worker.join()
 
 
-def smtp_invitation_payload(sink, origin, address):
+def smtp_message(sink, address):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         with sink.lock:
             message = next((item for item in reversed(sink.messages) if str(item['To']) == address), None)
         if message is not None:
-            assert str(message['Subject']).startswith('[CRM] Seu convite')
             assert 'noreply@crm.example.test' in str(message['From'])
             assert len(message.get_all('To')) == 1 and message['Bcc'] is None
-            link = re.search(re.escape(origin) + r'/invite/(default|[a-f0-9-]{36})#token=([a-zA-Z0-9_-]{43})',
-                             message.get_body(preferencelist=('plain',)).get_content())
-            assert link is not None, 'O MIME sintético deve conter a origem e o token limitado ao fragmento.'
-            return link.group(), {'workspaceId': link.group(1), 'token': link.group(2)}
+            return message
         time.sleep(.025)
     raise AssertionError('O relay privado não capturou o e-mail esperado.')
+
+
+def smtp_invitation_payload(sink, origin, address):
+    message = smtp_message(sink, address)
+    assert str(message['Subject']).startswith('[CRM] Seu convite')
+    link = re.search(re.escape(origin) + r'/invite/(default|[a-f0-9-]{36})#token=([a-zA-Z0-9_-]{43})',
+                     message.get_body(preferencelist=('plain',)).get_content())
+    assert link is not None, 'O MIME sintético deve conter a origem e o token limitado ao fragmento.'
+    return link.group(), {'workspaceId': link.group(1), 'token': link.group(2)}
 
 
 def check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page):
@@ -364,6 +369,63 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
                 print('SMTP PostgreSQL: escrita paralela, reinício com entrega em curso, nenhum reenvio automático e rotação manual.')
         finally:
             recipient.close()
+
+
+def check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, current_password):
+    subprocess.run(['node', 'server.js', '--prepare-demo-auth-recovery'], env=environment, cwd=ROOT,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    admin_file = directory / 'setup-private' / 'first-access.txt'
+    original_admin = admin_file.read_bytes()
+    admin_token = urlsplit(original_admin.decode().strip()).fragment.split('=', 1)[1]
+    previous = next(cookie for cookie in owner.cookies(origin) if cookie['name'] == SESSION)
+    former = browser.new_context()
+    requested = browser.new_context()
+    password = secrets.token_urlsafe(24)
+    try:
+        with TemporaryDirectory(prefix='crm-recovery-relay-') as temp, invitation_relay(Path(temp)) as (sink, certificate):
+            with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
+                request_path = '/auth/recovery/request'
+                assert api(requested, origin, '/auth/status')['emailRecoveryAvailable'] is True
+                api(requested, origin, request_path, 403, data={'email': OWNER}, request_origin=alternate)
+                unknown = api(requested, origin, request_path, 202, data={'email': 'conta-desconhecida@example.test'})
+                known = api(requested, origin, request_path, 202, data={'email': OWNER})
+                assert unknown == known == {'accepted': True}
+                page.goto(origin + '/login', wait_until='domcontentloaded')
+                page.get_by_text('Esqueceu sua senha?', exact=True).press('Enter')
+                page.get_by_label('Seu e-mail de acesso').fill(OWNER)
+                page.get_by_role('button', name='Solicitar recuperação').press('Enter')
+                expect(page.get_by_role('status')).to_contain_text('Se o e-mail estiver habilitado')
+                message = smtp_message(sink, OWNER)
+                assert str(message['Subject']).startswith('[CRM] Recuperação de conta')
+                link = re.search(re.escape(origin) + r'/login#recovery=([a-zA-Z0-9_-]{43})',
+                                 message.get_body(preferencelist=('plain',)).get_content())
+                assert link is not None and admin_file.read_bytes() == original_admin
+                assert len(sink.messages) == 1 and link.group(1) != admin_token
+                admin_access = api(requested, origin, '/auth/setup', 202,
+                                   data={'token': admin_token, 'email': OWNER, 'password': secrets.token_urlsafe(24)})
+                assert admin_access['mfa']['type'] == 'authenticate'
+
+                page.goto(link.group(), wait_until='domcontentloaded')
+                page.wait_for_url(origin + '/login')
+                expect(page.locator('#confirm-password')).to_be_visible()
+                login_form(page, OWNER, password, setup=True)
+                confirm = page.get_by_role('button', name='Confirmar chave de acesso')
+                expect(confirm).to_be_focused()
+                former.add_cookies([previous])
+                assert api(former, origin, '/auth/me')['user']['id'] == 'owner'
+                confirm.press('Enter')
+                page.wait_for_url(origin + '/')
+                api(former, origin, '/auth/me', 401)
+                assert not admin_file.exists()
+                assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+                for token in (link.group(1), admin_token):
+                    api(requested, origin, '/auth/setup', 400, data={'token': token, 'email': OWNER, 'password': password})
+                api(former, origin, '/auth/login', 401, data={'email': OWNER, 'password': current_password})
+                assert api(former, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']['type'] == 'authenticate'
+                print('Recuperação PostgreSQL por SMTP: resposta genérica, chave existente, token único e revogação de sessão.')
+    finally:
+        former.close()
+        requested.close()
 
 
 def invitation_link(ctx, origin, env, permissions):
@@ -729,6 +791,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
             assert not any(directory.rglob('*.sqlite*'))
             print('HTTPS PostgreSQL: origem diferente recusada, chave preservada e sessão anterior revogada.')
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
+        check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password)
     finally:
         owner.close()
 

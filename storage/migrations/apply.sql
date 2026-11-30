@@ -813,3 +813,11 @@ SELECT NOT EXISTS (
   \ir 100-auth-invitation-delivery.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (100, 'auth-invitation-delivery');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 101
+) AS apply_101 \gset
+\if :apply_101
+  \ir 101-auth-recovery-requests.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (101, 'auth-recovery-requests');
+\endif

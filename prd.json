@@ -2085,6 +2085,19 @@
       "priority": 162,
       "passes": true,
       "notes": "Plano 06-07. Chromium, STARTTLS local, seis tentativas no restauro PostgreSQL 100, recusa de referência ausente, 50 verificações históricas e 34 regressões independentes. Entrega externa pendente."
+    },
+    {
+      "id": "MIG-89",
+      "title": "Recuperar a senha do titular PostgreSQL por e-mail e WebAuthn",
+      "description": "Registrar a solicitação cifrada, emitir um link de uso único e exigir a credencial WebAuthn cadastrada.",
+      "acceptanceCriteria": [
+        "Responder igual a uma solicitação conhecida ou desconhecida e proteger os dados na fila e no restauro.",
+        "Autorizar o link somente com confirmação SMTP, prazo válido e a mesma versão de acesso.",
+        "Trocar a senha e consumir o link na mesma transação, revogando sessões e links anteriores."
+      ],
+      "priority": 163,
+      "passes": true,
+      "notes": "Plano 04-91. PostgreSQL 101, Chromium com STARTTLS e WebAuthn, 16 testes de corte e 52 regressões independentes. O preparo da cópia anterior ao consumo segue na etapa operacional 07-17."
     }
   ]
 }

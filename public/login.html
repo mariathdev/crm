@@ -45,7 +45,16 @@
         </form>
         <div id="access-error" class="access-message" role="alert" hidden></div>
         <button id="retry-status" class="retry-status" type="button" hidden>Tentar novamente</button>
-        <details id="recovery-help" class="recovery-help" hidden><summary>Esqueceu sua senha?</summary><p>Peça ao operador da instalação para recuperar o acesso.</p><ol><li>Pare o servidor do CRM.</li><li>Na pasta do aplicativo, execute:<code>node --env-file-if-exists=.env auth-reset.mjs --confirm</code></li><li>Inicie o CRM novamente e use o novo link de primeiro acesso da instalação.</li></ol><p>Suas conversas, integrações e automações são preservadas. As sessões abertas são encerradas.</p></details>
+          <details id="recovery-help" class="recovery-help" hidden>
+            <summary>Esqueceu sua senha?</summary>
+            <form id="email-recovery-form" class="access-form" hidden>
+              <label for="recovery-email">Seu e-mail de acesso</label>
+              <input id="recovery-email" type="email" autocomplete="email" maxlength="254" required>
+              <button id="email-recovery-submit" class="retry-status" type="submit">Solicitar recuperação</button>
+              <p id="email-recovery-result" role="status" hidden></p>
+            </form>
+            <div id="operator-recovery-help"><p>Peça ao operador da instalação para recuperar o acesso.</p><ol><li>Pare o servidor do CRM.</li><li>Na pasta do aplicativo, execute:<code>node --env-file-if-exists=.env auth-reset.mjs --confirm</code></li><li>Inicie o CRM novamente e use o novo link de primeiro acesso da instalação.</li></ol><p>Suas conversas, integrações e automações são preservadas. As sessões abertas são encerradas.</p></div>
+          </details>
         <div class="access-privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Zm-3 9 2 2 4-4"/></svg><span>Seu acesso é protegido. Seus dados continuam nesta instalação.</span></div>
       </div>
       <p class="access-copyright">Follow Leadz CRM <span aria-hidden="true">·</span> Conexões que fazem seu negócio avançar.</p>

@@ -62,6 +62,7 @@ import { createAuthSessionRepository } from './auth-sessions.js';
 import { createDemoPostgresAuth } from './demo-postgres-auth.js';
 import { createDemoAuthIdentity } from './demo-auth-identity.js';
 import { createPostgresInvitations } from './auth-invitations.js';
+import { createEmailRecoveryRequests } from './auth-recovery-requests.js';
 import { createPrivateBootstrapDelivery } from '../bootstrap-delivery.js';
 import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-legacy-identity.js';
 import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
@@ -84,7 +85,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay }) {
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -156,6 +157,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
     await holder.query('SELECT delivery_attempt_id FROM crm.auth_invitations LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.auth_recovery_requests LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
@@ -259,8 +261,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async openAuth() {
       const identity = await authIdentity.openRuntime();
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
+      const emailRecovery = recoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
+        relay: recoveryRelay, canRecover: tx => mfa.canRecoverOwner(tx) });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
-        identity, sessions, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
+        identity, sessions, emailRecovery, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
+      if (emailRecovery) await emailRecovery.reclaimOnStartup();
       const invitations = captureInvitations && createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
       if (invitations) await invitations.reconcileRelay();
       const privateDelivery = ({ id }) => createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' });
@@ -273,7 +278,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           catch { console.error('Não foi possível limpar a captura privada de um convite sintético.'); }
         }
       };
-      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay,
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay, emailRecovery,
         seedWorkspace: catalogs.seedWorkspaceInTransaction,
         publishWorkspace(workspaceId, catalog) { operationalCatalogs.set(workspaceId, catalog); } });
     },
@@ -459,6 +464,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
+      if (recoveryRelay && method === 'POST' && path === '/api/auth/recovery/request') return;
       if (captureInvitations) {
         if (method === 'GET' && (/^\/invite\/(default|[a-f0-9-]{36})$/.test(path) || path === '/api/team/invitations')) return;
         if (method === 'POST' && (['/api/invitations/inspect', '/api/invitations/accept', '/api/team/invitations'].includes(path)

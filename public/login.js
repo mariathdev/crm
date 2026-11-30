@@ -65,6 +65,8 @@ async function loadStatus() {
     byId('access-form').hidden = !initialized && !setupMode;
     byId('first-access-note').hidden = initialized || setupMode;
     byId('recovery-help').hidden = !initialized || setupMode;
+    byId('email-recovery-form').hidden = status.emailRecoveryAvailable !== true;
+    byId('operator-recovery-help').hidden = status.emailRecoveryAvailable === true;
     if (!setupMode) link = { token: '', recovery: false };
     if (!byId('access-form').hidden) {
       const email = byId('access-email');
@@ -78,6 +80,19 @@ async function loadStatus() {
   }
 }
 byId('retry-status').onclick = loadStatus;
+byId('email-recovery-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = byId('email-recovery-submit');
+  if (button.disabled) return;
+  button.disabled = true;
+  showError('email-recovery-result');
+  try {
+    await api('recovery/request', { email: byId('recovery-email').value });
+    showError('email-recovery-result', 'Se o e-mail estiver habilitado para recuperação, você receberá um link para continuar.');
+  } catch (error) {
+    showError('email-recovery-result', error.message);
+  } finally { button.disabled = false; }
+};
 byId('toggle-password').onclick = event => {
   const shown = byId('access-password').type === 'text';
   byId('access-password').type = shown ? 'password' : 'text';
