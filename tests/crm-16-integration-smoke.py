@@ -382,7 +382,7 @@ def start_server(resources, server_log, owner_email):
  output=resources.enter_context(server_log.open('w',encoding=ENCODING))
  server=subprocess.Popen(['node','--import',preload.as_uri(),str(ROOT/'server.js')],cwd=ROOT,
   env={**env,'PORT':str(port),'DATA_DIR':str(data),'CRM_BIND_ADDRESS':'127.0.0.1','CRM_OWNER_EMAIL':owner_email,
-       'WHATSAPP_ENABLED':'0','CRM_QA_TRANSPORT_LOG':str(transport_log)},stdout=output,stderr=output)
+       'WHATSAPP_ENABLED':'0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1','CRM_QA_TRANSPORT_LOG':str(transport_log)},stdout=output,stderr=output)
  resources.callback(stop_server,server)
  opener=build_opener(ProxyHandler({}))
  deadline=time.monotonic()+20

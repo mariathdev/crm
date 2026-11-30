@@ -3,7 +3,7 @@
 
 Optional tools (outside package.json): Python Playwright and Chromium.
   python -m pip install playwright
-  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 DATA_DIR=/tmp/follow-leadz-ui-test PORT=3000 node server.js
+  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 CRM_LEGACY_SQLITE_CHARACTERIZATION=1 DATA_DIR=/tmp/follow-leadz-ui-test PORT=3000 node server.js
   python tests/ui-smoke.py
 
 Use --url for another local port, --chromium for a browser executable, and

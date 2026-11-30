@@ -5770,6 +5770,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
   const child = spawn(process.execPath, args, {
     env: { PATH: process.env.PATH, DATA_DIR: directory, PORT: String(port), WHATSAPP_ENABLED: '0',
       ...(demoWriter && { ...demoEnvironment(), CRM_TEST_REJECT_SQLITE: '1' }),
+      ...(!demoWriter && { CRM_LEGACY_SQLITE_CHARACTERIZATION: '1' }),
       ...(captureInvitations && { CRM_DEMO_INVITATION_CAPTURE: '1' }),
       ...(failDraftConfirmation && { CRM_TEST_FAIL_DRAFT_CONFIRMATION: '1' }),
       ...(campaignFailure && { CRM_TEST_CAMPAIGN_FAILURE: '1' }),

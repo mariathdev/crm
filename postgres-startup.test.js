@@ -12,10 +12,9 @@ const application = fileURLToPath(new URL('./server.js', import.meta.url));
 test('o perfil PostgreSQL recusa a partida antes de abrir ou criar a base histórica', t => {
   const directory = mkdtempSync(join(tmpdir(), 'crm-postgres-required-'));
   t.after(() => rmSync(directory, { recursive:true, force:true }));
-  const env = { ...process.env, DATA_DIR:directory, CRM_REQUIRE_POSTGRES:'1',
+  const env = { ...process.env, DATA_DIR:directory, CRM_REQUIRE_POSTGRES:'1', CRM_DEMO_POSTGRES:'0',
     CRM_BIND_ADDRESS:'127.0.0.1', WHATSAPP_ENABLED:'0', CRM_REQUIRE_PRIVILEGED_MFA:'1',
     CRM_PUBLIC_ORIGIN:'https://crm.example.com', CRM_OWNER_EMAIL:'proprietario@example.test', PORT:'4184' };
-  delete env.CRM_DEMO_POSTGRES;
   const startup = spawnSync(process.execPath, [application], { env, encoding:'utf8', timeout:10000 });
   assert.ifError(startup.error);
   assert.equal(startup.status, 1);

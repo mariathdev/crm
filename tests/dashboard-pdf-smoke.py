@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='follow-dashboard-pdf-qa-') as temporary
   from pypdf import PdfReader
   return '\n'.join(page.extract_text() for page in PdfReader(target).pages)
  with log.open('w') as output:
-  server=subprocess.Popen(['node','server.js'],cwd=ROOT,env={**os.environ,'DATA_DIR':str(directory/'data'),'PORT':str(port),'WHATSAPP_ENABLED':'0'},stdout=output,stderr=output)
+  server=subprocess.Popen(['node','server.js'],cwd=ROOT,env={**os.environ,'DATA_DIR':str(directory/'data'),'PORT':str(port),'WHATSAPP_ENABLED':'0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1'},stdout=output,stderr=output)
   try:
    for _ in range(150):
     if server.poll() is not None:raise RuntimeError('Isolated dashboard server exited')

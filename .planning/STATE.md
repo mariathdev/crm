@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 179
-  completed_plans: 177
+  total_plans: 180
+  completed_plans: 178
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-21 · PostgreSQL nos pontos de entrada
+Phase: 4 of 8 (Migração PostgreSQL)
+Plan: 04-102 · vínculo da recepção IMAP ao contato
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-10, 07-01 a 07-20 e 08-01 a 08-09 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-10, 07-01 a 07-21 e 08-01 a 08-09 têm verificação registrada.
 
-Last activity: 2026-11-30 — PostgreSQL preservou o recibo de mensagem IMAP acima do limite e confirmou o histórico em Chromium.
+Last activity: 2026-11-30 — Execução e recuperação exigem PostgreSQL por padrão. O corte e a caracterização explícita passaram.
 
 ## Próxima sessão
 

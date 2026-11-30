@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix='follow-team-qa-') as temporary:
     environment.update({'PORT': str(args.port), 'DATA_DIR': str(directory / 'data'),
                         'CRM_BIND_ADDRESS': '127.0.0.1', 'CRM_PUBLIC_ORIGIN': PUBLIC,
                         'CRM_SMTP_LOCAL_TEST_PORT': str(sink.server_address[1]),
-                        'CRM_OWNER_EMAIL': OWNER, 'WHATSAPP_ENABLED': '0', 'NODE_EXTRA_CA_CERTS': str(cert)})
+                        'CRM_OWNER_EMAIL': OWNER, 'WHATSAPP_ENABLED': '0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1', 'NODE_EXTRA_CA_CERTS': str(cert)})
     for name in ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']:
         environment.pop(name, None)
     log_path = directory / 'server.log'

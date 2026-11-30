@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { createAuth } from './auth.js';
 import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
+import { selectRuntimeDatabase } from './storage/postgres-deployment-profile.js';
 
 if (!process.argv.includes('--confirm')) {
   console.error('Pare o servidor antes de recuperar o acesso. Isso encerra as sessões, preserva os dados do CRM e permite criar uma nova senha.');
@@ -13,7 +14,11 @@ if (!process.argv.includes('--confirm')) {
   const directory = resolve(process.env.DATA_DIR || 'data');
   const port = Number(process.env.PORT || 3000);
   try {
-    if (process.env.CRM_DEMO_POSTGRES === '1') {
+    const database = selectRuntimeDatabase({ setting: process.env.CRM_DEMO_POSTGRES,
+      legacy: process.env.CRM_LEGACY_SQLITE_CHARACTERIZATION ?? '0',
+      requirePostgres: process.env.CRM_REQUIRE_POSTGRES, requireTls: process.env.CRM_REQUIRE_POSTGRES_TLS,
+      vpsValidation: process.env.CRM_VPS_SYNTHETIC_STAGING });
+    if (database === '1') {
       const result = spawnSync(process.execPath, [fileURLToPath(new URL('./server.js', import.meta.url)), '--prepare-demo-auth-recovery'],
         { stdio: 'inherit' });
       if (result.error) throw result.error;

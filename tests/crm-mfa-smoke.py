@@ -131,6 +131,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
            'WHATSAPP_ENABLED': '0'})
     if postgres:
         env.update({'CRM_REQUIRE_POSTGRES': '1', 'CRM_DEMO_POSTGRES': '1'})
+    else:
+        env['CRM_LEGACY_SQLITE_CHARACTERIZATION'] = '1'
     if ads_currency:
         env['CRM_DEMO_AD_CONVERSION_CURRENCY'] = ads_currency
     if ads_relay:

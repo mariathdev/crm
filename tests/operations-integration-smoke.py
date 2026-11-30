@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='follow-operations-qa-') as temporary:
  seeded=subprocess.run(['node','--input-type=module','-e',fixture],input=json.dumps({'directory':str(data_dir),'owner':owner_email,'password':password}),text=True,capture_output=True,cwd=ROOT)
  if seeded.returncode:raise RuntimeError(scrub(seeded.stderr))
  records=json.loads(seeded.stdout.strip().splitlines()[-1]);users=records['users'];lead_one=records['leads']['one'];lead_two=records['leads']['two']
- log=directory/'server.log';environment={**os.environ,'PORT':str(args.port),'DATA_DIR':str(data_dir),'WHATSAPP_ENABLED':'0'}
+ log=directory/'server.log';environment={**os.environ,'PORT':str(args.port),'DATA_DIR':str(data_dir),'WHATSAPP_ENABLED':'0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1'}
  with log.open('w') as output:
   server=subprocess.Popen(['node','server.js'],cwd=ROOT,env=environment,stdout=output,stderr=output)
   try:

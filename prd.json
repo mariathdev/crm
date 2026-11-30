@@ -2408,8 +2408,21 @@
         "Alinhar a opção de recuperação de conta com o procedimento do operador."
       ],
       "priority": 187,
+      "passes": true,
+      "notes": "Plano 07-21. PostgreSQL padrão no servidor e recuperação. Testes Windows e Linux, histórico explícito, Chromium e corte aprovados."
+    },
+    {
+      "id": "MIG-100",
+      "title": "Vincular o e-mail recebido no PostgreSQL a um contato",
+      "description": "Confirmar endereço correspondente, autoria, carteira e vínculo autenticado na caixa e no leitor.",
+      "acceptanceCriteria": [
+        "Aceitar um vínculo por mensagem e recusar um destinatário divergente.",
+        "Aplicar a carteira atual à lista, detalhe e download.",
+        "Verificar a referência cruzada e preservar a cifra na cópia."
+      ],
+      "priority": 188,
       "passes": false,
-      "notes": "Plano 07-21 em execução. A VPS e a prévia já usam PostgreSQL."
+      "notes": "Plano 04-102 em execução. A área de associação usa o histórico PostgreSQL da caixa."
     }
   ]
 }

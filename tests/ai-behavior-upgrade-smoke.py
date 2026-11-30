@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix='follow-ai-upgrade-qa-') as temporary:
       };
     ''')
     environment = dict(os.environ)
-    environment.update({'PORT': str(args.port), 'DATA_DIR': str(data_dir), 'WHATSAPP_ENABLED': '0',
+    environment.update({'PORT': str(args.port), 'DATA_DIR': str(data_dir), 'WHATSAPP_ENABLED': '0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1',
                         'QA_MOCK_LOG': str(mock_log)})
     for name in ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']:
         environment.pop(name, None)

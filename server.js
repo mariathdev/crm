@@ -11,6 +11,7 @@ import { createAuth } from './auth.js';
 import { configureMfaOrigin } from './auth-mfa.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
+import { selectRuntimeDatabase } from './storage/postgres-deployment-profile.js';
 import { readVpsValidationSeed } from './storage/postgres-validation-provision.js';
 import { importDemoLegacySchedules } from './storage/demo-legacy-schedules.js';
 import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
@@ -45,7 +46,6 @@ const originPolicy=createPublicOriginPolicy({configuredOrigin:process.env.CRM_PU
 const mfaSetting=process.env.CRM_REQUIRE_PRIVILEGED_MFA??'0';
 if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA deve ser 0 ou 1.');
 const postgresRequired = process.env.CRM_REQUIRE_POSTGRES ?? '0';
-const postgresSetting = process.env.CRM_DEMO_POSTGRES;
 const postgresTlsRequired = process.env.CRM_REQUIRE_POSTGRES_TLS ?? '0';
 const syntheticInvites = process.env.CRM_DEMO_INVITATION_CAPTURE ?? '0';
 const vpsValidation = process.env.CRM_VPS_SYNTHETIC_STAGING ?? '0';
@@ -57,6 +57,9 @@ const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT
 const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
+const postgresSetting = selectRuntimeDatabase({ setting: process.env.CRM_DEMO_POSTGRES,
+  legacy: process.env.CRM_LEGACY_SQLITE_CHARACTERIZATION ?? '0', requirePostgres: postgresRequired,
+  requireTls: postgresTlsRequired, vpsValidation });
 if (!['0','1'].includes(vpsValidation) || (vpsValidation === '1' && (postgresSetting !== '1' || postgresRequired !== '1'))) {
   throw new Error('A homologação sintética na VPS exige um escritor PostgreSQL configurado.');
 }

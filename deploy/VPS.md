@@ -28,9 +28,28 @@ $crmSenhaInicial = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM
 
 O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chave na sessão dele. Após a inscrição, siga o procedimento de recuperação documentado no README e a política WebAuthn para trocar a senha.
 
+## Recuperação do titular
+
+Na pasta da revisão publicada, selecione o arquivo de ambiente ativo. Confira se ele aponta para a imagem que está em execução antes de parar o gateway e o aplicativo. Preserve o banco e o volume de dados.
+
+```bash
+crm_release_env=/opt/followleadz-crm/pg-validation/release-39f070f.env
+crm_image_id=$(docker inspect --format '{{.Image}}' followleadz-crm-vps-app-1) || exit 1
+grep -Fxq "CRM_APPROVED_IMAGE=$crm_image_id" "$crm_release_env" || exit 1
+crm_vps() {
+  CRM_APPROVED_IMAGE="$crm_image_id" docker compose --env-file "$crm_release_env" \
+    -f deploy/vps.compose.yaml -f deploy/vps.postgres-app.compose.yaml "$@"
+}
+crm_vps stop gateway app
+crm_vps run --rm --no-deps --pull never app node server.js --prepare-demo-auth-recovery
+crm_vps up -d --wait --no-build --pull never
+```
+
+O aplicativo grava o link em `DATA_DIR/setup-private/first-access.txt` com acesso restrito. Entregue-o ao titular por um canal privado. O titular define a senha e confirma o autenticador já cadastrado. O procedimento de custódia cobre perda de autenticadores. [Recuperação e WebAuthn](../.planning/phases/02-identidade/MFA-E-RECUPERACAO.md)
+
 ## Atualização e reversão
 
-A configuração privada da publicação atual está em `/opt/followleadz-crm/pg-validation/release-19a48b8.env`. Use os dois arquivos Compose da aplicação para operar essa distribuição. O banco e a custódia continuam na composição própria.
+A configuração privada da publicação ativa está indicada no procedimento de recuperação. Use os dois arquivos Compose da aplicação para operar essa distribuição. O banco e a custódia continuam na composição própria. [Recuperação do titular](#recuperação-do-titular)
 
 Envie uma revisão específica do repositório privado. Gere o pacote com `git --no-replace-objects -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. Na estação do operador, use o verificador revisado e o GitHub CLI com leitura de Actions no repositório privado. Execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar --verify-ci-run <id-da-execução> --trusted-ci-sha256 <hash-do-workflow-aprovado>` e preserve o manifesto. Obtenha o hash de `.github/workflows/ci.yml` do registro de revisão de lançamento independente. Calcule-o sobre o blob Git aprovado para evitar diferenças de quebra de linha do checkout. O campo `ci` identifica o workflow, a tentativa concluída e as etapas obrigatórias da execução na branch `main`.
 

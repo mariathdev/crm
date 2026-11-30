@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='follow-funnels-http-qa-') as temporary:
     if fixture.returncode:raise AssertionError('Fixture failed: '+scrub(fixture.stderr))
     users=json.loads(fixture.stdout);log_path=directory/'server.log';log=log_path.open('w');server=None
     try:
-        env={**os.environ,'DATA_DIR':str(data_dir),'PORT':str(args.port),'WHATSAPP_ENABLED':'0'}
+        env={**os.environ,'DATA_DIR':str(data_dir),'PORT':str(args.port),'WHATSAPP_ENABLED':'0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1'}
         server=subprocess.Popen(['node','server.js'],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
         for attempt in range(100):
             if server.poll() is not None:raise AssertionError('Server exited: '+scrub(log_path.read_text()))

@@ -2,7 +2,7 @@
 """Verify multitenant accounts, number selection and real observed CRM metrics.
 
 Only use a fresh isolated test DATA_DIR and WHATSAPP_ENABLED=0:
-  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 DATA_DIR=/tmp/follow-crm-multi-test PORT=3200 node server.js > /tmp/follow-crm-multi.log 2>&1
+  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 CRM_LEGACY_SQLITE_CHARACTERIZATION=1 DATA_DIR=/tmp/follow-crm-multi-test PORT=3200 node server.js > /tmp/follow-crm-multi.log 2>&1
   python tests/multichannel-workspace-smoke.py --url http://127.0.0.1:3200 --server-log /tmp/follow-crm-multi.log
 
 Python Playwright and Chromium are optional development tools, not app dependencies.

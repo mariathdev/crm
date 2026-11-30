@@ -12,6 +12,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       CRM_BIND_ADDRESS: 0.0.0.0
+      CRM_LEGACY_SQLITE_CHARACTERIZATION: "1"
       CRM_OWNER_EMAIL: proprietario@example.test
       PORT: "4183"
       WHATSAPP_ENABLED: "0"
@@ -53,6 +54,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       CRM_PUBLIC_ORIGIN: https://localhost:4483
+      CRM_LEGACY_SQLITE_CHARACTERIZATION: "1"
       CRM_REQUIRE_PRIVILEGED_MFA: "${CRM_STAGE_REQUIRE_MFA:-0}"
       CRM_OWNER_EMAIL: proprietario@example.test
       PORT: "4184"

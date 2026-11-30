@@ -211,7 +211,7 @@ test('recovery command refuses a new installation and resets access for the pers
   const filename = join(directory, 'auth.sqlite');
   const marker = join(directory, 'inbox.sqlite');
   const reset = () => spawnSync(process.execPath, [fileURLToPath(new URL('./auth-reset.mjs', import.meta.url)), '--confirm'], {
-    env: { ...process.env, DATA_DIR: directory, CRM_OWNER_EMAIL: differentEmail },
+    env: { ...process.env, DATA_DIR: directory, CRM_OWNER_EMAIL: differentEmail, CRM_LEGACY_SQLITE_CHARACTERIZATION: '1' },
     encoding: 'utf8'
   });
   let auth;

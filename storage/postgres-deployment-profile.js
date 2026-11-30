@@ -1,5 +1,20 @@
 const vpsOrigin = 'https://crm.followleadz.com.br';
 
+export function selectRuntimeDatabase({ setting, legacy, requirePostgres, requireTls, vpsValidation }) {
+  if (![setting, requirePostgres, requireTls, vpsValidation].every(value => value === undefined || ['0','1'].includes(value))
+    || !['0','1'].includes(legacy)) {
+    throw new Error('Confira os parâmetros de armazenamento do CRM.');
+  }
+  if (legacy === '1') {
+    if (setting === '1' || requirePostgres === '1' || requireTls === '1' || vpsValidation === '1') {
+      throw new Error('O perfil de caracterização histórica é incompatível com PostgreSQL obrigatório.');
+    }
+    return '0';
+  }
+  if (setting === '0') throw new Error('A execução do CRM exige um escritor PostgreSQL configurado.');
+  return '1';
+}
+
 export function assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
   requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation,
   vpsValidation }) {

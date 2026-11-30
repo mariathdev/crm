@@ -14,6 +14,8 @@ Em um volume novo, a identidade, os funis, os contatos e a biblioteca são prepa
 
 A composição raiz reúne os ensaios. Para reproduzir a versão histórica em um volume sintético de caracterização, execute `docker compose --profile legacy-preview up -d --build legacy-preview`.
 
+A entrada direta do servidor exige a configuração PostgreSQL. A caracterização da instalação histórica usa a opção explícita `CRM_LEGACY_SQLITE_CHARACTERIZATION=1` nas fixtures e nos perfis locais do Compose.
+
 ## Identidade da instalação 1.8.1
 
 Na instalação histórica, `CRM_OWNER_EMAIL` define o e-mail usado para a criação inicial de uma conta. O link temporário desse modo vale 30 minutos e exige uma senha de pelo menos 12 caracteres. O procedimento de implantação e recuperação da hospedagem está na documentação da VPS. [Procedimento da VPS](deploy/VPS.md)
@@ -22,7 +24,7 @@ Ao atualizar uma instalação 1.8.1, mantenha o mesmo `DATA_DIR`, incluindo `aut
 
 Depois, o acesso normal exige e-mail e senha em `/login`. **Sair** encerra a sessão deste navegador. As sessões expiram em 12 horas. Não existe senha universal incluída no ZIP. O usuário pode participar de várias empresas e conectar outras identidades no mesmo navegador. Cada empresa possui equipe, dados, chaves de IA e números de WhatsApp próprios. O responsável pode convidar pessoas e configurar funções e permissões em **Equipe e permissões**.
 
-Para recuperar o acesso localmente, pare o servidor, execute `node --env-file-if-exists=.env auth-reset.mjs --confirm` na pasta do aplicativo com o mesmo `DATA_DIR` e inicie novamente. Abra o novo link de primeiro acesso e use o e-mail já cadastrado para definir outra senha. A recuperação encerra as sessões e preserva a identidade, os vínculos, as chaves WebAuthn, os contatos e o histórico. Se a pasta informada estiver sem o proprietário cadastrado, confira `DATA_DIR` ou restaure a base de autenticação antes de repetir o procedimento.
+Para recuperar o acesso de uma instalação PostgreSQL, siga o procedimento do operador na mesma revisão do aplicativo. O processo gera um link privado, preserva os dados e exige a chave de acesso quando o perfil usa WebAuthn. Para caracterizar a recuperação de uma cópia histórica, use o volume sintético separado e a opção explícita do perfil. [Recuperação do titular](deploy/VPS.md#recuperação-do-titular)
 
 ## Ensaio HTTPS da versão histórica
 

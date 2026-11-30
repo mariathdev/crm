@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix='follow-brand-ads-qa-') as temporary:
  preload.write_text("import https from 'node:https';import {syncBuiltinESMExports} from 'node:module';import {appendFileSync} from 'node:fs';const record=()=>{appendFileSync("+json.dumps(str(calls))+",'blocked outbound request\\n');throw new Error('Outbound provider requests disabled in isolated QA');};https.request=record;https.get=record;globalThis.fetch=record;syncBuiltinESMExports();")
  log_path=directory/'server.log'
  with log_path.open('w') as output:
-  server=subprocess.Popen(['node','--import',preload.as_uri(),'server.js'],cwd=ROOT,env={**os.environ,'DATA_DIR':str(data_dir),'PORT':str(port),'WHATSAPP_ENABLED':'0'},stdout=output,stderr=output)
+  server=subprocess.Popen(['node','--import',preload.as_uri(),'server.js'],cwd=ROOT,env={**os.environ,'DATA_DIR':str(data_dir),'PORT':str(port),'WHATSAPP_ENABLED':'0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1'},stdout=output,stderr=output)
   try:
    for _ in range(150):
     if server.poll() is not None:raise RuntimeError('Isolated test server exited: '+scrub(log_path.read_text()))
