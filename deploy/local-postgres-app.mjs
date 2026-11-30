@@ -1,12 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import pg from 'pg';
 import { createAuth } from '../auth.js';
 import { openCrm } from '../crm.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { createInboxMediaRefs, readLegacyMediaReservationIds } from '../storage/inbox-media-refs.js';
 import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
@@ -28,7 +29,14 @@ const env = { PATH:process.env.PATH, DATA_DIR:directory, CRM_OWNER_EMAIL:ownerEm
 const login = join(directory, 'preview-login.txt');
 const writerConfig = join(directory, 'postgres-demo-writer.json');
 const initializing = join(directory, 'preview-initializing.txt');
+const objectDirectory = join(directory, 'objects');
+const objectReady = join(directory, 'preview-object-volume.txt');
 mkdirSync(directory, { recursive:true, mode:0o700 });
+mkdirSync(objectDirectory, { recursive:true, mode:0o700 });
+const objects = lstatSync(objectDirectory);
+if (!objects.isDirectory() || objects.uid !== process.getuid() || (objects.mode & 0o077)) {
+  throw new Error('O volume de anexos da prévia deve ser um diretório privado.');
+}
 
 function verifyLocalState(path) {
   const file = lstatSync(path);
@@ -40,11 +48,44 @@ function verifyLocalState(path) {
 if (existsSync(login)) {
   verifyLocalState(login);
   verifyLocalState(writerConfig);
+  const config = JSON.parse(readFileSync(writerConfig, 'utf8'));
+  if (config.objectDirectory !== undefined && config.objectDirectory !== objectDirectory) {
+    throw new Error('A prévia foi configurada com outro volume de anexos.');
+  }
+  if (existsSync(objectReady)) verifyLocalState(objectReady);
+  if (config.objectDirectory === undefined || !existsSync(objectReady)) {
+    const pool = previewPool();
+    try { await reconcileMedia(pool, previewKeyProvider(config.secret), join(directory, 'inbox.sqlite.source')); }
+    finally { await pool.end(); }
+    if (config.objectDirectory === undefined) {
+      const pending = join(directory, 'writer-config-' + randomUUID() + '.tmp');
+      writeFileSync(pending, JSON.stringify({ ...config, objectDirectory }), { mode:0o600, flag:'wx' });
+      renameSync(pending, writerConfig);
+    }
+    if (!existsSync(objectReady)) writeFileSync(objectReady, 'Inventário de mídia conciliado.\n', {mode:0o600,flag:'wx'});
+  }
 } else {
   if (existsSync(initializing) || existsSync(writerConfig)) {
     throw new Error('A inicialização anterior da prévia ficou incompleta. Os volumes foram preservados.');
   }
   await seed();
+}
+
+function previewPool() {
+  return new pg.Pool({ host,database,user:'crm_runtime',password,connectionTimeoutMillis:5000 });
+}
+
+function previewKeyProvider(secret) {
+  const key = ({workspaceId,purpose}) => createHmac('sha256',Buffer.from(secret,'base64url')).update(workspaceId+'/'+purpose).digest();
+  return { getActiveKey:scope=>({id:keyId,key:key(scope)}),getKey:scope=>scope.keyId===keyId?key(scope):undefined };
+}
+
+async function reconcileMedia(pool, keyProvider, source) {
+  const media = createInboxMediaRefs({pool,keyProvider});
+  const file = lstatSync(source);
+  if (!file.isFile() || file.uid !== process.getuid() || file.nlink !== 1) throw new Error('O arquivo de origem sintética mudou.');
+  await media.importLegacyReservations('default', readLegacyMediaReservationIds(source));
+  await media.assertIndexed('default');
 }
 
 async function seed() {
@@ -74,9 +115,8 @@ async function seed() {
     });
   } finally { legacy.close(); }
 
-  const pool = new pg.Pool({ host,database,user:'crm_runtime',password,connectionTimeoutMillis:5000 });
-  const key = ({workspaceId,purpose}) => createHmac('sha256',Buffer.from(secret,'base64url')).update(workspaceId+'/'+purpose).digest();
-  const keyProvider = { getActiveKey:scope=>({id:keyId,key:key(scope)}),getKey:scope=>scope.keyId===keyId?key(scope):undefined };
+  const pool = previewPool();
+  const keyProvider = previewKeyProvider(secret);
   try {
     const inboxRepository = createContactMessageRepository({pool,keyProvider});
     for (const contact of contacts) {
@@ -96,9 +136,10 @@ async function seed() {
     await importLegacyMemberships(pool,await reconcileLegacyIdentity(directory,inventory),'default');
     const replies = await importLegacySavedReplies({pool,keyProvider},directory,inventory,'default');
     if (replies.archived!==51 || replies.pending.length) throw new Error('A biblioteca sintética não foi carregada.');
+    await reconcileMedia(pool, keyProvider, inbox);
   } finally { await pool.end(); }
 
-  writeFileSync(join(directory,'postgres-demo-writer.json'),JSON.stringify({host,port:5432,database,password,secret,keyId}),
+  writeFileSync(writerConfig,JSON.stringify({host,port:5432,database,password,secret,keyId,objectDirectory}),
     {mode:0o600,flag:'wx'});
   for (const operation of ['--import-demo-auth-identity','--import-demo-inbox-authority','--import-demo-schedules']) {
     const result=spawnSync(process.execPath,['server.js',operation],{env,stdio:['ignore','ignore','inherit']});
@@ -106,6 +147,7 @@ async function seed() {
   }
   renameSync(join(directory,'auth.sqlite'),join(directory,'auth.sqlite.source'));
   renameSync(inbox,inbox+'.source');
+  writeFileSync(objectReady, 'Inventário de mídia conciliado.\n', {mode:0o600,flag:'wx'});
   writeFileSync(initializing, ['Prévia sintética PostgreSQL','http://'+localHost+'/login',ownerEmail,ownerPassword,''].join('\n'),
     {mode:0o600});
   renameSync(initializing,login);

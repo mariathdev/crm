@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 99
-  completed_plans: 98
+  total_plans: 101
+  completed_plans: 100
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01, 05-02, 06-01, 07-01, 07-02 e 07-03 foram verificados no PostgreSQL. O 08-01 identificou a revisão candidata local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-03, 06-01 a 06-02 e 07-01 a 07-03 têm verificação local. O 08-01 identificou a revisão candidata local.
 
-Last activity: 2026-11-29 — verificou a prévia PostgreSQL em Docker Compose com inicialização reproduzível e retomada da aplicação.
+Last activity: 2026-11-29 — verificou o envio PostgreSQL de um anexo da biblioteca e recortes simulados de agenda, reunião e atribuição.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Automações têm catálogo arquivado, histórico auditado, escrita cifrada de rascunhos e simulação de caminhos. A biblioteca grava e retira mensagens e anexos no PostgreSQL. A execução durável de efeitos de automação, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. O próximo recorte verifica a seleção de anexos da biblioteca na conversa e a entrega simulada com persistência PostgreSQL. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Automações têm catálogo arquivado, histórico auditado, escrita cifrada de rascunhos e simulação de caminhos. A biblioteca grava, retira e usa anexos na conversa sintética. A execução durável de efeitos de automação, relatórios, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. O próximo recorte operacional verifica a perda do PostgreSQL, a proteção do escritor e a recuperação da prévia. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

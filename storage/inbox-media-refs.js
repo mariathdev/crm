@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { openMessage } from './contact-messages.js';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { targetAttachmentId } from './legacy-history.js';
@@ -12,6 +13,16 @@ const reservationId = workspaceId => deterministicImportBatchId([reservationDoma
 const reservationMismatch = () => Object.assign(new Error('Confira o inventário de mídia legada antes de iniciar o CRM.'),
   { code: 'INBOX_MEDIA_INVENTORY_MISMATCH' });
 export const legacyMediaCollisionFloor = 2 ** 52;
+
+export function readLegacyMediaReservationIds(filename) {
+  const source = new DatabaseSync(filename, { readOnly:true });
+  try {
+    return source.prepare(`WITH limits(floor, ceiling) AS (VALUES (?,?))
+      SELECT id FROM audio_clips, limits WHERE id>floor AND id<=ceiling
+      UNION SELECT id FROM attachment_details, limits WHERE id>floor AND id<=ceiling ORDER BY id`)
+      .all(legacyMediaCollisionFloor, Number.MAX_SAFE_INTEGER).map(row => row.id);
+  } finally { source.close(); }
+}
 
 function reservationManifest(ids) {
   const digest = createHash('sha256');

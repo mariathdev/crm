@@ -42,6 +42,7 @@ const quickDialog = byId('quick-dialog');
 let quickReplyRequest = 0;
 let quickReplyAudience = 0;
 let pendingQuickReply;
+let quickAttachmentRequest;
 const flowDialog = byId('flow-dialog');
 let flowTemplates = [];
 let changingNativeLabel = false;
@@ -965,6 +966,66 @@ async function downloadSavedReply(saved, button, request) {
   }
 }
 
+function canUseSavedReply() {
+  return view === 'inbox' && !conversation.hidden && !byId('reply-form').hidden
+    && !document.body.matches('.crm-studio-open,.workflow-studio-open,.agent-studio-open,.team-studio-open')
+    && window.crmAccess?.can('inbox.view') && window.crmAccess.can('inbox.reply');
+}
+
+function savedReplyMediaKind({ kind, name, mime }) {
+  if (kind === 'audio') return 'audio';
+  if (kind === 'image' && (mime === 'image/jpeg' || mime === 'image/png')) return 'image';
+  if (kind === 'video' && mime === 'video/mp4' && /\.mp4$/i.test(name)) return 'video';
+  return 'document';
+}
+
+async function useSavedReply(saved, button, request, leadId, channelId) {
+  const current = () => request === quickReplyRequest && quickDialog.open && canUseSavedReply()
+    && selectedId === leadId && currentLead?.id === leadId && selectedReplyChannel === channelId && !sending;
+  if (!current() || quickAttachmentRequest) return;
+  const controller = new AbortController();
+  quickAttachmentRequest = controller;
+  button.disabled = true;
+  report(quickDialog);
+  try {
+    if (saved.attachment?.kind !== 'audio' && saved.body?.trim().length > reply.maxLength) {
+      throw new Error('O texto salvo excede o limite de 4000 caracteres da resposta.');
+    }
+    if (saved.attachment) {
+      if (selectedAttachments.length >= maxAttachments) throw new Error(`Use até ${maxAttachments} anexos.`);
+      const { name, mime, size } = saved.attachment;
+      const kind = savedReplyMediaKind(saved.attachment);
+      const mode = kind === 'image' || kind === 'video' ? 'media' : kind;
+      const maximum = (kind === 'audio' ? 8 : 24) * 1024 * 1024;
+      if (typeof name !== 'string' || name.length > 240 || !Number.isSafeInteger(size) || size < 1 || size > maximum) {
+        throw new Error('O anexo excede o limite para uma resposta.');
+      }
+      const response = await fetch('/api/quick-replies/' + encodeURIComponent(saved.id) + '/attachment',
+        { cache:'no-store', redirect:'error', signal:controller.signal });
+      if (!response.ok) throw new Error('Anexo indisponível para este acesso.');
+      if (!current() || Number(response.headers.get('Content-Length')) !== size) {
+        await response.body?.cancel();
+        if (!current()) return;
+        throw new Error('O tamanho do anexo mudou. Atualize a biblioteca.');
+      }
+      const blob = await response.blob();
+      if (!current()) return;
+      if (blob.size !== size) throw new Error('O arquivo foi recebido incompleto.');
+      if (selectedAttachments.length >= maxAttachments) throw new Error(`Use até ${maxAttachments} anexos.`);
+      const file = new File([blob], name, { type:mime });
+      setAttachmentDraft([...selectedAttachments, { file, mode, attachment:{ kind, name } }]);
+    }
+    if (saved.body && saved.attachment?.kind !== 'audio' && (!saved.attachment || !reply.value.trim())) reply.value = saved.body;
+    quickDialog.close();
+    (byId('reply-text').hidden ? byId('attachment-preview').querySelector('button') : reply)?.focus();
+  } catch (error) {
+    if (!controller.signal.aborted && current()) report(quickDialog, error);
+  } finally {
+    if (quickAttachmentRequest === controller) quickAttachmentRequest = undefined;
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
 async function saveQuickReply(payload, audience) {
   if (!globalThis.crypto?.subtle || typeof crypto.randomUUID !== 'function') return api('/quick-replies','POST',payload);
   const input = new TextEncoder().encode(JSON.stringify(payload));
@@ -981,6 +1042,7 @@ async function saveQuickReply(payload, audience) {
 }
 
 async function refreshQuickReplies(cursors = ['0']) {
+  quickAttachmentRequest?.abort();
   const request = ++quickReplyRequest, after = cursors.at(-1);
   const snapshot = await api('/quick-replies' + (after === '0' ? '' : '?after=' + encodeURIComponent(after)));
   if (request !== quickReplyRequest || !quickDialog.open) return;
@@ -1001,10 +1063,15 @@ async function refreshQuickReplies(cursors = ['0']) {
         details.append(download);
       }
       row.append(details);
-      if (currentLead && saved.body && window.crmAccess?.can('inbox.reply')) {
-        const use = make('button', 'Copiar para a resposta');
+      if (currentLead && (saved.body || saved.attachment) && canUseSavedReply()) {
+        const asDocument = saved.attachment && saved.attachment.kind !== 'document'
+          && savedReplyMediaKind(saved.attachment) === 'document';
+        const label = asDocument ? 'Anexar como arquivo' : 'Anexar à resposta';
+        const use = make('button', saved.attachment ? label : 'Copiar para a resposta');
         use.type = 'button';
-        use.onclick = () => { reply.value = saved.body; quickDialog.close(); reply.focus(); };
+        const leadId = currentLead.id;
+        const channelId = selectedReplyChannel;
+        use.onclick = () => useSavedReply(saved, use, request, leadId, channelId);
         row.append(use);
       }
       if (snapshot.writable) {
@@ -1081,9 +1148,13 @@ function openSavedReplies() {
 window.openSavedReplies = openSavedReplies;
 byId('quick-menu').onclick = openSavedReplies;
 quickDialog.addEventListener('close', () => {
+  quickAttachmentRequest?.abort();
   quickReplyRequest++;
   byId('quick-list').replaceChildren();
 });
+for (const event of ['crm:lead-closed','crm:workspace-open']) {
+  document.addEventListener(event, () => { if (quickDialog.open) quickDialog.close(); });
+}
 document.addEventListener('crm:permissions-changed', () => {
   quickReplyAudience++;
   pendingQuickReply = undefined;

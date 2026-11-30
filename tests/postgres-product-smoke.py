@@ -89,6 +89,42 @@ def workflow_preview(page, title, expected_text):
     expect(dialog).to_have_count(0)
 
 
+def send_library_attachment(page, context, origin, expected):
+    lead = next(lead for lead in api(context, origin, "/board")["leads"] if lead["channel"] == "demo")
+    path = f"/leads/{lead['id']}"
+    page.locator("#nav-inbox").press("Enter")
+    page.locator("#channel-filter").select_option("demo")
+    page.locator("#chat-list").get_by_role("button", name=re.compile(re.escape(lead["name"]))).press("Enter")
+    expect(page.locator("#lead-name")).to_have_text(lead["name"])
+    caption = "Validação sintética de anexo " + uuid4().hex[:8]
+    page.locator("#reply").fill(caption)
+
+    def open_library_page():
+        page.locator("#quick-menu").press("Enter")
+        dialog = page.locator("#quick-dialog")
+        dialog.get_by_role("button", name="Próxima página").press("Enter")
+        return dialog.locator(".saved-row").filter(has_text=expected["file_title"]).get_by_role(
+            "button", name="Anexar à resposta", exact=True)
+
+    control = open_library_page()
+    with page.expect_response(lambda response: "/api/quick-replies/" in response.url and response.url.endswith("/attachment")) as pending:
+        control.press("Enter")
+    assert pending.value.status == 200
+    expect(page.locator("#quick-dialog")).to_be_hidden()
+    expect(page.locator("#attachment-preview")).to_contain_text(expected["filename"])
+    expect(page.locator("#reply")).to_have_value(caption)
+    expect(page.locator("#reply")).to_be_focused()
+    with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/api" + path)) as pending:
+        page.locator("#send").press("Enter")
+    assert pending.value.status == 201
+    expect(page.locator("#history")).to_contain_text(caption)
+    expect(page.locator("#attachment-preview").locator("li")).to_have_count(0)
+    messages = [message for message in api(context, origin, path)["messages"] if message["body"] == caption]
+    assert len(messages) == 1 and messages[0]["attachment"]["name"] == expected["filename"]
+    download = context.request.get(origin + "/api/media/" + str(messages[0]["audio_id"]))
+    assert download.status == 200 and download.body() == expected["bytes"]
+
+
 def role_journeys(browser, origin, roles_file, expected):
     cases = {
         "atendimento": (True, True, False, False),
@@ -141,8 +177,11 @@ def main():
     parser.add_argument("--login-file", required=True, type=Path)
     parser.add_argument("--chromium")
     parser.add_argument("--roles-file", type=Path)
+    parser.add_argument("--send-synthetic-attachment", action="store_true")
     args = parser.parse_args()
     origin, email, password = credentials(args.login_file)
+    if args.send_synthetic_attachment and email != "demonstracao@crm.example.test":
+        raise ValueError("O envio simulado exige a prévia sintética provisionada pelo Compose.")
     expected = {
         "first_title": "Modelo sintético 01",
         "file_title": "Documento sintético da biblioteca",
@@ -171,12 +210,17 @@ def main():
                     workflow_preview(page, title, first["body"])
                     saved = api(context, origin, f"/workflows/{draft['id']}?drafts=1")["flow"]
                     assert saved["version"] == 1 and saved["enabled"] is False
+                    if args.send_synthetic_attachment:
+                        inbox_page = open_page(context, origin)
+                        send_library_attachment(inbox_page, context, origin, expected)
                 finally:
                     api(context, origin, f"/workflows/{draft['id']}?drafts=1", "DELETE", {"version": 1})
         if args.roles_file:
             role_journeys(browser, origin, args.roles_file, expected)
             print("Atendimento, comercial e gerência passaram pelas permissões em desktop e celular.")
     print("Chromium 1440 px e 390 px. Biblioteca, teclado, download e prévia da automação passaram.")
+    if args.send_synthetic_attachment:
+        print("Anexo enviado pela conversa no transporte PostgreSQL simulado, com legenda preservada e bytes equivalentes.")
 
 
 if __name__ == "__main__":

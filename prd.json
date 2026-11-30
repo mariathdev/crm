@@ -1386,6 +1386,30 @@
       "priority": 107,
       "passes": true,
       "notes": "Plano 07-03 verificado com Docker Compose, Chromium em duas larguras, sondas HTTP e revisão independente. Ensaio de reinício incluído no CI."
+    },
+    {
+      "id": "QA-03",
+      "title": "Anexar uma mensagem salva à conversa PostgreSQL",
+      "description": "Reutilizar o documento da biblioteca no compositor e verificar o envio simulado com a confirmação durável.",
+      "acceptanceCriteria": [
+        "Preservar a legenda e exigir envio explícito após a seleção na conversa autorizada.",
+        "Recuperar do histórico o mesmo documento, com bytes cifrados em repouso."
+      ],
+      "priority": 108,
+      "passes": true,
+      "notes": "Plano 05-03 confirmado no Chromium a 1440 e 390 px e em revisão independente."
+    },
+    {
+      "id": "HML-02",
+      "title": "Ensaiar agenda, reunião e atribuição com adaptadores simulados",
+      "description": "Conferir contratos de acesso, confirmações e histórico enquanto a homologação externa está pendente.",
+      "acceptanceCriteria": [
+        "Executar as suítes de agenda, transcrição de reunião e conversão de anúncios.",
+        "Manter os cenários por provedor e a entrega observada na matriz externa."
+      ],
+      "priority": 109,
+      "passes": true,
+      "notes": "Plano 06-02 verificado com 79 testes locais. A homologação por provedor continua pendente."
     }
   ]
 }

@@ -895,3 +895,6 @@ O Compose inicia a prévia PostgreSQL na porta local 4211. A tarefa de migraçã
 
 2026-11-29 | ENG-01 | Orçamento do ensaio completo no CI
 A execução 46328208256 restaurou o estado PostgreSQL e foi interrompida no limite de 120 s do caso integrado, após o acréscimo das jornadas de biblioteca ao corte. O caso longo passou a ter 180 s para a sequência de importação, corte, cópia, restauro e HTTP. Continuam em vigor os limites individuais de requisição, o prazo dos demais casos e o teto de 20 minutos do workflow. A próxima execução do Actions confirma o orçamento.
+
+2026-11-29 | Fases 5 e 6 em paralelo | QA-03 e HML-02 aceitos
+O compositor da caixa pode copiar o arquivo da biblioteca e preservar a legenda que o atendente digitou. Seleção concorrente é bloqueada e a troca de lead, sala ou acesso cancela a operação. O Compose verificou a origem sintética para habilitar objetos cifrados sem trocar a chave da prévia. Passaram revisão independente, 17 verificações focadas e Chromium em 1440 e 390 px, com uma confirmação por mensagem, download idêntico e quatro objetos cifrados no disco. O runtime tinha zero descritores SQLite. Agenda, reunião e conversão passaram 79 testes locais com adaptadores simulados. O aceite externo permanece no plano 06. Próxima ação. Ensaiar parada do PostgreSQL e recuperação do escritor com o mesmo volume.

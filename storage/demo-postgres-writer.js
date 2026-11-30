@@ -32,7 +32,7 @@ import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
-import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
+import { createInboxMediaRefs, readLegacyMediaReservationIds } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
 import { legacyDemoScheduleHistory } from './demo-legacy-schedules.js';
 import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
@@ -284,16 +284,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
-      let ids;
-      if (existsSync(filename)) {
-        const source = new DatabaseSync(filename, { readOnly: true });
-        try {
-          ids = source.prepare(`WITH limits(floor, ceiling) AS (VALUES (?,?))
-            SELECT id FROM audio_clips, limits WHERE id>floor AND id<=ceiling
-            UNION SELECT id FROM attachment_details, limits WHERE id>floor AND id<=ceiling ORDER BY id`)
-            .all(legacyMediaCollisionFloor, Number.MAX_SAFE_INTEGER).map(row => row.id);
-        } finally { source.close(); }
-      }
+      const ids = existsSync(filename) ? readLegacyMediaReservationIds(filename) : undefined;
       await mediaRefs.importLegacyReservations(workspaceId, ids);
       return mediaRefs.indexExisting(workspaceId);
     },
