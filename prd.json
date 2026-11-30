@@ -2525,8 +2525,21 @@
         "Validar carteira, isolamento e referências na recuperação."
       ],
       "priority": 196,
+      "passes": true,
+      "notes": "Plano 04-108. PostgreSQL 122 projetou cinco mensagens e recusou perda de comprovante. Carteira, histórico e Chromium verificados."
+    },
+    {
+      "id": "PROV-12",
+      "title": "Conservar a autorização efêmera OAuth usando PostgreSQL",
+      "description": "Isolar estado, PKCE e código de autorização por empresa, ator, sessão e provedor até o consumo.",
+      "acceptanceCriteria": [
+        "Conferir emissor, retorno e revisão da inscrição antes do consumo.",
+        "Recusar repetição, expiração e outra sessão, inclusive após reinício.",
+        "Conferir cifra e cancelar os estados recuperados."
+      ],
+      "priority": 197,
       "passes": false,
-      "notes": "Plano 04-108 em execução. O pareamento comercial segue suspenso."
+      "notes": "Plano 06-12 em execução com provedor sintético. Conexões comerciais continuam pausadas."
     }
   ]
 }

@@ -10,11 +10,15 @@ import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createWhatsAppChannelConfiguration } from '../storage/whatsapp-channel-configuration.js';
 import { createPostgresWhatsAppAuth } from '../storage/whatsapp-postgres-auth.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
-import { createWhatsAppInboundReceipts } from '../storage/whatsapp-inbound-receipts.js';
+import { createWhatsAppInboxProjector, createWhatsAppInboundReceipts } from '../storage/whatsapp-inbound-receipts.js';
+import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
+import { createInboxContactAddresses } from '../storage/inbox-contact-addresses.js';
+import { canAccessLead } from '../permissions.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 
-function writerWithLock(pool, beforeQuery) {
+function writerWithLock(pool, beforeQuery, afterQuery) {
   return { async connect() {
     const client = await pool.connect();
     return {
@@ -24,6 +28,7 @@ function writerWithLock(pool, beforeQuery) {
         const result = await client.query(sql, values);
         if (sql === 'BEGIN') await client.query(
           "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))");
+        afterQuery?.(sql, result);
         return result;
       }
     };
@@ -169,7 +174,79 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
   assert.equal((await fresh.state.keys.get('session', ['discarded'])).discarded, null);
   await activate(fresh);
   assert.deepEqual(await fresh.captureIncoming([{ ...lidOnly, createdAt: undefined }], registeredAccount), { received: 0, duplicate: 1 });
+
+  const contactAddresses = createInboxContactAddresses(keyProvider);
+  const inbox = pool => ({
+    contactAddresses,
+    repository: createContactMessageRepository({ pool, keyProvider, readLookupKeyIds: () => [keyId] }),
+    authority: createInboxContactAuthority({ pool, keyProvider })
+  });
+  const primaryInbox = inbox(writer), restoredInbox = inbox(restoredWriter);
+  const contact = '92';
+  const project = (pool, ports, workspaceId) => withWorkspaceTransaction(pool, workspaceId,
+    tx => inbound.projectNext(tx, workspaceId, createWhatsAppInboxProjector({ workspaceId, ...ports })));
+  const checkAuthority = (pool, ports, workspaceId) => withWorkspaceTransaction(pool, workspaceId,
+    tx => ports.authority.getInTransaction(tx, workspaceId, contact));
+  for (const workspace of ['default', peer]) {
+    await withWorkspaceTransaction(writer, workspace, async tx => {
+      await primaryInbox.repository.createContactInTransaction(tx, workspace, { id: contact, channel: 'whatsapp',
+        address: received.address, name: 'WA_INBOUND_SYNTHETIC_CONTACT' });
+      await primaryInbox.authority.registerInTransaction(tx, workspace, contact,
+        { assignedUserId: 'owner', assignedUserName: 'Titular sintético', suppressed: false });
+      await contactAddresses.insert(tx, workspace, contact, 'whatsapp', received.address);
+    });
+  }
+  const projector = createWhatsAppInboxProjector({ workspaceId: 'default', ...primaryInbox });
+  const denied = await withWorkspaceTransaction(writer, 'default', tx => inbound.projectNext(tx, 'default', async (operation, receipt) => {
+    assert.ok(await projector(operation, receipt));
+    throw Object.assign(new Error('interrupted projection'), { code: 'RECORD_ENVELOPE_INVALID' });
+  }));
+  assert.equal(denied, false);
+  assert.equal(await primaryInbox.repository.countMessages('default', contact), 0);
+  assert.equal(await project(writer, primaryInbox, 'default'), true);
+  await withWorkspaceTransaction(writer, 'default', async tx => {
+    const rescheduled = await tx.query(`UPDATE crm.whatsapp_inbound_receipts SET projection_due_at=statement_timestamp()
+      WHERE workspace_id='default' AND projection_failure='record_invalid' RETURNING workspace_id`);
+    assert.equal(rescheduled.rowCount, 1);
+  });
+  const retries = await Promise.all([project(writer, primaryInbox, 'default'), project(writer, primaryInbox, 'default')]);
+  assert.deepEqual(retries.sort(), [false, true]);
+  assert.equal(await project(writer, primaryInbox, peer), true);
+  assert.equal(await primaryInbox.repository.countMessages('default', contact), 2);
+  assert.equal(await primaryInbox.repository.countMessages(peer, contact), 1);
+  const historyOptOut = { ...received, externalId: 'WA_INBOUND_SYNTHETIC_STOP_OLD', body: 'sair', live: false };
+  await fresh.captureIncoming([historyOptOut], registeredAccount);
+  assert.equal(await project(writer, primaryInbox, 'default'), true);
+  assert.equal((await checkAuthority(writer, primaryInbox, 'default')).suppressed, false);
+  await fresh.captureIncoming([{ ...historyOptOut, externalId: 'WA_INBOUND_SYNTHETIC_STOP_LIVE', live: true }], registeredAccount);
+  assert.equal(await project(writer, primaryInbox, 'default'), true);
+  assert.equal((await checkAuthority(writer, primaryInbox, 'default')).suppressed, true);
+  assert.equal((await checkAuthority(writer, primaryInbox, peer)).suppressed, false);
+  const ambiguousLocalId = '5511000000132@lid';
+  await withWorkspaceTransaction(writer, 'default', async tx => {
+    await primaryInbox.repository.createContactInTransaction(tx, 'default', { id: '93', channel: 'whatsapp',
+      address: ambiguousLocalId, name: 'WA_INBOUND_SYNTHETIC_LID_CONTACT' });
+    await primaryInbox.authority.registerInTransaction(tx, 'default', '93',
+      { assignedUserId: 'owner', assignedUserName: 'Titular sintético', suppressed: false });
+    await contactAddresses.insert(tx, 'default', '93', 'whatsapp', ambiguousLocalId);
+  });
+  await fresh.captureIncoming([{ ...received, externalId: 'WA_INBOUND_SYNTHETIC_UNMATCHED',
+    address: ambiguousLocalId }], registeredAccount);
+  assert.equal(await project(writer, primaryInbox, 'default'), false);
+  assert.equal(await primaryInbox.repository.countMessages('default', '93'), 0);
   await fresh.close();
+
+  const member = { id: randomUUID(), permissions: ['inbox.view'] };
+  const operator = { id: 'owner', permissions: ['inbox.view'] };
+  const mayRead = (user, authority) => canAccessLead(user, { id: Number(contact), assigned_user_id: authority.assignedUserId });
+  let portfolio = await checkAuthority(writer, primaryInbox, 'default');
+  assert.equal(mayRead(operator, portfolio), true);
+  assert.equal(mayRead(member, portfolio), false);
+  await withWorkspaceTransaction(writer, 'default', tx => primaryInbox.authority.assignInTransaction(tx, 'default',
+    contact, 'owner', { id: member.id, name: 'Membro sintético' }));
+  portfolio = await checkAuthority(writer, primaryInbox, 'default');
+  assert.equal(mayRead(operator, portfolio), false);
+  assert.equal(mayRead(member, portfolio), true);
 
   const listener = await backup.connect();
   try {
@@ -184,13 +261,28 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     async tx => (await tx.query(`SELECT owner_id AS "ownerId", generation, restore_paused AS "held"
       FROM crm.whatsapp_session_state WHERE channel_id=$1`, [channelId])).rows[0]);
   assert.deepEqual(await readFence(), snapshot);
-  assert.equal(await withWorkspaceTransaction(restoredWriter, 'default', tx => inbound.verifyRestored(tx, 'default')), 2);
+  assert.equal(await withWorkspaceTransaction(restoredWriter, 'default', tx => inbound.verifyRestored(tx, 'default')), 5);
+  const history = await restoredInbox.repository.page('default', contact);
+  assert.equal(history.messages.length, 4);
+  assert.equal(history.messages.filter(message => message.metadata.receivedKind === 'postgres:whatsapp-history').length, 1);
+  assert.equal(mayRead(member, await checkAuthority(restoredWriter, restoredInbox, 'default')), true);
+  assert.equal((await checkAuthority(restoredWriter, restoredInbox, 'default')).suppressed, true);
+  const tamperedProof = writerWithLock(backup, null, (sql, result) => {
+    if (sql.includes('JOIN crm.inbox_postgres_inbound i') && result.rows[0]) result.rows[0].tag[0] ^= 1;
+  });
+  await assert.rejects(withWorkspaceTransaction(tamperedProof, 'default', tx => inbound.verifyRestored(tx, 'default')),
+    { code: 'RECORD_ENVELOPE_INVALID' });
   assert.equal(await withWorkspaceTransaction(restoredWriter, peer, tx => inbound.verifyRestored(tx, peer)), 1);
   const missing = connect('crm_whatsapp_inbound_missing');
   try {
     await assert.rejects(withWorkspaceTransaction(writerWithLock(missing), 'default',
       tx => inbound.verifyRestored(tx, 'default')), { code: 'WHATSAPP_INBOUND_INVALID' });
   } finally { await missing.end(); }
+  const detached = connect('crm_whatsapp_inbound_detached');
+  try {
+    await assert.rejects(withWorkspaceTransaction(writerWithLock(detached), 'default',
+      tx => inbound.verifyRestored(tx, 'default')), { code: 'RECORD_ENVELOPE_INVALID' });
+  } finally { await detached.end(); }
   await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', async tx => {
     await tx.query('DELETE FROM crm.whatsapp_session_keys WHERE channel_id=$1', [channelId]);
     await restored.pauseRestored(tx, 'default');

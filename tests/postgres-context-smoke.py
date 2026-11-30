@@ -1548,7 +1548,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def restore_whatsapp_sessions():
         tables = ("auth_workspace_catalog", "whatsapp_channel_configuration", "whatsapp_session_state", "whatsapp_session_keys",
-                  "whatsapp_inbound_pins", "whatsapp_inbound_receipts")
+                  "whatsapp_inbound_pins", "whatsapp_inbound_receipts", "contacts", "contact_identifiers", "messages",
+                  "inbox_contact_authority", "inbox_contact_addresses", "inbox_contact_assignments", "inbox_postgres_inbound")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_whatsapp_catalog_fixture",
@@ -1556,18 +1557,44 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         ).stdout
         markers = (b"WA_SESSION_SYNTHETIC", b"WA_INBOUND_SYNTHETIC", b"5511000000020@s.whatsapp.net", b"5511000000021@s.whatsapp.net")
         counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
-        if counts != [2, 2, 3, 4, 2, 3] or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
+        if counts != [2, 2, 3, 4, 2, 6, 3, 2, 5, 3, 3, 1, 5] or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
             raise RuntimeError("A cópia da sessão do WhatsApp diverge do inventário cifrado.")
         target = "crm_whatsapp_catalog_restore_fixture"
         missing = "crm_whatsapp_inbound_missing"
         run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {missing} TEMPLATE crm_fixture ALLOW_CONNECTIONS false")
         run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {missing} FROM PUBLIC; ALTER DATABASE {missing} ALLOW_CONNECTIONS true")
+        pending = run(*psql, "-d", "crm_whatsapp_catalog_fixture", "-At", "-c",
+                      "SELECT lookup_digest FROM crm.whatsapp_inbound_receipts WHERE workspace_id='default' AND message_id IS NULL",
+                      stdout=subprocess.PIPE).stdout.strip()
+        if not re.fullmatch(rb"[0-9a-f]{64}", pending):
+            raise RuntimeError("A cópia precisa manter o recibo pendente do WhatsApp.")
         removed = next(line for line in dump.splitlines(keepends=True)
-                       if line.startswith(b"INSERT INTO crm.whatsapp_inbound_receipts ") and b"VALUES ('default'," in line)
+                       if line.startswith(b"INSERT INTO crm.whatsapp_inbound_receipts ") and pending in line)
+        empty_projection = b"".join(line for line in dump.splitlines(keepends=True)
+                                    if not line.startswith(b"INSERT INTO crm.inbox_postgres_inbound "))
+        try:
+            run(*psql, "-d", missing, "--single-transaction", "-f", "-", input=empty_projection, capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if not any(proof in failure.stderr for proof in (b"whatsapp_inbound_projection_fk", b"inbox_native_message_inbound_fk")):
+                raise
+        else:
+            raise RuntimeError("A cópia aceitou mensagens sem projeção do WhatsApp.")
         run(*psql, "-d", missing, "--single-transaction", "-f", "-", input=dump.replace(removed, b"", 1), stdout=subprocess.PIPE)
-        run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {missing} TO crm_runtime")
+        detached = "crm_whatsapp_inbound_detached"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {detached} TEMPLATE crm_fixture ALLOW_CONNECTIONS false")
+        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {detached} FROM PUBLIC; ALTER DATABASE {detached} ALLOW_CONNECTIONS true")
+        run(*psql, "-d", detached, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        run(*psql, "-d", detached, "--single-transaction", "-c", """WITH removed AS (
+              UPDATE crm.whatsapp_inbound_receipts SET message_id=NULL,contact_id=NULL
+              WHERE workspace_id='default' AND message_id=1 RETURNING lookup_digest
+            ), erased AS (
+              DELETE FROM crm.inbox_postgres_inbound USING removed
+              WHERE workspace_id='default' AND message_id=1 AND whatsapp_receipt_digest=removed.lookup_digest
+              RETURNING message_id
+            ) DELETE FROM crm.messages USING erased WHERE workspace_id='default' AND id=erased.message_id""")
+        run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {missing}, {detached} TO crm_runtime")
         run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
-        print("PostgreSQL: reabertura de três sessões cifradas entre duas empresas.", flush=True)
+        print("PostgreSQL: reabertura de três sessões cifradas e cinco projeções ligadas aos recibos.", flush=True)
         run(*psql, "-d", target, "-c", "NOTIFY crm_test_whatsapp_session_restore_complete")
 
     def run_whatsapp_catalog(*, build=False):

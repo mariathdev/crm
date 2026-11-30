@@ -6,6 +6,7 @@ import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
 const purpose = 'inbox-contact-authority';
+export const whatsAppReceivedKind = live => live ? 'postgres:whatsapp-live' : 'postgres:whatsapp-history';
 const userId = /^(?:owner|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const invalid = () => Object.assign(new Error('O contexto de acesso do contato é inválido.'), { code: 'INBOX_AUTHORITY_INVALID' });
 
@@ -18,13 +19,24 @@ function validate(value) {
   return value;
 }
 
+const inboundContext = (workspaceId, contactId, messageId, receipt) => ({ workspaceId, purpose: 'inbox-contact-inbound-policy',
+  recordId: JSON.stringify([contactId, messageId, ...(receipt ? [receipt.channelId, receipt.digest] : [])]) });
+
+export async function openInboxInboundProof(encryption, workspaceId, contactId, messageId, row, { body, metadata }) {
+  const proof = await encryption.open(inboundContext(workspaceId, contactId, messageId, row.channelId ? row : null), row);
+  const { suppressed, live } = proof;
+  const expected = row.channelId ? whatsAppReceivedKind(live) : nativeDemoContactSource;
+  if (metadata?.receivedKind !== expected || typeof suppressed !== 'boolean' ||
+    (row.channelId && (typeof live !== 'boolean' || metadata.channelId !== row.channelId)) ||
+    (live !== false && !suppressed && isContactOptOutMessage(body))) throw invalid();
+  return suppressed;
+}
+
 export function createInboxContactAuthority({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
   const context = (workspaceId, id) => ({ workspaceId, purpose, recordId: postgresRecordId(id) });
   const revisionContext = (workspaceId, id, revision) => ({ workspaceId, purpose: 'inbox-contact-assignment',
     recordId: JSON.stringify([postgresRecordId(id), String(revision)]) });
-  const inboundContext = (workspaceId, contactId, messageId) => ({ workspaceId, purpose: 'inbox-contact-inbound-policy',
-    recordId: JSON.stringify([contactId, messageId]) });
   async function readFrozen(tx, workspaceId, id) {
     const scope = context(workspaceId, id);
     const { rows: [row] } = await tx.query(`SELECT envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
@@ -49,16 +61,14 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const { rows: [row] } = await tx.query(`SELECT m.id::text,m.created_at,m.direction,m.envelope_version AS message_version,
       m.key_id AS message_key_id,m.nonce AS message_nonce,m.tag AS message_tag,m.ciphertext AS message_ciphertext,
       m.workflow_run_command_id,
-      inbound.envelope_version AS version,inbound.key_id AS "keyId",inbound.nonce,inbound.tag,inbound.ciphertext
+      inbound.envelope_version AS version,inbound.key_id AS "keyId",inbound.nonce,inbound.tag,inbound.ciphertext,
+      inbound.whatsapp_channel_id AS "channelId",inbound.whatsapp_receipt_digest AS digest
       FROM crm.inbox_postgres_inbound inbound JOIN crm.messages m ON m.workspace_id=inbound.workspace_id
         AND m.inbox_inbound_id=inbound.message_id AND m.contact_id=inbound.contact_id
       WHERE inbound.workspace_id=$1 AND inbound.contact_id=$2 ORDER BY inbound.message_id DESC LIMIT 1`, [workspaceId, contactId]);
     if (!row) return false;
-    const { body, metadata } = await openMessage(encryption, workspaceId, contactId, row.id, row);
-    const { suppressed } = await encryption.open(inboundContext(workspaceId, contactId, row.id), row);
-    if (metadata?.receivedKind !== nativeDemoContactSource || typeof suppressed !== 'boolean'
-      || (!suppressed && isContactOptOutMessage(body))) throw invalid();
-    return suppressed;
+    const message = await openMessage(encryption, workspaceId, contactId, row.id, row);
+    return openInboxInboundProof(encryption, workspaceId, contactId, row.id, row, message);
   }
   async function getInTransaction(tx, workspaceId, id) {
     const frozen = await readFrozen(tx, workspaceId, id);
@@ -87,15 +97,17 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
       if (rowCount) throw Object.assign(new Error('Importe os vínculos dos contatos antes de iniciar o escritor PostgreSQL.'),
         { code: 'INBOX_AUTHORITY_IMPORT_REQUIRED' });
     },
-    async recordInboundInTransaction(tx, workspaceId, contact, message, body) {
+    async recordInboundInTransaction(tx, workspaceId, contact, message, body, receipt = null) {
       const contactId = postgresRecordId(contact);
       const messageId = postgresRecordId(message);
       const prior = await isSuppressedByInbound(tx, workspaceId, contactId);
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(
-        inboundContext(workspaceId, contactId, messageId), { suppressed: prior || isContactOptOutMessage(body) });
+        inboundContext(workspaceId, contactId, messageId, receipt),
+        { suppressed: prior || (receipt?.live !== false && isContactOptOutMessage(body)), ...(receipt && { live: receipt.live }) });
       await tx.query(`INSERT INTO crm.inbox_postgres_inbound
-        (workspace_id,contact_id,message_id,envelope_version,key_id,nonce,tag,ciphertext)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, contactId, messageId, version, keyId, nonce, tag, ciphertext]);
+        (workspace_id,contact_id,message_id,envelope_version,key_id,nonce,tag,ciphertext,whatsapp_channel_id,whatsapp_receipt_digest)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [workspaceId, contactId, messageId, version, keyId, nonce, tag, ciphertext,
+        receipt?.channelId ?? null, receipt?.digest ?? null]);
     },
     async hasInbound(tx, workspaceId) {
       return (await tx.query('SELECT 1 FROM crm.inbox_postgres_inbound WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0;

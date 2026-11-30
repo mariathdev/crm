@@ -32,7 +32,7 @@ import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { createWhatsAppChannelConfiguration } from './whatsapp-channel-configuration.js';
 import { createPostgresWhatsAppAuth } from './whatsapp-postgres-auth.js';
-import { createWhatsAppInboundReceipts } from './whatsapp-inbound-receipts.js';
+import { createWhatsAppInboxProjector, createWhatsAppInboundReceipts } from './whatsapp-inbound-receipts.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createAdConversionIntents } from './ad-conversion-intents.js';
 import { createAdConversionDispatch } from './ad-conversion-dispatch.js';
@@ -178,7 +178,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.whatsapp_session_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.whatsapp_session_keys LIMIT 0');
     await holder.query('SELECT 1 FROM crm.whatsapp_inbound_pins LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.whatsapp_inbound_receipts LIMIT 0');
+    await holder.query('SELECT message_id,contact_id FROM crm.whatsapp_inbound_receipts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
@@ -770,6 +770,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       const baseline = operationalCatalogs.get(workspaceId);
       const currentCatalog = () => operationalPipelineCatalog(baseline, stageHistories.get(workspaceId));
+      const projectInboundWhatsApp = createWhatsAppInboxProjector({ workspaceId, contactAddresses, repository, authority });
       async function changeCommercialPosition(tx,id,lead,{stage,outcome,pipeline},actor,workflowCommandId) {
         const history=await catalogs.readStageHistoryInTransaction(tx,workspaceId,baseline);
         const catalog=operationalPipelineCatalog(baseline,history);
@@ -2128,6 +2129,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (await durable.dispatchScheduled()) publishUpdate();
             const campaignJob = await campaignDispatch.next(workspaceId);
             if (campaignJob && await durable.dispatchCampaign(campaignJob)) publishUpdate();
+            try {
+              if (await withWorkspaceTransaction(writerPool, workspaceId, tx =>
+                whatsappInbound.projectNext(tx, workspaceId, projectInboundWhatsApp))) publishUpdate();
+            } catch {
+              console.error('Falha ao atualizar a conversa a partir de um recibo WhatsApp.');
+            }
           }
           finally { ticking = false; }
         },
