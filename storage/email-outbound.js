@@ -2,15 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '../server-utils.js';
 import { canonicalEmail } from './inbox-canonical-email.js';
+import { isReplyHeader } from './email-imap-history.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const coordinates = 'id,command_id,contact_id,account_id,mailbox_account_id,state,started_at';
+const coordinates = 'id,command_id,contact_id,account_id,mailbox_account_id,reply_context_id,state,started_at';
 const envelope = 'envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
 const context = (workspaceId, row) => ({ workspaceId, purpose: 'email-outbound',
   recordId: JSON.stringify([row.id, row.command_id, String(row.contact_id), row.account_id,
-    ...(row.mailbox_account_id ? [row.mailbox_account_id] : [])]) });
+    ...(row.mailbox_account_id ? [row.mailbox_account_id] : []), ...(row.reply_context_id ? [{replyContext:row.reply_context_id}] : [])]) });
 const validRevision=value=>typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
 const invalidMailbox = () => Object.assign(new Error('O envio diverge da caixa provisionada.'), {code:'EMAIL_OUTBOUND_MAILBOX_INVALID'});
 const messageId = id => '<' + id + '@crm.example.test>';
@@ -33,16 +34,18 @@ export function validateEmailOutbound(input, commandId) {
   const toAddress = syntheticOutboundAddress(to);
   if (typeof commandId !== 'string' || !uuid.test(commandId) || typeof accountId !== 'string' || !uuid.test(accountId)
     || !Number.isSafeInteger(leadId) || leadId <= 0 || !toAddress || !subjectText || !body
-    || /[\u0000-\u001f\u007f]/.test(subject) || body.includes('\u0000')) throw badMessage();
-  if (inReplyTo || (attachments !== undefined && (!Array.isArray(attachments) || attachments.length))) {
-    throw new RequestError(409, 'Esta caixa de validação aceita mensagens novas em texto.');
+    || /[\u0000-\u001f\u007f]/.test(subject) || body.includes('\u0000')
+    || (inReplyTo!==undefined && (typeof inReplyTo!=='string' || !uuid.test(inReplyTo)))) throw badMessage();
+  if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length)) {
+    throw new RequestError(409, 'Esta caixa de validação aceita mensagens de texto.');
   }
-  return { commandId, accountId, leadId, to: toAddress, subject: subjectText, text: body };
+  return { commandId, accountId, leadId, to: toAddress, subject:subjectText,text:body,...(inReplyTo && {inReplyTo}) };
 }
 
-function present(row, { fromAddress, to, subject, text }, detail) {
+function present(row, { fromAddress,to,subject,text,replyMessageId }, detail) {
   return { id: row.id, accountId: row.account_id, leadId: Number(row.contact_id), direction: 'out',
     messageId: messageId(row.id), date: row.started_at.toISOString(), status: row.state === 'started' ? 'sending' : row.state,
+    ...(replyMessageId && {inReplyTo:replyMessageId}),
     from: [{ address: fromAddress }], to: [{ address: to }], subject: '[CRM] ' + subject,
     textSnippet: text.slice(0, 200), ...(detail && { text }), attachments: [], outbound: true };
 }
@@ -57,6 +60,8 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
     if (row.mailbox_account_id ? !validRevision(record?.mailboxRevision) : Object.hasOwn(record,'mailboxRevision')) {
       throw invalidMailbox();
     }
+    if (row.reply_context_id ? record.inReplyTo!==row.reply_context_id || !isReplyHeader(record.replyMessageId) :
+      Object.hasOwn(record,'inReplyTo') || Object.hasOwn(record,'replyMessageId')) throw invalidMailbox();
     return record;
   };
   async function openPresentEnvelope(workspaceId, row) {
@@ -68,7 +73,7 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
   }
 
   const authorizationInput=(row,record)=>({ accountId:row.account_id,leadId:Number(row.contact_id),
-    to:record.to,fromAddress:record.fromAddress,actorId:record.actorId,mailboxRevision:record.mailboxRevision });
+    to:record.to,fromAddress:record.fromAddress,actorId:record.actorId,mailboxRevision:record.mailboxRevision,inReplyTo:record.inReplyTo,replyMessageId:record.replyMessageId });
 
   return {
     async hasHistory(tx, workspaceId, accountId) {
@@ -80,9 +85,11 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       if (!relay) throw unavailable();
       const { accountId, leadId, commandId, ...payload } = command;
       return transaction(workspaceId, async tx => {
-        const { actorId, fromAddress, mailboxRevision } = await authorize(tx, command);
+        const { actorId,fromAddress,mailboxRevision,replyMessageId } = await authorize(tx,command);
         if (mailboxRevision !== undefined && !validRevision(mailboxRevision)) throw invalidMailbox();
-        const record = { actorId, fromAddress, ...payload, ...(mailboxRevision && {mailboxRevision}) };
+        if (payload.inReplyTo && (!mailboxRevision || !isReplyHeader(replyMessageId)) ||
+          !payload.inReplyTo && replyMessageId!==undefined) throw invalidMailbox();
+        const record = { actorId,fromAddress,...payload,...(mailboxRevision && {mailboxRevision}),...(replyMessageId && {replyMessageId}) };
         const { rows: [prior] } = await tx.query(`SELECT ${coordinates},${envelope} FROM crm.email_outbound_attempts
           WHERE workspace_id=$1 AND command_id=$2`, [workspaceId, commandId]);
         if (prior) {
@@ -92,12 +99,12 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
           }
           return { message: present(prior, record, true), replayed: true };
         }
-        const row = { id: randomUUID(), command_id: commandId, contact_id: leadId, account_id: accountId, mailbox_account_id: mailboxRevision ? accountId : null };
+        const row = { id: randomUUID(), command_id: commandId, contact_id: leadId, account_id: accountId, mailbox_account_id:mailboxRevision ? accountId : null,reply_context_id:record.inReplyTo??null };
         const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(workspaceId, row), record);
         const { rows: [created] } = await tx.query(`INSERT INTO crm.email_outbound_attempts
-          (workspace_id,id,command_id,contact_id,account_id,mailbox_account_id,state,envelope_version,key_id,nonce,tag,ciphertext)
-          VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11) RETURNING id,contact_id,account_id,state,started_at`,
-        [workspaceId, row.id, commandId, leadId, accountId, row.mailbox_account_id, version, keyId, nonce, tag, ciphertext]);
+          (workspace_id,id,command_id,contact_id,account_id,mailbox_account_id,reply_context_id,state,envelope_version,key_id,nonce,tag,ciphertext)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11,$12) RETURNING id,contact_id,account_id,state,started_at`,
+        [workspaceId, row.id, commandId, leadId, accountId, row.mailbox_account_id, row.reply_context_id, version, keyId, nonce, tag, ciphertext]);
         return { message: present(created, record, true), replayed: false };
       });
     },
@@ -140,7 +147,7 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       };
       try {
         const result=await relay({workspaceId,accountId:pending.accountId,fromAddress,to,subject,text,messageId:expectedId,
-          mailboxRevision:pending.record.mailboxRevision},beforeSmtp);
+          mailboxRevision:pending.record.mailboxRevision,replyMessageId:pending.record.replyMessageId},beforeSmtp);
         if((!provisioned || approved) && result?.accepted===true && result.messageId===expectedId)state='accepted';
       } catch { /* O SMTP pode aceitar a mensagem antes de perder a confirmação. */ }
       if(denied)state='blocked';
@@ -202,7 +209,7 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       [workspaceId, startup]));
     },
 
-    async prepareRestore(tx, workspaceId, readMailbox) {
+    async prepareRestore(tx, workspaceId, readMailbox, proveReply) {
       let cursor=null;
       for (;;) {
         const {rows}=await tx.query(`SELECT ${coordinates},${envelope} FROM crm.email_outbound_attempts
@@ -212,6 +219,8 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
           const mailbox=await readMailbox(tx,workspaceId,row.mailbox_account_id);
           const record=await decrypt(workspaceId,row);
           if(!mailbox || mailbox.id!==row.account_id || mailbox.email!==record.fromAddress)throw invalidMailbox();
+          if(row.reply_context_id && record.replyMessageId!==await proveReply(tx,workspaceId,row.account_id,
+            {id:row.reply_context_id,leadId:row.contact_id,to:record.to}))throw invalidMailbox();
         }
         if(rows.length<32)break;
         cursor=rows.at(-1).id;

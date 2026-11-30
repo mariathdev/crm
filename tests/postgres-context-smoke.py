@@ -118,17 +118,43 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
     def restore_outbound_mail():
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
-                   "--table=crm.contacts", "--table=crm.email_imap_mailboxes", "--table=crm.email_outbound_attempts", stdout=subprocess.PIPE).stdout
-        markers = (b"lead-saida@example.test", b"email_outbound_prova_cifrada", b"crm@crm.example.test", b"provisioned-browser-recipient@example.test", b"PROVISIONED_BROWSER_SYNTHETIC",
-                   "Saída pelo Chromium".encode("utf-8"))
+                   "--table=crm.email_outbound_attempts", stdout=subprocess.PIPE).stdout
+        markers = (b"lead-saida@example.test", b"email_outbound_prova_cifrada", b"crm@crm.example.test",
+                   b"provisioned-browser-recipient@example.test", b"PROVISIONED_BROWSER_SYNTHETIC",
+                   b"imap-conversa-anterior@example.test", b"PROVISIONED_BROWSER_SYNTHETIC_REPLY", "Sa\u00edda pelo Chromium".encode("utf-8"))
         if any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers):
-            raise RuntimeError("A cópia lógica do e-mail de saída expôs dados protegidos.")
-        target = "crm_invitation_smtp_restored"
+            raise RuntimeError("A c\u00f3pia l\u00f3gica do e-mail de sa\u00edda exp\u00f4s dados protegidos.")
+        # Isolate the logical restore of the queue with its original identity, contact and IMAP dependencies.
+        target = "crm_outbound_replies_restored"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
+        run(*psql, "-d", target, "-c", "TRUNCATE crm.email_outbound_attempts")
+        original, wrong = run(*psql, "-d", "crm_fixture", "-qAt", "-F", "|", "-c", """
+          SELECT outbound.reply_context_id, other.id
+          FROM crm.email_outbound_attempts outbound
+          JOIN LATERAL (SELECT id FROM crm.email_imap_history item
+            WHERE item.workspace_id=outbound.workspace_id AND item.account_id=outbound.mailbox_account_id
+              AND item.linked_contact_id IS DISTINCT FROM outbound.contact_id LIMIT 1) other ON true
+          WHERE outbound.reply_context_id IS NOT NULL LIMIT 1
+        """, stdout=subprocess.PIPE, text=True).stdout.strip().split("|")
+        original, wrong = (f"'{identifier}'".encode() for identifier in (original, wrong))
+        altered = b"".join(line.replace(original, wrong) if line.startswith(b"INSERT INTO crm.email_outbound_attempts ")
+                           else line for line in dump.splitlines(keepends=True))
+        if altered == dump:
+            raise RuntimeError("A c\u00f3pia precisa conter a resposta vinculada.")
+        try:
+            run(*psql, "-d", target, "--single-transaction", "-f", "-", input=altered, capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if b"email_outbound_reply_context_fk" not in failure.stderr:
+                diagnostic = re.search(rb'constraint "([a-z0-9_]+)"', failure.stderr)
+                cause = diagnostic.group(1).decode() if diagnostic else "sem restri\u00e7\u00e3o identificada"
+                raise RuntimeError(f"Falha inesperada no restauro SMTP: {cause}.") from None
+        else:
+            raise RuntimeError("A c\u00f3pia aceitou uma resposta vinculada a outro contato.")
         run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         counts = run(*psql, "-d", target, "-At", "-c",
                      "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if counts != ["accepted|4", "blocked|2", "uncertain|3"]:
+        if counts != ["accepted|5", "blocked|3", "uncertain|3"]:
             raise RuntimeError("A cópia restaurada divergiu dos estados de envio PostgreSQL.")
         visible = run(*psql, "-d", target, "-At", "-c",
                       "SET ROLE crm_runtime; SELECT count(*) FROM crm.email_outbound_attempts;",
@@ -145,7 +171,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                            stdout=subprocess.PIPE, text=True).stdout.splitlines()
         if quarantined != ["accepted|3", "blocked|1", "invalid|1", "uncertain|2"]:
             raise RuntimeError("O envelope inválido interrompeu a fila ou perdeu seu registro de quarentena.")
-        print("SMTP de saída PostgreSQL: nove tentativas e a caixa provisionada restauradas, pausa no destino e RLS verificados.", flush=True)
+        print("SMTP de saída PostgreSQL: onze tentativas, caixa provisionada e respostas restauradas, pausa no destino e RLS verificados.", flush=True)
 
     def copy_outbound_before_ack():
         target = "crm_outbound_before_ack"

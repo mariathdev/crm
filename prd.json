@@ -2824,8 +2824,8 @@
         "Preservar o cabeçalho de resposta e bloquear a revogação."
       ],
       "priority": 219,
-      "passes": false,
-      "notes": "Plano 06-20 com perfil local, após o envio provisionado."
+      "passes": true,
+      "notes": "Plano 06-20. Chromium, STARTTLS e cópia das onze tentativas passaram no PostgreSQL 131."
     },
     {
       "id": "OPS-27",
@@ -2852,6 +2852,19 @@
       "priority": 221,
       "passes": true,
       "notes": "Plano 05-25. Evidência para revisão de Produto e Design registrada em 05-VERIFICATION.md."
+    },
+    {
+      "id": "PROV-21",
+      "title": "Executar uma entrada HTTPS assinada no PostgreSQL",
+      "description": "Reusar a execução local autenticada a partir de um remetente sintético com escopo fixo.",
+      "acceptanceCriteria": [
+        "Vincular assinatura, empresa, revisão, ator, contato e bytes do evento.",
+        "Aplicar um único efeito PostgreSQL em concorrência e após reinício.",
+        "Impedir nova execução após alteração da revisão ou retirada da permissão."
+      ],
+      "priority": 222,
+      "passes": false,
+      "notes": "Plano 06-21. Teste de delegação e revisão independente em andamento."
     }
   ]
 }

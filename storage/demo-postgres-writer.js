@@ -21,7 +21,7 @@ import { canonicalEmail, createInboxCanonicalEmailIndex } from './inbox-canonica
 import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader, pageEmailHistory } from './email-messages.js';
-import { createEmailOutbound, syntheticEmailMailbox, validateEmailOutbound } from './email-outbound.js';
+import { createEmailOutbound, syntheticEmailMailbox, syntheticOutboundAddress, validateEmailOutbound } from './email-outbound.js';
 import { createRecordEncryption } from './record-encryption.js';
 import { verifyEmailImapRestore } from './email-imap-receipt-proof.js';
 import { createEmailImapInbound } from './email-imap-inbound.js';
@@ -196,7 +196,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
     await holder.query('SELECT email_origin_batch_id, initial_attribution_command_id FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_canonical_contact_emails LIMIT 0');
-    await holder.query('SELECT mailbox_account_id FROM crm.email_outbound_attempts LIMIT 0');
+    await holder.query('SELECT mailbox_account_id,reply_context_id FROM crm.email_outbound_attempts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT reserved_at FROM crm.email_outbound_attempts LIMIT 0');
@@ -578,7 +578,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           workflowAttemptsUncertain += workflowCopy.uncertain;
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
-          outboundHeld += await outboundEmail.prepareRestore(tx, id, imapHistory.readMailbox);
+          outboundHeld += await outboundEmail.prepareRestore(tx,id,imapHistory.readMailbox,imapHistory.replyReference);
           await conversionDispatch.prepareRestore(tx, id);
           await tx.query(`INSERT INTO crm.manual_send_restore_holds (workspace_id,intent_id)
             SELECT workspace_id,id FROM crm.send_intents
@@ -1083,8 +1083,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         return member;
       }
-      async function authorizeOutbound(tx, member, { accountId,leadId,to }) {
-        if (!hasPermission(member,'email.send')) return null;
+      async function authorizeOutbound(tx, member, { accountId,leadId,to,inReplyTo }) {
+        if (!hasPermission(member,'email.send') || !to || syntheticOutboundAddress(to)!==to) return null;
         let mailbox,mailboxRevision;
         if (accountId===syntheticEmailMailbox.id && outboundRelay &&
           !await emailDirectory.hasMailboxId(tx,workspaceId,accountId)) {
@@ -1097,7 +1097,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         } else return null;
         const lead=await loadLeadInTransaction(tx,leadId,{lock:true,commercial:true,includeDisplay:false,
           canRead:scope=>canAccessLead(member,scope)});
-        return leadEmail(lead)===to ? {lead,fromAddress:mailbox.email,mailboxRevision} : null;
+        if(leadEmail(lead)!==to)return null;
+        let replyMessageId;
+        if(inReplyTo){
+          if(!mailboxRevision || !hasPermission(member,'email.view'))return null;
+          replyMessageId=await imapHistory.replyReference(tx,workspaceId,accountId,{id:inReplyTo,leadId,to});
+          if(!replyMessageId)return null;
+        }
+        return {lead,fromAddress:mailbox.email,mailboxRevision,replyMessageId};
       }
       async function authorizeCalendarPublication(tx, _workspaceId, proof) {
         const member = await auth.workspaceUser(workspaceId,proof.actorId,tx);
@@ -1806,7 +1813,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 const unmatched=[true,'1','true'].includes(query.unmatched);
                 if (query.id && query.direction!=='out') {
                   const message=await imapHistory.detail(tx,workspaceId,imap,member,query.id,canReadLead);
-                  if(message && (leadId===null || String(message.leadId)===leadId) && (!unmatched || message.leadId===null)) return {message};
+                  if(message && (leadId===null || String(message.leadId)===leadId) && (!unmatched || message.leadId===null)){
+                    const address=message.from?.length===1 ? canonicalEmail(message.from[0].address) : null;
+                    const reply=address && message.leadId && imap.syntheticOutbound && await authorizeOutbound(tx,member,{
+                      accountId:imap.id,leadId:message.leadId,to:address,inReplyTo:message.id
+                    });
+                    return {message:{...message,...(reply && !reply.lead.optedOut && {canReply:true})}};
+                  }
                 }
                 const sent=query.direction==='in' || unmatched ? null : await outboundEmail.read(tx,workspaceId,
                   {...query,accountId:imap.id,leadId},canReadLead);
@@ -1896,7 +1909,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const authorized = await authorizeOutbound(tx, member, command);
               if (!authorized) throw new RequestError(404, 'Caixa ou destinatário indisponível para este acesso.');
               if (authorized.lead.optedOut) throw new RequestError(409, 'O contato não autoriza o envio de mensagens.');
-              return { actorId:member.id,fromAddress:authorized.fromAddress,mailboxRevision:authorized.mailboxRevision };
+              return {actorId:member.id,fromAddress:authorized.fromAddress,mailboxRevision:authorized.mailboxRevision,
+                replyMessageId:authorized.replyMessageId};
             });
           },
           async tickOutbound() {
@@ -1910,7 +1924,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const member=await auth.workspaceUser(workspaceId,pending.actorId,tx);
               const authorized=await authorizeOutbound(tx,member,pending);
               return Boolean(authorized && !authorized.lead.optedOut && authorized.fromAddress===pending.fromAddress &&
-                authorized.mailboxRevision===pending.mailboxRevision);
+                authorized.mailboxRevision===pending.mailboxRevision && authorized.replyMessageId===pending.replyMessageId);
             });
             if (changed || reconciled) {
               archiveMailEpoch = randomUUID();

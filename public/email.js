@@ -75,16 +75,32 @@ function syncSelectedImap(){
 }
 function syncFilters(){leadFilter.replaceChildren();leadFilter.hidden=!filter.leadId;if(filter.leadId){leadFilter.append(el('span','Histórico de '+(filter.leadName||'um lead')),button('Ver todos os leads',()=>{delete filter.leadId;delete filter.leadName;selectedThread='';load();},'em-button em-quiet'));}const active=filter.accountId;accountFilter.replaceChildren();for(const [id,text]of [['','Todas as caixas'],...state.accounts.map(account=>[account.id,account.name+' · '+account.email])]){const option=el('option',text);option.value=id;accountFilter.append(option);}accountFilter.value=active;if(!accountFilter.value)filter.accountId='';for(const tab of tabs.children)tab.setAttribute('aria-pressed',String((tab.dataset.emailTab==='unmatched')===filter.unmatched));}
 function threadsFor(messages){
- const identifiers=new Map(messages.filter(message=>message.messageId).map(message=>[message.messageId,message]));
- function keyFor(message){if(message.threadId)return message.accountId+':'+message.threadId;let item=message,seen=new Set();while(item.inReplyTo&&identifiers.has(item.inReplyTo)&&!seen.has(item.inReplyTo)){seen.add(item.inReplyTo);item=identifiers.get(item.inReplyTo);}if(item.inReplyTo)return item.accountId+':'+item.inReplyTo;if(item.messageId)return item.accountId+':'+item.messageId;const subject=String(item.subject||'Sem assunto').replace(/^(?:(?:re|res|fw|fwd|enc)\s*:\s*)+/ig,'').trim().toLocaleLowerCase('pt-BR');return item.accountId+':'+(item.leadId||addressText(item.direction==='in'?item.from:item.to))+':'+subject;}
+ const identity=(account,id)=>JSON.stringify([account,id]);
+ const identifiers=new Map(messages.filter(message=>message.messageId)
+  .map(message=>[identity(message.accountId,message.messageId),message]));
+ function keyFor(message){
+  if(message.threadId)return message.accountId+':'+message.threadId;
+  let item=message;
+  const seen=new Set();
+  while(item.inReplyTo && !seen.has(item.inReplyTo)){
+   const parent=identifiers.get(identity(item.accountId,item.inReplyTo));
+   if(!parent)break;
+   seen.add(item.inReplyTo);
+   item=parent;
+  }
+  if(item.inReplyTo)return item.accountId+':'+item.inReplyTo;
+  if(item.messageId)return item.accountId+':'+item.messageId;
+  const subject=String(item.subject||'Sem assunto').replace(/^(?:(?:re|res|fw|fwd|enc)\s*:\s*)+/ig,'').trim().toLocaleLowerCase('pt-BR');
+  return item.accountId+':'+(item.leadId||addressText(item.direction==='in'?item.from:item.to))+':'+subject;
+ }
  const grouped=new Map();for(const message of messages){const key=keyFor(message);if(!grouped.has(key))grouped.set(key,{key,messages:[]});grouped.get(key).messages.push(message);}return [...grouped.values()].map(thread=>{thread.messages.sort((a,b)=>Date.parse(a.date)-Date.parse(b.date));thread.latest=thread.messages.at(-1);return thread;}).sort((a,b)=>Date.parse(b.latest.date)-Date.parse(a.latest.date));
 }
-async function load(forceAccounts=false,append=false,preserveFeedback=false){
+async function load(forceAccounts=false,append=false,preserveFeedback=false,selectMessageId){
  init();await currentSession();if(root.hidden)return;if(!can('email.view')){root.hidden=true;return;}const request=++epoch;controller?.abort();controller=new AbortController();const signal=controller.signal;root.setAttribute('aria-busy','true');refreshButton.disabled=true;if(!preserveFeedback)report();
  if(!append&&!state.messages.length){threadList.replaceChildren(el('p','Carregando o histórico…','em-loading'));reader.replaceChildren();}
  try{
   if(forceAccounts||!state.accounts.length){const accounts=await api('/email/accounts','GET',undefined,{signal});if(request!==epoch)return;state.accounts=Array.isArray(accounts)?accounts:accounts.accounts||[];state.archiveOnly=accounts.archiveOnly===true;syncFilters();renderStats();}
-  const page=append?state.page+1:1,query=new URLSearchParams({page:String(page),limit:'40',...(filter.accountId&&{accountId:filter.accountId}),...(filter.leadId&&{leadId:String(filter.leadId)}),...(filter.direction&&{direction:filter.direction}),...(filter.search&&{search:filter.search}),...(filter.unmatched&&{unmatched:'1'})});const raw=normalizeMessages(await api('/email/messages?'+query,'GET',undefined,{signal}));if(request!==epoch)return;state={...state,...raw,messages:append?[...new Map([...state.messages,...raw.messages].map(message=>[message.id,message])).values()]:raw.messages};syncFilters();renderStats();renderMessages();loadMore.hidden=!state.hasMore;
+  const page=append?state.page+1:1,query=new URLSearchParams({page:String(page),limit:'40',...(filter.accountId&&{accountId:filter.accountId}),...(filter.leadId&&{leadId:String(filter.leadId)}),...(filter.direction&&{direction:filter.direction}),...(filter.search&&{search:filter.search}),...(filter.unmatched&&{unmatched:'1'})});const raw=normalizeMessages(await api('/email/messages?'+query,'GET',undefined,{signal}));if(request!==epoch)return;state={...state,...raw,messages:append?[...new Map([...state.messages,...raw.messages].map(message=>[message.id,message])).values()]:raw.messages};syncFilters();renderStats();renderMessages(undefined,selectMessageId);loadMore.hidden=!state.hasMore;
  }catch(error){
    if(error.name==='AbortError'||request!==epoch)return;
    const restore=[refreshedListFocus?.from,readerFocusRequest?.from].some(origin=>origin&&focusStayedAt(origin));
@@ -139,7 +155,7 @@ function clearReaderSelection(){
  readerFocusRequest=undefined;selectedThread='';
  readerEpoch++;readController?.abort();reader.removeAttribute('aria-busy');
 }
-function renderMessages(focusKey){
+function renderMessages(focusKey,selectMessageId){
  const prior=document.activeElement;
  const focused=focusKey??(threadList.contains(prior)?prior.dataset.threadKey:undefined)
   ??(refreshedListFocus&&focusStayedAt(refreshedListFocus.from)?refreshedListFocus.key:undefined);
@@ -147,6 +163,7 @@ function renderMessages(focusKey){
  if(!readerFocusRequest?.scroll)rememberReaderFocus(prior);
  refreshedListFocus=undefined;
  const threads=threadsFor(state.messages),buttons=new Map();
+ if(selectMessageId)selectedThread=threads.find(thread=>thread.messages.some(message=>message.id===selectMessageId))?.key||selectedThread;
  threadList.replaceChildren();if(state.archiveOnly&&!filter.accountId&&!state.accounts.some(account=>account.syntheticOutbound))report('Consulta ao histórico de e-mails arquivado. Os envios estão pausados.');if(!threads.length){reader.replaceChildren(state.archiveOnly?empty('Arquivo de e-mails','Nenhum e-mail arquivado neste recorte.'):empty(filter.unmatched?'Tudo no contexto certo':'Seu próximo contato também pode chegar por e-mail',filter.unmatched?'Não há e-mails sem vínculo neste recorte.':'Conecte uma caixa e sincronize para reunir os e-mails dos seus leads.',canConfigure()?action('Conectar uma caixa','plug',()=>openAccountEditor(),'em-button em-primary'):null));threadList.append(el('p','Nenhuma conversa encontrada.','em-list-empty'));if(focused)accountFilter.focus({preventScroll:true});clearReaderSelection();return;}
  for(const thread of threads){const message=thread.latest,item=button('',()=>openThread(thread.key),'em-thread');item.dataset.threadKey=thread.key;buttons.set(thread.key,item);item.setAttribute('aria-pressed',String(selectedThread===thread.key));const top=el('div',undefined,'em-thread-top'),who=addressText(message.direction==='in'?message.from:message.to)||'Contato';top.append(el('strong',who),el('time',shortDate(message.date)));const subject=el('span',message.subject||'Sem assunto','em-thread-subject'),snippet=el('p',message.textSnippet||'Abra para acompanhar esta mensagem.','em-thread-snippet'),bottom=el('div',undefined,'em-thread-bottom');bottom.append(el('span',accountName(message.accountId)),(message.outbound?statusBadge(message):badge(thread.messages.length>1?thread.messages.length+' e-mails':message.direction==='in'?'Recebido':'Enviado')));if(!message.leadId)bottom.append(badge('Sem lead','amber'));item.append(top,subject,snippet,bottom);threadList.append(item);}
  if(focused)(buttons.get(focused)??accountFilter).focus({preventScroll:!focusKey});
@@ -165,9 +182,13 @@ async function fullMessage(message,{signal}={}){
  const raw=await api('/email/messages/'+encodeURIComponent(message.id)+(query?'?'+query:''),'GET',undefined,{signal});
  const detail=raw.message||raw;if(!signal?.aborted)detailsCache.set(message.id,detail);return detail;
 }
+function replyCandidate(messages,archiveOnly){
+ if(!can('email.send'))return null;
+ return archiveOnly ? messages.findLast(message=>message.canReply===true) : messages.at(-1);
+}
 async function renderThread(thread){
  const request=++readerEpoch;readController?.abort();readController=new AbortController();const signal=readController.signal;reader.replaceChildren(el('p','Abrindo a conversa…','em-loading'));reader.setAttribute('aria-busy','true');
- try{const messages=await Promise.all(thread.messages.map(message=>fullMessage(message,{signal})));if(request!==readerEpoch||selectedThread!==thread.key)return;reader.replaceChildren();const heading=el('header',undefined,'em-reader-heading'),copy=el('div');copy.append(el('p',accountName(thread.latest.accountId),'em-eyebrow'),el('h2',thread.latest.subject||'Sem assunto'));const actions=el('div',undefined,'em-reader-actions');actions.append(button('Voltar à lista',()=>returnToEmailList(thread.key),'em-button em-secondary em-reader-back'));if(thread.latest.leadId&&window.crmOpenLead)actions.append(action('Abrir lead','arrowUp',()=>window.crmOpenLead(thread.latest.leadId),'em-button em-secondary'));if(!state.archiveOnly&&can('email.send'))actions.append(action('Responder','send',()=>openComposer({message:messages.at(-1),leadId:thread.latest.leadId}),'em-button em-primary'));if((!state.archiveOnly||thread.latest.canCreateLeadArchived)&&!thread.latest.leadId&&canCreateLead()){const create=action('Criar lead deste e-mail','users',()=>openCreateLeadDialog(messages.at(-1)||thread.latest),'em-button em-secondary');create.dataset.permission='email.view leads.create';actions.append(create);}if((!state.archiveOnly||thread.latest.canLinkArchived)&&!thread.latest.leadId&&canLinkLead()){const link=action('Vincular lead','users',()=>openLinkDialog(thread.latest),'em-button em-secondary');link.dataset.permission='email.view';link.dataset.permissionAny='email.manage leads.edit';actions.append(link);}heading.append(copy,actions);reader.append(heading);for(const message of messages)reader.append(messageCard(message));focusPendingReader(thread,copy.querySelector('h2'));}
+ try{const messages=await Promise.all(thread.messages.map(message=>fullMessage(message,{signal})));if(request!==readerEpoch||selectedThread!==thread.key)return;reader.replaceChildren();const heading=el('header',undefined,'em-reader-heading'),copy=el('div');copy.append(el('p',accountName(thread.latest.accountId),'em-eyebrow'),el('h2',thread.latest.subject||'Sem assunto'));const actions=el('div',undefined,'em-reader-actions');actions.append(button('Voltar à lista',()=>returnToEmailList(thread.key),'em-button em-secondary em-reader-back'));if(thread.latest.leadId&&window.crmOpenLead)actions.append(action('Abrir lead','arrowUp',()=>window.crmOpenLead(thread.latest.leadId),'em-button em-secondary'));const reply=replyCandidate(messages,state.archiveOnly);if(reply)actions.append(action('Responder','send',()=>openComposer({message:reply,leadId:reply.leadId}),'em-button em-primary'));if((!state.archiveOnly||thread.latest.canCreateLeadArchived)&&!thread.latest.leadId&&canCreateLead()){const create=action('Criar lead deste e-mail','users',()=>openCreateLeadDialog(messages.at(-1)||thread.latest),'em-button em-secondary');create.dataset.permission='email.view leads.create';actions.append(create);}if((!state.archiveOnly||thread.latest.canLinkArchived)&&!thread.latest.leadId&&canLinkLead()){const link=action('Vincular lead','users',()=>openLinkDialog(thread.latest),'em-button em-secondary');link.dataset.permission='email.view';link.dataset.permissionAny='email.manage leads.edit';actions.append(link);}heading.append(copy,actions);reader.append(heading);for(const message of messages)reader.append(messageCard(message));focusPendingReader(thread,copy.querySelector('h2'));}
  catch(error){if(error.name==='AbortError'||request!==readerEpoch)return;reader.replaceChildren(empty('Não foi possível abrir a mensagem',error.message,button('Tentar novamente',()=>openThread(thread.key),'em-button em-secondary')));focusPendingReader(thread,reader.querySelector('h2'));}finally{if(request===readerEpoch)reader.removeAttribute('aria-busy');}
 }
 function messageCard(message){
@@ -207,6 +228,13 @@ async function openComposer({lead,message,leadId}={}){
  try{const results=await Promise.all([api('/email/accounts'),visibleLeads()]);if(!dialog.open)return;accounts=Array.isArray(results[0])?results[0]:results[0].accounts||[];leads=results[1];}catch(error){tell(status,error.message,true);form.append(button('Fechar',()=>dialog.close(),'em-button em-secondary'));return;}
  const usable=accounts.filter(account=>account.verified!==false&&(!account.syntheticInbound||account.syntheticOutbound));if(!usable.length){tell(status,'Conecte e valide uma caixa antes de enviar e-mails.',true);if(canConfigure())form.append(action('Conectar caixa','plug',()=>{dialog.close();openAccountEditor();},'em-button em-primary'));form.append(button('Fechar',()=>dialog.close(),'em-button em-secondary'));return;}
  const validationOnly=usable.every(account=>account.syntheticOutbound);
+ const lockedReply=validationOnly&&message?.canReply===true;
+ if(lockedReply&&(!usable.some(value=>value.id===message.accountId&&value.syntheticOutbound)||
+   !leads.some(value=>value.id===message.leadId))){
+  tell(status,'A caixa ou o contato da resposta está indisponível.',true);
+  form.append(button('Fechar',()=>dialog.close(),'em-button em-secondary'));
+  return;
+ }
  const validationCommand=validationOnly?crypto.randomUUID():undefined;
  const account=select(usable.map(value=>[value.id,value.name+' · '+value.email]),'Caixa de saída');account.id='email-compose-account';account.required=true;account.value=message?.accountId||usable[0].id;
  const leadSelect=select([['','Escolha um lead'],...leads.map(value=>[String(value.id),value.name+(value.email?' · '+value.email:'')])],'Lead do e-mail');leadSelect.id='email-compose-lead';leadSelect.required=true;leadSelect.value=String(lead?.id||leadId||message?.leadId||'');
@@ -217,6 +245,7 @@ async function openComposer({lead,message,leadId}={}){
  const uploads=el('div',undefined,'em-compose-uploads'),file=input('file');file.id='email-compose-files';file.multiple=true;file.hidden=true;const files=el('div',undefined,'em-compose-files');const upload=action('Anexar arquivos','bookmark',()=>file.click(),'em-button em-secondary');uploads.append(upload,el('small','Até 5 arquivos, somando no máximo 10 MB.'),file,files);form.append(uploads);
  if(validationOnly){
   to.readOnly=true;
+  if(lockedReply){account.disabled=true;leadSelect.disabled=true;}
   uploads.hidden=true;
   form.insertBefore(el('p','Use o endereço de teste do contato. Esta caixa envia mensagens de texto.', 'em-field-help'),uploads);
  }
@@ -226,19 +255,19 @@ async function openComposer({lead,message,leadId}={}){
  dialog.addEventListener('close',()=>{attachments=[];text.value='';});form.onsubmit=async event=>{event.preventDefault();if(busy||uncertain||!can('email.send')||!form.reportValidity())return;busy=true;let sendAttempted=false;send.disabled=true;send.textContent='Enviando…';tell(status,'Enviando ao servidor da sua caixa. Aguarde a confirmação.');try{const payload={accountId:account.value,leadId:Number(leadSelect.value),to:to.value.trim(),subject:subject.value.trim(),text:text.value,...(isOriginalReply()&&{inReplyTo:message.id})};if(attachments.length)payload.attachments=await Promise.all(attachments.map(async value=>({name:value.name,mime:value.type||'application/octet-stream',base64:await fileBase64(value)})));sendAttempted=true;const raw=await api('/email/messages/send','POST',payload,{commandId:validationCommand});const result=raw.message||raw;
   if(validationOnly&&result.outbound){
    if(!dialog.open)return;
-   filter.accountId=result.accountId;filter.unmatched=false;filter.direction='out';filter.search='';
-   if(directionFilter)directionFilter.value='out';if(search)search.value='';
-   selectedThread=result.accountId+':'+result.messageId;
+   filter.accountId=result.accountId;filter.unmatched=false;filter.direction=lockedReply?'':'out';filter.search='';
+   if(directionFilter)directionFilter.value=filter.direction;if(search)search.value='';
+   selectedThread=result.accountId+':'+(result.inReplyTo||result.messageId);
    detailsCache.delete(result.id);
    if(['queued','sending','accepted'].includes(result.status)){
     dialog.close();
     report(result.status==='accepted'?'O servidor de e-mail aceitou a mensagem.':'O envio entrou na fila.');
-    if(root&&!root.hidden)await load(false,false,true);
+    if(root&&!root.hidden)await load(false,false,true,result.id);
     if(currentLead?.id===payload.leadId)await refreshLeadPanel();
    }else{
     uncertain=true;send.disabled=true;send.textContent='Envio sem confirmação';
     tell(status,'Resultado sem confirmação. Confira o registro antes de enviar outra mensagem.',true);
-    footer.append(button('Ver histórico da caixa',()=>{dialog.close();if(root&&!root.hidden)void load();},'em-button em-secondary'));
+    footer.append(button('Ver histórico da caixa',()=>{dialog.close();if(root&&!root.hidden)void load(false,false,false,result.id);},'em-button em-secondary'));
    }
    return;
   }
@@ -307,7 +336,7 @@ async function refreshLeadPanel(){
  try{const raw=await api('/email/messages?'+new URLSearchParams({leadId:String(lead.id),limit:'50',page:'1'}),'GET',undefined,{signal});const result=normalizeMessages(raw);if(request!==leadEpoch||currentLead?.id!==lead.id)return;leadArchiveOnly=result.archiveOnly===true;lastLeadRefresh=Date.now();const marker=JSON.stringify([lead.id,lead.email,can('email.send'),result]);if(leadPanel.dataset.marker===marker)return;leadPanel.dataset.marker=marker;leadPanel.replaceChildren();const heading=el('header',undefined,'lead-email-heading'),copy=el('div');copy.append(symbol('mail'),el('h3','E-mails'),badge(String(result.total),'blue'));heading.append(copy);if((!result.archiveOnly||raw.syntheticOutbound)&&can('email.send'))heading.append(action('Enviar e-mail','send',()=>openComposer({lead}),'em-button em-secondary'));leadPanel.append(heading);
   if(!lead.email)leadPanel.append(el('p','Cadastre o e-mail nos dados do lead para associar os próximos recebimentos com precisão.','lead-email-hint'));
   if(!result.messages.length){leadPanel.append(el('p','Nenhum e-mail arquivado para este lead. As mensagens recebidas e enviadas aparecerão aqui.','lead-email-empty'));return;}
-  const list=el('div',undefined,'lead-email-threads');for(const thread of threadsFor(result.messages)){const details=el('details',undefined,'lead-email-thread'),summary=el('summary'),text=el('div');text.append(el('strong',thread.latest.subject||'Sem assunto'),el('span',addressText(thread.latest.direction==='in'?thread.latest.from:thread.latest.to)));summary.append(symbol('mail'),text,el('time',shortDate(thread.latest.date)),thread.latest.outbound?statusBadge(thread.latest):badge(thread.messages.length>1?thread.messages.length+' e-mails':thread.latest.direction==='in'?'Recebido':'Enviado'));const body=el('div',undefined,'lead-email-thread-body');details.append(summary,body);let loaded=false;details.ontoggle=async()=>{if(!details.open||loaded)return;body.replaceChildren(el('p','Abrindo o histórico…','em-loading'));try{const messages=await Promise.all(thread.messages.map(message=>fullMessage(message,{signal})));if(request!==leadEpoch||currentLead?.id!==lead.id||!body.isConnected)return;body.replaceChildren(...messages.map(messageCard));if(!result.archiveOnly&&can('email.send'))body.append(action('Responder','send',()=>openComposer({lead,message:messages.at(-1)}),'em-button em-secondary'));loaded=true;}catch(error){if(error.name!=='AbortError')body.replaceChildren(el('p',error.message,'em-inline-error'));}};list.append(details);}leadPanel.append(list);if(result.hasMore){const more=button('Ver o histórico completo',()=>{filter={...filter,leadId:lead.id,leadName:lead.name,search:'',unmatched:false};if(search)search.value='';selectedThread='';openEmailCenter();},'em-button em-quiet');leadPanel.append(more);}
+  const list=el('div',undefined,'lead-email-threads');for(const thread of threadsFor(result.messages)){const details=el('details',undefined,'lead-email-thread'),summary=el('summary'),text=el('div');text.append(el('strong',thread.latest.subject||'Sem assunto'),el('span',addressText(thread.latest.direction==='in'?thread.latest.from:thread.latest.to)));summary.append(symbol('mail'),text,el('time',shortDate(thread.latest.date)),thread.latest.outbound?statusBadge(thread.latest):badge(thread.messages.length>1?thread.messages.length+' e-mails':thread.latest.direction==='in'?'Recebido':'Enviado'));const body=el('div',undefined,'lead-email-thread-body');details.append(summary,body);let loaded=false;details.ontoggle=async()=>{if(!details.open||loaded)return;body.replaceChildren(el('p','Abrindo o histórico…','em-loading'));try{const messages=await Promise.all(thread.messages.map(message=>fullMessage(message,{signal})));if(request!==leadEpoch||currentLead?.id!==lead.id||!body.isConnected)return;body.replaceChildren(...messages.map(messageCard));const reply=replyCandidate(messages,result.archiveOnly);if(reply)body.append(action('Responder','send',()=>openComposer({lead,message:reply}),'em-button em-secondary'));loaded=true;}catch(error){if(error.name!=='AbortError')body.replaceChildren(el('p',error.message,'em-inline-error'));}};list.append(details);}leadPanel.append(list);if(result.hasMore){const more=button('Ver o histórico completo',()=>{filter={...filter,leadId:lead.id,leadName:lead.name,search:'',unmatched:false};if(search)search.value='';selectedThread='';openEmailCenter();},'em-button em-quiet');leadPanel.append(more);}
  }catch(error){if(error.name==='AbortError'||request!==leadEpoch)return;leadPanel.replaceChildren(el('h3','E-mails'),el('p',error.message,'em-inline-error'),button('Tentar novamente',refreshLeadPanel,'em-button em-secondary'));}finally{if(request===leadEpoch)leadPanel?.removeAttribute('aria-busy');}
 }
 export async function openEmailCenter(){

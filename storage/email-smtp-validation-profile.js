@@ -31,11 +31,12 @@ export async function readEmailSmtpValidationProfile(path,imap) {
         (certificate.fingerprint256===trusted.fingerprint256 ? undefined : failed()) };
     return Object.freeze({workspaceId,accountId,revision,
       async send(command,beforeSmtp) {
-        const {fromAddress,to,subject,text,messageId}=command;
+        const {fromAddress,to,subject,text,messageId,replyMessageId}=command;
         if (command.workspaceId!==workspaceId || command.accountId!==accountId || command.mailboxRevision!==revision ||
           typeof beforeSmtp!=='function' || fromAddress!==email || syntheticOutboundAddress(to)!==to) throw failed();
         const formatted=await formatter.sendMail({from:{address:email,name:'Follow Leadz CRM'},to:{address:to},
-          subject:'[CRM] '+subject,text,messageId,disableFileAccess:true,disableUrlAccess:true});
+          subject:'[CRM] '+subject,text,messageId,...(replyMessageId && {inReplyTo:replyMessageId,references:[replyMessageId]}),
+          disableFileAccess:true,disableUrlAccess:true});
         if (formatted.messageId!==messageId) throw failed();
         return new Promise((resolve,reject)=>{
           const smtp=new SMTPConnection({host,port,secure:false,requireTLS:true,tls,

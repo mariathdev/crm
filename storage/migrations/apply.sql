@@ -1053,3 +1053,11 @@ SELECT NOT EXISTS (
   \ir 130-email-outbound-mailboxes.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (130, 'email-outbound-mailboxes');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 131
+) AS apply_131 \gset
+\if :apply_131
+  \ir 131-email-outbound-replies.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (131, 'email-outbound-replies');
+\endif

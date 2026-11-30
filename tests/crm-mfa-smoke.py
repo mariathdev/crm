@@ -624,7 +624,7 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         api(owner,origin,'/leads/'+str(lead),data={'profile':{'email':address}},method='PATCH')
         sink.drop_ack = True
         lost_command = str(uuid4())
-        lost_body = {**sent_body,'subject':'Confirma??o perdida na caixa provisionada'}
+        lost_body = {**sent_body,'subject':'Confirmação perdida na caixa provisionada'}
         try:
             lost = api(owner,origin,recipient_path,202,data=lost_body,command_id=lost_command)['message']
             wait_status(lost['id'],'uncertain')
@@ -641,10 +641,72 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         assert api(owner,origin,recipient_path,data=lost_body,command_id=lost_command)['message']['id'] == lost['id']
         with sink.lock:
             assert len(sink.messages) == baseline+2 and sink.mail_from_count == envelope_baseline+2
+    with crm(directory,backend,origin,**settings), closing(owner.new_page()) as page:
+        incoming = api(owner,origin,'/email/messages'+criteria+'&direction=in')['messages']
+        original = next(item for item in incoming if item['subject']=='Recepcao de validacao 1')
+        contact_address = original['from'][0]['address']
+        assert original['leadId'] and original['messageId'] and original['inReplyTo']=='<imap-conversa-anterior@example.test>'
+        source = api(owner,origin,'/email/messages/'+original['id']+criteria)['message']
+        assert source['canReply'] is True
+
+        forged = {**sent_body,'inReplyTo':original['id'],'subject':'Resposta com contato incompatível'}
+        api(owner,origin,recipient_path,404,data=forged,command_id=str(uuid4()))
+        page.set_viewport_size({'width':390,'height':844})
+        page.goto(origin+'/',wait_until='commit')
+        wait_for_browser_export(page,'openEmailCenter')
+        page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
+        page.locator('#email-account-filter').select_option(mailbox['id'])
+        page.get_by_role('button',name=re.compile('Recepcao de validacao 1')).press('Enter')
+        page.get_by_role('button',name='Responder',exact=True).press('Enter')
+        expect(page.locator('#email-compose-account')).to_have_value(mailbox['id'])
+        expect(page.locator('#email-compose-account')).to_be_disabled()
+        expect(page.locator('#email-compose-lead')).to_have_value(str(original['leadId']))
+        expect(page.locator('#email-compose-lead')).to_be_disabled()
+        expect(page.locator('#email-compose-to')).to_have_value(contact_address)
+        page.locator('#email-compose-text').fill('PROVISIONED_BROWSER_SYNTHETIC_REPLY')
+        with page.expect_response(lambda r:r.url.endswith('/api'+recipient_path) and r.request.method=='POST') as replied:
+            page.locator('#email-send').press('Enter')
+        assert replied.value.status == 202
+        reply = replied.value.json()['message']
+        completed = wait_status(reply['id'],'accepted')
+        outgoing = smtp_message(sink,contact_address,expected_from=mailbox['email'])
+        assert outgoing['To'].addresses[0].addr_spec == contact_address
+        assert outgoing['In-Reply-To'] == original['messageId'] and outgoing['References'] == original['messageId']
+        assert completed['inReplyTo'] == original['messageId'] == reply['inReplyTo']
+        assert outgoing['Message-ID'] == completed['messageId']
+        assert str(outgoing['Subject']).startswith('[CRM] Re:')
+        expect(page.locator('.em-reader').get_by_text('PROVISIONED_BROWSER_SYNTHETIC_REPLY',exact=True)).to_be_visible()
+        expect(page.locator('.em-reader').get_by_text('Corpo verificado da mensagem',exact=True)).to_be_visible()
+        reply_key = replied.value.request.headers['idempotency-key']
+        reply_body = replied.value.request.post_data_json
+        assert api(owner,origin,recipient_path,data=reply_body,command_id=reply_key)['message']['id'] == reply['id']
+        gate=threading.Event()
+        sink.starttls_started.clear()
+        sink.starttls_complete.clear()
+        sink.starttls_gate=gate
+        try:
+            revoked=api(owner,origin,recipient_path,202,data={**reply_body,'subject':'Resposta revogada'},command_id=str(uuid4()))['message']
+            assert sink.starttls_started.wait(5)
+            linked='/leads/'+str(original['leadId'])
+            api(owner,origin,linked,data={'profile':{'email':'reply-revoked@example.test'}},method='PATCH')
+            withdrawn=api(owner,origin,'/email/messages/'+original['id']+criteria)['message']
+            assert 'canReply' not in withdrawn
+        finally:
+            sink.starttls_gate=None
+            gate.set()
+        assert sink.starttls_complete.wait(5)
+        wait_status(revoked['id'],'blocked')
+        api(owner,origin,linked,data={'profile':{'email':contact_address}},method='PATCH')
+        api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
+        api(owner,origin,recipient_path,404,data=reply_body,command_id=reply_key)
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        with sink.lock:
+            assert len(sink.messages) == baseline+3 and sink.mail_from_count == envelope_baseline+3
+    print('Resposta SMTP PostgreSQL: mesma caixa, remetente original, conversa, repetição e isolamento verificados.')
     print('Caixa provisionada PostgreSQL: IMAP, SMTP pinado, revogação após STARTTLS e ACK perdido verificados.')
 
 
-def check_postgres_imap_inbox(origin, directory, backend, owner, page):
+def check_postgres_imap_inbox(origin, directory, backend, owner):
     with crm(directory, backend, origin, postgres=True):
         workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de recepção IMAP'})['workspace']['id']
         api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
@@ -667,14 +729,15 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
             try:
                 wait_for_file(profile)
                 with crm(directory, backend, origin, postgres=True, imap_profile=profile,
-                         relay=(sink.server_address[1], ca), outbound=True):
+                         relay=(sink.server_address[1], ca), outbound=True), closing(owner.new_page()) as page:
                     mailbox = next(item for item in api(owner, origin, '/email/accounts')['accounts'] if item.get('syntheticInbound'))
                     assert mailbox['syncEnabled'] and not mailbox['shared']
                     criteria = '?accountId=' + mailbox['id']
                     route = '/email/accounts/' + mailbox['id'] + '/sync'
                     assert api(owner, origin, '/email/messages' + criteria)['total'] == 0
                     page.set_viewport_size({'width': 1440, 'height': 900})
-                    page.goto(origin + '/')
+                    page.goto(origin + '/',wait_until='commit')
+                    wait_for_browser_export(page,'openEmailCenter')
                     page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
                     page.locator('#email-account-filter').select_option(mailbox['id'])
                     sync_button = page.get_by_role('button', name='Sincronizar IMAP', exact=True)
@@ -836,7 +899,8 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     fresh = next(item for item in listing['messages'] if item['subject'] == 'Recepcao de validacao 4')
                     create_path = '/email/messages/' + fresh['id'] + '/create-lead'
                     api(owner, origin, create_path, 400, data={'name': 'Contato novo', 'email': 'divergente@example.test'})
-                    page.goto(origin + '/')
+                    page.goto(origin + '/',wait_until='commit')
+                    wait_for_browser_export(page,'openEmailCenter')
                     page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
                     page.locator('#email-account-filter').select_option(mailbox['id'])
                     new_message = page.get_by_role('button', name=re.compile('Recepcao de validacao 4'))
@@ -857,7 +921,8 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     assert not replay['created'] and replay['lead']['id'] == created_id
                     assert api(owner, origin, '/email/messages/' + fresh['id'] + criteria)['message']['leadId'] == created_id
                     assert [item['id'] for item in api(owner, origin, '/email/messages?leadId=' + str(created_id))['messages']] == [fresh['id']]
-                    page.goto(origin + '/')
+                    page.goto(origin + '/',wait_until='commit')
+                    wait_for_browser_export(page,'openEmailCenter')
                     page.evaluate("() => { window.crmOpenedLate = false; window.crmOpenLead = () => { window.crmOpenedLate = true; }; }")
                     page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
                     page.locator('#email-account-filter').select_option(mailbox['id'])
@@ -884,16 +949,18 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     assert page.evaluate('window.crmOpenedLate !== true')
                     page.unroute(pending_url)
                 check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)
-                with crm(directory, backend, origin, postgres=True):
+                with crm(directory, backend, origin, postgres=True), closing(owner.new_page()) as page:
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
                     assert api(owner, origin, detail_path)['message']['id'] == message_id
                     page.set_viewport_size({'width': 390, 'height': 844})
                     page.emulate_media(reduced_motion='reduce')
-                    page.goto(origin + '/')
+                    page.goto(origin + '/',wait_until='commit')
+                    wait_for_browser_export(page,'openEmailCenter')
                     page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
                     page.locator('#email-account-filter').select_option(mailbox['id'])
                     expect(page.get_by_role('button', name='Sincronizar IMAP')).to_be_hidden()
+                    page.locator('#email-direction-filter').select_option('in')
                     mobile_message = page.get_by_role('button', name=re.compile('Recepcao de validacao 1'))
                     expect(mobile_message).to_be_visible()
                     mobile_message.press('Enter')
@@ -2260,7 +2327,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_outbound_email(origin, directory, backend, owner, page)
         check_postgres_workflow_resume(origin, directory, backend, owner, page, new_password)
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
-        imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
+        imap_link = check_postgres_imap_inbox(origin, directory, backend, owner)
         check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, imap_link[0], certificate)
         check_postgres_whatsapp_outbox(origin, directory, backend, owner, imap_link[0])
         check_postgres_oauth_validation(origin, directory, backend, owner, imap_link[0], certificate)

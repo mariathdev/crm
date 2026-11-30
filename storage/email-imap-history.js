@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '../server-utils.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
 import { canReadMailbox } from '../workspace-service-access.js';
+import { canonicalEmail } from './inbox-canonical-email.js';
 import { createEmailImapLeadLinks } from './email-imap-lead-links.js';
 import { postgresRecordId } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
@@ -15,6 +16,8 @@ const historyScope = (workspaceId, accountId, { id, uidValidity, uid, attachment
   recordId: JSON.stringify([accountId, id, String(uidValidity), String(uid), attachmentIds, ...(linkedContactId ? [String(linkedContactId)] : [])]) });
 const unavailable = () => new RequestError(404, 'A caixa ou mensagem não está disponível para este acesso.');
 const envelopeValues = ({ version, keyId, nonce, tag, ciphertext }) => [version, keyId, nonce, tag, ciphertext];
+export const isReplyHeader = value => typeof value==='string' && value.length<=254 && /^<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+>$/.test(value);
+
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 function validateMessageId(id) {
@@ -139,6 +142,17 @@ export function createEmailImapHistory(keyProvider, inbound) {
         if (!isDeepStrictEqual(saved, summary) || !isDeepStrictEqual(row.attachmentIds, attachments.map(({ id }) => id))) throw unavailable();
         return { ...card(mailbox, member, row, summary), text, attachments: attachments.map(({ bytes, ...descriptor }) => descriptor) };
       });
+    },
+    async replyReference(tx,workspaceId,accountId,{id,leadId,to}) {
+      validateMessageId(id);
+      const {rows:[row]}=await tx.query(`SELECT ${book},${envelope} FROM crm.email_imap_history
+        WHERE workspace_id=$1 AND account_id=$2 AND id=$3 AND linked_contact_id=$4`,
+      [workspaceId,accountId,id,postgresRecordId(leadId)]);
+      if(!row)return null;
+      const {summary,link}=await openSummary(tx,workspaceId,accountId,row);
+      if(summary.direction!=='in' || link?.address!==to || summary.from.length!==1 ||
+        canonicalEmail(summary.from[0].address)!==to || !isReplyHeader(summary.messageId))return null;
+      return summary.messageId;
     },
     async attachment(tx, workspaceId, mailbox, member, id, canReadLead) {
       if (!canReadMailbox(member, mailbox)) return null;

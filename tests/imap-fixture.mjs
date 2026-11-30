@@ -103,6 +103,7 @@ if (mode === '--browser') {
   const source = (number, sender = 'cliente@example.test') => Buffer.from([
     'From: Remetente sintético <' + sender + '>', 'To: crm-imap@example.test',
     'Subject: Recepcao de validacao ' + number, 'Message-ID: <imap-validacao-' + number + '@example.test>',
+    ...(number===1 ? ['In-Reply-To: <imap-conversa-anterior@example.test>'] : []),
     'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="crm-fixture"', '',
     '--crm-fixture', 'Content-Type: text/html; charset=utf-8', '',
     '<p>Corpo verificado da mensagem</p><script>window.crmImapHtmlExecuted=true</script>',
