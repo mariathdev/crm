@@ -75,6 +75,7 @@
 !storage/transit-key-provider.js
 !storage/contact-messages.js
 !storage/inbox-contact-authority.js
+!storage/inbox-restore-suppressions.js
 !storage/inbox-contact-display.js
 !storage/inbox-contact-attribution.js
 !storage/inbox-media-refs.js

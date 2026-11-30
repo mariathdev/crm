@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isContactOptOutMessage } from '../contact-normalization.js';
 import { openMessage } from './contact-messages.js';
 import { nativeDemoContactSource } from './inbox-contact-addresses.js';
+import { createInboxRestoreSuppressions } from './inbox-restore-suppressions.js';
 import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
@@ -34,6 +35,7 @@ export async function openInboxInboundProof(encryption, workspaceId, contactId, 
 
 export function createInboxContactAuthority({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
+  const restoredSuppressions = createInboxRestoreSuppressions(keyProvider);
   const context = (workspaceId, id) => ({ workspaceId, purpose, recordId: postgresRecordId(id) });
   const revisionContext = (workspaceId, id, revision) => ({ workspaceId, purpose: 'inbox-contact-assignment',
     recordId: JSON.stringify([postgresRecordId(id), String(revision)]) });
@@ -74,7 +76,8 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const frozen = await readFrozen(tx, workspaceId, id);
     if (!frozen) return null;
     const current = await latestAssignment(tx, workspaceId, id);
-    const suppressed = frozen.suppressed || await isSuppressedByInbound(tx, workspaceId, id);
+    const suppressed = frozen.suppressed || await isSuppressedByInbound(tx, workspaceId, id)
+      || await restoredSuppressions.active(tx, workspaceId, id);
     return { ...frozen, ...current?.assignment, suppressed };
   }
   async function registerInTransaction(tx, workspaceId, id, value) {
@@ -89,6 +92,10 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
   }
   return {
     getInTransaction,
+    captureRestoredSuppression: (tx, workspaceId, id) => restoredSuppressions.capture(tx, workspaceId, id, getInTransaction),
+    applyRestoredSuppression: restoredSuppressions.apply,
+    verifyRestoredSuppressions: restoredSuppressions.verifyRestored,
+    hasRestoredSuppressions: restoredSuppressions.has,
     registerInTransaction,
     async assertAddressCoverage(tx, workspaceId) {
       const { rowCount } = await tx.query(`SELECT 1 FROM crm.inbox_contact_addresses indexed

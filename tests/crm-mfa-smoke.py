@@ -677,6 +677,7 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         assert outgoing['To'].addresses[0].addr_spec == contact_address
         assert outgoing['In-Reply-To'] == original['messageId'] and outgoing['References'] == original['messageId']
         assert completed['inReplyTo'] == original['messageId'] == reply['inReplyTo']
+        expect(page.get_by_role('heading',name=original['subject'],exact=True)).to_be_visible()
         assert outgoing['Message-ID'] == completed['messageId']
         assert str(outgoing['Subject']).startswith('[CRM] Re:')
         expect(page.locator('.em-reader').get_by_text('PROVISIONED_BROWSER_SYNTHETIC_REPLY',exact=True)).to_be_visible()
@@ -700,6 +701,13 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
             gate.set()
         assert sink.starttls_complete.wait(5)
         wait_status(revoked['id'],'blocked')
+        page.get_by_role('button',name='Atualizar',exact=True).press('Enter')
+        thread = page.get_by_role('button',name=re.compile(re.escape(original['subject'])+'.*Envio bloqueado'))
+        expect(thread).to_be_visible()
+        thread.press('Enter')
+        expect(page.get_by_role('heading',name=original['subject'],exact=True)).to_be_focused()
+        expect(page.get_by_role('heading',name='[CRM] Resposta revogada',exact=True)).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         api(owner,origin,linked,data={'profile':{'email':contact_address}},method='PATCH')
         api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
         api(owner,origin,recipient_path,404,data=reply_body,command_id=reply_key)

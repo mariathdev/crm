@@ -452,7 +452,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                   "auth_workspace_membership", "operation_calendars", "operation_calendar_revisions",
                   "operation_calendar_events", "operation_calendar_event_revisions", "calendar_effect_outbox",
                   "calendar_effect_attempts", "operation_workflow_drafts", "operation_workflow_draft_revisions",
-                  "operation_workflow_local_runs", "workflow_http_outbox", "inbox_contact_authority", "inbox_contact_display", "email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_outbound_attempts")
+                  "operation_workflow_local_runs", "workflow_http_outbox", "inbox_contact_authority", "inbox_contact_display", "inbox_contact_addresses", "inbox_restore_suppressions", "email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_outbound_attempts")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_cutover_fixture",
@@ -493,7 +493,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         verify_publication_pulse("crm_cutover_restore_fixture", paused=True)
         print("PostgreSQL: pulso distinguiu fila, pausa e incerteza apos o corte.", flush=True)
         selected_tables = ("contacts", "contact_identifiers", "messages", "message_attachments",
-                           "inbox_contact_authority", "inbox_postgres_inbound")
+                           "inbox_contact_authority", "inbox_contact_addresses", "inbox_postgres_inbound", "inbox_restore_suppressions")
         markers = (*cutover_markers, b"CUTOVER_REHEARSAL_NATIVE_PRIVATE", "CANCELAR INSCRIÇÃO".encode("utf-8"))
         selected = run(
             "exec", "-T", "-e", "PGOPTIONS=-c crm.workspace_id=default", "--user", "postgres", "postgres-fixture",
@@ -505,7 +505,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         native_entries = [line for line in selected.splitlines(keepends=True)
                           if line.startswith(b"INSERT INTO crm.inbox_postgres_inbound ")]
         if (selected.count(b"INSERT INTO crm.message_attachments ") != 1
-                or len(native_entries) != 1
+                or len(native_entries) != 2
                 or any(marker.lower() in lower_selected or marker.hex().encode("ascii") in lower_selected for marker in markers)):
             raise RuntimeError("A projeção seletiva contém dados fora do inventário ou conteúdo legível.")
         restore = (*psql, "-d", "crm_cutover_selective_fixture", "--single-transaction", "-f", "-")
@@ -516,7 +516,23 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro falhou antes de conferir a entrada nativa ausente.") from failure
         else:
             raise RuntimeError("O restauro aceitou uma mensagem sem o comprovante nativo.")
-        run(*restore, input=selected, stdout=subprocess.PIPE)
+        suppression = run("exec", "-T", "-e", "PGOPTIONS=-c crm.workspace_id=default", "--user", "postgres", "postgres-fixture",
+                          "pg_dump", "--no-password", "--username=postgres", "--role=crm_runtime", "--dbname=crm_cutover_restore_fixture",
+                          "--enable-row-security", "--data-only", "--inserts", "--table=crm.inbox_restore_suppressions", stdout=subprocess.PIPE).stdout
+        if suppression.count(b"INSERT INTO crm.inbox_restore_suppressions ") != 1 or b"CANCELAR" in suppression:
+            raise RuntimeError("O backup da supressao precisa preservar uma marca cifrada.")
+        missing_index = b"".join(line for line in selected.splitlines(keepends=True)
+                                 if not line.startswith(b"INSERT INTO crm.inbox_contact_addresses "))
+        try:
+            run(*restore, input=missing_index+suppression, capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_restore_suppression_index_fk" not in failure.stderr:
+                raise
+        else:
+            raise RuntimeError("A marca restaurada aceitou perder o indice autenticado.")
+        run(*restore, input=selected+suppression, stdout=subprocess.PIPE)
+        run(*psql, "-d", "crm_cutover_restore_fixture", "-c",
+            "UPDATE crm.inbox_restore_suppressions SET tag=decode(repeat('ff',16),'hex')")
         run(*psql, "-d", "crm_cutover_selective_fixture", "-c", "NOTIFY crm_test_selective_restore_complete")
 
     def restore_runtime_writer():

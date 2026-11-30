@@ -244,6 +244,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT sale_id FROM crm.ad_conversion_relay_attempts LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_restore_suppressions LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
     await holder.query('SELECT 1 FROM crm.workflow_wait_restore_resumes LIMIT 0');
     const workflowConstraints = await holder.query(`SELECT 1 FROM pg_catalog.pg_constraint
@@ -481,7 +482,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if(hasCompanyMaterials)throw Object.assign(new Error('Os materiais gravados no PostgreSQL exigem conciliação antes de retornar.'),
           {code:'DEMO_COMPANY_MATERIAL_RETURN_UNAVAILABLE'});
         const changedContacts = await withWorkspaceTransaction(writerPool, id, async tx => {
-          if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)) return true;
+          if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)
+            || await authority.hasRestoredSuppressions(tx,id)) return true;
           let after = '0';
           for (;;) {
             const ids = await contactAddresses.unindexedIds(tx, id, after);
@@ -553,16 +555,30 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       return result;
     },
     resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
-    async prepareRestoredAuth() {
+    captureRestoredSuppression(workspaceId, contactId) {
+      if (vpsValidation) throw new Error('A prova de supressão exige a validação local.');
+      return withWorkspaceTransaction(writerPool,workspaceId,tx=>authority.captureRestoredSuppression(tx,workspaceId,contactId), {readOnlySnapshot:true});
+    },
+    async prepareRestoredAuth({ suppressionProof } = {}) {
+      if (suppressionProof !== undefined && (vpsValidation || !suppressionProof || typeof suppressionProof !== 'object')) {
+        throw new Error('A prova de supressão exige a validação local.');
+      }
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain } = await withPostgresTransaction(writerPool, async tx => {
+      const workspaces = identity.allWorkspaces();
+      if (suppressionProof && !workspaces.some(({id})=>id===suppressionProof.workspaceId)) {
+        throw Object.assign(new Error('A empresa da supressão não está na cópia.'),{code:'INBOX_RESTORE_SUPPRESSION_INVALID'});
+      }
+      const { suppressionApplied, cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
+        let suppressionApplied;
         let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0, whatsappReceipts = 0, oauthCancelled = 0, exchangesPaused = 0, grantsPaused = 0, calendarPublicationsPaused = 0, calendarAttemptsPaused = 0, workflowEffectsPaused = 0, workflowAttemptsUncertain = 0;
         const imap = { verifiedGenerations: 0, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 0 };
         const imapEncryption = createRecordEncryption(keyProvider);
-        for (const { id } of identity.allWorkspaces()) {
+        for (const { id } of workspaces) {
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
+          await authority.verifyRestoredSuppressions(tx,id);
+          if(id===suppressionProof?.workspaceId) suppressionApplied=await authority.applyRestoredSuppression(tx,id,suppressionProof);
           const imapProof = await verifyEmailImapRestore(tx, imapEncryption, id);
           if (await whatsappConfiguration.list(tx, id, { includeArchived: true })) whatsappCatalogs++;
           whatsappSessions += await whatsappSessionAuth.pauseRestored(tx, id);
@@ -599,10 +615,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain };
+        return { suppressionApplied, cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
       return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true,
+        ...(suppressionApplied!==undefined && {suppressionApplied}),
         ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}),
         ...(whatsappCatalogs ? { whatsappCatalogs } : {}), ...(whatsappSessions ? { whatsappSessions } : {}),
         ...(whatsappReceipts ? { whatsappReceipts } : {}), ...(oauthCancelled ? { oauthCancelled } : {}), ...(exchangesPaused ? { exchangesPaused } : {}),

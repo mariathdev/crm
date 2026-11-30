@@ -2889,8 +2889,34 @@
         "Bloquear efeitos da conversa sem copiar seu texto."
       ],
       "priority": 224,
+      "passes": true,
+      "notes": "Plano 07-25. Cópia seletiva, CLI e bloqueio de envio com PostgreSQL 132 aprovados."
+    },
+    {
+      "id": "QA-26",
+      "title": "Conservar o assunto da conversa após tentativa bloqueada",
+      "description": "Preservar o título da conversa e mostrar a situação da resposta recente.",
+      "acceptanceCriteria": [
+        "Localizar a conversa pelo assunto recebido usando o teclado.",
+        "Mostrar estado de bloqueio e assunto próprio da tentativa.",
+        "Manter foco e largura no Chromium a 390 px."
+      ],
+      "priority": 225,
+      "passes": true,
+      "notes": "Plano 05-26. Prova PostgreSQL no Chromium passou."
+    },
+    {
+      "id": "PROV-22",
+      "title": "Executar primeira mensagem e palavra-chave no PostgreSQL",
+      "description": "Usar as revisões autorizadas no recebimento sintético da conversa.",
+      "acceptanceCriteria": [
+        "Priorizar palavra-chave como no motor histórico.",
+        "Vincular execução e entrada na mesma empresa.",
+        "Preservar a entrada quando a autorização do efeito divergir."
+      ],
+      "priority": 226,
       "passes": false,
-      "notes": "Plano 07-25. Implementação e ensaio sintético em andamento."
+      "notes": "Plano 06-22. Execução sintética nativa em andamento."
     }
   ]
 }

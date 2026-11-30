@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -26,7 +28,7 @@ import { importLegacyAiActionRuns, withArchivedAiActionRun } from '../storage/ai
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
 import { createInboxContactDisplay } from '../storage/inbox-contact-display.js';
-import { nativeDemoContactSource } from '../storage/inbox-contact-addresses.js';
+import { createInboxContactAddresses, nativeDemoContactSource } from '../storage/inbox-contact-addresses.js';
 import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from '../storage/lead-pipeline-links.js';
 import { importLegacyCommercial } from '../storage/legacy-commercial-import.js';
@@ -48,6 +50,15 @@ const marker = 'CUTOVER_REHEARSAL_PRIVATE';
 const nativeMarker = 'CUTOVER_REHEARSAL_NATIVE_PRIVATE';
 
 const effectsMarker='CUTOVER_REHEARSAL_EFFECT_TEST';
+const runNode=promisify(execFile);
+const suppressionIndex='MIG59_AUTOMACAO_PRIVADA-closed';
+function recoveryCommand(directory,...argumentsForServer) {
+  return runNode(process.execPath,['server.js',...argumentsForServer],{
+    timeout:30_000,
+    env:{...process.env,DATA_DIR:directory,CRM_BIND_ADDRESS:'127.0.0.1',CRM_DEMO_POSTGRES:'1',
+      CRM_REQUIRE_POSTGRES:'1',WHATSAPP_ENABLED:'0',CRM_OWNER_EMAIL:ownerEmail}
+  });
+}
 const ownerEmail='cutover-owner@example.test';
 const writerLock="SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))";
 
@@ -63,6 +74,7 @@ function publicationWriter(pool) {
 }
 
 function publicationRehearsal(live,restored,keyProvider,workspaces,contactId) {
+  const suppressionContactId=String(contactId);
   const calendarQueue=createCalendarEffectOutbox(keyProvider);
   const calendar=createOperationCalendarRecords(keyProvider);
   const events=createOperationCalendarEvents(keyProvider,calendarQueue);
@@ -170,16 +182,25 @@ function publicationRehearsal(live,restored,keyProvider,workspaces,contactId) {
         assert.deepEqual(results.map(result=>result?.state??result),[expected,expected,true]);
       }
     },
-    async openWriter(directory,objectDirectory,secret,keyId){
+    async openWriter(directory,objectDirectory,secret,keyId,proofFile){
       await mkdir(directory,{mode:0o700});
       await writeFile(join(directory,'postgres-demo-writer.json'),JSON.stringify({
         host:'postgres-fixture',port:5432,database:'crm_cutover_restore_fixture',password,
         secret:secret.toString('base64url'),keyId,objectDirectory
       }),{mode:0o600,flag:'wx'});
+      const proof=JSON.parse(await readFile(proofFile,'utf8'));
+      const wrongWorkspace=join(directory,'wrong-workspace-proof.json');
+      await writeFile(wrongWorkspace,JSON.stringify({...proof,workspaceId:workspaces[1]}),{mode:0o600,flag:'wx'});
+      await assert.rejects(recoveryCommand(directory,'--prepare-restored-auth','--restore-suppression-file='+wrongWorkspace));
+      await assert.rejects(recoveryCommand(directory,'--prepare-restored-auth','--restore-suppression-file',proofFile));
+      const prepare=async()=>JSON.parse((await recoveryCommand(directory,
+        '--prepare-restored-auth','--restore-suppression-file='+proofFile)).stdout);
+      const prepared=await prepare();
+      assert.equal(prepared.suppressionApplied,true);
+      assert.equal((await prepare()).suppressionApplied,false);
       const runtime=await openDemoPostgresWriter({directory,setting:'1',bindAddress:'127.0.0.1',whatsappEnabled:false,ownerEmail});
       try{
         assert.equal(await runtime.readiness(),true);
-        const prepared=await runtime.prepareRestoredAuth();
         assert.equal(prepared.authenticationPrepared,true);
         assert.equal(prepared.calendarPublicationsPaused,2);
         assert.equal(prepared.workflowEffectsPaused,2);
@@ -191,6 +212,16 @@ function publicationRehearsal(live,restored,keyProvider,workspaces,contactId) {
         for(const workspaceId of workspaces){
           const data=runtime.attach({workspaceId,auth});
           const actor=tx=>auth.workspaceUser(workspaceId,member.id,tx);
+          const candidate=await data.loadLead(Number(suppressionContactId),{commercial:false});
+          assert.equal(candidate.optedOut,workspaceId===mainId);
+          if(workspaceId===mainId) {
+            await assert.rejects(data.durableManualSend({
+              commandId:randomUUID(),actorId:member.id,leadId:suppressionContactId,channelId:'demo',body:'envio que deve ser bloqueado',
+              resolveDelivery:()=>({account:'demo',channelId:'demo'}),assertCurrent:()=>{}
+            }),{code:'SEND_NOT_AUTHORIZED'});
+          }
+          const projection=await data.crm.page(Number(suppressionContactId));
+          assert.ok(!projection.messages.some(({external_id,body})=>external_id==='oposicao-posterior' || body==='envio que deve ser bloqueado'));
           const {events,workflow,email}=ids.get(workspaceId);
           const states=[];
           for(const id of events){
@@ -388,6 +419,19 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   const before = await reconcile(live);
   const publications=publicationRehearsal(live,restored,keyProvider,workspaces,leads.closed);
   await publications.prepare();
+  const nativePorts = { ...live, keyProvider, readLookupKeyIds };
+  const nativeRepository = createContactMessageRepository(nativePorts);
+  const nativeAuthority = createInboxContactAuthority(nativePorts);
+  const addressIndex = createInboxContactAddresses(keyProvider);
+  const suppressionContactId=String(leads.closed);
+  for(const workspaceId of workspaces) {
+    await withWorkspaceTransaction(live.pool,workspaceId,async tx=>{
+      await tx.query(writerLock);
+      const {channel,address}=await nativeRepository.readContactInTransaction(tx,workspaceId,suppressionContactId);
+      assert.equal(address,suppressionIndex);
+      await addressIndex.insert(tx,workspaceId,suppressionContactId,channel,address);
+    });
+  }
   assert.deepEqual(await inventoryLegacyCopy(directory), manifest);
   const listener = await restored.pool.connect();
   try {
@@ -400,12 +444,40 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   restored.store = await createFilesystemAttachmentStore(join(assetRoot, 'restore'));
   for (const workspaceId of workspaces) await verifyContent(restored, workspaceId);
   assert.deepEqual(await reconcile(restored, { replay: true }), before);
-  await publications.openWriter(join(assetRoot,'runtime'),join(assetRoot,'restore'),master,keyId);
+  for(const workspaceId of workspaces) {
+    await withWorkspaceTransaction(live.pool,workspaceId,async tx=>{
+      await tx.query(writerLock);
+      const body=workspaceId===selectedWorkspace ? 'CANCELAR INSCRIÇÃO' : 'Mensagem com acesso em outra empresa';
+      const {messageId}=await nativeRepository.appendMessageInTransaction(tx,workspaceId,suppressionContactId,{
+        createdAt:at(7),body,externalId:'oposicao-posterior',direction:'in',metadata:{receivedKind:nativeDemoContactSource}
+      },{nativeInbound:true});
+      await nativeAuthority.recordInboundInTransaction(tx,workspaceId,suppressionContactId,messageId,body);
+    });
+  }
+  const capture=join(assetRoot,'capture');
+  await mkdir(capture,{mode:0o700});
+  await writeFile(join(capture,'postgres-demo-writer.json'),JSON.stringify({
+    host:'postgres-fixture',port:5432,database:'crm_cutover_fixture',password,secret:master.toString('base64url'),
+    keyId,objectDirectory:join(assetRoot,'live')
+  }),{mode:0o600,flag:'wx'});
+  const requestFile=join(capture,'request.json'),outputFile=join(capture,'proof.json');
+  await writeFile(requestFile,JSON.stringify({workspaceId:selectedWorkspace,contactId:suppressionContactId,outputFile}),{mode:0o600,flag:'wx'});
+  const captureArgument='--capture-restore-suppression='+requestFile;
+  await assert.rejects(recoveryCommand(capture,'--capture-restore-suppression',requestFile));
+  assert.deepEqual(JSON.parse((await recoveryCommand(capture,captureArgument)).stdout),{suppressionCaptured:true});
+  assert.equal((await stat(outputFile)).mode&0o777,0o600);
+  const transferred=await readFile(outputFile,'utf8');
+  assert.ok(!transferred.includes(suppressionIndex) && !transferred.includes('CANCELAR'));
+  await assert.rejects(recoveryCommand(capture,captureArgument));
+  await publications.openWriter(join(assetRoot,'runtime'),join(assetRoot,'restore'),master,keyId,outputFile);
   await publications.verifyRestored();
-
-  const nativePorts = { ...live, keyProvider, readLookupKeyIds };
-  const nativeRepository = createContactMessageRepository(nativePorts);
-  const nativeAuthority = createInboxContactAuthority(nativePorts);
+  await withWorkspaceTransaction(restored.pool,peer,async tx=>{
+    const {rows}=await tx.query('SELECT contact_id FROM crm.inbox_restore_suppressions');
+    assert.deepEqual(rows,[]);
+  });
+  const {rows:retained}=await restored.auditPool.query('SELECT workspace_id FROM crm.inbox_restore_suppressions');
+  assert.deepEqual(retained,[{workspace_id:selectedWorkspace}]);
+  console.log('PostgreSQL: a oposicao posterior ao backup bloqueou o envio no destino sem transportar a mensagem.');
   for (const workspaceId of workspaces) {
     const messageId = await withWorkspaceTransaction(live.pool, workspaceId, async tx => {
       await tx.query(writerLock);
@@ -452,8 +524,13 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   const excluded = await withWorkspaceTransaction(selective.pool, peer, tx => selectiveAuthority.getInTransaction(tx, peer, nativeId));
   assert.equal(excluded, null);
   assert.deepEqual(await selective.store.list(peer), []);
+  await withWorkspaceTransaction(selective.pool,selectedWorkspace,tx=>selectiveAuthority.verifyRestoredSuppressions(tx,selectedWorkspace));
+  const {rows:selectiveMarks}=await selective.auditPool.query('SELECT workspace_id FROM crm.inbox_restore_suppressions');
+  assert.deepEqual(selectiveMarks,[{workspace_id:selectedWorkspace}]);
+  await assert.rejects(recoveryCommand(join(assetRoot,'runtime'),'--prepare-restored-auth'), error=>
+    error.code===1 && /RECORD_ENVELOPE_INVALID/.test(error.stderr));
   for (const table of ['contacts', 'contact_identifiers', 'messages', 'message_attachments',
-    'inbox_contact_authority', 'inbox_postgres_inbound']) {
+    'inbox_contact_authority', 'inbox_contact_addresses', 'inbox_postgres_inbound']) {
     const digest = target => withWorkspaceTransaction(target.pool, selectedWorkspace, async tx => (await tx.query(`
       SELECT count(*)::int AS count,
         pg_catalog.sha256(pg_catalog.convert_to(string_agg(payload, E'\\n' ORDER BY payload COLLATE "C"), 'UTF8')) AS digest

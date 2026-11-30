@@ -11,6 +11,8 @@ import { createAuth } from './auth.js';
 import { configureMfaOrigin } from './auth-mfa.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
+import { writePrivateRestoredSuppression } from './storage/inbox-restore-suppressions.js';
+import { readPrivateValidationSettings } from './storage/private-validation-settings.js';
 import { readWorkflowInputValidationProfile, unavailableWorkflowInput } from './storage/workflow-input-validation-profile.js';
 import { selectRuntimeDatabase } from './storage/postgres-deployment-profile.js';
 import { readVpsValidationSeed } from './storage/postgres-validation-provision.js';
@@ -153,19 +155,28 @@ const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority
 const indexDemoMedia = process.argv.includes('--index-demo-inbox-media');
 const prepareDemoRecovery = process.argv.includes('--prepare-demo-auth-recovery');
 const prepareRestoredAuth = process.argv.includes('--prepare-restored-auth');
+const suppressionRequestPrefix = '--capture-restore-suppression=';
+const suppressionProofPrefix = '--restore-suppression-file=';
+const suppressionRequests = process.argv.slice(2).filter(argument=>argument.startsWith(suppressionRequestPrefix));
+const suppressionProofs = process.argv.slice(2).filter(argument=>argument.startsWith(suppressionProofPrefix));
+const captureRestoredSuppression = suppressionRequests.length>0;
+if (suppressionRequests.length>1 || suppressionProofs.length>1 || (suppressionProofs.length && !prepareRestoredAuth)
+  || process.argv.includes('--capture-restore-suppression') || process.argv.includes('--restore-suppression-file')) {
+  throw new Error('Confira os argumentos da supressão na cópia.');
+}
 const importDemoCampaigns = process.argv.includes('--import-demo-campaigns');
 const verifyDemoCampaigns = process.argv.includes('--verify-demo-campaign-archive');
 const prepareCampaignAudiences = process.argv.includes('--materialize-campaign-audiences');
 if (prepareCampaignAudiences && !verifyDemoCampaigns) throw campaignArchiveManifestError();
 const provisionVpsValidation = process.argv.includes('--provision-vps-validation');
 const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery,
-  prepareRestoredAuth, importDemoCampaigns, verifyDemoCampaigns, provisionVpsValidation].filter(Boolean).length;
+  prepareRestoredAuth, captureRestoredSuppression, importDemoCampaigns, verifyDemoCampaigns, provisionVpsValidation].filter(Boolean).length;
 if(demoOperations) {
   if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const opened = new Map();
   try {
     const archiveOperation = importDemoCampaigns || verifyDemoCampaigns;
-    const identity = importDemoIdentity || prepareRestoredAuth || archiveOperation || provisionVpsValidation ? null : await demoWriter.openAuth();
+    const identity = importDemoIdentity || prepareRestoredAuth || captureRestoredSuppression || archiveOperation || provisionVpsValidation ? null : await demoWriter.openAuth();
     const workspaces = identity?.allWorkspaces().map(({ id }) => ({ id, directory: identity.workspaceDirectory(id) }));
     const runtimeFor = workspaceId => {
       if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, auth: identity }));
@@ -177,8 +188,15 @@ if(demoOperations) {
       const paths = process.argv.slice(2).filter(argument => argument.startsWith('--owner-seed='));
       const seed = await readVpsValidationSeed(paths.length === 1 ? paths[0].slice('--owner-seed='.length) : undefined);
       report = await demoWriter.provisionVpsValidation(seed);
+    } else if (captureRestoredSuppression) {
+      const input=await readPrivateValidationSettings(suppressionRequests[0].slice(suppressionRequestPrefix.length));
+      if(!input || Object.keys(input).sort().join()!=='contactId,outputFile,workspaceId') throw new Error('Confira o pedido de supressão.');
+      const proof=await demoWriter.captureRestoredSuppression(input.workspaceId,input.contactId);
+      await writePrivateRestoredSuppression(input.outputFile,proof);
+      report={ suppressionCaptured:true };
     } else if (prepareRestoredAuth) {
-      report = await demoWriter.prepareRestoredAuth();
+      const suppressionProof=suppressionProofs.length ? await readPrivateValidationSettings(suppressionProofs[0].slice(suppressionProofPrefix.length)) : undefined;
+      report = await demoWriter.prepareRestoredAuth({suppressionProof});
       createPrivateBootstrapDelivery(directory).clear();
     } else if (prepareDemoRecovery) {
       if (!identity.prepareRecovery) throw new Error('A recuperação PostgreSQL exige WebAuthn ativo.');

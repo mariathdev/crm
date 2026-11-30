@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 216
-  completed_plans: 215
+  total_plans: 218
+  completed_plans: 217
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-25 · reaplicar oposição após restaurar o PostgreSQL
+Phase: 6 of 8 (Homologação de provedores)
+Plan: 06-22 · primeira mensagem e palavra-chave no PostgreSQL
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-25, 06-01 a 06-21, 07-01 a 07-24 e 08-01 a 08-11 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-26, 06-01 a 06-21, 07-01 a 07-25 e 08-01 a 08-11 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — A revisão aprovada 55a71bd respondeu na VPS com o esquema PostgreSQL 130. A prévia local confirmou 131.
+Last activity: 2026-11-29 — A prova de oposição posterior ao backup passou no PostgreSQL 132. O Chromium confirmou leitura e foco depois de uma resposta bloqueada.
 
 ## Próxima sessão
 

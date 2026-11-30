@@ -154,6 +154,20 @@ Com a migração 110, o reinício de um mesmo banco retoma intenções sem reser
 
 Em uma revisão que inclui a prova de recebimento IMAP, `--prepare-restored-auth` autentica o cursor e confere a geração ativa e os totais cobertos antes de liberar o destino. O campo `imap` informa `verifiedGenerations`, `partialGenerations`, `earlierGenerations` e `verifiedMessages` quando o banco tem cursores. As gerações anteriores continuam disponíveis para leitura. Compare as gerações anteriores e as caixas ausentes com o inventário do backup. Se a operação retornar `IMAP_RESTORE_INCOMPLETE`, preserve o destino isolado e compare a cópia usada com o manifesto anterior ao corte. [Ensaio do PostgreSQL](../tests/postgres-context-smoke.py)
 
+### Oposição recebida após a cópia
+
+O ensaio local a partir do esquema 132 usa dois diretórios de escritor e dois bancos PostgreSQL, com a chave histórica da empresa. No original, use um arquivo JSON privado com `workspaceId`, `contactId` como texto e `outputFile` como caminho absoluto em diretório de modo `0700`. O comando verifica a oposição e grava o comprovante cifrado em um arquivo novo de modo `0600`.
+
+```bash
+node server.js --capture-restore-suppression=/restauro-privado/pedido.json
+```
+
+No destino isolado, reaplique o comprovante junto ao preparo anterior à entrada do serviço. Registre `suppressionApplied` do relatório. A repetição do mesmo comprovante devolve `false` porque a marca já está presente. Uma empresa divergente, um índice incompatível ou uma marca corrompida interrompem a transação. O backup completo deve incluir `crm.inbox_restore_suppressions`. Na extração seletiva, inclua a mesma empresa em `crm.inbox_restore_suppressions`, `crm.inbox_contact_authority` e `crm.inbox_contact_addresses`. Mantenha o comprovante e as coordenadas fora do diário compartilhado. [Ensaio de oposição](../.planning/phases/07-operacao/07-25-SUMMARY.md)
+
+```bash
+node server.js --prepare-restored-auth --restore-suppression-file=/restauro-privado/prova.json
+```
+
 Com a migração 111, a preparação da cópia cria uma nova geração de pausa para esperas pendentes que já tiveram uma retomada confirmada. Restaure `crm.operation_workflow_local_waits`, `crm.workflow_wait_restore_holds` e `crm.workflow_wait_restore_resumes` do mesmo snapshot. No editor, o ator original consulta a espera da revisão vigente e usa **Retomar espera**. A confirmação vincula ator, contato, revisão e geração. Uma divergência impede o preparo até conferir a origem da cópia.
 
 ### Transporte TLS do banco

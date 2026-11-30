@@ -137,6 +137,7 @@ O [ensaio de recuperação pontual](phases/07-operacao/07-14-SUMMARY.md) valida 
 O [repositório cifrado de ensaio](phases/07-operacao/07-15-SUMMARY.md) repete o restauro pontual a partir da base e do WAL cifrados com pgBackRest.
 A [verificação de transporte PostgreSQL](phases/07-operacao/07-16-SUMMARY.md) confirma TLS e identidade DNS nas conexões de escrita, autenticação e relatórios.
 O [diário do observador](phases/07-operacao/07-24-SUMMARY.md) preserva a identidade do incidente quando o processo reinicia.
+O [ensaio de oposição posterior ao backup](phases/07-operacao/07-25-SUMMARY.md) confirma o bloqueio do contato antes de abrir o destino restaurado.
 
 ### Phase 8: Avaliação independente e lançamento
 

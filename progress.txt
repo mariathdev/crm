@@ -1240,3 +1240,9 @@ O gatilho usa HMAC sobre os bytes e as coordenadas do perfil privado. A transaç
 
 2026-11-29 | Fase 8 e REL-01 | REL-12 aceito
 O CI 46475422453 aprovou 55a71bd. O SHA-256 conferiu na VPS, a imagem amd64 foi construída e seus módulos legíveis. Antes de aplicar o esquema 130, a equipe conferiu o catálogo do backup privado do esquema 122. O PostgreSQL aplicou as migrações em transação. Prontidão 204, acesso direto 403, TLS 1.3 no escritor e identidade e zero arquivos SQLite abertos. A borda devolveu HTTP 308/401/200, com HSTS e no-store no acesso autorizado, e o site principal respondeu 200. O repositório privado já recebeu 3e1df8d com o esquema 131 e o gatilho. Próxima ação. Integrar a prova pós-backup no preparo do destino e verificar o CI da revisão 131.
+
+2026-11-29 | Fase 7 e PRI-01 | OPS-28 aceito
+O PostgreSQL 132 preserva a prova cifrada de oposição posterior à cópia e aplica a marca antes de abrir o escritor. A reconciliação inicial recusou um contato extra no dump histórico. O reteste usou o contato já importado, confirmou o bloqueio de envio, a repetição, a cópia seletiva e as duas empresas. A revisão exigiu recusar CLI ambíguo, preservar a barreira de retorno e autenticar marcas persistidas. A prova final recusou índice ausente e cifra corrompida, com código zero. Próxima ação. Publicar a prévia atualizada e levar a mesma autoridade de oposição aos gatilhos de entrada.
+
+2026-11-29 | Fase 5 e EML-01 | QA-26 aceito
+O Chromium a 390 px mostrou o assunto recebido junto ao estado de bloqueio. Reabriu pelo teclado, focou o título, mostrou o assunto próprio da tentativa e confirmou a largura da tela. Próxima ação. Aplicar primeira mensagem e palavra-chave à entrada PostgreSQL em 06-22.

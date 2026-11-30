@@ -70,6 +70,13 @@ export function createInboxContactAddresses(keyProvider) {
   }
 
   return {
+    async addressProof(tx, workspaceId, id) {
+      const { rows: [row] } = await tx.query(`SELECT ${sealedColumns} FROM crm.inbox_contact_addresses
+        WHERE workspace_id=$1 AND contact_id=$2`, [workspaceId, postgresRecordId(id)]);
+      if (!row) return null;
+      await origin(workspaceId,row);
+      return { lookupKeyId: row.lookupKeyId,digest: row.digest.toString('hex') };
+    },
     async find(tx, workspaceId, channel, address) {
       const { lookupKeyId, digest } = await indexedAddress(workspaceId, channel, address);
       const { rows } = await tx.query(`SELECT ${sealedColumns} FROM crm.inbox_contact_addresses

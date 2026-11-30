@@ -14,5 +14,6 @@ scope: homologacao-sintetica
 | Portabilidade e arquivos | Exportação verificada com o mesmo escopo do negócio. [05-13](05-13-SUMMARY.md) |
 | Efeitos assíncronos | Teclado, foco e estados de confirmação e incerteza. [05-21](05-21-SUMMARY.md) · [05-23](05-23-SUMMARY.md) · [05-24](05-24-SUMMARY.md) |
 | Manual e navegação | Tipografia, paleta, assinatura, símbolo e contraste medidos no Chromium sobre a prévia PostgreSQL. [05-25](05-25-SUMMARY.md) |
+| Leitura de e-mail após uma resposta bloqueada | O assunto recebido e o estado de bloqueio permanecem localizáveis por teclado a 390 px. [05-26](05-26-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)
