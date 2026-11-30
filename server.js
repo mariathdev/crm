@@ -225,6 +225,7 @@ const assets = {
   '/agents.js': ['agents.js', 'text/javascript; charset=utf-8'],
   '/agents.css': ['agents.css', 'text/css; charset=utf-8'],
   '/workflows.js': ['workflows.js', 'text/javascript; charset=utf-8'],
+  '/workflow-local-plan.js': ['workflow-local-plan.js', 'text/javascript; charset=utf-8'],
   '/workflows.css': ['workflows.css', 'text/css; charset=utf-8'],
   '/brand/crm-logo.svg': ['brand/crm-logo.svg', 'image/svg+xml'],
   '/brand/crm-logo-dark.svg': ['brand/crm-logo-dark.svg', 'image/svg+xml'],

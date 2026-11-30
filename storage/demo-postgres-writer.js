@@ -759,6 +759,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           throw new RequestError(409,'Escolha um contato criado na conversa de demonstração.');
         }
         return workflowDrafts.runLocalInTransaction(tx,workspaceId,actor,command,{
+          lead,
           editLabels:(step,execution)=>display.editLabels(tx,workspaceId,command.leadId,actor.id,step,execution),
           async moveStage(step,commandId) {
             if(step.pipelineId&&step.pipelineId!==lead.pipeline_id){

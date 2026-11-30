@@ -4,7 +4,8 @@ import { operationText } from '../operations-validation.js';
 import { hasPermission } from '../permissions.js';
 import { RequestError } from '../server-utils.js';
 import { prepareWorkflowInput, visibleWorkflow } from '../workflow-access.js';
-import { simulateWorkflowGraph, validateGraph, validateWorkflowTrigger } from '../workflow.js';
+import { conditionMatches, simulateWorkflowGraph, validateGraph, validateWorkflowTrigger } from '../workflow.js';
+import { localWorkflowPlan } from '../public/workflow-local-plan.js';
 import { createRecordEncryption } from './record-encryption.js';
 import { postgresRecordId } from './postgres.js';
 import { readSavedReplyReferences } from './operation-saved-replies.js';
@@ -99,30 +100,6 @@ function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId
       ...(waitCommandId ? [{waitCommandId}] : [])]) };
 }
 
-function localSteps(draft) {
-  const nodes = draft.graph?.nodes ?? [];
-  if (draft.trigger.type !== 'manual' || !nodes.some(node => ['tag','stage'].includes(node.type))
-    || nodes.length > 13 || nodes.some(node => !['delay','tag','stage','stop'].includes(node.type))) {
-    throw new RequestError(409, 'Use um fluxo manual com espera inicial, até dez etiquetas e uma etapa.');
-  }
-  const graph = validateGraph(draft.graph);
-  const byId = new Map(graph.nodes.map(node => [node.id, node]));
-  const steps = [];
-  const first=byId.get(graph.start);
-  const delay=first?.type==='delay' ? first.seconds : null;
-  for (let node = delay===null ? first : byId.get(first.next); node && node.type !== 'stop'; node = byId.get(node.next)) {
-    if(node.type==='delay')throw new RequestError(409,'Coloque uma única espera no começo do fluxo.');
-    if (node.type==='tag' && (!node.label.isWellFormed() || /[\u0000-\u001f\u007f]/.test(node.label))) {
-      throw new RequestError(400, 'Informe etiquetas válidas no fluxo.');
-    }
-    steps.push(node);
-  }
-  const tagSteps = steps.filter(node => node.type==='tag').length;
-  const stageSteps = steps.length - tagSteps;
-  if (!steps.length || tagSteps>10 || stageSteps>1) throw new RequestError(409,'Use até dez etiquetas e uma etapa por execução.');
-  return { steps, tagSteps, stageStep:stageSteps===1,delay };
-}
-
 function requireLocalEffects(member, { tags, stage }) {
   if (tags && !hasPermission(member, 'tags.manage')) throw new RequestError(403,'Seu acesso não permite aplicar etiquetas por automação.');
   if (stage && !hasPermission(member, 'leads.edit')) throw new RequestError(403,'Seu acesso não permite mover a etapa por automação.');
@@ -161,7 +138,7 @@ export function createOperationWorkflowDrafts(keyProvider) {
     latestLocalWaitCommand(tx,workspaceId,actor,{id,version,leadId}) {
       return waits.latestCommand(tx,workspaceId,{id,revision:String(version),leadId:postgresRecordId(leadId),actorId:actor.id});
     },
-    async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { editLabels, moveStage },
+    async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { lead, editLabels, moveStage },
       {pending=null,replayOnly=false}={}) {
       if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite executar automações.');
       const requested = { id, revision: String(version), leadId: postgresRecordId(leadId), commandId, actorId: member.id };
@@ -196,8 +173,15 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const row = await read(tx, workspaceId, id);
       if (!row || row.retired) throw unavailable();
       if (row.revision !== requested.revision) throw new RequestError(409, 'A automação mudou. Reabra o rascunho.');
-      const {steps,tagSteps,stageStep,delay}=localSteps(decodeDetails(await open(workspaceId, row)));
-      const rights={tags:tagSteps>0,stage:stageStep};
+      const draft = decodeDetails(await open(workspaceId, row));
+      const plan = draft.trigger.type === 'manual' ? localWorkflowPlan(draft.graph) : null;
+      if (!plan) throw new RequestError(409,
+        'Use uma espera ou condição inicial, com até dez etiquetas e uma etapa em cada caminho.');
+      validateGraph(draft.graph);
+      if (!plan.fieldsComplete) throw new RequestError(400, 'Informe etiquetas válidas no fluxo.');
+      const { condition, delay, paths } = plan;
+      const { steps, tagSteps, tags, stage: stageStep } = paths[condition && !conditionMatches(condition, lead, {}) ? 1 : 0];
+      const rights = { tags, stage: stageStep };
       requireLocalEffects(member,rights);
       if(delay!==null&&!pending){
         const wait=await waits.enqueue(tx,workspaceId,requested,{...rights,seconds:delay},Date.now());

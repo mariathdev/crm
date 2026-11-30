@@ -275,8 +275,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         stage_effects = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_contact_stage_moves ")
                          and re.search(rb", '[0-9a-f-]{36}'\);\r?\n$", line)]
-        if len(stage_effects) != 2:
-            raise RuntimeError("A cópia precisa conter as duas movimentações comerciais produzidas por automação.")
+        if len(stage_effects) < 2:
+            raise RuntimeError("A cópia precisa conter as movimentações comerciais produzidas por automação.")
         try:
             run(*restore, input=dump.replace(stage_effects[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as failure:
@@ -288,8 +288,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         stage_only_receipt = [line for line in dump.splitlines(keepends=True)
                               if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                               and line.split(b", ", 6)[1] in stage_commands
-                              and line.split(b", ", 6)[5] == b"NULL"]
-        if len(stage_only_receipt) != 1:
+                              and line.split(b", ", 6)[5] == b"NULL"
+                              and line.rstrip().endswith(b", NULL);")]
+        if not stage_only_receipt:
             raise RuntimeError("A cópia precisa identificar a movimentação de automação sem etiquetas.")
         try:
             run(*restore, input=dump.replace(stage_only_receipt[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)

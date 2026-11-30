@@ -1760,6 +1760,19 @@
       "priority": 137,
       "passes": true,
       "notes": "Plano 07-12. Ensaio no PostgreSQL e três provas independentes da orquestração. A recuperação seletiva da entrada nativa exige referências adicionais."
+    },
+    {
+      "id": "MIG-77",
+      "title": "Escolher uma ramificação inicial no fluxo manual PostgreSQL",
+      "description": "Usar etiqueta, etapa ou funil atuais e aplicar somente os efeitos autorizados do caminho selecionado.",
+      "acceptanceCriteria": [
+        "Validar ambos os caminhos, preservar o contrato dos fluxos lineares e bloquear um ramo incompleto.",
+        "Reautorizar os efeitos na mesma transação que mantém o recibo e o estado comercial.",
+        "Confirmar no navegador a execução e a repetição no mesmo recibo, inclusive após restauro."
+      ],
+      "priority": 138,
+      "passes": true,
+      "notes": "Plano 04-79. Corte integrado, Chromium 1440 e 390 px e 54 testes de revisão independente, com sondagens de autorização e replay."
     }
   ]
 }
