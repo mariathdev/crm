@@ -58,7 +58,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
            whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False,
-           imap_inbound_only=False):
+           imap_inbound_only=False, oauth_authorization_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -1606,6 +1606,32 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password},
                           after=("PostgreSQL: sessoes de WhatsApp prontas para exportacao.", restore_whatsapp_sessions))
 
+    def restore_oauth_authorization():
+        tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership", "oauth_authorization_states")
+        dump = run("exec", "-T", "--user", "postgres", "postgres-fixture",
+                   "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_oauth_state_fixture",
+                   "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
+        counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
+        markers = (b"OAUTH_STATE_SYNTHETIC_CODE", b"issuer.oauth.example.test", b"crm.oauth.example.test")
+        if counts != [2, 1, 2, 4] or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
+            raise RuntimeError("A cópia precisa de quatro estados OAuth sem valores privados legíveis.")
+        target = "crm_oauth_state_restore"
+        run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("OAuth PostgreSQL: cópia cifrada dos estados efêmeros de duas empresas.", flush=True)
+        run(*psql, "-d", target, "-c", "NOTIFY crm_test_oauth_state_restore_complete")
+
+    def run_oauth_authorization(*, build=False):
+        for database in ("crm_oauth_state_fixture", "crm_oauth_state_restore"):
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            run(*psql, "-d", database, "-c", "TRUNCATE crm.auth_workspace_catalog, crm.auth_identity CASCADE",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            run(*psql, "-d", "postgres", "-c",
+                f"REVOKE ALL ON DATABASE {database} FROM PUBLIC; GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec",
+                           "tests/postgres-oauth-authorization-state.test.js"],
+                          "PostgreSQL: estado OAuth pronto para exportacao.", restore_oauth_authorization)
+
     def restore_ai_agent_archive():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -1920,6 +1946,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE crm_workflow_{domain}{state}_fixture TEMPLATE crm_fixture")
             run_workflow_archive(build=True)
             run_workflow_runs_archive()
+            return
+        if oauth_authorization_only:
+            run_oauth_authorization(build=True)
             return
         if whatsapp_catalog_only:
             for database in ("crm_whatsapp_catalog_fixture", "crm_whatsapp_catalog_restore_fixture"):
@@ -2394,6 +2423,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           WORKFLOW_EVENTS_RESTORE_READY, restore_workflow_events,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run_whatsapp_catalog()
+        run_oauth_authorization()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-ai-agent-archive.test.js"],
                           AI_AGENT_ARCHIVE_RESTORE_READY, restore_ai_agent_archive,
@@ -2423,6 +2453,7 @@ if __name__ == "__main__":
     profile.add_argument("--meeting-archive-only", action="store_true", help="executa a carga e o restauro de transcrições")
     profile.add_argument("--company-archive-only", action="store_true", help="executa a carga e o restauro de perfis e materiais")
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
+    profile.add_argument("--oauth-authorization-only", action="store_true", help="executa a prova do estado OAuth do PostgreSQL")
     profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
     profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
     profile.add_argument("--webauthn-browser-only", action="store_true", help="executa a jornada HTTPS de WebAuthn no PostgreSQL")
@@ -2434,4 +2465,5 @@ if __name__ == "__main__":
            calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
            company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
            whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only,
-           webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only, imap_inbound_only=args.imap_inbound_only)
+           webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only,
+           imap_inbound_only=args.imap_inbound_only, oauth_authorization_only=args.oauth_authorization_only)

@@ -989,3 +989,11 @@ SELECT NOT EXISTS (
   \ir 122-whatsapp-inbox-projection.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (122, 'whatsapp-inbox-projection');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 123
+) AS apply_123 \gset
+\if :apply_123
+  \ir 123-oauth-authorization-state.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (123, 'oauth-authorization-state');
+\endif

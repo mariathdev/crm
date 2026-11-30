@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 189
-  completed_plans: 187
+  total_plans: 190
+  completed_plans: 188
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-12 · estado de autorização OAuth no PostgreSQL
+Plan: 06-13 · jornada de retorno OAuth HTTPS
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-11, 07-01 a 07-21 e 08-01 a 08-09 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-12, 07-01 a 07-21 e 08-01 a 08-09 têm verificação registrada.
 
-Last activity: 2026-11-30 — O PostgreSQL restaurou cinco mensagens de WhatsApp vinculadas ao Inbox.
+Last activity: 2026-11-30 — O PostgreSQL verificou o consumo único e a limpeza do estado OAuth com PKCE.
 
 ## Próxima sessão
 

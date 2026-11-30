@@ -2538,8 +2538,21 @@
         "Conferir cifra e cancelar os estados recuperados."
       ],
       "priority": 197,
+      "passes": true,
+      "notes": "Plano 06-12. PostgreSQL 123, PKCE S256, quatro estados cifrados, duas empresas, consumo único e cancelamento verificados."
+    },
+    {
+      "id": "PROV-13",
+      "title": "Validar o retorno HTTPS do OAuth no CRM",
+      "description": "Ligar a sessão PostgreSQL ao retorno e à troca com um emissor HTTPS local de validação.",
+      "acceptanceCriteria": [
+        "Finalizar no navegador a partir do callback da mesma inscrição.",
+        "Recusar emissor divergente e conclusão de outra empresa.",
+        "Enviar o código apenas ao emissor TLS configurado e retornar uma confirmação sanitizada."
+      ],
+      "priority": 198,
       "passes": false,
-      "notes": "Plano 06-12 em execução com provedor sintético. Conexões comerciais continuam pausadas."
+      "notes": "Plano 06-13 em execução com emissor local de validação."
     }
   ]
 }

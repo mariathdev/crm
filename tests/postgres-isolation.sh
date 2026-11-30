@@ -212,9 +212,9 @@ BEGIN
                       'crm.email_imap_history'::regclass, 'crm.email_imap_lead_links'::regclass,
                       'crm.whatsapp_channel_configuration'::regclass, 'crm.whatsapp_session_state'::regclass,
                       'crm.whatsapp_session_keys'::regclass, 'crm.whatsapp_inbound_pins'::regclass,
-                      'crm.whatsapp_inbound_receipts'::regclass)
+                      'crm.whatsapp_inbound_receipts'::regclass, 'crm.oauth_authorization_states'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 122 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 123 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

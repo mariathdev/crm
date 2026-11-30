@@ -1523,7 +1523,7 @@ server.listen(port,bindAddress,()=>{
    if (outboundRelay) startValidationWorkerLoop(runtime=>runtime.tickOutbound(),'Falha ao conciliar uma tentativa de e-mail.');
    if (conversionRelay) startValidationWorkerLoop(runtime=>runtime.tickAdConversion(),'Falha ao conciliar uma tentativa de conversão.');
    if(auth.tickRecovery)setInterval(()=>{void auth.tickRecovery().catch(()=>console.error('Falha ao processar o aviso de recuperação.'));},1000).unref();
-   setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
+   setInterval(()=>{void demoWriter.purgeExpiredAuthState(auth.allWorkspaces()).catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {
  const workspaces=auth.allWorkspaces?.()||[{id:'default'}];
  for(const item of workspaces){const runtime=getRuntime(item.id);void runtime.restore().catch(()=>console.error('Falha ao restaurar um canal de WhatsApp.'));}
