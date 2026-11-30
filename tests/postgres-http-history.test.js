@@ -1818,6 +1818,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       const leadOnly = await api('/api/auth/login', { email: leadsOnlyEmail, password });
       assert.equal((await api('/api/channels',undefined,leadOnly.cookie)).status,403);
+      assert.equal((await api('/api/channels',{name:'Canal sem permissão'},leadOnly.cookie,
+        {'Idempotency-Key':randomUUID()})).status,403);
       const peerSession=await api('/api/auth/login',{email:ownerEmail,password});
       const inPeer=await api('/api/accounts/switch',{workspaceId:provisioned.id},peerSession.cookie);
       assert.equal(inPeer.status,200,inPeer.body);
@@ -5226,7 +5228,7 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   const channels = await api('/api/channels', undefined, owner.cookie);
   assert.equal(channels.status, 200, channels.body);
   assert.deepEqual(JSON.parse(channels.body), { channels: [], defaultChannelId: null,
-    historicalDefaultChannelId:null,archiveOnly:true,needsReview:false });
+    historicalDefaultChannelId:null,archiveOnly:true,needsReview:false,canConfigure:true });
   const channelStatus = await api('/api/channel', undefined, owner.cookie);
   assert.deepEqual(JSON.parse(channelStatus.body), { state: 'offline', channelId: null, onlineCount: 0, totalChannels: 0,archiveOnly:true });
   assert.equal((await api('/api/channel?channelId=numero-arquivado&pairing=1', undefined, owner.cookie)).status, 404);

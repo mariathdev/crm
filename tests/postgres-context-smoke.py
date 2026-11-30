@@ -194,6 +194,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run(*psql, "-d", "postgres", "-c",
             f"REVOKE ALL ON DATABASE {target} FROM PUBLIC, crm_runtime; ALTER DATABASE {target} ALLOW_CONNECTIONS true")
         restore_native_imap_history(target)
+        restore_whatsapp_configuration(target)
         run(*psql, "-d", target, "-c",
             "INSERT INTO crm.auth_recovery_requests (id,subject_digest,state,created_at,envelope_version,key_id,nonce,tag,ciphertext) "
             "VALUES (gen_random_uuid(),repeat('1',64),'queued',(extract(epoch from now())*1000)::bigint,"
@@ -207,6 +208,26 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         else:
             raise RuntimeError("A conexão sem exclusividade alterou a autenticação restaurada.")
         run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+
+    def restore_whatsapp_configuration(target):
+        table = "crm.whatsapp_channel_configuration"
+        dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
+                   "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
+                   f"--table={table}", stdout=subprocess.PIPE).stdout
+        marker = b"WA_DATABASE_SYNTHETIC"
+        if dump.count(f"INSERT INTO {table} ".encode()) != 2 or marker in dump or marker.hex().encode() in dump.lower():
+            raise RuntimeError("A cópia dos canais não preservou duas configurações cifradas.")
+        run(*psql, "-d", target, "--single-transaction", "-f", "-",
+            input=f"DELETE FROM {table};\n".encode() + dump, stdout=subprocess.PIPE)
+        affected = run(*psql, "-d", target, "-qAt", "-c", f"""SET ROLE crm_runtime;
+            SELECT set_config('crm.workspace_id', 'default', false);
+            WITH copies AS (SELECT workspace_id FROM {table}),
+              changed AS (UPDATE {table} SET tag=tag RETURNING workspace_id)
+            SELECT (SELECT count(*) FROM copies) || ':' || (SELECT count(*) FROM changed);""",
+            stdout=subprocess.PIPE).stdout.splitlines()
+        if affected[-1] != b"1:0":
+            raise RuntimeError("O papel de runtime sem exclusividade obteve acesso indevido ao catálogo.")
+        print("WhatsApp PostgreSQL: cópia preservou duas configurações cifradas e o isolamento.", flush=True)
 
     def restore_native_imap_history(target):
         tables = ("email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_imap_lead_links")

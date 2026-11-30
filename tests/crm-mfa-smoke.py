@@ -796,6 +796,65 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
     return workspace, detail_path, attachment_path, contact['id'], created_id
 
 
+def check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, peer, certificate):
+    with crm(directory, backend, origin, postgres=True):
+        page.set_viewport_size({'width': 390, 'height': 844})
+        page.goto(origin + '/')
+        page.evaluate("async () => { await window.crmAccessReady; return window.openAccountCenter('channels'); }")
+        modal = page.locator('#account-center')
+        form = modal.locator('.ac-channel-create')
+        form.get_by_role('textbox').fill('WA_DATABASE_SYNTHETIC_ALPHA')
+        form.get_by_role('button', name='Adicionar número').press('Enter')
+        card = modal.locator('.ac-channel-card').filter(has_text='WA_DATABASE_SYNTHETIC_ALPHA')
+        expect(card).to_be_visible()
+        expect(card.get_by_role('button', name='Conectar', exact=True)).to_have_count(0)
+        card.get_by_role('button', name='Renomear').press('Enter')
+        rename = page.get_by_role('dialog', name='Como identificar este número?')
+        expect(rename.get_by_role('textbox')).to_have_value('WA_DATABASE_SYNTHETIC_ALPHA')
+        page.evaluate("document.dispatchEvent(new Event('crm:permissions-changed'))")
+        expect(rename).to_have_count(0)
+        expect(card).to_be_visible()
+        alpha = next(item['id'] for item in api(owner, origin, '/channels')['channels'] if item.get('native'))
+        second = str(uuid4())
+        beta = '/channels/' + second
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            # Independent HTTP connections use the same authorized browser session.
+            def create():
+                from urllib.request import Request, urlopen
+                headers = {'Origin': origin, 'Content-Type': 'application/json', 'Idempotency-Key': second,
+                           'Cookie': '; '.join(f"{c['name']}={c['value']}" for c in saved_cookies)}
+                request = Request(origin + '/api/channels', b'{"name":"WA_DATABASE_SYNTHETIC_BETA"}', headers)
+                with urlopen(request, context=trusted, timeout=10) as response:
+                    return response.status, json.load(response)['id']
+
+            saved_cookies = owner.cookies(origin)
+            trusted = ssl.create_default_context(cadata=certificate)
+            first_call = executor.submit(create)
+            second_call = executor.submit(create)
+            assert first_call.result() == second_call.result() == (201, second)
+        api(owner, origin, '/channels', 409, data={'name': 'WA_CONFLICT_SYNTHETIC'}, command_id=second)
+        api(owner, origin, beta, data={'name': 'WA_DATABASE_SYNTHETIC_RENAMED', 'isDefault': True}, method='PATCH')
+        assert api(owner, origin, '/channel')['channelId'] == second
+        api(owner, origin, beta, data={'paused': True}, method='PATCH')
+        assert api(owner, origin, '/channels')['defaultChannelId'] == alpha
+        api(owner, origin, beta, 409, data={'isDefault': True}, method='PATCH')
+        api(owner, origin, beta, data={'paused': False, 'isDefault': True}, method='PATCH')
+        api(owner, origin, beta, method='DELETE')
+        api(owner, origin, beta, method='DELETE')
+        assert api(owner, origin, '/channels')['defaultChannelId'] == alpha
+        assert all(item['id'] != second for item in api(owner, origin, '/channels')['channels'])
+        assert api(owner, origin, beta)['archived']
+        api(owner, origin, '/channels/' + alpha + '/connect', 409, data={})
+        api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+        api(owner, origin, beta, 404)
+        api(owner, origin, beta, 404, data={'name': 'WA_UNSCOPED_SYNTHETIC'}, method='PATCH')
+        api(owner, origin, '/channels', 201, data={'name': 'WA_DATABASE_SYNTHETIC_PEER'}, command_id=second)
+        assert api(owner, origin, beta)['name'] == 'WA_DATABASE_SYNTHETIC_PEER'
+        api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+        assert api(owner, origin, beta)['name'] == 'WA_DATABASE_SYNTHETIC_RENAMED'
+    print('WhatsApp PostgreSQL: cadastro, repetição concorrente, padrão, pausa, arquivo e duas empresas verificados.')
+
+
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
     name = 'Espera recuperada em validação'
     label = 'Retomada confirmada'
@@ -1092,7 +1151,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
             assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
-                                                  'authenticationPrepared': True,
+                                                  'authenticationPrepared': True, 'whatsappCatalogs': 2,
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
                                                            'earlierGenerations': 0, 'verifiedMessages': 4}}
         assert not capture.exists()
@@ -1118,8 +1177,15 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                 assert len(api(owner, origin, '/auth/mfa/credentials')['credentials']) == 1 and len(sink.messages) == 2
                 reviewed = next(item for item in api(owner, origin, '/team/invitations')['invitations'] if item['id'] == invitation_id)
                 assert reviewed['status'] == 'revoked' and reviewed['deliveryStatus'] == 'sent'
+                restored_channels = api(owner, origin, '/channels?includeArchived=1')
+                restored_native = {item['name']: item for item in restored_channels['channels'] if item.get('native')}
+                assert restored_native['WA_DATABASE_SYNTHETIC_RENAMED']['archived']
+                assert restored_native['WA_DATABASE_SYNTHETIC_ALPHA']['isDefault']
+                assert restored_channels['archiveOnly']
                 workspace, detail_path, attachment_path, contact_id, created_id = imap_link
                 api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+                assert any(item['name'] == 'WA_DATABASE_SYNTHETIC_PEER' and item['isDefault']
+                           for item in api(owner, origin, '/channels')['channels'])
                 assert api(owner, origin, detail_path)['message']['leadId'] == contact_id
                 created = api(owner, origin, '/leads/' + str(created_id))['lead']
                 assert created['email'] == 'novo-imap@example.test' and created['pipeline_id']
@@ -1499,6 +1565,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_workflow_resume(origin, directory, backend, owner, page, new_password)
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
         imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
+        check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, imap_link[0], certificate)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:

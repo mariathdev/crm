@@ -2449,6 +2449,32 @@
       "priority": 190,
       "passes": true,
       "notes": "Plano 06-11. Três janelas TLS, lacuna, reinício, repetição e Chromium confirmados. Ensaio PostgreSQL integrado encerrou com código zero."
+    },
+    {
+      "id": "MIG-102",
+      "title": "Configurar os canais de WhatsApp no PostgreSQL",
+      "description": "Usar o catálogo nativo cifrado para configurar canais e manter o histórico acessível enquanto o pareamento aguarda homologação.",
+      "acceptanceCriteria": [
+        "Conservar canais, padrão, pausa e arquivo por empresa.",
+        "Repetir o cadastro sem duplicação e negar alteração por outro espaço de trabalho.",
+        "Validar RLS, restauração e ausência de dependência do banco histórico."
+      ],
+      "priority": 191,
+      "passes": true,
+      "notes": "Plano 04-104. Catálogo PostgreSQL 119, dois espaços, cópia cifrada, Chromium e isolamento SQL passaram."
+    },
+    {
+      "id": "MIG-103",
+      "title": "Persistir sessões de WhatsApp cifradas no PostgreSQL",
+      "description": "Verificar o armazenamento das credenciais e do material do protocolo com exclusividade e pausa na restauração.",
+      "acceptanceCriteria": [
+        "Usar o codec binário do adaptador e preservar credenciais e chaves após reinício.",
+        "Impedir gravações do adaptador substituído e separar as empresas.",
+        "Restaurar a sessão suspensa e verificar o envelope antes da retomada."
+      ],
+      "priority": 192,
+      "passes": false,
+      "notes": "Plano 04-105 em execução com chaves sintéticas. O pareamento comercial continua pausado."
     }
   ]
 }

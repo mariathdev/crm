@@ -30,6 +30,7 @@ import { validationImapAccountId } from './email-imap-validation-profile.js';
 import { canReadMailbox } from '../workspace-service-access.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
+import { createWhatsAppChannelConfiguration } from './whatsapp-channel-configuration.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createAdConversionIntents } from './ad-conversion-intents.js';
 import { createAdConversionDispatch } from './ad-conversion-dispatch.js';
@@ -171,6 +172,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT email_imap_origin_id FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.whatsapp_channel_configuration LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
@@ -283,6 +285,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const archivedEmail = createArchivedEmailReader(keyProvider);
   const outboundEmail = createEmailOutbound({ pool: writerPool, keyProvider, relay: outboundRelay });
   const inboundEmail = createEmailImapInbound({ pool: writerPool, keyProvider });
+  const whatsappConfiguration = createWhatsAppChannelConfiguration(keyProvider);
   const imapHistory = createEmailImapHistory(keyProvider, inboundEmail);
   const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
   const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
@@ -456,6 +459,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           (await tx.query('SELECT 1 FROM crm.email_archived_lead_links WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasEmailLinks) throw Object.assign(new Error('Os vínculos de e-mail exigem conciliação antes do retorno.'),
           { code: 'DEMO_EMAIL_LINK_RETURN_UNAVAILABLE' });
+        const configuredChannels = await withWorkspaceTransaction(writerPool, id, tx =>
+          whatsappConfiguration.list(tx, id, { includeArchived: true }));
+        if (configuredChannels) throw Object.assign(new Error('Os canais de WhatsApp exigem conciliação antes do retorno.'),
+          { code: 'WHATSAPP_CONFIGURATION_RETURN_UNAVAILABLE' });
         const hasSessions = await withWorkspaceTransaction(writerPool,id,async tx =>
           (await tx.query('SELECT 1 FROM crm.inbox_native_handling_heads WHERE workspace_id=$1 LIMIT 1',[id])).rowCount===1);
         if (hasSessions) throw Object.assign(new Error('As sessões de atendimento exigem conciliação antes do retorno.'),
@@ -471,14 +478,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async prepareRestoredAuth() {
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked, outboundHeld, imap } = await withPostgresTransaction(writerPool, async tx => {
+      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
-        let outboundHeld = 0;
+        let outboundHeld = 0, whatsappCatalogs = 0;
         const imap = { verifiedGenerations: 0, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 0 };
         const imapEncryption = createRecordEncryption(keyProvider);
         for (const { id } of identity.allWorkspaces()) {
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
           const imapProof = await verifyEmailImapRestore(tx, imapEncryption, id);
+          if (await whatsappConfiguration.list(tx, id, { includeArchived: true })) whatsappCatalogs++;
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
           outboundHeld += await outboundEmail.prepareRestore(tx, id);
@@ -501,11 +509,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked, outboundHeld, imap };
+        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
       return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true,
-        ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}) };
+        ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}),
+        ...(whatsappCatalogs ? { whatsappCatalogs } : {}) };
     },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
@@ -630,6 +639,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (imapValidation && method === 'POST' && path === `/api/email/accounts/${validationImapAccountId}/sync`) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
+      if (method === 'POST' && path === '/api/channels') return;
+      if (['PATCH', 'DELETE'].includes(method) && /^\/api\/channels\/[a-f0-9-]{36}$/.test(path)) return;
       if (['PATCH','PUT'].includes(method) && /^\/api\/email\/messages\/[a-f0-9-]{36}\/link$/.test(path)) return;
       if (method==='POST' && /^\/api\/email\/messages\/[a-f0-9-]{36}\/create-lead$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
@@ -1100,8 +1111,24 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readOfflineWhatsAppCatalog(options,requireViewer) {
           return withWorkspaceTransaction(reportPool,workspaceId,async tx=>{
             await requireViewer(tx);
-            return readOfflineWhatsAppCatalog(tx,keyProvider,workspaceId,options);
+            const historical = await readOfflineWhatsAppCatalog(tx, keyProvider, workspaceId, options);
+            const local = await whatsappConfiguration.list(tx, workspaceId, options);
+            return local ? { ...historical, defaultChannelId: local.defaultChannelId,
+              channels: [...local.channels, ...historical.channels] } : historical;
           },{readOnlySnapshot:true});
+        },
+        async mutateWhatsAppConfiguration(command, requireManager) {
+          const channel = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            await requireManager(tx);
+            const archived = command.action === 'create'
+              ? await readOfflineWhatsAppCatalog(tx, keyProvider, workspaceId, { includeArchived: true }) : null;
+            const historicalIds = new Set(archived?.channels.map(item => item.id));
+            const result = await whatsappConfiguration.mutate(tx, workspaceId, command, historicalIds);
+            await requireManager(tx);
+            return result;
+          });
+          publishUpdate();
+          return channel;
         },
         readPipelineRoutingArchive(input, requireViewer) {
           return withWorkspaceTransaction(reportPool, workspaceId, async tx => {

@@ -957,3 +957,11 @@ SELECT NOT EXISTS (
   \ir 118-email-imap-contact-origin.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (118, 'email-imap-contact-origin');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 119
+) AS apply_119 \gset
+\if :apply_119
+  \ir 119-whatsapp-channel-configuration.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (119, 'whatsapp-channel-configuration');
+\endif

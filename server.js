@@ -1165,18 +1165,35 @@ const server=createServer(async(request,response)=>{
     const channelMatch=/^\/api\/channels\/([a-zA-Z0-9-]+)(?:\/(connect|disconnect))?$/.exec(path);
     if(runtime.readOfflineWhatsAppCatalog&&method==='GET'&&(path==='/api/channels'||path==='/api/channel'||channelMatch&&!channelMatch[2])){
       const listing=path==='/api/channels';
-      const selectedId=channelMatch?.[1]??params.get('channelId');
+      let selectedId=channelMatch?.[1]??params.get('channelId');
       const result=await runtime.readOfflineWhatsAppCatalog({includeArchived:listing?params.get('includeArchived')==='1':Boolean(selectedId)},async tx=>{
         const member=await currentMember(request,tx);
         enforceRoutePermissions({user:member,path,method,params});
       });
       await currentMember();
-      if(listing)return json(response,200,result);
+      if(listing) {
+        const canConfigure = hasPermission(user, 'channels.manage');
+        return json(response, 200, canConfigure ? { ...result, canConfigure } : result);
+      }
+      selectedId ??= result.defaultChannelId;
       const channel=selectedId&&result.channels.find(item=>item.id===selectedId);
       if(selectedId&&!channel)throw new RequestError(404,'Número de WhatsApp não encontrado.');
       if(channelMatch)return json(response,200,{...channel,archiveOnly:true});
       return json(response,200,{state:'offline',...channel,channelId:selectedId,onlineCount:0,
         totalChannels:result.channels.filter(item=>!item.archived).length,archiveOnly:true});
+    }
+    if (runtime.mutateWhatsAppConfiguration && (path === '/api/channels' && method === 'POST'
+      || channelMatch && !channelMatch[2] && ['PATCH', 'DELETE'].includes(method))) {
+      const action = method === 'POST' ? 'create' : method === 'DELETE' ? 'archive' : 'update';
+      const id = action === 'create' ? request.headers['idempotency-key'] : channelMatch[1];
+      const input = action === 'archive' ? {} : await readWorkspaceJson(request, 2048);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new RequestError(400, 'Informe os dados do canal.');
+      const channel = await runtime.mutateWhatsAppConfiguration({ action, id, input }, async tx => {
+        const member = await currentMember(request, tx);
+        enforceRoutePermissions({ user: member, path, method, params });
+      });
+      await currentMember();
+      return json(response, action === 'create' ? 201 : 200, channel);
     }
     if (path === '/api/channels') {
       if(method==='GET')return json(response,200,{channels:pool.listChannels({includeArchived:params.get('includeArchived')==='1'}),defaultChannelId:pool.defaultId()});

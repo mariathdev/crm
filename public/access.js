@@ -22,7 +22,6 @@ function mapControls() {
     ['#nav-email','email.view'],['#nav-calendar','calendar.view'],['#nav-tasks','tasks.view'],['#nav-company','company.view'],
     ['#nav-team', 'team.view'], ['#nav-resources', 'quickReplies.manage'],
     ['#edit-pipeline,#pipeline-editor', 'pipeline.manage'], ['#demo-button,#try-demo,#help-demo,#demo-form', 'leads.create'],
-    ['#channel-button,#channel-cta,#empty-connect,#integration-connect,[data-setup="channel"]', 'channels.view'],
     ['#connect,#fresh-connect', 'channels.manage'], ['#integration-ai,[data-setup="ai"]', 'ai.view'],
     ['[data-setup="automation"]', 'automations.view'], ['#label-form', 'tags.manage'],
     ['#reply-form,#reply-channel-row,#use-draft,#open-schedules,#schedule-dialog', 'inbox.reply'],
@@ -37,11 +36,13 @@ function mapControls() {
     ['#workflows-workspace .wf-inspector .wf-text-button', 'ai.view'],
     ['#dashboard-workspace .dash-header-actions > .dash-primary', 'dashboard.export'],
     ['#agents-workspace', 'ai.view'], ['#workflows-workspace', 'automations.view'], ['#dashboard-workspace', 'dashboard.view'], ['#team-workspace', 'team.view'],
-    ['[data-account-tab="channels"]', 'channels.view'], ['[data-account-tab="team"]', 'team.view'], ['[data-account-tab="tracking"]', 'tracking.view'],
+    ['[data-account-tab="team"]', 'team.view'], ['[data-account-tab="tracking"]', 'tracking.view'],
     ['#account-center .ac-channel-actions,#account-center .ac-channel-create,.ac-pair-actions .primary,.ac-rename form', 'channels.manage'],
     ['#account-center .ac-member-actions select,#account-center .ac-member-actions button', 'team.manage'],
     ['#lead-profile .lead-traffic-editor', 'tracking.manage']
   ]) annotate(selector, capability);
+  annotate('#channel-button,#channel-cta,#empty-connect,#integration-connect,[data-setup="channel"],[data-account-tab="channels"]',
+    'channels.view channels.manage',undefined,true);
   annotate('#nav-integrations,#integration-connect-workspace','integrations.view integrations.manage',undefined,true);
   annotate('#nav-ads-conversions,#ads-conversions-workspace','ads.view ads.manage',undefined,true);
   annotate('#inbox,#board,#overview,.workspace > .intro,.workspace > .toolbar,#history-status', 'inbox.view leads.view', undefined, true);
