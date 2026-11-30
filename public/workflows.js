@@ -29,7 +29,6 @@ function textarea(value = '', placeholder = '', rows = 4) { const e = make('text
 async function api(path, method = 'GET', data, extraHeaders = {}) {
  const headers = data === undefined ? extraHeaders : { ...extraHeaders, 'Content-Type': 'application/json' };
  const response = await fetch('/api' + path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
- if (response.status === 401) { location.assign('/login'); throw new Error('Entre novamente para continuar.'); }
  let result; try { result = await response.json(); } catch { throw new Error('O servidor não respondeu como esperado.'); }
  if (!response.ok) throw new Error(result.error || result.message || 'Não foi possível concluir esta ação.');
  return result;

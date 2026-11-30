@@ -49,7 +49,6 @@ async function api(path, method='GET', body) {
   const response=await fetch('/api'+path,{method,credentials:'same-origin',...(body!==undefined?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
   let result;
   try{result=await response.json();}catch{throw new Error('O servidor não retornou uma resposta válida. Tente novamente.');}
-  if(response.status===401&&result.code==='authentication_required'){location.assign('/login');throw new Error('Entre novamente para continuar.');}
   if(!response.ok){const error=new Error(result.error||'Não foi possível concluir esta ação.');error.status=response.status;error.code=result.code;throw error;}
   return result;
 }

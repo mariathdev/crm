@@ -986,8 +986,28 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     company = page.locator('#account-center .ac-row').filter(has_text=default_name)
                     switch_company = company.get_by_role('button', name='Acessar conta')
                     expect(switch_company).to_be_visible()
-                    switch_company.press('Enter')
+                    switch_url=origin+'/api/accounts/switch'
+                    stale_url=origin+'/api/board?check=previous-company'
+                    stale_requests,delivered,navigations=[],[],[]
+                    page.route(stale_url,lambda route:stale_requests.append(route))
+                    page.on('framenavigated',lambda frame:navigations.append(frame.url) if frame==page.main_frame else None)
+
+                    def release_previous_request(switch):
+                        stale_requests[0].fulfill(status=401,json={'code':'authentication_required','error':'Sessão anterior'})
+                        delivered.append(True)
+                        page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                        switch.continue_()
+
+                    with page.expect_request(stale_url):
+                        page.evaluate("() => { void fetch('/api/board?check=previous-company'); }")
+                    page.route(switch_url,release_previous_request)
+                    with page.expect_response(switch_url) as switched:
+                        switch_company.press('Enter')
+                    assert delivered==[True]
+                    assert switched.value.status==200
                     expect(menu).to_contain_text(default_name)
+                    assert api(owner,origin,'/auth/me')['user']['workspaceId']=='default'
+                    assert all(urlsplit(url).path!='/login' for url in navigations)
                     page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
                     expect(page.get_by_role('heading', name='Recepcao de validacao 1')).to_have_count(0)
                     expect(page.get_by_role('link', name=re.compile('nota.html'))).to_have_count(0)

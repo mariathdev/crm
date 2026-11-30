@@ -31,7 +31,6 @@ function dateLabel(value, year = false) { const date = /^\d{4}-\d{2}-\d{2}$/.tes
 async function api(path, signal) {
  const response = await fetch('/api' + path, { credentials: 'same-origin', signal });
  const result = await response.json().catch(() => null);
- if (response.status === 401 && result?.code === 'authentication_required') { location.assign('/login'); throw new Error('Entre novamente para continuar.'); }
  if (!response.ok) throw new Error(result?.error || 'Não foi possível carregar os indicadores.');
  return result;
 }
@@ -300,7 +299,7 @@ async function exportPdf() {
  const selected = {...appliedFilters}; pdfBusy=true;pdfButton.disabled=true;pdfButton.setAttribute('aria-busy','true');pdfController?.abort();pdfController=new AbortController();showError();
  try {
   const response = await fetch('/api/dashboard/export.pdf?'+new URLSearchParams({...selected,timezone:zone}),{credentials:'same-origin',cache:'no-store',signal:pdfController.signal});
-  if (!response.ok) { const error=await response.json().catch(()=>null);if(response.status===401&&error?.code==='authentication_required')location.assign('/login');throw new Error(error?.error||'Não foi possível gerar o PDF.'); }
+  if (!response.ok) { const error=await response.json().catch(()=>null);throw new Error(error?.error||'Não foi possível gerar o PDF.'); }
   if (!response.headers.get('content-type')?.toLowerCase().includes('application/pdf')) throw new Error('O servidor não retornou um arquivo PDF válido.');
   const blob=await response.blob(),url=URL.createObjectURL(blob),link=el('a');link.href=url;link.download=`Follow-Leadz-Dashboard-${selected.from}-${selected.to}.pdf`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   feedback.hidden=false;feedback.classList.remove('is-error');feedback.textContent='PDF gerado com os filtros e acessos deste dashboard.';

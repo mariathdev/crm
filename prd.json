@@ -3058,8 +3058,8 @@
         "Confirmar o isolamento da caixa depois da troca."
       ],
       "priority": 237,
-      "passes": false,
-      "notes": "Plano 05-29. CI 46489320825 registrou regressão na caixa; correção e reteste em andamento."
+      "passes": true,
+      "notes": "Plano 05-29. Regressão Chromium com 401 entregue durante a troca. A aba abriu a empresa de destino sem passar pelo login e a caixa recusou o conteúdo da origem."
     }
   ]
 }

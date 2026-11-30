@@ -2,7 +2,7 @@ import { workspaceLoginUrl } from './auth-webauthn.js';
 
 // Bind every request to the identity this tab rendered. Stale tabs fail closed.
 const originalFetch = window.fetch.bind(window);
-let renderedIdentity, currentUser, refreshing, redirectingToLogin = false;
+let renderedIdentity, currentUser, refreshing, switching, redirectingToLogin = false;
 const roles = { atendente: 'Atendente', sdr: 'SDR', comercial: 'Comercial', closer: 'Closer', administrador: 'Administrador', gerente: 'Gerente', regional: 'Regional' };
 export function reauthenticate(workspaceId = renderedIdentity?.workspaceId) {
   if (redirectingToLogin) return;
@@ -25,7 +25,14 @@ function renderIdentity(user) {
   document.documentElement.dataset.userRole = user.jobRole || '';
 }
 async function readSession(initial = false, reason = 'refresh') {
-  const response = await originalFetch('/api/auth/me', { cache: 'no-store', credentials: 'same-origin' });
+  const beforeSwitch = switching;
+  if (beforeSwitch) await beforeSwitch;
+  const sessionRequest = () => originalFetch('/api/auth/me', { cache: 'no-store', credentials: 'same-origin' });
+  let response = await sessionRequest();
+  if (response.status === 401 && beforeSwitch !== switching) {
+    await switching;
+    response = await sessionRequest();
+  }
   if (!response.ok) {
     if (response.status === 401) reauthenticate();
     throw new Error('Não foi possível verificar seu acesso. Tente novamente.');
@@ -64,13 +71,18 @@ window.fetch = async (input, options = {}) => {
     if (renderedIdentity) { headers.set('x-workspace-id', renderedIdentity.workspaceId); headers.set('x-user-id', renderedIdentity.id); }
     next = { ...options, headers };
   }
-  const response = await originalFetch(input, next);
+  const method = options.method ?? (input instanceof Request ? input.method : 'GET');
+  const audienceSwitch = localApi && method.toUpperCase() === 'POST'
+    && ['/api/accounts/switch', '/api/auth/switch-user'].includes(url.pathname);
+  const request = originalFetch(input, next);
+  if (audienceSwitch) switching = request.then(() => {}, () => {});
+  const response = await request;
   if (localApi && [401, 403, 409].includes(response.status)) {
     const issue = await response.clone().json().catch(() => null);
-    if (response.status === 401 && issue?.code === 'authentication_required') reauthenticate();
-    else if (response.status === 409 && ['workspace_changed', 'session_changed'].includes(issue?.code)) {
-      reloadForAudienceChange();
-    } else if (response.status === 403) {
+    const sessionChanged = response.status === 401 && issue?.code === 'authentication_required'
+      || response.status === 409 && ['workspace_changed', 'session_changed'].includes(issue?.code);
+    if (sessionChanged) void window.crmRefreshSession({ reason: issue.code }).catch(() => {});
+    else if (response.status === 403) {
       document.dispatchEvent(new CustomEvent('crm:access-denied', { detail: { code: issue?.code, message: issue?.error || 'Seu acesso não permite esta ação.' } }));
       // Update affordances, but never replay the denied action or its payload.
       void window.crmRefreshSession({ reason: 'forbidden' }).catch(() => {});

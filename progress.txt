@@ -1276,3 +1276,6 @@ O CI 46486644822 aprovou 28b7d80. A VPS autenticou a distribuição e a imagem L
 
 2026-11-29 | Fase 6 e JOB-01 | PROV-27 aceito
 O destino PostgreSQL 136 conservou a pausa em um reenvio assinado. O Chromium reautenticou WebAuthn e provou as recusas de modo, geração e perfil. Duas confirmações simultâneas deram um comando, uma repetição e um efeito persistido após reiniciar. O corte de duas empresas no esquema 136 saiu com código zero. Próxima ação. Concluir o tratamento da resposta 401 antiga no 05-29 e conectar a mesma retomada ao editor no 05-28.
+
+2026-11-29 | Fase 5, IDT-02 e INB-01 | QA-29 aceito
+A correção centraliza a navegação após respostas de sessão antigas e verifica a credencial disponível depois da troca. O primeiro teste de corrida confundia a página já recarregada com um redirecionamento. A fixture passou a entregar o 401 na interceptação da troca e registrar os destinos navegados. O Chromium abriu a empresa padrão, manteve a recusa da caixa de origem e saiu com código zero. Próxima ação. Executar o CI completo com o esquema 136 e seguir a jornada de teclado do webhook.
