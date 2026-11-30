@@ -7,5 +7,9 @@
 .em-lead-filter{display:flex;justify-content:space-between;align-items:center;gap:9px;padding:8px 18px;background:#f3f8ff;border-bottom:1px solid #e6eefb;font-size:12px;color:#7693bb}.em-lead-filter .em-button{min-height:28px;padding:5px 8px;font-size:12px}
 
 .em-reader{scroll-margin-top:72px}
+.em-reader-heading h2{scroll-margin-top:84px}
+.em-reader-heading h2:focus,
+.em-attachment:focus-visible,
+.em-thread:focus-visible{outline:2px solid #2463f4;outline-offset:2px}
 
 .em-create-lead-dialog{width:min(610px,calc(100vw - 28px))}.em-create-lead-guide{margin:0;padding:12px 14px;border:1px solid #dfebfc;background:#f5f9ff;border-radius:9px;color:#7995b8;font-size:12px;line-height:1.85}.em-create-lead-suggestion{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px;border:1px solid #e5edf9;border-radius:9px;background:#fafcff}.em-create-lead-suggestion p{margin:0;color:#8fa1ba;font-size:12px;line-height:1.8}.em-create-lead-suggestion .em-button{font-size:12px;min-height:32px}.em-create-lead-dialog .em-dialog-footer>.em-primary{min-width:205px}@media(max-width:720px){.em-create-lead-suggestion{align-items:flex-start;flex-direction:column}.em-create-lead-suggestion .em-button{width:100%}.em-create-lead-dialog .em-dialog-footer>.em-primary{min-width:0;flex-basis:100%}}

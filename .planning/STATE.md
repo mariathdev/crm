@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 176
-  completed_plans: 174
+  total_plans: 178
+  completed_plans: 175
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 5 of 8 (Qualidade do produto)
-Plan: 05-21 · navegação da caixa e do leitor
+Phase: 8 of 8 (Avaliação e lançamento)
+Plan: 08-09 · atualização PostgreSQL na VPS
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-20, 06-01 a 06-09, 07-01 a 07-20 e 08-01 a 08-08 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-09, 07-01 a 07-20 e 08-01 a 08-08 têm verificação registrada. O passo 06-10 trata mensagens grandes enquanto o CI da revisão a publicar termina.
 
-Last activity: 2026-11-30 — PostgreSQL recusou cópias de recepção IMAP incompletas e confirmou o preparo da cópia íntegra.
+Last activity: 2026-11-30 — Chromium verificou foco, anexo e mudança de empresa na caixa de e-mail.
 
 ## Próxima sessão
 

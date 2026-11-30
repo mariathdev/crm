@@ -2369,8 +2369,34 @@
         "Descartar leitor e foco pendente na troca de empresa."
       ],
       "priority": 184,
+      "passes": true,
+      "notes": "Plano 05-21. Chromium em desktop e celular validou teclado, download, recuperação de falha e isolamento."
+    },
+    {
+      "id": "REL-10",
+      "title": "Atualizar a homologação PostgreSQL na VPS",
+      "description": "Promover a revisão do histórico IMAP conferida no CI e preservar recuperação e controles de borda.",
+      "acceptanceCriteria": [
+        "Conferir arquivo, CI e imagem exata.",
+        "Realizar a cópia PostgreSQL e aplicar a migração em transação.",
+        "Confirmar prontidão, borda HTTPS, WebAuthn e portas privadas."
+      ],
+      "priority": 185,
       "passes": false,
-      "notes": "Plano 05-21 em execução. Reutiliza a caixa de e-mail e a prova integrada da fase 4."
+      "notes": "Plano 08-09. TAR e imagem amd64 preparados na VPS. Aguarda aprovação do CI 46417062773."
+    },
+    {
+      "id": "PROV-10",
+      "title": "Registrar mensagens IMAP acima do limite",
+      "description": "Preservar metadados e UID sem baixar um literal acima do limite da recepção.",
+      "acceptanceCriteria": [
+        "Consultar tamanho antes de receber o corpo e processar o restante da janela.",
+        "Mostrar o estado autenticado na caixa e manter a prova de restauração.",
+        "Recusar metadados divergentes e manter o cursor em entrega incompleta."
+      ],
+      "priority": 186,
+      "passes": false,
+      "notes": "Plano 06-10 em execução com transporte de homologação isolado."
     }
   ]
 }
