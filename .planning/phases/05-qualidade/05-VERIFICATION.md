@@ -9,7 +9,7 @@ scope: homologacao-sintetica
 
 | Jornada | Evidência verificada |
 |---|---|
-| Atendimento, comercial e gerência em desktop e celular | Permissões de rota, navegação, biblioteca e paginação a 1440 e 390 px. [05-02](05-02-SUMMARY.md) |
+| Atendimento, comercial e gerência em desktop e celular | Permissões de rota, navegação, biblioteca e paginação a 1440 e 390 px. [05-02](05-02-SUMMARY.md) · [Reteste 05-37](05-37-SUMMARY.md) |
 | Inbox, funil e atribuição | Histórico, primeira resposta humana, transferência e atribuição histórica. [05-05](05-05-SUMMARY.md) · [05-06](05-06-SUMMARY.md) · [05-07](05-07-SUMMARY.md) · [05-20](05-20-SUMMARY.md) |
 | Portabilidade e arquivos | Exportação verificada com o mesmo escopo do negócio. [05-13](05-13-SUMMARY.md) |
 | Efeitos assíncronos | Teclado, foco e estados de confirmação e incerteza. [05-21](05-21-SUMMARY.md) · [05-23](05-23-SUMMARY.md) · [05-24](05-24-SUMMARY.md) |
@@ -25,5 +25,6 @@ scope: homologacao-sintetica
 | Refluxo e atalho para o conteúdo | Caixa e pipeline a 320 e 640 pixels CSS, com ações do cabeçalho visíveis e Tab seguindo para o conteúdo. [05-34](05-34-SUMMARY.md) |
 | Recusa e recuperação de envio | Chromium a 1440 e 390 px. 403, modo offline, confirmação perdida, rascunho e repetição com a mesma chave e uma gravação. [05-35](05-35-SUMMARY.md) |
 | Indicadores conhecidos e assinatura no PDF | Três leads, ganho, perda, pendência, conversão de 33,33% e uma resposta humana. Download em 1440 e 390 px com assinatura oficial vetorial. [05-36](05-36-SUMMARY.md) |
+| Tarefa delegada, alerta e reunião | Atendimento vê o atraso, gestão reagenda, atendimento conclui e reunião vinculada é agendada e aberta no CRM. Interface e API conferidas em 1440 e 390 px. [05-37](05-37-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

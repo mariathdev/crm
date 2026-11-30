@@ -3320,6 +3320,19 @@
       "priority": 257,
       "passes": true,
       "notes": "Plano 05-36. Quatro testes PDF e download com massa determinística no PostgreSQL 137."
+    },
+    {
+      "id": "QA-37",
+      "title": "Exercitar tarefa e reunião em desktop e celular",
+      "description": "Validar a jornada de operação dos papéis sobre PostgreSQL.",
+      "acceptanceCriteria": [
+        "Exercitar os três papéis com credenciais sintéticas.",
+        "Delegar, sinalizar atraso, reagendar e concluir a tarefa.",
+        "Agendar reunião vinculada e conferir os dados persistidos."
+      ],
+      "priority": 258,
+      "passes": true,
+      "notes": "Plano 05-37. Chromium a 1440 e 390 px, com alertas e calendário do PostgreSQL 137."
     }
   ]
 }

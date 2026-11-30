@@ -1,9 +1,11 @@
 """Exercita jornadas de produto na prévia PostgreSQL com massa exclusivamente sintética."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -118,7 +120,7 @@ def message_library(page, expected, writable):
     if writable:
         page.locator("#nav-resources").press("Enter")
     else:
-        page.locator("#quick-menu").evaluate("(button) => button.click()")
+        page.locator("#quick-menu").press("Enter")
     dialog = page.locator("#quick-dialog")
     expect(dialog.get_by_text(expected["first_title"], exact=True)).to_be_visible()
     if writable:
@@ -170,7 +172,7 @@ def open_demo_conversation(page, context, origin):
     path = f"/leads/{lead['id']}"
     page.locator("#nav-inbox").press("Enter")
     page.locator("#channel-filter").select_option("demo")
-    page.locator("#chat-list").get_by_role("button", name=re.compile(re.escape(lead["name"]))).press("Enter")
+    page.locator(f'#chat-list button[data-lead-id="{lead["id"]}"]').press("Enter")
     expect(page.locator("#lead-name")).to_have_text(lead["name"])
     return path
 
@@ -276,21 +278,26 @@ def send_library_attachment(page, context, origin, expected):
     assert download.status == 200 and download.body() == expected["bytes"]
 
 
-def role_journeys(browser, origin, roles_file, expected):
+def role_accounts(roles_file):
+    labels = {"atendimento", "comercial", "gerencia"}
+    roles = {}
+    for account in json.loads(roles_file.read_text(encoding="utf-8")):
+        email = account["email"]
+        label, _, host = email.partition("@")
+        if label not in labels or label in roles or not host.endswith(".example.test"):
+            raise ValueError("O arquivo precisa conter apenas os três papéis sintéticos.")
+        roles[label] = account
+    if set(roles) != labels:
+        raise ValueError("Faltam contas sintéticas no ensaio de papéis.")
+    return roles
+
+
+def role_journeys(browser, origin, roles, expected):
     cases = {
         "atendimento": (True, True, False, False),
         "comercial": (False, True, False, False),
         "gerencia": (True, True, True, True),
     }
-    roles = {}
-    for account in json.loads(roles_file.read_text(encoding="utf-8")):
-        email = account["email"]
-        label, _, host = email.partition("@")
-        if label not in cases or label in roles or not host.endswith(".example.test"):
-            raise ValueError("O arquivo precisa conter apenas os três papéis sintéticos.")
-        roles[label] = account
-    if set(roles) != set(cases):
-        raise ValueError("Faltam contas sintéticas no ensaio de papéis.")
     for width, height in [(1440, 900), (390, 844)]:
         for role, (inbox, leads, automations, manage_library) in cases.items():
             with browser.new_context(viewport={"width": width, "height": height}, accept_downloads=True) as context:
@@ -317,10 +324,91 @@ def role_journeys(browser, origin, roles_file, expected):
                     else:
                         item.to_have_class(marker)
                 if inbox:
+                    if not manage_library:
+                        open_demo_conversation(page, context, origin)
                     message_library(page, expected, manage_library)
                 if automations:
                     page.evaluate("window.openWorkflowStudio()")
                     expect(page.get_by_role("heading", name="Automações arquivadas")).to_be_visible()
+
+
+def task_and_appointment(owner, attendant, origin):
+    attendant_user = api(attendant, origin, "/auth/me")["user"]
+    suffix = uuid4().hex[:8]
+    lead = api(owner, origin, "/demo/inbound", "POST", {
+        "address": "operacao-" + suffix, "name": "Operação " + suffix, "body": "Entrada sintética",
+    }, status=201)
+    lead_path = f"/leads/{lead['id']}"
+    api(owner, origin, lead_path, "PATCH", {"assignment": {"userId": attendant_user["id"]}})
+
+    title = "Retomar conversa " + suffix
+    due = datetime.now(timezone.utc) - timedelta(minutes=5)
+    task = api(owner, origin, "/tasks", "POST", {
+        "title": title, "dueAt": due.isoformat(), "priority": "high",
+        "assigneeId": attendant_user["id"], "leadId": lead["id"],
+    }, status=201)["task"]
+    task_path = f"/tasks/{task['id']}"
+    page = open_page(attendant, origin)
+    deadline = monotonic() + 12
+    while monotonic() < deadline:
+        alerts = api(attendant, origin, "/task-alerts")["alerts"]
+        if any(alert["taskId"] == task["id"] and alert["type"] == "overdue" for alert in alerts):
+            break
+        page.wait_for_timeout(250)
+    else:
+        raise AssertionError("Alerta de atraso da tarefa delegada não encontrado.")
+    page.locator("#nav-tasks").press("Enter")
+    page.get_by_role("combobox", name="Status das tarefas").select_option("overdue")
+    row = page.locator(".ops-task-row").filter(has_text=title)
+    expect(row).to_have_attribute("data-overdue", "true")
+    page.get_by_role("button", name="Alertas", exact=True).press("Enter")
+    dialog = page.locator(".ops-alert-dialog")
+    expect(dialog.locator(".ops-alert-row").filter(has_text=title)).to_contain_text("Prazo vencido")
+    page.keyboard.press("Escape")
+
+    management = open_page(owner, origin)
+    management.locator("#nav-tasks").press("Enter")
+    management.get_by_role("button", name=title, exact=True).press("Enter")
+    editor = management.locator(".ops-task-dialog")
+    new_due = (datetime.now().astimezone() + timedelta(days=2)).replace(second=0, microsecond=0)
+    editor.locator("#task-due").fill(new_due.strftime("%Y-%m-%dT%H:%M"))
+    editor.get_by_role("button", name="Salvar tarefa", exact=True).press("Enter")
+    expect(editor).to_be_hidden()
+    rescheduled = api(owner, origin, task_path)["task"]
+    assert datetime.fromisoformat(rescheduled["dueAt"]) == new_due
+    assert rescheduled["leadId"] == lead["id"] and rescheduled["assigneeId"] == attendant_user["id"]
+
+    page.reload(wait_until="load")
+    page.locator("#nav-tasks").press("Enter")
+    page.get_by_role("combobox", name="Status das tarefas").select_option("open")
+    row.get_by_role("checkbox", name="Concluir tarefa " + title).press("Space")
+    page.get_by_role("combobox", name="Status das tarefas").select_option("done")
+    expect(row.get_by_role("checkbox", name="Reabrir tarefa " + title)).to_be_checked()
+    assert api(owner, origin, task_path)["task"]["status"] == "done"
+
+    calendar = api(owner, origin, "/calendars", "POST", {"name": "Agenda sintética " + suffix}, status=201)["calendar"]
+    management.locator("#nav-calendar").press("Enter")
+    management.get_by_role("combobox", name="Selecionar agenda").select_option(calendar["id"])
+    management.get_by_role("button", name="Nova reunião", exact=True).press("Enter")
+    event = management.locator(".ops-event-dialog")
+    event_title = "Diagnóstico " + suffix
+    event.locator("#event-title").fill(event_title)
+    event.locator("#event-calendar").select_option(calendar["id"])
+    event.locator("#event-lead").select_option(str(lead["id"]))
+    event.locator("#event-description").fill("Pauta sintética para o contato.")
+    path = origin + "/api/calendar-events"
+    with management.expect_response(lambda response: response.url == path and response.request.method == "POST") as pending:
+        event.get_by_role("button", name="Agendar reunião", exact=True).press("Enter")
+    response = pending.value
+    assert response.status == 201
+    expect(event).to_be_hidden()
+    stored = response.json()["event"]
+    saved = api(owner, origin, f"/calendar-events/{stored['id']}")["event"]
+    assert saved["leadId"] == lead["id"] and saved["title"] == event_title and saved["calendarId"] == calendar["id"]
+    management.get_by_role("button", name="Lista", exact=True).press("Enter")
+    management.locator(".ops-event-list").get_by_role("button", name=event_title, exact=True).press("Enter")
+    expect(management.locator(".ops-meeting-dialog")).to_contain_text("Pauta sintética para o contato.")
+    print(f"Chromium {page.viewport_size['width']} px. Alerta de atraso, reagendamento, conclusão e reunião no PostgreSQL.")
 
 
 def main():
@@ -331,12 +419,16 @@ def main():
     parser.add_argument("--brand-only", action="store_true", help="verifica marca e foco sem alterar dados")
     parser.add_argument("--send-synthetic-attachment", action="store_true")
     parser.add_argument("--simulate-connection-loss", action="store_true")
+    parser.add_argument("--simulate-operations", action="store_true")
     args = parser.parse_args()
     origin, email, password = credentials(args.login_file)
-    if args.simulate_connection_loss and (
+    if (args.simulate_connection_loss or args.simulate_operations) and (
         args.brand_only or urlsplit(origin).port in (None, 4211) or email != "demonstracao@crm.example.test"
     ):
-        parser.error("A prova de reconexão exige uma prévia Compose sintética descartável e o modo de produto.")
+        parser.error("A prova de efeitos exige uma prévia Compose sintética descartável e o modo de produto.")
+    if args.simulate_operations and not args.roles_file:
+        parser.error("A jornada de operação exige as contas sintéticas dos papéis.")
+    roles = role_accounts(args.roles_file) if args.roles_file else {}
     if args.send_synthetic_attachment and email != "demonstracao@crm.example.test":
         raise ValueError("O envio simulado exige a prévia sintética provisionada pelo Compose.")
     expected = {
@@ -354,6 +446,10 @@ def main():
                 check_brand(page)
                 if args.brand_only:
                     continue
+                if args.simulate_operations:
+                    with browser.new_context(viewport={"width": width, "height": height}) as attendant:
+                        api(attendant, origin, "/auth/login", "POST", roles["atendimento"])
+                        task_and_appointment(context, attendant, origin)
                 library = api(context, origin, "/quick-replies")
                 assert library["archiveOnly"] is True and len(library["replies"]) == 50
                 first = library["replies"][0]
@@ -384,7 +480,7 @@ def main():
         if args.brand_only:
             return
         if args.roles_file:
-            role_journeys(browser, origin, args.roles_file, expected)
+            role_journeys(browser, origin, roles, expected)
             print("Atendimento, comercial e gerência passaram pelas permissões em desktop e celular.")
     print("Chromium 1440 px e 390 px. Biblioteca, teclado, download e prévia da automação passaram.")
     if args.simulate_connection_loss:
