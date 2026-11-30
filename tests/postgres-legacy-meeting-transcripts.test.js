@@ -10,6 +10,7 @@ import { createCalendarSettingsRepository } from '../storage/calendar-settings.j
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
 import { importLegacyCommercial } from '../storage/legacy-commercial-import.js';
 import { importLegacyInbox } from '../storage/legacy-inbox-import.js';
+import { exportInboxContacts } from '../storage/inbox-contact-export.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { legacyMeetingTranscriptPlanSha256, planLegacyMeetingTranscripts } from '../storage/legacy-meeting-transcripts.js';
 import { createMeetingTranscriptRepository } from '../storage/meeting-transcripts.js';
@@ -218,12 +219,26 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
   });
 
   async function verifyOnlineTranscripts(db) {
-    const readArchive = (workspaceId, input, allowed = true, viewer = owner) => withWorkspaceTransaction(db, workspaceId, tx =>
-      repo(db).readArchiveInTransaction(tx, workspaceId, viewer, input, async id => allowed && id === '1'));
+    const readArchive = (workspaceId, input, allowed = true, viewer = owner, options) => withWorkspaceTransaction(db, workspaceId, tx =>
+      repo(db).readArchiveInTransaction(tx, workspaceId, viewer, input, async id => allowed && id === '1', options));
     assert.deepEqual(await readArchive('default', { id: sameSession }), []);
     assert.deepEqual(await readArchive('default', { id: 'meeting-orphan-session' }), []);
     const card = await readArchive(peer, { eventId: sameEvent });
     assert.deepEqual(card.map(value => [value.id,value.leadId,value.text,value.archived]), [[sameSession,'1','',true]]);
+    const exportFor = (workspaceId, viewer=owner) => exportInboxContacts({
+      readLeads: async function* () {
+        yield {id:1,name:'Contato de validação',address:'meeting@example.test',channel:'email'};
+      },
+      readTranscripts: leadId => readArchive(workspaceId,{leadId:String(leadId)},true,viewer,{complete:true}),
+      checkAccess: async()=>{}
+    });
+    const portable=(await exportFor(peer)).rows[0].transcricoes;
+    assert.deepEqual(portable.map(item=>[item.id,item.compromisso_id]),[[sameSession,sameEvent]]);
+    assert.deepEqual(Object.keys(portable[0]),['id','compromisso_id','titulo','estado','criada_em','concluida_em']);
+    assert.equal(portable[0].titulo,card[0].title);
+    assert.ok(!(await exportFor('default')).rows[0].transcricoes.some(item=>item.id===sameSession));
+    assert.deepEqual((await exportFor(peer,{id:'reader',permissions:['calendar.view']})).rows[0].transcricoes,[]);
+
     const detail = (await readArchive(peer, { id: sameSession }))[0];
     assert.equal(detail.eventId,sameEvent);
     assert.ok(detail.text.includes(privateMarker));

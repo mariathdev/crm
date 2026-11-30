@@ -78,12 +78,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
                    *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
         markers = (b"convite-aceito@example.test", b"convite-com-reinicio@example.test", b"[CRM] Seu convite", b"#token=",
-                   b"mfa-owner@example.test", b"conta-desconhecida@example.test", b"workflow-actor@example.test", b"#recovery=")
+                   b"mfa-owner@example.test", b"conta-desconhecida@example.test", b"workflow-actor@example.test",
+                   b"portabilidade@example.test", b"#recovery=")
         if any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
             raise RuntimeError("A cópia lógica do convite expôs dados protegidos da operação.")
         inserts = {table: [row for row in dump.splitlines() if row.startswith(f"INSERT INTO crm.{table} ".encode())]
                    for table in tables}
-        if len(inserts["auth_invitations"]) != 7 or len(inserts["auth_invitation_delivery_attempts"]) != 8:
+        if len(inserts["auth_invitations"]) != 8 or len(inserts["auth_invitation_delivery_attempts"]) != 9:
             raise RuntimeError("A cópia lógica do convite não preservou todos os estados.")
         if len(inserts["auth_recovery_requests"]) != 2:
             raise RuntimeError("A cópia lógica deve preservar uma solicitação por endereço.")
@@ -93,7 +94,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         states = run(*psql, "-d", target, "-At", "-c",
                      "SELECT state,count(*) FROM crm.auth_invitation_delivery_attempts GROUP BY state ORDER BY state",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if states != ["accepted|4", "declined|1", "obsolete|1", "uncertain|2"]:
+        if states != ["accepted|5", "declined|1", "obsolete|1", "uncertain|2"]:
             raise RuntimeError("O restauro alterou os estados de entrega dos convites.")
         recovery = run(*psql, "-d", target, "-At", "-c", "SELECT state FROM crm.auth_recovery_requests ORDER BY state",
                        stdout=subprocess.PIPE, text=True).stdout.splitlines()
@@ -113,7 +114,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("A falta da tentativa restaurada deve violar a referência do convite.") from None
         else:
             raise RuntimeError("O convite restaurado perdeu sua tentativa SMTP.")
-        print("SMTP PostgreSQL: oito tentativas e duas solicitações restauradas com os dados protegidos.", flush=True)
+        print("SMTP PostgreSQL: nove tentativas e duas solicitações restauradas com os dados protegidos.", flush=True)
 
     def restore_outbound_mail():
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",

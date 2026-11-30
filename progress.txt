@@ -1303,3 +1303,9 @@ O JSON individual trouxe tarefas atuais do contato sem as da outra ficha. O oper
 
 2026-11-29 | Fase 7, PRI-01 e AGE-01 | OPS-33 aceito
 O JSON individual incluiu a agenda atual e arquivada. A revisão apontou a possibilidade de mudar a visibilidade durante a exportação. O reteste passou com a versão da agenda revalidada e confirmou que o operador perdeu o compromisso imediatamente após tornar a agenda privada. Chromium e a cópia PostgreSQL passaram. Próxima ação. Verificar o índice de transcrições arquivadas e acompanhar 46498609573 antes da VPS.
+
+2026-11-29 | Fase 7, PRI-01 e REU-01 | OPS-34 aceito
+O índice individual inclui transcrições cifradas das agendas visíveis. A revisão ajustou o limite SQL para contar apenas as candidatas autorizadas. A primeira fixture usava a mesma marca no corpo e no título; a asserção foi corrigida para conferir exatamente os campos do índice. Chromium e arquivo restaurado passaram com empresa e perfil divergentes recusados. Próxima ação. Verificar texto paginado e limite no 07-32 e concluir o candidato 223bcbb do esquema 136.
+
+2026-11-29 | Fase 8 e REL-15 | Restauro dos convites no CI
+O CI 46498609573 chegou ao restauro lógico de convites e encontrou uma asserção contada antes do novo atendente fictício da portabilidade. A prova agora exige oito convites e nove tentativas, cinco confirmadas, e verifica que o endereço novo fica cifrado na distribuição. A próxima execução valida a jornada inteira. A VPS continua na revisão aprovada 28b7d80.

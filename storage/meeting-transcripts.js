@@ -387,22 +387,32 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   });
   }
 
-  async function readOnlineRecords(tx, scope, member, filters, canReadLead, identity) {
+  async function readOnlineRecords(tx, scope, member, filters, canReadLead, identity, complete) {
     const { pin, digest } = identity;
     let parents;
     if (filters.eventId) {
       parents = await calendar.readArchiveReferences(tx, scope.calendarSelection, member, { eventId: filters.eventId }, canReadLead);
       if (!parents.size) throw new RequestError(404, 'Compromisso indisponível para este acesso.');
     }
+    const visibleCalendars = complete ? await calendar.visibleArchiveCalendarOrdinals(tx, scope.calendarSelection, member) : null;
+    if (visibleCalendars?.length === 0) return [];
+    const calendarPlan = visibleCalendars ? Buffer.from(scope.calendarSelection.calendarPlanSha256, 'hex') : null;
     const idDigest = filters.id ? Buffer.from(meetingDigest(scope, digest, 'id', filters.id), 'hex') : null;
     const { rows } = await tx.query(`SELECT record_ordinal::text AS ordinal,batch_number AS "batchNumber",
       event_ordinal::text AS "eventOrdinal",contact_id::text AS "linkedLeadId",pg_catalog.octet_length(ciphertext) AS bytes
-      FROM crm.meeting_transcript_records WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND events_plan_sha256=$3
+      FROM crm.meeting_transcript_records transcript WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND events_plan_sha256=$3
         AND transcript_plan_sha256=$4 AND batch_size=$5 AND identity_batch_id=$6 AND identity_key_id=$7
         AND record_type='session' AND event_ordinal IS NOT NULL
         AND ($8::bytea IS NULL OR session_id_digest=$8)
         AND ($9::bigint IS NULL OR contact_id=$9) AND ($10::bigint[] IS NULL OR event_ordinal=ANY($10::bigint[]))
-      ORDER BY record_ordinal LIMIT 801`, [...sourceParameters(scope), pin.id, idDigest, filters.lead, parents ? [...parents.keys()] : null]);
+        AND ($11::bigint[] IS NULL OR EXISTS (
+          SELECT 1 FROM crm.calendar_events event
+          WHERE event.workspace_id=$1 AND event.source_manifest_sha256=$2 AND event.events_plan_sha256=$3
+            AND event.calendar_plan_sha256=$12
+            AND event.event_ordinal=transcript.event_ordinal AND event.calendar_ordinal=ANY($11::bigint[])
+        ))
+      ORDER BY record_ordinal LIMIT 801`, [...sourceParameters(scope), pin.id, idDigest, filters.lead,
+      parents ? [...parents.keys()] : null, visibleCalendars, calendarPlan]);
     if (rows.length > 800) throw archiveBudgetError();
     if (!rows.length) return [];
     if (!parents) {
@@ -418,6 +428,7 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
     await checkArchiveCounts(tx, scope);
     const sessions = (await readArchivePages(tx, scope, identity, authorized, references, keyProvider))
       .filter(data => data.author !== 'outside_scope' && ['verified','absent'].includes(data.lead));
+    if (complete && sessions.length > 200) throw archiveBudgetError();
     if (!filters.id) return sessions.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.ordinal - a.ordinal)
       .slice(0,200).map(data => ({ ...transcriptCard(data), text: '', truncated: true }));
     if (!sessions.length) return [];
@@ -437,14 +448,14 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   }
 
   return {
-    async readArchiveInTransaction(tx, workspaceId, member, input, canReadLead) {
+    async readArchiveInTransaction(tx, workspaceId, member, input, canReadLead, { complete = false } = {}) {
       const filters = archiveFilters(input);
       if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
       const scope = await archiveScope(tx, workspaceId);
       if (!scope) return [];
       const stored = await readPin(tx, scope);
       return withStoredTranscriptIdentity(keyProvider, scope, stored, false,
-        identity => readOnlineRecords(tx, scope, member, filters, canReadLead, identity));
+        identity => readOnlineRecords(tx, scope, member, filters, canReadLead, identity, complete));
     },
     /** Check the archived or absent chunk and the exact capture session named by each request. */
     async verifyAudioRequestArchives(selection, links) {

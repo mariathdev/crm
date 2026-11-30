@@ -652,14 +652,15 @@ const server=createServer(async(request,response)=>{
       const archiveMailVersion = includeEmail ? runtime.archiveMailVersion() : null;
       const includeTasks = leadId && runtime.readOperationalTasks
         && ['tasks.view','tasks.view_team','tasks.manage'].some(capability => hasPermission(member,capability));
-      const includeAppointments = leadId && runtime.readCalendarArchive
-        && ['calendar.view','calendar.view_team'].some(capability => hasPermission(member,capability));
-      const calendarVersion = includeAppointments ? runtime.calendarAccessVersion() : null;
+      const calendarRead = leadId && ['calendar.view','calendar.view_team'].some(capability => hasPermission(member,capability));
+      const includeAppointments = calendarRead && runtime.readCalendarArchive;
+      const includeTranscripts = calendarRead && runtime.readMeetingArchive;
+      const calendarVersion = includeAppointments || includeTranscripts ? runtime.calendarAccessVersion() : null;
       const checkAccess = async tx => {
         const viewer = await currentMember(request, tx);
         runtime.assertLeadAccessVersion(leadAccessVersion);
         if (includeEmail) runtime.assertArchiveMailVersion(archiveMailVersion);
-        if (includeAppointments) runtime.assertCalendarAccessVersion(calendarVersion);
+        if (calendarVersion !== null) runtime.assertCalendarAccessVersion(calendarVersion);
         return viewer;
       };
       const exported = await exportInboxContacts({
@@ -669,6 +670,7 @@ const server=createServer(async(request,response)=>{
         readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess, leadId) : undefined,
         readTasks: includeTasks ? id => runtime.readOperationalTasks({ leadId:id }, checkAccess, { complete:true }) : undefined,
         readAppointments: includeAppointments ? id => runtime.readCalendarArchive({ leadId:id }, checkAccess, { complete:true }) : undefined,
+        readTranscripts: includeTranscripts ? id => runtime.readMeetingArchive({ leadId:String(id) }, checkAccess, { complete:true }) : undefined,
         checkAccess
       });
       response.setHeader('Cache-Control','no-store');

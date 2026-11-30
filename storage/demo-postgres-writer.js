@@ -1728,10 +1728,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             });
           }catch(error){file?.bytes.fill(0);throw error;}
         },
-        readMeetingArchive(query, requireViewer) {
+        readMeetingArchive(query, requireViewer, options) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
-            return meetingArchive.readArchiveInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member));
+            return meetingArchive.readArchiveInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), options);
           });
         },
         readCalendarArchive(query, requireViewer, { includeIcsUid = false, complete = false } = {}) {

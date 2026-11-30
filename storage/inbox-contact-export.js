@@ -29,8 +29,12 @@ const exportedAppointment = ({ id, title, description, location, status, start, 
   id, titulo: title, descricao: description, local: location, estado: status, inicio: start, fim: end, fuso: timezone
 });
 
+const exportedTranscript = ({ id, eventId, title, status, createdAt, completedAt }) => ({
+  id, compromisso_id: eventId, titulo: title, estado: status, criada_em: createdAt, concluida_em: completedAt
+});
+
 export async function exportInboxContacts({
-  readLeads, includeWhatsAppHistory, readPage, readEmail, readTasks, readAppointments, checkAccess
+  readLeads, includeWhatsAppHistory, readPage, readEmail, readTasks, readAppointments, readTranscripts, checkAccess
 }) {
   const rows = [];
   const includesHistory = includeWhatsAppHistory || Boolean(readEmail);
@@ -88,6 +92,12 @@ export async function exportInboxContacts({
     for (const row of rows) {
       row.compromissos = (await readAppointments(row.lead_id)).map(exportedAppointment);
       reserve(row.compromissos);
+    }
+  }
+  if (readTranscripts) {
+    for (const row of rows) {
+      row.transcricoes = (await readTranscripts(row.lead_id)).map(exportedTranscript);
+      reserve(row.transcricoes);
     }
   }
   await checkAccess();

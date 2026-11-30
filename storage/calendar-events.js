@@ -361,6 +361,11 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       const events = await readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead, null, { includeIcsUid, complete });
       return [...events.values()];
     },
+    async visibleArchiveCalendarOrdinals(tx, selection, member) {
+      const scope = await archivedScope(tx, selection.workspaceId);
+      if (!scope || !isDeepStrictEqual(scope, calendarEventsPosition(selection))) return [];
+      return [...(await directory.listInTransaction(tx, scope, member)).keys()];
+    },
     async readArchiveReferences(tx, selection, member, { eventId = null, ordinals = null }, canReadLead) {
       const scope = await archivedScope(tx, selection.workspaceId);
       if (!scope || !isDeepStrictEqual(scope, calendarEventsPosition(selection))) return new Map();

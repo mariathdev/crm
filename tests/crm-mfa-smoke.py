@@ -947,6 +947,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         'estado':own_task['status'],'prazo':own_task['dueAt'],'criada_em':own_task['createdAt'],'concluida_em':None}]
                     other_export=api(owner,origin,'/contact-tools?leadId='+str(other['id']))['rows'][0]
                     assert [task['id'] for task in other_export['tarefas']]==[other_task['id']]
+                    assert portable['rows'][0]['transcricoes']==[]
                     appointments=portable['rows'][0]['compromissos']
                     assert [event['id'] for event in appointments]==[shared_event['id'],private_event['id']]
                     assert appointments[0]['inicio']==shared_event['start'] and appointments[0]['titulo']==shared_event['title']
@@ -980,7 +981,8 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         assigned=api(owner,origin,'/tasks',201,command_id=str(uuid4()),data={
                             'title':'Tarefa delegada para acompanhamento','leadId':contact['id'],'dueAt':due,'assigneeId':member['id']})['task']
                         assert [task['id'] for task in api(operator,origin,portability_path)['rows'][0]['tarefas']]==[assigned['id']]
-                        assert 'compromissos' not in api(operator,origin,portability_path)['rows'][0]
+                        restricted_export=api(operator,origin,portability_path)['rows'][0]
+                        assert 'compromissos' not in restricted_export and 'transcricoes' not in restricted_export
                         api(owner,origin,'/team/'+member['id'],method='PATCH',
                             data={'permissions':permissions+['leads.view_all','tasks.view','calendar.view']})
                         api(operator,origin,'/auth/login',data={'email':operator_email,'password':password,'workspaceId':workspace})

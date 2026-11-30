@@ -3111,7 +3111,7 @@
       ],
       "priority": 241,
       "passes": false,
-      "notes": "Plano 08-14. O workflow revisado mantém todas as etapas com 30 minutos. CI 46498609573 em 223bcbb."
+      "notes": "Plano 08-14. CI 46498609573 encontrou contagem antiga de convites na prova de restauro. A fixture passou a conferir as nove tentativas atuais."
     },
     {
       "id": "OPS-32",
@@ -3149,8 +3149,21 @@
         "Recusar truncamento e preservar a leitura após restaurar."
       ],
       "priority": 244,
+      "passes": true,
+      "notes": "Plano 07-31. Índice cifrado de transcrições lido no destino, com filtros de empresa, carteira e agenda verificados."
+    },
+    {
+      "id": "OPS-35",
+      "title": "Acrescentar o texto autenticado das transcrições",
+      "description": "Reunir os trechos da fonte autorizada, preservar ordem e lacunas e controlar tamanho.",
+      "acceptanceCriteria": [
+        "Recuperar a mesma sequência de texto no destino.",
+        "Conferir acesso entre páginas.",
+        "Recusar limite excedido e preservar o indicador de lacuna."
+      ],
+      "priority": 245,
       "passes": false,
-      "notes": "Plano 07-31. Ensaio de índice de transcrições em implementação."
+      "notes": "Plano 07-32. Prova de paginação dos trechos em implementação."
     }
   ]
 }
