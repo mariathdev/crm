@@ -62,6 +62,7 @@ import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createWorkflowHttpDispatch } from './workflow-http-dispatch.js';
 import { createWorkflowHttpOutbox } from './workflow-http-outbox.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
+import { unavailableWorkflowInput, workflowInputCommandId } from './workflow-input-validation-profile.js';
 import { createOperationCampaigns } from './operation-campaigns.js';
 import { createOperationCampaignDispatch } from './operation-campaign-dispatch.js';
 import { createCampaignArchive } from './campaign-archive.js';
@@ -116,7 +117,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputEnabled=false,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -127,7 +128,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled, vpsValidation });
   if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
     throw new TypeError('Informe o registro de sockets de validação.');
   }
@@ -1502,6 +1503,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         simulateWorkflowDraft(id, input, requireEditor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
             workflowDrafts.simulateInTransaction(tx, workspaceId, await requireEditor(tx), id, input));
+        },
+        async runWorkflowInput({ workspaceId: eventWorkspace, actorId, workflowId, leadId, version, connectionId, eventId }) {
+          if (!workflowInputEnabled || eventWorkspace !== workspaceId) throw unavailableWorkflowInput();
+          await withWorkspaceTransaction(writerPool,workspaceId,async tx => {
+            const actor = await auth.workspaceUser(workspaceId,actorId,tx);
+            if (!hasPermission(actor,'automations.manage') || !hasPermission(actor,'integrations.manage')) throw unavailableWorkflowInput();
+            const commandId = workflowInputCommandId(workspaceId,connectionId,eventId);
+            await executeLocalWorkflow(tx,{id:workflowId,leadId,version,commandId},actor,{webhook:{connectionId,eventId}});
+          });
+          publishUpdate();
         },
         runLocalWorkflow(command, requireActor) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>executeLocalWorkflow(tx,command,await requireActor(tx),undefined,requireActor));

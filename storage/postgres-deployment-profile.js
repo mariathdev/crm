@@ -16,15 +16,15 @@ export function selectRuntimeDatabase({ setting, legacy, requirePostgres, requir
 }
 
 export function assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget,
+  requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled,
   vpsValidation }) {
   const syntheticOwner = typeof ownerEmail === 'string' && /^[^\s@]+@[^\s@]+\.test$/.test(ownerEmail);
   const loopback = bindAddress === '127.0.0.1';
   const mfaAtOrigin = mfaOrigin?.origin === publicOrigin;
   const validOrigin = vpsValidation
     ? publicOrigin === vpsOrigin && mfaAtOrigin && requireTls === true && !captureInvitations && !invitationRelay
-      && !recoveryRelay && !outboundRelay && conversionCurrency === undefined && !conversionRelay && !imapValidation && !oauthValidation && !whatsappValidationAdapter && !calendarValidationDestination && !workflowValidationTarget
-    : (!oauthValidation && !whatsappValidationAdapter && !calendarValidationDestination && !workflowValidationTarget && !publicOrigin) || (mfaAtOrigin && mfaOrigin?.hostname?.endsWith('.test'));
+      && !recoveryRelay && !outboundRelay && conversionCurrency === undefined && !conversionRelay && !imapValidation && !oauthValidation && !whatsappValidationAdapter && !calendarValidationDestination && !workflowValidationTarget && !workflowInputEnabled
+    : (!oauthValidation && !whatsappValidationAdapter && !calendarValidationDestination && !workflowValidationTarget && !workflowInputEnabled && !publicOrigin) || (mfaAtOrigin && mfaOrigin?.hostname?.endsWith('.test'));
   if (!loopback || whatsappEnabled || !syntheticOwner || !validOrigin) {
     throw new Error('Confira a origem, o proprietário sintético, WebAuthn, TLS e o transporte do perfil PostgreSQL.');
   }

@@ -11,6 +11,7 @@ import { createAuth } from './auth.js';
 import { configureMfaOrigin } from './auth-mfa.js';
 import { createWorkspaceRuntime } from './workspace-runtime.js';
 import { openDemoPostgresWriter } from './storage/demo-postgres-writer.js';
+import { readWorkflowInputValidationProfile, unavailableWorkflowInput } from './storage/workflow-input-validation-profile.js';
 import { selectRuntimeDatabase } from './storage/postgres-deployment-profile.js';
 import { readVpsValidationSeed } from './storage/postgres-validation-provision.js';
 import { importDemoLegacySchedules } from './storage/demo-legacy-schedules.js';
@@ -39,7 +40,7 @@ import { visibleWorkflow,prepareWorkflowInput } from './workflow-access.js';
 import { enforceRoutePermissions } from './route-permissions.js';
 import { requireLeadAccess, visibleLead, scopedAnalytics, canReadAttachment } from './access-scope.js';
 import { convertVoiceNote } from './audio.js';
-import { RequestError,json,readJson,requiredText,uploadedAttachment,attachmentMessageBody,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit,writeAuthorizedInboxEvent } from './server-utils.js';
+import { RequestError,json,readJson,readJsonBytes,requiredText,uploadedAttachment,attachmentMessageBody,messageLimit,sendAttachment,historyPageResponseLimit,contactExportResponseLimit,writeAuthorizedInboxEvent } from './server-utils.js';
 import { exportInboxContacts } from './storage/inbox-contact-export.js';
 
 const directory=resolve(process.env.DATA_DIR||'data');
@@ -62,6 +63,7 @@ const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
 const mailboxSmtpValidationFile = process.env.CRM_DEMO_MAILBOX_SMTP_VALIDATION_FILE;
 const calendarValidationFile = process.env.CRM_DEMO_CALENDAR_VALIDATION_FILE;
 const workflowValidationFile = process.env.CRM_DEMO_WORKFLOW_VALIDATION_FILE;
+const workflowInputFile = process.env.CRM_DEMO_WORKFLOW_INPUT_FILE;
 const oauthValidationPort = process.env.CRM_DEMO_OAUTH_VALIDATION_PORT;
 const oauthValidationCertificate = process.env.CRM_DEMO_OAUTH_VALIDATION_CERT;
 const usesOAuthValidation = oauthValidationPort !== undefined || oauthValidationCertificate !== undefined;
@@ -105,6 +107,10 @@ if (workflowValidationFile !== undefined && (!workflowValidationFile || postgres
   || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
   throw new Error('A automação HTTPS de validação exige PostgreSQL local, WebAuthn e um domínio de teste.');
 }
+if (workflowInputFile !== undefined && (!workflowInputFile || postgresSetting !== '1' || vpsValidation === '1'
+  || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
+  throw new Error('O gatilho HTTPS exige PostgreSQL local, WebAuthn e um domínio de teste.');
+}
 if (usesOAuthValidation && (!oauthValidationPort || !oauthValidationCertificate || postgresSetting !== '1'
   || vpsValidation === '1' || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
   throw new Error('A validação OAuth exige PostgreSQL local, WebAuthn e um domínio de teste.');
@@ -129,6 +135,7 @@ const provisionedOutbound = mailboxSmtpValidationFile === undefined ? undefined 
   await readEmailSmtpValidationProfile(mailboxSmtpValidationFile,imapValidation);
 const calendarValidation = calendarValidationFile === undefined ? undefined : await readCalendarValidationProfile(calendarValidationFile);
 const workflowValidation = workflowValidationFile === undefined ? undefined : await readWorkflowHttpValidationProfile(workflowValidationFile);
+const workflowInput = workflowInputFile === undefined ? undefined : await readWorkflowInputValidationProfile(workflowInputFile);
 const oauthValidation = usesOAuthValidation ? createSyntheticOAuthProvider({
   port: Number(oauthValidationPort), certificate: await readFile(oauthValidationCertificate), origin: originPolicy.origin
 }) : undefined;
@@ -137,7 +144,7 @@ const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
   recoveryRelay:authRelay?.recovery,outboundRelay,provisionedOutbound,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
   calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,
-  workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,vpsValidation:vpsValidation==='1'});
+  workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,workflowInputEnabled:Boolean(workflowInput),vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -413,11 +420,22 @@ const server=createServer(async(request,response)=>{
     response.writeHead(ready?204:503);
     return response.end();
   }
-  demoWriter?.enforce(path,method,path==='/'||Object.hasOwn(assets,path));
+  if(path!==workflowInput?.pathname || method!=='POST') demoWriter?.enforce(path,method,path==='/'||Object.hasOwn(assets,path));
   const capture=/^\/capture\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
   request.crmTrustedHttps=originPolicy.validate(request,{allowCrossOrigin:Boolean(capture)});
   if(vpsValidation==='1'&&!request.crmTrustedHttps)throw new RequestError(403,'Acesso restrito à origem autorizada.');
   if(request.crmTrustedHttps)applySecurityHeaders(response,{trustedHttps:true});
+  if(path===workflowInput?.pathname && method==='POST'){
+    if(!request.crmTrustedHttps || query!==undefined || request.headersDistinct.origin || request.headersDistinct.cookie) {
+      throw unavailableWorkflowInput();
+    }
+    acceptCapture(request,'workflow-input:'+workflowInput.workspaceId);
+    const event=workflowInput.verify(request.headersDistinct['x-crm-event-timestamp'],
+      request.headersDistinct['x-crm-event-signature'],await readJsonBytes(request,128));
+    response.setHeader('Cache-Control','no-store');
+    await getRuntime(event.workspaceId).runWorkflowInput(event);
+    return json(response,202,{accepted:true});
+  }
   const params=new URLSearchParams(query);
   const hook=/^\/webhooks\/(?:(default|[a-f0-9-]{36})\/)?([a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
   const meetingHook=/^\/meeting-events\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);

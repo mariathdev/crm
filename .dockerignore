@@ -62,6 +62,7 @@
 !storage/calendar-validation-profile.js
 !storage/email-smtp-validation-profile.js
 !storage/workflow-http-validation-profile.js
+!storage/workflow-input-validation-profile.js
 !storage/local-pinned-https.js
 !storage/private-validation-settings.js
 !storage/postgres-transport.js

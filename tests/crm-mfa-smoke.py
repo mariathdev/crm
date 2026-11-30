@@ -6,6 +6,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from hmac import digest as hmac_digest
 from http.client import HTTPConnection, HTTPSConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -91,7 +92,8 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
         def forward(self):
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
-            allowed = ('Host', 'Cookie', 'Origin', 'Content-Type', 'Idempotency-Key', 'X-User-Id', 'X-Workspace-Id')
+            allowed = ('Host', 'Cookie', 'Origin', 'Content-Type', 'Idempotency-Key', 'X-User-Id', 'X-Workspace-Id',
+                       'X-Crm-Event-Timestamp', 'X-Crm-Event-Signature')
             headers = {key: self.headers[key] for key in allowed if key in self.headers}
             headers['X-Forwarded-Proto'] = 'https'
             conn = HTTPConnection('127.0.0.1', backend, timeout=20)
@@ -128,7 +130,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None, workflow_input_profile=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -160,6 +162,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
         env['CRM_DEMO_CALENDAR_VALIDATION_FILE'] = str(calendar_profile)
     if workflow_profile:
         env['CRM_DEMO_WORKFLOW_VALIDATION_FILE'] = str(workflow_profile)
+    if workflow_input_profile:
+        env['CRM_DEMO_WORKFLOW_INPUT_FILE'] = str(workflow_input_profile)
     if whatsapp_fixture:
         env['CRM_TEST_WHATSAPP_WORKSPACE'] = whatsapp_fixture
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
@@ -1617,6 +1621,102 @@ def check_postgres_workflow_https(origin, directory, backend, owner, peer):
     print('Automação HTTPS PostgreSQL: sinal mínimo, recibo, incerteza, revogação e teclado verificados.')
 
 
+def check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, peer):
+    marker = 'SYNTHETIC_WORKFLOW_INPUT_PERSISTED'
+    secret = secrets.token_bytes(32)
+    connection_id = str(uuid4())
+    event_id = str(uuid4())
+    payload = json.dumps({'eventId': event_id}, separators=(',', ':')).encode()
+    tls = ssl.create_default_context(cadata=certificate)
+    endpoint = urlsplit(origin)
+    path = '/workflow-events/' + connection_id
+    recipient_mail = 'workflow-actor@example.test'
+    with TemporaryDirectory(prefix='crm-workflow-actor-') as temporary, invitation_relay(Path(temporary)) as (sink, ca):
+        with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1],ca)):
+            workspace = api(owner, origin, '/accounts', 201, data={'name':'Gatilho HTTPS local'})['workspace']['id']
+            api(owner, origin, '/accounts/switch', data={'workspaceId':workspace})
+            api(owner, origin, '/team/invitations', 201, data={
+                'email':recipient_mail, 'name':'Ator do gatilho', 'jobRole':'atendente','permissions':['inbox.view']})
+            _, invitation = smtp_invitation_payload(sink,origin,recipient_mail)
+            with closing(browser.new_context()) as recipient:
+                api(recipient,origin,'/invitations/accept',data={**invitation,'password':secrets.token_urlsafe(24)})
+            delegated = next(member for member in api(owner, origin, '/team')['members'] if member['email']==recipient_mail)
+    with crm(directory, backend, origin, postgres=True):
+        lead = api(owner, origin, '/demo/inbound', 201,
+                   data={'address':'input-workflow-example','name':'Contato do gatilho','body':'Entrada sintética'})['id']
+        graph = {'start':'message','nodes':[{'id':'message','type':'message','body':marker,'next':'finish'},
+                                           {'id':'finish','type':'stop'}]}
+        flow = api(owner, origin, '/workflows', 201, command_id=str(uuid4()),
+                   data={'name':'Entrada HTTPS','trigger':{'type':'webhook'},'graph':graph})['flow']
+    profile = directory / 'validation-workflow-input.json'
+    config = {'actorId':'owner', 'connectionId':connection_id, 'leadId':lead, 'secret':secret.hex(),
+              'version':flow['version'], 'workflowId':flow['id'], 'workspaceId':workspace}
+
+    def save_profile():
+        descriptor = os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as private_profile:
+            json.dump(config, private_profile)
+
+    def deliver(body=payload, *, sent_to=path, timestamp=None, key=secret, scope=config, signed_body=None):
+        timestamp = str(int(time.time()*1000)) if timestamp is None else timestamp
+        bound = ['crm-workflow-input-v1', scope['connectionId'], scope['workspaceId'], scope['workflowId'],
+                 scope['actorId'], scope['version'], scope['leadId'], timestamp]
+        signed = json.dumps(bound,separators=(',', ':')).encode() + b'\n' + (body if signed_body is None else signed_body)
+        credentials = {'Content-Type':'application/json','X-Crm-Event-Timestamp':timestamp,
+                       'X-Crm-Event-Signature':hmac_digest(key, signed, 'sha256').hex()}
+        with closing(HTTPSConnection(endpoint.hostname,endpoint.port,context=tls,timeout=8)) as provider:
+            provider.request('POST',sent_to,body=body,headers=credentials)
+            response = provider.getresponse()
+            return response.status, response.read()
+
+    def matching_messages():
+        items = api(owner, origin, '/leads/'+str(lead))['messages']
+        return [item for item in items if item.get('body') == marker]
+
+    save_profile()
+    draft_path = '/workflows/'+flow['id']
+    with crm(directory, backend, origin, postgres=True, workflow_input_profile=profile):
+        assert not matching_messages()
+        body2 = json.dumps({'eventId':str(uuid4())},separators=(',', ':')).encode()
+        assert deliver(body2,signed_body=payload)[0] == 404
+        assert deliver(timestamp=str(int(time.time()*1000)-360_000))[0] == 404
+        assert deliver(sent_to=path+'?unexpected=1')[0] == 404
+        assert deliver(key=secrets.token_bytes(32))[0] == 404
+        assert deliver(scope={**config,'workspaceId':peer})[0] == 404
+        assert deliver(body=b'{"eventId":"invalid","name":"unexpected"}')[0] == 400
+        assert not matching_messages()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first, second = [item.result() for item in (executor.submit(deliver), executor.submit(deliver))]
+        assert first == second and first[0] == 202 and json.loads(first[1]) == {'accepted':True}
+        assert len(matching_messages()) == 1
+        api(owner, origin, '/accounts/switch',data={'workspaceId':peer})
+        api(owner, origin, draft_path+'?drafts=1',404)
+        api(owner, origin, '/accounts/switch',data={'workspaceId':workspace})
+
+    with crm(directory, backend, origin, postgres=True, workflow_input_profile=profile):
+        assert deliver() == first and len(matching_messages()) == 1
+        changed = api(owner, origin, draft_path,method='PUT',command_id=str(uuid4()),
+                      data={'name':'Entrada HTTPS revisada','version':flow['version']})['flow']
+        assert deliver()[0] == 409 and deliver(body2)[0] == 409
+        assert len(matching_messages()) == 1
+        rights = delegated['permissions'] + ['automations.manage','integrations.manage','inbox.reply','leads.view_all']
+        member_path = '/team/'+delegated['id']
+        api(owner, origin, member_path, data={'permissions':rights},method='PATCH')
+
+    config.update({'actorId':delegated['id'], 'version':changed['version']})
+    save_profile()
+    with crm(directory, backend, origin, postgres=True, workflow_input_profile=profile):
+        assert deliver()[0] == 409
+        assert deliver(body2)[0] == 202 and len(matching_messages()) == 2
+        api(owner, origin, member_path, data={'permissions':delegated['permissions']},method='PATCH')
+        fresh = json.dumps({'eventId':str(uuid4())},separators=(',', ':')).encode()
+        assert deliver(fresh)[0] == 404 and deliver(body2)[0] == 404
+        assert len(matching_messages()) == 2
+        api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
+    profile.unlink()
+    print('Entrada HTTPS PostgreSQL: assinatura, escopo, concorrência, reinício e revogação verificados.')
+
+
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
     name = 'Espera recuperada em validação'
     label = 'Retomada confirmada'
@@ -2334,6 +2434,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_calendar_validation(origin, directory, backend, owner, imap_link[0], certificate)
         check_postgres_workflow_https(origin, directory, backend, owner, imap_link[0])
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
+        check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:
         owner.close()

@@ -5,8 +5,8 @@ progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 214
-  completed_plans: 213
-  percent: 99
+  completed_plans: 214
+  percent: 100
 ---
 
 # Estado do projeto
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-21 · receber evento HTTPS assinado no PostgreSQL
+Phase: 8 of 8 (Avaliação independente e lançamento)
+Plan: promoção da revisão PostgreSQL aprovada na homologação
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-25, 06-01 a 06-20, 07-01 a 07-24 e 08-01 a 08-10 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-25, 06-01 a 06-21, 07-01 a 07-24 e 08-01 a 08-10 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — O Chromium respondeu pela caixa provisionada, e a cópia lógica restaurou onze tentativas no PostgreSQL 131.
+Last activity: 2026-11-29 — A prévia respondeu no PostgreSQL 131 e o teste HTTPS confirmou retirada da permissão do ator com a mesma conexão provisionada.
 
 ## Próxima sessão
 

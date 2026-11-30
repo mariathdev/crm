@@ -49,7 +49,7 @@ export async function writeAuthorizedInboxEvent(response, frame) {
   }
 }
 
-export async function readJson(request, limit = 16384) {
+export async function readJsonBytes(request, limit = 16384) {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new RequestError(415, 'Use application/json.');
   }
@@ -60,8 +60,13 @@ export async function readJson(request, limit = 16384) {
     if (bytes > limit) throw new RequestError(413, 'Requisição muito grande.');
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks, bytes);
+}
+
+export async function readJson(request, limit = 16384) {
+  const raw = await readJsonBytes(request, limit);
   try {
-    const data = JSON.parse(Buffer.concat(chunks));
+    const data = JSON.parse(raw);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     return data;
   } catch {

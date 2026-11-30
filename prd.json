@@ -2863,8 +2863,8 @@
         "Impedir nova execução após alteração da revisão ou retirada da permissão."
       ],
       "priority": 222,
-      "passes": false,
-      "notes": "Plano 06-21. Teste de delegação e revisão independente em andamento."
+      "passes": true,
+      "notes": "Plano 06-21. HTTPS local, concorrência, reinício, atualização da revisão e retirada da permissão passaram."
     }
   ]
 }
