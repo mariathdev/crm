@@ -38,6 +38,10 @@ scope: homologacao-sintetica
 
 A prévia principal está disponível em `http://127.0.0.1:4211/login` com PostgreSQL 18.7, esquema 137. As provas usaram dados sintéticos, Chromium em 1440 e 390 px e Docker Compose.
 
+## Verificação da revisão
+
+O corte e restauro PostgreSQL, a bateria HTTPS com Chromium e os testes de produto terminaram com código zero. A suíte Node registrou 660 testes aprovados e 68 condicionados ao ambiente nessa execução. O GitHub Actions recusou o início do job da revisão `48cd29d` por cobrança ou limite de gastos e registrou zero etapas. [Execução GitHub Actions](https://github.com/mariathdev/crm/actions/runs/46534722759)
+
 ## Aceite da fase
 
 O roteiro exige aprovação registrada de Produto e de Design sobre a jornada por perfil e largura. As duas aprovações estão pendentes. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca) · [PRD](../../../prd_crm.pdf)
