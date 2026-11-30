@@ -1470,6 +1470,18 @@
       "priority": 114,
       "passes": true,
       "notes": "Plano 07-05 verificado por npm start e pelo iniciador Windows na porta local 4211."
+    },
+    {
+      "id": "QA-06",
+      "title": "Medir a primeira resposta da conversa PostgreSQL",
+      "description": "Calcular tempos e amostras de mensagens sintéticas confirmadas, por lead e com escopo verificado.",
+      "acceptanceCriteria": [
+        "Demonstrar tempos e amostras no Chromium e respeitar data, canal, carteira e autorização.",
+        "Devolver apenas indicadores, explicitar ausência de sessão e recusar histórico sem origem comprovada."
+      ],
+      "priority": 115,
+      "passes": true,
+      "notes": "Plano 05-06 verificado no Chromium, no corte integrado e em revisão independente. Sessões e relatórios agregados seguem pendentes."
     }
   ]
 }

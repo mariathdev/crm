@@ -7,6 +7,8 @@ import { applyImportBatch } from './import-batches.js';
 
 const historyPageSize = 80;
 const contactLookupPageSize = 50;
+const responseMetricRows = 2048;
+const responseMetricBytes = 8 * 1024 * 1024;
 
 function messageDate(createdAt) {
   const time = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN;
@@ -588,6 +590,36 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
         throw Object.assign(new Error('O histórico excede o limite de tamanho desta operação.'), { status: 422 });
       }
       return openHistoryPage(workspaceId, contactId, rows);
+    },
+
+    async timingHistoryInTransaction(tx, workspaceId, id, before) {
+      const contactId = postgresRecordId(id);
+      const { rows } = await tx.query(`WITH sample AS MATERIALIZED (
+        SELECT id,created_at,pg_catalog.octet_length(ciphertext) AS bytes FROM crm.messages
+        WHERE workspace_id=$1 AND contact_id=$2 AND created_at<$5::timestamptz
+        ORDER BY created_at,id LIMIT $3+1
+      ), budget AS (
+        SELECT count(*)<=$3 AND sum(bytes)<=$4 AS allowed FROM sample
+      )
+      SELECT message.id,message.created_at,message.direction,budget.allowed,
+        message.envelope_version AS message_version,message.key_id AS message_key_id,message.nonce AS message_nonce,
+        message.tag AS message_tag,CASE WHEN budget.allowed THEN message.ciphertext END AS message_ciphertext
+      FROM sample CROSS JOIN budget JOIN crm.messages message ON message.workspace_id=$1 AND message.id=sample.id
+      ORDER BY sample.created_at,sample.id`, [workspaceId,contactId,responseMetricRows,responseMetricBytes,before]);
+      if (rows[0] && !rows[0].allowed) {
+        throw Object.assign(new Error('O histórico excede o limite de cálculo deste indicador.'), { status:422 });
+      }
+      return withBatchRecordEncryption(keyProvider, async timingEncryption => {
+        const projected = [];
+        for (const row of rows) {
+          const { direction, createdAt, metadata } = await openMessage(timingEncryption, workspaceId, contactId, row.id, row);
+          projected.push({
+            direction, createdAt, account:metadata?.account, channelId:metadata?.channelId,
+            receivedKind:metadata?.receivedKind, senderKind:metadata?.senderKind, senderUserId:metadata?.senderUserId
+          });
+        }
+        return projected;
+      });
     },
 
     async getContactWithMessage(workspaceId, ids) {

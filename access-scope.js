@@ -46,7 +46,8 @@ export function scopedAnalytics(runtime, user) {
       if (!hasPermission(user, 'tracking.view')) delete data.attribution;
       return data;
     },
-    exportCsv: query => analytics.exportCsv(queryFor(query))
+    exportCsv: query => analytics.exportCsv(queryFor(query)),
+    prepareResponseTiming: query => analytics.prepareResponseTiming(queryFor(query))
   };
 }
 

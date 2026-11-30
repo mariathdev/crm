@@ -46,6 +46,21 @@ export function createAnalytics({ crm, team = () => [], channels = () => [], now
     const first=firstHuman&&range.includes(firstHuman.message.created_at)&&(!userId||firstHuman.message.sender_user_id===userId)?firstHuman:null;
     return {first,turns};
   }
+  function responseMeasures({ first, turns }) {
+    return {
+      firstResponseSeconds:first?.seconds ?? null,
+      averageResponseSeconds:average(turns.map(sample => sample.seconds)),
+      responseSamples:turns.length,
+      firstResponseSamples:first ? 1 : 0
+    };
+  }
+  function prepareResponseTiming(query = {}) {
+    const range = rangeFor(query);
+    return {
+      before:new Date(range.upper).toISOString(),
+      measure:messages => responseMeasures(responsesFor(messages, range, query.userId || ''))
+    };
+  }
   function elapsedSession(session, range) {
     const start=parseTime(session.started_at),end=session.ended_at?parseTime(session.ended_at):now();
     return start===null||end===null?0:Math.max(0,(Math.min(end,range.upper,now())-Math.max(start,range.lower))/1000);
@@ -112,7 +127,7 @@ export function createAnalytics({ crm, team = () => [], channels = () => [], now
     const messages=data.byLead.get(lead.id)||[];
     const stages=new Map(data.snapshot.stageRows?.map(row=>[row.id,row.name])||data.snapshot.pipelines?.flatMap(pipeline=>pipeline.stages)||data.snapshot.stages);
     const channelsForLead=crm.getLeadChannels(lead.id).map(channel=>({...channel,name:data.channelNames.get(channel.channelId)||channel.channelId}));
-    return {id:lead.id,leadId:lead.id,pipelineId:data.snapshot.pipelineId==='all'?(lead.pipeline_id||'default'):data.snapshot.pipelineId,currentPipelineId:lead.pipeline_id||'default',pipelineName:data.snapshot.pipelines.find(pipeline=>pipeline.id===(data.snapshot.pipelineId==='all'?(lead.pipeline_id||'default'):data.snapshot.pipelineId))?.name||'',name:lead.name,createdAt:(lead._pipelineReceivedAt===undefined?lead.created_at:lead._pipelineReceivedAt),createdSource:lead.created_source,assignedUserId:lead.assigned_user_id,assignedUserName:lead.assigned_user_name||null,stageId:lead.stage,stageName:stages.get(lead.stage)||lead.stage,outcome:lead.outcome,won:lead.outcome==='won',lost:lead.outcome==='lost',lostReason:lead.lost_reason,value:lead.value,channelName:channelsForLead.map(channel=>channel.name).join(', ')||'Sem canal vinculado',channels:channelsForLead,firstResponseSeconds:response.first?.seconds??null,averageResponseSeconds:average(response.turns.map(sample=>sample.seconds)),responseSamples:response.turns.length,firstResponseSamples:response.first?1:0,handlingSeconds:Math.round(data.sessions.filter(session=>session.lead_id===lead.id).reduce((sum,session)=>sum+elapsedSession(session,data.range),0)),humanMessages:messages.filter(message=>message.sender_kind==='human'&&data.range.includes(message.created_at)&&(!data.userId||message.sender_user_id===data.userId)).length,inboundMessages:messages.filter(message=>message.direction==='in'&&data.range.includes(message.created_at)).length,stageHistory:data.snapshot.events.filter(event=>event.lead_id===lead.id&&(event.type==='stage'||event.type==='created')),attribution:(()=>{const rows=data.touches.filter(touch=>touch.lead_id===lead.id);return {firstTouch:rows[0]??null,lastTouch:rows.at(-1)??null,touches:rows};})()};
+    return {id:lead.id,leadId:lead.id,pipelineId:data.snapshot.pipelineId==='all'?(lead.pipeline_id||'default'):data.snapshot.pipelineId,currentPipelineId:lead.pipeline_id||'default',pipelineName:data.snapshot.pipelines.find(pipeline=>pipeline.id===(data.snapshot.pipelineId==='all'?(lead.pipeline_id||'default'):data.snapshot.pipelineId))?.name||'',name:lead.name,createdAt:(lead._pipelineReceivedAt===undefined?lead.created_at:lead._pipelineReceivedAt),createdSource:lead.created_source,assignedUserId:lead.assigned_user_id,assignedUserName:lead.assigned_user_name||null,stageId:lead.stage,stageName:stages.get(lead.stage)||lead.stage,outcome:lead.outcome,won:lead.outcome==='won',lost:lead.outcome==='lost',lostReason:lead.lost_reason,value:lead.value,channelName:channelsForLead.map(channel=>channel.name).join(', ')||'Sem canal vinculado',channels:channelsForLead,...responseMeasures(response),handlingSeconds:Math.round(data.sessions.filter(session=>session.lead_id===lead.id).reduce((sum,session)=>sum+elapsedSession(session,data.range),0)),humanMessages:messages.filter(message=>message.sender_kind==='human'&&data.range.includes(message.created_at)&&(!data.userId||message.sender_user_id===data.userId)).length,inboundMessages:messages.filter(message=>message.direction==='in'&&data.range.includes(message.created_at)).length,stageHistory:data.snapshot.events.filter(event=>event.lead_id===lead.id&&(event.type==='stage'||event.type==='created')),attribution:(()=>{const rows=data.touches.filter(touch=>touch.lead_id===lead.id);return {firstTouch:rows[0]??null,lastTouch:rows.at(-1)??null,touches:rows};})()};
   }
   function dashboard(query={}) {
     const data=prepare(query),{range,leads,messages,events,responseMap}=data;
@@ -151,5 +166,5 @@ export function createAnalytics({ crm, team = () => [], channels = () => [], now
   }
   function leadMetrics(id,query={}){const snapshot=crm.analyticsSnapshot(),actual=snapshot.leads.find(lead=>lead.id===Number(id));if(!actual)throw Object.assign(new Error('Contato não encontrado.'),{status:404});const data=prepare({...query,pipelineId:query.pipelineId&&query.pipelineId!=='all'?query.pipelineId:actual.pipeline_id||'default',includeDemo:true,channel:'all'},snapshot),lead=data.leads.find(lead=>lead.id===Number(id));if(!lead)throw Object.assign(new Error('Contato não encontrado.'),{status:404});return leadMetricRow(lead,data);}
   function exportCsv(query={}){const data=prepare(query),result={leads:[...data.leads].sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||'')).map(lead=>leadMetricRow(lead,data))};const escape=value=>{const text=String(value??'');const start=text.replace(/^[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f]+/u,'');const unsafe=/^[\t\r\n]/.test(text)||/^[=+@\-＝＋＠－]/u.test(start);const safe=unsafe?"'"+text:text;return '"'+safe.replaceAll('"','""')+'"';};const rows=[['Lead','Nome','Funil','Criado em','Etapa','Resultado','Atendente','Primeira resposta (s)','Média de resposta (s)','Amostras','Canal','Origem','Mídia','Campanha'],...result.leads.map(lead=>{const touch=query.attribution==='last'?lead.attribution.lastTouch:lead.attribution.firstTouch;return [lead.id,lead.name,lead.pipelineName,lead.createdAt,lead.stageName,lead.outcome,lead.assignedUserName,lead.firstResponseSeconds,lead.averageResponseSeconds,lead.responseSamples,lead.channelName,touch?.utm_source,touch?.utm_medium,touch?.utm_campaign];})];return '\uFEFF'+rows.map(row=>row.map(escape).join(',')).join('\r\n');}
-  return {dashboard,leadMetrics,exportCsv};
+  return {dashboard,leadMetrics,exportCsv,prepareResponseTiming};
 }

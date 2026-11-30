@@ -371,6 +371,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) return;
       if (method === 'PATCH' && /^\/api\/leads\/\d+$/.test(path)) return;
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
+      if (method === 'GET' && /^\/api\/leads\/\d+\/metrics$/.test(path)) return;
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
@@ -928,6 +929,28 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         },
         readLeadAuthority(id, tx) {
           return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });
+        },
+        readLeadResponseHistory(id, { pipelineId, channelId, before }, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            const lead = await loadLeadInTransaction(tx, id, { canRead:row => canAccessLead(member, row), commercial:true });
+            if (!lead || (pipelineId && pipelineId !== 'all' && lead.pipeline_id !== pipelineId)) {
+              throw new RequestError(404, 'Lead indisponível para este acesso.');
+            }
+            if (lead.channel !== 'demo' || !isNativeContactSource(lead.created_source)) {
+              throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
+            }
+            if (channelId && channelId !== 'demo') throw new RequestError(404, 'Lead indisponível para este acesso.');
+            const history = await repository.timingHistoryInTransaction(tx, workspaceId, id, before);
+            return history.map(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId }) => {
+              const knownIncoming = direction === 'in' && receivedKind === nativeDemoContactSource;
+              const knownOutgoing = direction === 'out' && senderKind === 'human' && typeof senderUserId === 'string' && senderUserId;
+              if (account !== 'demo' || channelId !== 'demo' || (!knownIncoming && !knownOutgoing)) {
+                throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
+              }
+              return { direction, created_at:createdAt, received_kind:'live', sender_kind:senderKind, sender_user_id:senderUserId };
+            });
+          });
         },
         leadAccessVersion: () => leadAccessVersion,
         assertLeadAccessVersion(version) {

@@ -1058,6 +1058,24 @@ const server=createServer(async(request,response)=>{
     }
 
     const metricsMatch=/^\/api\/leads\/(\d+)\/metrics$/.exec(path);
+    if (metricsMatch && method === 'GET' && runtime.readLeadResponseHistory) {
+      const id = Number(metricsMatch[1]);
+      const query = Object.fromEntries(params);
+      requireCapability('inbox.view');
+      const authorize = async tx => {
+        const member = await currentMember(request,tx);
+        enforceRoutePermissions({user:member,path,method,params});
+        if (!hasPermission(member,'inbox.view')) throw new RequestError(403, 'Seu acesso não permite medir esta conversa.');
+        return member;
+      };
+      const version = runtime.leadAccessVersion();
+      const timing = analytics.prepareResponseTiming(query);
+      const messages = await runtime.readLeadResponseHistory(id, { ...query, before:timing.before }, authorize);
+      await authorize();
+      runtime.assertLeadAccessVersion(version);
+      return json(response,200,{ leadId:id, ...timing.measure(messages),
+        handlingSeconds:null, coverage:'native_demo_chat' });
+    }
     if(metricsMatch&&method==='GET'){const result=analytics.leadMetrics(Number(metricsMatch[1]),Object.fromEntries(params));if(!result)throw new RequestError(404,'Lead não encontrado.');return json(response,200,result);}
     const match = path.match(/^\/api\/leads\/(\d+)$/);
     const lead = match && (postgresLead ?? crm.get(Number(match[1])));

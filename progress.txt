@@ -910,3 +910,6 @@ As migrações 081 e 082 cifram o registro de intervenção humana e relacionam 
 
 2026-11-29 | Fase 7 em paralelo | OPS-08 aceito
 npm start e Iniciar_Follow_Leadz.cmd agora iniciam a prévia Compose PostgreSQL. Ambos passaram na porta 4211 com HTTP 204 e o atalho abriu o navegador após a prontidão. O acesso sintético foi preservado. Ajustei README, estado e instruções de caracterização da 1.8.1 para manter caminhos separados. Próxima ação. Verificar primeira resposta e tempos do histórico PostgreSQL por lead e por papel.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-06 aceito
+O painel exibe primeira resposta, média e amostras de conversas nativas sintéticas. A query valida data e canal e recusa roteamento de histórico sem origem comprovada. Um papel pessoal mede seus próprios turnos. O SQL impõe o orçamento antes da abertura cifrada. Passaram Chromium 1440 e 390 px, 20 testes focados de revisão independente e o corte integrado. Sessões e indicadores agregados permanecem na fila. Próxima ação. Transferir contatos entre funis PostgreSQL com resultado e histórico preservados.
