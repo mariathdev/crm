@@ -136,6 +136,12 @@ test('a provisioned SMTP attempt retains its encrypted mailbox binding across Po
   assert.equal((await read(recovered,restored,'default',inFlight.message.id)).status,'uncertain');
   assert.equal((await read(recovered,restored,'default',waiting.message.id)).status,'paused');
   assert.equal((await read(recovered,restored,'default',first.message.id)).status,'accepted');
+  const unreadable=createEmailOutbound({pool:restored,keyProvider:{...keyProvider,getKey:()=>Buffer.alloc(32,0x5a)},relay});
+  const query={accountId,leadId};
+  const exportOptions={exportMaximumBytes:8192,checkAccess:async()=>{}};
+  const exported=await scope(restored,'default',tx=>recovered.read(tx,'default',query,async()=>true,exportOptions));
+  assert.deepEqual(exported.map(message=>message.id),[first.message.id]);
+  await assert.rejects(scope(restored,'default',tx=>unreadable.read(tx,'default',query,async()=>true,exportOptions)),{status:409});
   assert.equal((await read(recovered,restored,other,peer.message.id)).status,'paused');
   assert.equal(await recovered.dispatch('default',canSend('default')),false);
   assert.equal(sent.length,1);

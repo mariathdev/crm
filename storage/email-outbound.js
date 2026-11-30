@@ -157,8 +157,15 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       return true;
     },
 
-    async read(tx, workspaceId, { accountId, leadId = null, id = null, search }, canReadLead) {
+    async read(tx, workspaceId, { accountId, leadId = null, id = null, search }, canReadLead,
+      { exportMaximumBytes, checkAccess } = {}) {
+      const exporting = exportMaximumBytes !== undefined;
+      if (exporting && (!Number.isSafeInteger(leadId) || leadId < 1 || !Number.isSafeInteger(exportMaximumBytes)
+        || exportMaximumBytes < 0 || typeof checkAccess !== 'function' || id || search)) {
+        throw new TypeError('Informe o contato e o limite da exportação SMTP.');
+      }
       if (id && !uuid.test(id)) return null;
+      const byteLimit = exporting ? Math.min(exportMaximumBytes, 8 * 1024 * 1024) : 8 * 1024 * 1024;
       const term = typeof search === 'string' ? search.slice(0, 200).trim().toLowerCase() : '';
       const messages = [];
       let scanned = 0, bytes = 0;
@@ -166,12 +173,14 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       let cursorId = null;
       const access = new Map();
       for (;;) {
+        if (exporting) await checkAccess();
         const { rows } = await tx.query(`SELECT ${coordinates},started_at::text AS cursor_date,
             pg_catalog.octet_length(ciphertext) AS envelope_bytes FROM crm.email_outbound_attempts
           WHERE workspace_id=$1 AND account_id=$2 AND ($3::bigint IS NULL OR contact_id=$3)
             AND ($4::uuid IS NULL OR id=$4)
             AND ($5::timestamptz IS NULL OR (started_at,id)<($5,$6::uuid))
-          ORDER BY started_at DESC,id DESC LIMIT 40`, [workspaceId, accountId, leadId, id, cursorDate, cursorId]);
+            AND (NOT $7::boolean OR state='accepted')
+          ORDER BY started_at DESC,id DESC LIMIT 40`, [workspaceId, accountId, leadId, id, cursorDate, cursorId, exporting]);
         for (const row of rows) {
           scanned += 1;
           if (scanned > 400) throw new RequestError(422, 'Escolha um contato para reduzir o histórico consultado.');
@@ -180,12 +189,13 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
           let record;
           if (row.state !== 'invalid') {
             bytes += row.envelope_bytes;
-            if (bytes > 8 * 1024 * 1024) throw new RequestError(422, 'Escolha um contato para reduzir o histórico consultado.');
+            if (bytes > byteLimit) throw new RequestError(422, 'Escolha um contato para reduzir o histórico consultado.');
             const { rows: [sealed] } = await tx.query(`SELECT ${envelope} FROM crm.email_outbound_attempts
               WHERE workspace_id=$1 AND id=$2`, [workspaceId, row.id]);
             record = await openPresentEnvelope(workspaceId, { ...row, ...sealed });
           }
           if (!record) {
+            if (exporting) throw new RequestError(409, 'O envio confirmado não pôde ser autenticado.');
             const opaque = present({ ...row, state: 'invalid' }, unavailableMessage, Boolean(id));
             if (id) return opaque;
             if (!term) messages.push(opaque);
@@ -193,7 +203,7 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
           }
           if (term && ![record.to, record.fromAddress, record.subject, record.text].some(value => value.toLowerCase().includes(term))) continue;
           if (id) return present(row, record, true);
-          messages.push(present(row, record, false));
+          messages.push(present(row, record, exporting));
         }
         if (rows.length < 40) break;
         ({ cursor_date: cursorDate, id: cursorId } = rows.at(-1));

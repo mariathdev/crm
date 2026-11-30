@@ -3084,8 +3084,21 @@
         "Recuperar o mesmo histórico após desligar o relay."
       ],
       "priority": 239,
+      "passes": true,
+      "notes": "Plano 07-28. SMTP confirmado, exclusão do bloqueado e do incerto, leitura offline e recusa de chave incompatível verificadas."
+    },
+    {
+      "id": "QA-30",
+      "title": "Baixar a seleção da ficha de contato",
+      "description": "Disponibilizar o JSON individual na conversa e cancelar a resposta antiga.",
+      "acceptanceCriteria": [
+        "Baixar somente a ficha atual por teclado em tela estreita.",
+        "Abortar a leitura ao fechar ou trocar de ficha.",
+        "Preservar CSV e JSON gerais."
+      ],
+      "priority": 240,
       "passes": false,
-      "notes": "Plano 07-28. Prova de exportação do SMTP confirmado em implementação."
+      "notes": "Plano 05-30. Jornada Chromium de download e cancelamento em implementação."
     }
   ]
 }

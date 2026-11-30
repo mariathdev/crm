@@ -2164,14 +2164,20 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const { messages: summaries } = await imapHistory.page(tx, workspaceId, mailbox, member,
               query, canReadSelection, { complete: true });
             let usedBytes = messages.reduce((size, message) => size + Buffer.byteLength(JSON.stringify(message)), 0);
+            const append = message => {
+              usedBytes += Buffer.byteLength(JSON.stringify(message));
+              if (usedBytes > maximumBytes) throw new RequestError(422, 'O histórico excede o limite de tamanho desta operação.');
+              messages.push(message);
+            };
             for (const [index, { id }] of summaries.entries()) {
               if (index % 16 === 0) await checkAccess();
               const message = await imapHistory.detail(tx, workspaceId, mailbox, member, id, canReadSelection);
               if (!message) throw new RequestError(409, 'O histórico mudou durante a exportação.');
-              usedBytes += Buffer.byteLength(JSON.stringify(message));
-              if (usedBytes > maximumBytes) throw new RequestError(422, 'O histórico excede o limite de tamanho desta operação.');
-              messages.push(message);
+              append(message);
             }
+            const sent = await outboundEmail.read(tx, workspaceId, { accountId: mailbox.id, leadId }, canReadSelection,
+              { exportMaximumBytes: Math.max(0, maximumBytes - usedBytes), checkAccess });
+            for (const message of sent) append(message);
             return messages;
           }, { readOnlySnapshot: true });
           await checkAccess();

@@ -716,8 +716,20 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
         with sink.lock:
             assert len(sink.messages) == baseline+3 and sink.mail_from_count == envelope_baseline+3
+        portability_path='/contact-tools?leadId='+str(original['leadId'])
+        exported=api(owner,origin,portability_path)['rows'][0]
+        items={message['id']:message for message in exported['historico']}
+        assert items[original['id']]['direcao']=='in'
+        assert items[reply['id']]['direcao']=='out'
+        assert items[reply['id']]['assunto'].startswith('[CRM] Re:')
+        assert items[reply['id']]['texto']=='PROVISIONED_BROWSER_SYNTHETIC_REPLY'
+        assert revoked['id'] not in items
+        other_selection=api(owner,origin,'/contact-tools?leadId='+str(lead))['rows'][0]
+        assert [item['id'] for item in other_selection['historico'] if item['direcao']=='out']==[first['id']]
+        assert reply['id'] not in {item['id'] for item in other_selection['historico']}
     print('Resposta SMTP PostgreSQL: mesma caixa, remetente original, conversa, repetição e isolamento verificados.')
     print('Caixa provisionada PostgreSQL: IMAP, SMTP pinado, revogação após STARTTLS e ACK perdido verificados.')
+    return portability_path,exported
 
 
 def check_postgres_imap_inbox(origin, directory, backend, owner):
@@ -988,10 +1000,11 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
                     assert page.evaluate('window.crmOpenedLate !== true')
                     page.unroute(pending_url)
-                check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)
+                sent_path,with_sent=check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)
                 with crm(directory, backend, origin, postgres=True), closing(owner.new_page()) as page:
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
+                    assert api(owner,origin,sent_path)['rows']==[with_sent]
                     assert api(owner, origin, detail_path)['message']['id'] == message_id
                     page.set_viewport_size({'width': 390, 'height': 844})
                     page.emulate_media(reduced_motion='reduce')

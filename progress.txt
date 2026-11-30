@@ -1288,3 +1288,6 @@ O CI 46493697036 parou no teste unitário que ainda exigia redirecionamento ante
 
 2026-11-29 | Fase 7, PRI-01 e INB-01 | OPS-30 aceito
 A exportação individual reutiliza a porta autenticada, limita por contato no SQL e abre o MIME do IMAP visível. A revisão apontou a falta do IMAP e a varredura de vínculos gerais. O reteste conferiu MIME, exportação geral, recusa de outra empresa e carteira e omissão da caixa privada mesmo para quem lê o contato. A prévia local 8adf23f está saudável no PostgreSQL 136. Próxima ação. Acrescentar SMTP confirmado ao recorte e acompanhar o CI 46494525626.
+
+2026-11-29 | Fase 7, PRI-01 e INB-01 | OPS-31 aceito
+O arquivo individual inclui o SMTP confirmado da caixa IMAP autorizada. A revisão encontrou um fallback de leitura que retornaria mensagem opaca na exportação. O ajuste devolve 409 para falha de autenticação, e o ensaio no destino PostgreSQL provou a recusa com outra chave. O Chromium conferiu corpo, assunto [CRM], isolamento, tentativa bloqueada, confirmação incerta e a mesma leitura offline. Próxima ação. Conferir o download individual da ficha e a resposta atrasada no 05-30.
