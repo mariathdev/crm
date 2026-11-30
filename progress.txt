@@ -1321,3 +1321,9 @@ O esquema 137 conserva uma prova cifrada por contato. A revisao acrescentou a gu
 
 2026-11-29 | Fase 5, PRI-01 e MAR-01 | QA-31 aceito
 Chromium a 390 px confirmou Cancelar, Escape, foco de retorno, troca de ficha com PATCH retardado e confirmacao quando havia rascunho de origem. A revisao separou o status para preservar o texto do rascunho, com foco apos gravar. O teste focado, incluindo o restauro do PostgreSQL 137, saiu com codigo zero. Proxima acao. Publicar a previa 137 e aguardar o CI antes de promover.
+
+2026-11-29 | Fase 7, OPS-01 e CRY-01 | OPS-37 aceito
+A VPS restaurou as copias logicas 134 e 136 em um PostgreSQL sem rede ou portas. Verificou o envelope de associacao, o RLS da caixa, a imagem ativa e o esquema. A amostra publicada tem uma associacao e zero contatos. Os restauros tomaram 1691 e 1116 ms. O ensaio pgBackRest no mesmo host tomou 2578 ms para copiar e 1527 ms para recuperar e validar. A prova recusou uma credencial incorreta e preservou o ponto do WAL em duas empresas sinteticas.
+
+2026-11-29 | Fase 8 e REL-16 | CI hospedado sem execucao
+A revisao fc637e6 foi enviada ao repositorio privado. O CI 46506226822 terminou antes de qualquer etapa, com anotacao de cobranca ou limite da conta. A previa local verificou esquema 137 e prontidao 204. A VPS continua no 136 aprovado. O reteste do Compose local ganhou sub-redes somente na copia de ensaio devido ao esgotamento dos pools automaticos no Docker Desktop. Nenhuma alteracao em pagamento. Proxima acao. Concluir a regressao isolada e preparar o retorno seguro antes da abertura do candidato 137.

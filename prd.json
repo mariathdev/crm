@@ -3190,6 +3190,32 @@
       "priority": 247,
       "passes": true,
       "notes": "Plano 05-31. Chromium a 390 px conferiu o foco, a troca de ficha e o bloqueio após reiniciar."
+    },
+    {
+      "id": "OPS-37",
+      "title": "Comprovar as cópias PostgreSQL na VPS",
+      "description": "Restaurar cópias lógicas da homologação e exercitar a recuperação pontual em repositório cifrado.",
+      "acceptanceCriteria": [
+        "Conferir as versões 134 e 136 em bancos de recuperação sem rede ou portas.",
+        "Preservar envelopes de associação e políticas PostgreSQL.",
+        "Recuperar a massa sintética até o ponto escolhido pelo WAL cifrado."
+      ],
+      "priority": 248,
+      "passes": true,
+      "notes": "Plano 07-34. As duas cópias lógicas e o ensaio pgBackRest foram verificados na VPS. A recuperação percorreu somente dados sintéticos."
+    },
+    {
+      "id": "REL-16",
+      "title": "Publicar a revisão do esquema 137 na VPS",
+      "description": "Promover a oposição registrada com aprovação da revisão e preservar as provas durante o retorno.",
+      "acceptanceCriteria": [
+        "Conferir o CI obrigatório e o pacote exato.",
+        "Abrir a borda somente após a verificação do PostgreSQL 137.",
+        "Recusar retorno a uma revisão que deixaria de bloquear contatos registrados."
+      ],
+      "priority": 249,
+      "passes": false,
+      "notes": "Plano 08-15. GitHub Actions recusou iniciar o CI 46506226822 por cobrança ou limite. Prévia local 137 verificada; a VPS continua no 136 aprovado."
     }
   ]
 }

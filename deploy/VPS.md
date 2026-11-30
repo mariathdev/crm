@@ -221,3 +221,7 @@ docker compose -f deploy/vps.postgres.compose.yaml exec -T --user postgres postg
 ```
 
 `due` conta trabalhos com prazo elegível e `paused` conta suspensões registradas. `expiredReservations` indica reservas manuais recuperáveis. `expiredAttempts` e `uncertain` indicam tentativas que precisam de conciliação. `oldestDueSeconds` e `oldestInFlightSeconds` usam o relógio do PostgreSQL. Idades ficam nulas quando a categoria está vazia. A saída agrega empresas e inclui somente versão de esquema, horário, categorias, contagens e idades. Registre metas e canal de plantão antes de configurar um agendamento.
+
+### Exercício de recuperação na VPS
+
+O plano 07-34 restaurou as cópias lógicas 134 e 136 em um contêiner temporário sem rede ou portas. Verificou as associações cifradas, as políticas PostgreSQL e a revisão que seguiu em serviço. A cópia lógica conserva os envelopes do banco e deve ficar em armazenamento privado. O ensaio físico usa repositório cifrado e WAL com `docker compose run --rm --build postgres-encrypted-recovery` na distribuição publicada. [Medições do ensaio](../.planning/phases/07-operacao/07-34-SUMMARY.md)
