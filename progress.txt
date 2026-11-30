@@ -958,3 +958,6 @@ A prévia PostgreSQL isolada na porta 4237 atendeu 480 requisições da empresa 
 
 2026-11-30 | Fase 8 em paralelo | REL-05 aceito
 O manifesto conferiu o TAR da revisão 5be5869 e as oito etapas da execução privada 46343895753. O verificador exige o hash do workflow revisado, rejeitou tentativas pendente, cancelada e de outro commit e ignorou a referência Git que substituía o objeto do commit. O TAR incorreto falhou. A revisão independente conferiu 20 casos. A promoção e os aceites externos continuam pendentes. Próxima ação. Indexar a forma canônica dos contatos históricos no PostgreSQL.
+
+2026-11-30 | Fase 4 e MIG-73 | MIG-74 aceito
+A migração 089 recompôs o índice canônico por empresa no restauro, inclusive com revisão correta e chave ou digest divergentes. Uma linha omitida da segunda empresa também foi recomposta. Criação e edição atualizaram endereços efetivo e de origem sem texto legível. O corte passou 15 verificações, e a revisão passou 50 testes e 12 casos, incluindo grafias UTS46 e recusa de sintaxe de URL. A conferência na inicialização cresce com o volume de contatos. Próxima ação. Aplicar etapa do funil em automação manual com recibo transacional.

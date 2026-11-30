@@ -2,11 +2,9 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { domainToUnicode } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
-import { normalizeEmail } from '../email-service.js';
 import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
 import { createContactMessageRepository } from './contact-messages.js';
@@ -14,6 +12,7 @@ import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
 import { createInboxNativeHandling } from './inbox-native-handling.js';
 import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSource, supportsContactAddress } from './inbox-contact-addresses.js';
+import { canonicalEmail, createInboxCanonicalEmailIndex } from './inbox-canonical-email.js';
 import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader } from './email-messages.js';
@@ -62,24 +61,14 @@ const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected'
   '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
-const knownEmail = value => { try { return normalizeEmail(value); } catch { return null; } };
-const leadEmail = contact => knownEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
+const leadEmail = contact => canonicalEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
 function archivedParticipants(message) {
   return message.direction==='in' ? message.from : message.to;
 }
 function archivedCounterparties(message) {
-  const addresses = new Set(archivedParticipants(message).map(({address})=>knownEmail(address)).filter(Boolean));
-  addresses.delete(knownEmail(message.archiveMailboxEmail));
+  const addresses = new Set(archivedParticipants(message).map(({address})=>canonicalEmail(address)).filter(Boolean));
+  addresses.delete(canonicalEmail(message.archiveMailboxEmail));
   return addresses;
-}
-function archivedLookupAddresses(message, canonical) {
-  const at = canonical.lastIndexOf('@');
-  const unicode = canonical.slice(0,at+1)+domainToUnicode(canonical.slice(at+1));
-  const addresses = new Set([canonical,unicode,unicode.normalize('NFD')]);
-  for(const {address} of archivedParticipants(message)) {
-    if(knownEmail(address)===canonical)addresses.add(address.trim().toLowerCase());
-  }
-  return [...addresses].filter(value=>value.length<=254);
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail }) {
@@ -138,6 +127,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
     await holder.query('SELECT email_origin_batch_id FROM crm.inbox_contact_addresses LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_canonical_contact_emails LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
@@ -196,6 +186,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail,
     assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
+  const canonicalEmails = createInboxCanonicalEmailIndex({ keyProvider, readLookupKeyIds:() => [keyId],
+    readContact:repository.readContactInTransaction });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const stageMoves = createInboxContactStageMoves({ pool: writerPool, keyProvider });
   const handling = createInboxNativeHandling(keyProvider);
@@ -395,6 +387,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         after = page.at(-1).id;
       }
       await withWorkspaceTransaction(writerPool, workspaceId, tx => authority.assertAddressCoverage(tx, workspaceId));
+      let canonicalAfter = '0';
+      while(canonicalAfter!==null) {
+        canonicalAfter=await withWorkspaceTransaction(writerPool,workspaceId,
+          tx=>canonicalEmails.indexPage(tx,workspaceId,canonicalAfter));
+      }
       const baseline = await catalogs.readOperationalCatalog(workspaceId);
       operationalCatalogs.set(workspaceId, baseline);
       stageHistories.set(workspaceId, await catalogs.readStageHistory(workspaceId, baseline));
@@ -532,6 +529,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (!Number.isSafeInteger(Number(next.id))) throw new RequestError(409, 'A empresa atingiu o limite de identificadores de contatos.');
         const contactId = next.id;
         await repository.createContactInTransaction(tx, workspaceId, { ...input, id: contactId });
+        await canonicalEmails.stamp(tx,workspaceId,{...input,id:contactId,profileRevision:'0'});
         await authority.registerInTransaction(tx, workspaceId, contactId, {
           assignedUserId: actor.id, assignedUserName: actor.name || actor.email, suppressed: false
         });
@@ -1025,7 +1023,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const message=await emailForAssociation(tx,member,id,canReadLead);
             if(!message.archiveBatchId)throw new RequestError(409,'Concilie a mensagem antes de criar um contato.');
             const counterparties=archivedCounterparties(message);
-            const address=email===undefined&&counterparties.size===1 ? counterparties.values().next().value : knownEmail(email);
+            const address=email===undefined&&counterparties.size===1 ? counterparties.values().next().value : canonicalEmail(email);
             if(!address||!counterparties.has(address))throw new RequestError(400,'Informe o endereço da contraparte desta mensagem.');
             const locate=async leadId=>{
               if(!await canReadLead(leadId))throw new RequestError(404,'Contato indisponível para este acesso.');
@@ -1039,23 +1037,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 throw new RequestError(409,'O e-mail já está vinculado a outro endereço.');
               }
             } else {
-              const matches=new Set(), origins=new Set();
-              for(const value of archivedLookupAddresses(message,address)){
-                const {contactIds,nextCursor,restricted}=await repository.findContactIdsByIdentifier(workspaceId,
-                  {kind:'email',value,allowedContactIds:null,canReadCandidate:canReadLead},tx);
-                if(restricted||nextCursor)throw new RequestError(404,'Contato indisponível para este acesso.');
-                for(const candidate of contactIds)matches.add(candidate);
-                const indexed=await contactAddresses.find(tx,workspaceId,'email',value,canReadLead);
-                if(indexed)origins.add(indexed);
-              }
-              if(matches.size>1){
+              const {effective,originOnly,restricted}=await canonicalEmails.find(tx,workspaceId,address,canReadLead);
+              if(restricted)throw new RequestError(404,'Contato indisponível para este acesso.');
+              if(effective.length>1){
                 throw new RequestError(409,'Há mais de um lead com este e-mail. Escolha um contato em Vincular lead.');
               }
-              if([...origins].some(indexed=>!matches.has(indexed))){
+              if(originOnly){
                 throw new RequestError(409,'Concilie o endereço do contato antes de vincular o e-mail.');
               }
-              if(matches.size){
-                lead=await locate(matches.values().next().value);
+              if(effective.length){
+                lead=await locate(effective[0]);
                 if(!hasPermission(member,'email.manage')&&!hasPermission(member,'leads.edit')){
                   throw new RequestError(403,'Seu acesso não permite vincular o e-mail a um contato existente.');
                 }
@@ -1333,6 +1324,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             try {
               const contact = await repository.updateInboxProfileInTransaction(tx, workspaceId, id, profile, editor.id);
               if (!contact) throw new RequestError(404, 'Lead indisponível para este acesso.');
+              await canonicalEmails.stamp(tx,workspaceId,contact);
               return { ...lead, name: contact.name, email: contact.email };
             } catch (error) {
               if (error instanceof InvalidContactIdentifier) throw new RequestError(400, error.message);

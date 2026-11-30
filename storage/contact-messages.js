@@ -270,12 +270,13 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     return row;
   }
 
-  async function readContactInTransaction(tx, workspaceId, id, { lock = false, maximumBytes } = {}) {
+  async function readContactInTransaction(tx, workspaceId, id, { lock = false, maximumBytes, includeProfileRevision = false } = {}) {
     const contactId = postgresRecordId(id);
     const row = await contactRow(tx, workspaceId, contactId, lock, maximumBytes);
     if (!row) return null;
     const { name, channel, address, email } = await openLiveContact(encryption, workspaceId, contactId, row);
-    return { id: contactId, name, channel, address, email };
+    return { id: contactId, name, channel, address, email,
+      ...(includeProfileRevision && { profileRevision:row.profile_revision ?? '0' }) };
   }
 
   async function openHistoryPage(workspaceId, contactId, rows) {
@@ -305,7 +306,9 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       if (!row) return null;
       const before = await openLiveContact(encryption, workspaceId, contactId, row);
       const profile = checkedContactProfile(input, before);
-      if (profile.name === before.name && profile.email === before.email) return before;
+      if (profile.name === before.name && profile.email === before.email) {
+        return { id:contactId, ...before, profileRevision:row.profile_revision ?? '0' };
+      }
       const current = { ...before, ...profile };
       const revision = Number(row.profile_revision ?? 0) + 1;
       const audit = await encryption.seal(profileContext(workspaceId, contactId, revision),
@@ -319,7 +322,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
         await tx.query(`INSERT INTO crm.inbox_contact_email_index (workspace_id,contact_id,revision,key_id,digest)
           VALUES ($1,$2,$3,$4,$5)`, [workspaceId, contactId, revision, keyId, digest]);
       }
-      return { id: contactId, ...current };
+      return { id: contactId, ...current, profileRevision:String(revision) };
     },
     hasInboxProfileChanges(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx =>
@@ -384,11 +387,10 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       return checkpoint;
     },
 
-    /** Autorização pela lista de IDs, pela carteira inteira ou por um predicado na mesma transação. */
-    async findContactIdsByIdentifier(workspaceId, { kind, value, allowedContactIds, after = null, canReadCandidate }, transaction) {
+    /** allowedContactIds igual a null indica que o chamador autorizou a carteira inteira. */
+    async findContactIdsByIdentifier(workspaceId, { kind, value, allowedContactIds, after = null }) {
       const index = requireLookup();
-      if (!isPostgresWorkspaceId(workspaceId) || (allowedContactIds !== null && !Array.isArray(allowedContactIds))
-        || (canReadCandidate !== undefined && (!transaction || typeof canReadCandidate !== 'function'))) {
+      if (!isPostgresWorkspaceId(workspaceId) || (allowedContactIds !== null && !Array.isArray(allowedContactIds))) {
         throw new TypeError('Informe a empresa e o escopo de contatos autorizado.');
       }
       const normalized = normalizeContactIdentifier(kind, value);
@@ -396,7 +398,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       const cursor = after === null ? null : postgresRecordId(after);
       if (scopedIds?.length === 0) return { contactIds: [], nextCursor: null };
       const entries = await index.toSearch(workspaceId, { kind, value: normalized });
-      const select = tx => tx.query(`
+      const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         WITH active_identifiers AS (
           SELECT workspace_id,contact_id,kind,key_id,digest FROM crm.contact_identifiers original
             WHERE kind <> 'email' OR NOT EXISTS (SELECT 1 FROM crm.inbox_contact_profile_history change
@@ -419,25 +421,17 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
                c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext, ${liveProfileColumns()}
           FROM candidates JOIN crm.contacts c ON c.workspace_id = $1 AND c.id = candidates.contact_id ${liveProfileJoin}
          ORDER BY c.id
-      `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]);
-      const { rows } = transaction ? await select(transaction) : await withWorkspaceTransaction(pool, workspaceId, select);
+      `, [workspaceId, kind, entries.map(entry => entry.keyId), entries.map(entry => entry.digest), scopedIds, cursor]));
       return withBatchRecordEncryption(keyProvider, async pageEncryption => {
         const contactIds = [];
-        const page = rows.slice(0, contactLookupPageSize);
-        let restricted = false;
-        for (const row of page) {
-          if (canReadCandidate && !await canReadCandidate(row.id)) {
-            restricted = true;
-            continue;
-          }
+        for (const row of rows.slice(0, contactLookupPageSize)) {
           const contact = await openLiveContact(pageEncryption, workspaceId, row.id, row);
           if (!contactIdentifiers(contact).some(item => item.kind === kind && item.value === normalized)) {
             throw Object.assign(new Error('O índice de contato diverge do registro cifrado.'), { code: 'CONTACT_LOOKUP_INVALID' });
           }
           contactIds.push(row.id);
         }
-        return { contactIds, nextCursor: rows.length > contactLookupPageSize ? page.at(-1).id : null,
-          ...(canReadCandidate && { restricted }) };
+        return { contactIds, nextCursor: rows.length > contactLookupPageSize ? contactIds.at(-1) : null };
       });
     },
 

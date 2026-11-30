@@ -1682,6 +1682,19 @@
       "priority": 131,
       "passes": true,
       "notes": "Plano 08-04. Oito etapas verificadas em uma tentativa real. A revisão independente passou 20 verificações sintéticas."
+    },
+    {
+      "id": "MIG-74",
+      "title": "Indexar endereços canônicos de contatos no PostgreSQL",
+      "description": "Reconciliar grafias históricas na busca exata por e-mail com dados derivados de perfis cifrados.",
+      "acceptanceCriteria": [
+        "Confirmar que uma grafia UTS46 antiga não origina outra ficha e que sintaxe de URL não é aceita.",
+        "Recalcular chaves e digests ausentes ou divergentes antes de liberar o escritor.",
+        "Preservar escopo por empresa, autorização por carteira e atualização atômica do índice."
+      ],
+      "priority": 132,
+      "passes": true,
+      "notes": "Plano 04-76, migração 089, corte integrado 15, revisão 50 testes e 12 casos. A conferência inicial linear deve passar no volume comercial."
     }
   ]
 }

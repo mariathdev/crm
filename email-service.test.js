@@ -8,6 +8,16 @@ import { createEmailService,normalizeEmail } from './email-service.js';
 import { assertPrivateStorageFiles, temporaryDirectory } from './tests/private-storage-fixture.js';
 
 const settings={name:'Vendas',email:'vendas@example.com',imap:{host:'imap.example.com',port:993,secure:true,user:'vendas@example.com',password:'imap-private-password'},smtp:{host:'smtp.example.com',port:587,secure:false,user:'vendas@example.com',password:'smtp-private-password'}};
+
+test('normalização IDNA preserva um domínio de caixa inteiro',()=>{
+ assert.equal(normalizeEmail('Pessoa@ｅｘａｍｐｌｏ.test'),'pessoa@examplo.test');
+ assert.equal(normalizeEmail('pessoa@exémplo.test'.normalize('NFD')),'pessoa@xn--exmplo-cva.test');
+ for(const domain of ['example.test/caminho','example.test\\caminho','example.test?consulta','example.test#fragmento',
+  '%65xample.test','example.test／caminho','example.test＃fragmento']){
+  assert.throws(()=>normalizeEmail('pessoa@'+domain),{code:'invalid_email_address'});
+ }
+});
+
 async function rawMail({from='Cliente <cliente@example.com>',to='vendas@example.com',subject='Proposta',text='Olá, quero conhecer o serviço.',id='<incoming@example.com>',attachments=[]}={}){return new MailComposer({from,to,subject,text,messageId:id,date:new Date('2026-11-13T12:00:00Z'),attachments}).compile().build();}
 function fixture(t,{leadMatches=true,createLeads=false,privateStorage=false}={}){
  const {directory,resources}=temporaryDirectory(t,'crm-email-test-',{privateStorage});let clock=Date.parse('2026-11-13T12:00:00Z');

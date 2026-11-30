@@ -19,10 +19,12 @@ const fail=(status,message,code)=>{throw new EmailServiceError(status,message,co
 const MAX_ATTACHMENT=10*1024*1024, MAX_SOURCE=15*1024*1024, MASK='••••••••';
 const own=(object,key)=>Object.hasOwn(object,key);
 function label(value,max,field,fallback='') { if(value===undefined)return fallback;if(typeof value!=='string'||value.length>max||/[\x00-\x1f\x7f]/.test(value))fail(400,`${field}: informe um texto válido.`, 'invalid_email_settings');return value.trim(); }
+const urlDomainSyntax = /[\x00-\x20\x7f/\\?#%@:\[\]]/u;
 export function normalizeEmail(value) {
   const source=label(value,254,'E-mail').toLowerCase(),at=source.lastIndexOf('@');
-  const local=source.slice(0,at),domain=domainToASCII(source.slice(at+1));
-  if(at<1||local.length>64||!domain||!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)||local.startsWith('.')||local.endsWith('.')||local.includes('..')||!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(domain))fail(400,'Informe um único endereço de e-mail válido.','invalid_email_address');
+  const local=source.slice(0,at),rawDomain=source.slice(at+1);
+  const domain=urlDomainSyntax.test(rawDomain.normalize('NFKC')) ? '' : domainToASCII(rawDomain);
+  if(at<1||local.length>64||local.length+domain.length+1>254||!domain||!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local)||local.startsWith('.')||local.endsWith('.')||local.includes('..')||!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(domain))fail(400,'Informe um único endereço de e-mail válido.','invalid_email_address');
   return local+'@'+domain;
 }
 const masked=value=>value?value.slice(0,1)+'***'+(value.includes('@')?'@'+value.split('@').at(-1):''):'';

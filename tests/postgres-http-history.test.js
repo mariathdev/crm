@@ -1729,6 +1729,14 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   await verifyEmailExportBoundaries(pool,keyProvider,emailArchive,captureProof.id);
   emailArchive.createdContact = await withoutLegacyAuth(()=>withServer(dataDirectory,null,api=>
     exerciseArchivedEmailCreation(api,password,emailArchive),{demoWriter:true}));
+  await withWorkspaceTransaction(pool,'default',async tx=>{
+    const {rows:[indexed]}=await tx.query(`SELECT profile_revision, effective_digest, origin_digest
+      FROM crm.inbox_canonical_contact_emails WHERE contact_id=$1`,[emailArchive.createdContact.leadId]);
+    assert.ok(Number(indexed.profile_revision)>0 && indexed.effective_digest.length===32 && indexed.origin_digest.length===32);
+    assert.notDeepEqual(indexed.effective_digest,indexed.origin_digest);
+    assert.equal((await tx.query(`UPDATE crm.inbox_canonical_contact_emails SET effective_digest=NULL WHERE contact_id=$1`,
+      [emailArchive.createdContact.leadId])).rowCount,0);
+  });
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1821,18 +1829,20 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const raw = await new MailComposer({ from: 'cadastro-postgres@example.test', to: address, subject, text,
     attachments: [{ filename, content: fileText, contentType: 'text/plain' }] }).compile().build();
   const creation = { name:'Contato criado do arquivo sintético', email:'criacao-do-arquivo@example.test' };
-  creation.existingEmail='reaproveitar@comércio.test'.normalize('NFD');
+  creation.existingEmail='reaproveitar@ｃｏｍéｒｃｉｏ.test'.normalize('NFD');
   creation.existingAscii='reaproveitar@xn--comrcio-dya.test';
   const incompleteSubject = 'Arquivo de e-mail com referência ausente';
   const createSubject = 'E-mail que origina contato novo';
   const reuseSubject = 'E-mail que reutiliza contato existente';
   const ambiguousSubject = 'E-mail com várias fichas de contato';
+  const formerSubject = 'E-mail ao endereço histórico de um contato revisado';
   const messages = new Map([['http-fixture-archive',raw]]);
   for(const [id,to,subject] of [
     ['http-fixture-incomplete','cadastro-postgres@example.test',incompleteSubject],
     ['http-fixture-create',creation.email,createSubject],
     ['http-fixture-reuse',creation.existingAscii,reuseSubject],
-    ['http-fixture-ambiguous','cadastro-postgres@example.test',ambiguousSubject]
+    ['http-fixture-ambiguous','cadastro-postgres@example.test',ambiguousSubject],
+    ['http-fixture-former',creation.email,formerSubject]
   ]){
     messages.set(id,await new MailComposer({ from:address,to,subject,text:'Dados sintéticos da prova de e-mail.' }).compile().build());
   }
@@ -1849,6 +1859,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     creation.id=outgoing.find(message=>message.subject===createSubject).id;
     creation.reuseId=outgoing.find(message=>message.subject===reuseSubject).id;
     creation.ambiguousId=outgoing.find(message=>message.subject===ambiguousSubject).id;
+    creation.formerId=outgoing.find(message=>message.subject===formerSubject).id;
     [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
   const emailFixture = new DatabaseSync(join(sourceDirectory,'email.sqlite'));
@@ -2823,7 +2834,7 @@ async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId,
 }
 
 async function exerciseArchivedEmailCreation(api,password,{creation,accountId,address}) {
-  const {id,reuseId,ambiguousId,email,name,existingEmail,existingAscii}=creation;
+  const {id,reuseId,ambiguousId,formerId,email,name,existingEmail,existingAscii}=creation;
   const path='/api/email/messages/'+id;
   const reusePath='/api/email/messages/'+reuseId;
   const {cookie}=await api('/api/auth/login',{email:ownerEmail,password});
@@ -2871,6 +2882,10 @@ async function exerciseArchivedEmailCreation(api,password,{creation,accountId,ad
     const laterReplay=await create(creator.cookie);
     assert.equal(laterReplay.status,200,laterReplay.body);
     assert.equal(JSON.parse(laterReplay.body).lead.id,leadId);
+    const formerPath='/api/email/messages/'+formerId;
+    const formerAddress=await api(formerPath+'/create-lead',{name,email},cookie);
+    assert.equal(formerAddress.status,409,formerAddress.body);
+    assert.equal(JSON.parse((await api(formerPath,undefined,cookie)).body).message.leadId,null);
     assert.equal((await grant(['email.view','leads.view','leads.create','leads.view_all'])).status,200);
     const ableToRead=await api('/api/auth/login',{email:readerEmail,password});
     const cannotLink=await api(reusePath+'/create-lead',reuse,ableToRead.cookie);
@@ -2926,13 +2941,21 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns, emailLinks, sessions };
   })));
   const expected = await summarize(pool);
+  const indexContents=db=>Promise.all([...workspaces, provisioned].map(({id})=>withWorkspaceTransaction(db,id,async tx=>
+    (await tx.query(`SELECT contact_id,profile_revision,key_id,effective_digest,origin_digest
+      FROM crm.inbox_canonical_contact_emails ORDER BY contact_id`)).rows)));
+  const expectedIndex=await indexContents(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   try {
     console.log('PostgreSQL: escritor pronto para cópia lógica integral.');
     await until(() => withWorkspaceTransaction(recovered, 'default', async tx =>
       (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts')).rowCount === 1), 30000);
     assert.deepEqual(await summarize(recovered), expected);
+    const staleIndex=await indexContents(recovered);
+    assert.equal(staleIndex.flat().filter(row=>row.key_id==='fixture-stale-key').length,1);
+    assert.equal(expectedIndex.flat().length-staleIndex.flat().length,1);
     await withServer(directory, null, async api => {
+      assert.deepEqual(await indexContents(recovered),expectedIndex);
       assert.equal((await api('/api/auth/me', undefined, sourceCookie, headers)).status, 401);
       const pending = await api('/api/auth/login', { email: ownerEmail, password }, undefined, headers);
       assert.equal(pending.status, 202, pending.body);

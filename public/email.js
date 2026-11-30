@@ -130,7 +130,7 @@ async function openComposer({lead,message,leadId}={}){
 function fileBase64(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.onerror=()=>reject(new Error('Não foi possível ler '+file.name));reader.readAsDataURL(file);});}
 function matchedEmail(value){
  const text=String(value||'').trim().toLowerCase(),at=text.lastIndexOf('@'),domain=text.slice(at+1);
- if(at<1||/[/\\:@?#\s]/u.test(domain))return '';
+ if(at<1||/[\x00-\x20\x7f/\\?#%@:\[\]]/u.test(domain.normalize('NFKC')))return '';
  try{return text.slice(0,at+1)+new URL('https://'+domain+'/').hostname;}catch{return '';}
 }
 async function openLinkDialog(message){

@@ -57,14 +57,13 @@ export function createInboxContactAddresses(keyProvider) {
   }
 
   return {
-    async find(tx, workspaceId, channel, address, canReadCandidate) {
+    async find(tx, workspaceId, channel, address) {
       const { lookupKeyId, digest } = await indexedAddress(workspaceId, channel, address);
       const { rows } = await tx.query(`SELECT ${sealedColumns} FROM crm.inbox_contact_addresses
         WHERE workspace_id=$1 AND lookup_key_id=$2 AND address_digest=$3 LIMIT 2`, [workspaceId, lookupKeyId, digest]);
       if (rows.length > 1) throw new RequestError(404, 'Contato indisponível para este acesso.');
       const [row] = rows;
       if (!row) return null;
-      if (canReadCandidate && !await canReadCandidate(row.id)) throw new RequestError(404, 'Contato indisponível para este acesso.');
       await origin(workspaceId, row);
       return row.id;
     },

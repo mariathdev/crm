@@ -138,7 +138,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_contact_label_history", "inbox_contact_handoff_revisions", "inbox_contact_handoff_state",
                     "inbox_contact_attribution_state", "inbox_contact_attribution_entries",
                     "inbox_contact_profile_history", "inbox_confirmed_drafts",
-                    "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses",
+                    "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses", "inbox_canonical_contact_emails",
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages", "email_archived_lead_links",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
@@ -163,6 +163,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
                             "Contato criado do arquivo sintético", "criacao-do-arquivo@example.test",
                             "alterado-depois-do-vinculo@example.test", "reaproveitar@xn--comrcio-dya.test",
+                            "reaproveitar@ｃｏｍéｒｃｉｏ.test",
                             "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.",
                             "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.",
                             "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo",
@@ -339,7 +340,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro parcial falhou antes de conferir a retirada do material arquivado.") from failure
         else:
             raise RuntimeError("O restauro aceitou um material arquivado sem a evidência de retirada.")
-        run(*restore, input=dump, stdout=subprocess.PIPE)
+        # Keep the revision while replacing its lookup key and digest. Omit an independent tenant's derived row.
+        stale_lookup = b"""
+            UPDATE crm.inbox_canonical_contact_emails entry
+            SET key_id='fixture-stale-key',effective_digest=pg_catalog.decode(pg_catalog.repeat('ab',32),'hex')
+            FROM crm.inbox_contact_addresses origin WHERE entry.workspace_id=origin.workspace_id
+              AND entry.contact_id=origin.contact_id AND origin.email_origin_batch_id IS NOT NULL;
+            WITH victim AS (SELECT workspace_id,contact_id FROM crm.inbox_canonical_contact_emails
+              WHERE workspace_id<>'default' ORDER BY workspace_id,contact_id LIMIT 1)
+            DELETE FROM crm.inbox_canonical_contact_emails entry USING victim
+              WHERE entry.workspace_id=victim.workspace_id AND entry.contact_id=victim.contact_id;
+        """
+        run(*restore, input=dump + stale_lookup, stdout=subprocess.PIPE)
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
 
     def restore_imported_media():
