@@ -17,6 +17,7 @@ import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
 import { createArchivedEmailReader } from './email-messages.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
+import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
 import { createOperationTaskRecords } from './operation-task-records.js';
@@ -418,6 +419,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
+      if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
       if (['PATCH','PUT'].includes(method) && /^\/api\/email\/messages\/[a-f0-9-]{36}\/link$/.test(path)) return;
       if (method==='POST' && /^\/api\/email\/messages\/[a-f0-9-]{36}\/create-lead$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
@@ -788,6 +790,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       return {
         crm, workspaceId, loadLead, archiveMailEvent, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        readOfflineWhatsAppCatalog(options,requireViewer) {
+          return withWorkspaceTransaction(reportPool,workspaceId,async tx=>{
+            await requireViewer(tx);
+            return readOfflineWhatsAppCatalog(tx,keyProvider,workspaceId,options);
+          },{readOnlySnapshot:true});
+        },
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             await requireViewer(tx);

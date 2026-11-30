@@ -14,8 +14,8 @@ function permitted(node,permission){node.dataset.permission=permission;return no
 function roleLabel(person){return person.roleLabel||({atendente:'Atendente',sdr:'SDR',comercial:'Comercial',closer:'Closer',administrador:'Administrador',gerente:'Gerente',regional:'Regional'}[person.jobRole])||'Integrante da equipe';}
 async function api(path,method='GET',data){const r=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',...(data!==undefined?{headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});const result=await r.json();if(!r.ok)throw Object.assign(new Error(result.error||'Não foi possível concluir esta ação.'),{code:result.code});return result;}
 function report(message='',error=false){feedback.textContent=message;feedback.hidden=!message;feedback.dataset.error=String(error);}
-function init(){if(dialog)return;dialog=make('dialog',undefined,'account-center');dialog.id='account-center';dialog.setAttribute('aria-labelledby','account-center-title');const heading=make('div',undefined,'ac-heading');const text=make('div');text.append(make('p','SEU CRM, DO SEU JEITO','ac-eyebrow'));title=make('h2');title.id='account-center-title';description=make('p',undefined,'ac-description');text.append(title,description);const close=button('',()=>dialog.close(),'ac-close');close.append(icon('x'));close.setAttribute('aria-label','Fechar central de contas');heading.append(text,close);const nav=make('div',undefined,'ac-tabs');nav.setAttribute('role','group');nav.setAttribute('aria-label','Seções da central de contas');for(const [id,label]of [['workspaces','Contas de trabalho'],['users','Usuários'],['channels','WhatsApp'],['team','Equipe e permissões'],['tracking','UTMs e origem']]){const b=button(label,()=>openAccountCenter(id));b.dataset.accountTab=id;if(tabPermissions[id])permitted(b,tabPermissions[id]);nav.append(b);}feedback=make('p',undefined,'ac-feedback');feedback.setAttribute('role','status');feedback.hidden=true;body=make('div',undefined,'ac-body');dialog.append(heading,nav,feedback,body);document.body.append(dialog);dialog.addEventListener('close',()=>{epoch++;clearInterval(poll);body.querySelectorAll('input[type=password]').forEach(e=>e.value='');});}
-async function load(){const request=++epoch;body.setAttribute('aria-busy','true');report();try{state.me=(await api('/auth/me')).user;if(tabPermissions[tab]&&!can(tabPermissions[tab]))tab='workspaces';if(tab==='workspaces')state.accounts=await api('/accounts');if(tab==='users'){state.connected=await api('/auth/connected');state.mfa=state.connected.mfaAvailable?await api('/auth/mfa/credentials'):null;}if(tab==='channels')state.channelData=await api('/channels');if(tab==='tracking')state.tracking=await api('/tracking');if(request!==epoch||!dialog.open)return;render();}catch(error){if(request===epoch){report(error.message,true);body.replaceChildren(button('Tentar novamente',load,'ac-secondary'));}}finally{if(request===epoch)body.removeAttribute('aria-busy');}}
+function init(){if(dialog)return;dialog=make('dialog',undefined,'account-center');dialog.id='account-center';dialog.setAttribute('aria-labelledby','account-center-title');const heading=make('div',undefined,'ac-heading');const text=make('div');text.append(make('p','SEU CRM, DO SEU JEITO','ac-eyebrow'));title=make('h2');title.id='account-center-title';description=make('p',undefined,'ac-description');text.append(title,description);const close=button('',()=>dialog.close(),'ac-close');close.append(icon('x'));close.setAttribute('aria-label','Fechar central de contas');heading.append(text,close);const nav=make('div',undefined,'ac-tabs');nav.setAttribute('role','group');nav.setAttribute('aria-label','Seções da central de contas');for(const [id,label]of [['workspaces','Contas de trabalho'],['users','Usuários'],['channels','WhatsApp'],['team','Equipe e permissões'],['tracking','UTMs e origem']]){const b=button(label,()=>openAccountCenter(id));b.dataset.accountTab=id;if(tabPermissions[id])permitted(b,tabPermissions[id]);nav.append(b);}feedback=make('p',undefined,'ac-feedback');feedback.setAttribute('role','status');feedback.hidden=true;body=make('div',undefined,'ac-body');dialog.append(heading,nav,feedback,body);document.body.append(dialog);dialog.addEventListener('close',()=>{if(dialog.open)return;epoch++;clearInterval(poll);body.querySelectorAll('input[type=password]').forEach(e=>e.value='');});}
+async function load(){const request=++epoch;body.setAttribute('aria-busy','true');report();try{const {user}=await api('/auth/me');if(request!==epoch||!dialog.open)return;state.me=user;if(tabPermissions[tab]&&!can(tabPermissions[tab]))tab='workspaces';if(tab==='workspaces')state.accounts=await api('/accounts');if(tab==='users'){state.connected=await api('/auth/connected');state.mfa=state.connected.mfaAvailable?await api('/auth/mfa/credentials'):null;}if(tab==='channels'){const catalog=await api('/channels?includeArchived=1');if(request!==epoch||!dialog.open)return;state.channelData=catalog;}if(tab==='tracking')state.tracking=await api('/tracking');if(request!==epoch||!dialog.open)return;render();}catch(error){if(request===epoch){report(error.message,true);body.replaceChildren(button('Tentar novamente',load,'ac-secondary'));}}finally{if(request===epoch)body.removeAttribute('aria-busy');}}
 function render(){title.textContent=titles[tab][0];description.textContent=titles[tab][1];for(const b of dialog.querySelectorAll('[data-account-tab]')){b.setAttribute('aria-pressed',String(b.dataset.accountTab===tab));b.hidden=Boolean(tabPermissions[b.dataset.accountTab])&&!can(tabPermissions[b.dataset.accountTab]);}body.replaceChildren();({workspaces:renderWorkspaces,users:renderUsers,channels:renderChannels,tracking:renderTracking})[tab]();}
 function identitySymbol(name){const e=make('span',String(name||'FL').split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase(),'ac-avatar');return e;}
 function row(titleText,subtitle,{active=false,kind=''}={}){const e=make('article',undefined,'ac-row');e.dataset.active=String(active);const details=make('div',undefined,'ac-row-details');details.append(make('strong',titleText),make('small',subtitle));e.append(kind?icon(kind):identitySymbol(titleText),details);return e;}
@@ -136,14 +136,19 @@ function renderMfaCredentials() {
 }
 async function signOut(all){await mutate(async()=>{await api(all?'/auth/logout-all':'/auth/logout','POST');location.replace('/login');});}
 const channelStates={online:'Conectado',offline:'Desconectado',demo:'Canal desabilitado',pairing:'Leia o QR Code',connecting:'Conectando',reconnecting:'Reconectando',conflict:'Número já conectado',archived:'Arquivado'};
-function channels(){const data=state.channelData;return Array.isArray(data)?data:data?.channels||[];}
+function channels(){const data=state.channelData;const items=Array.isArray(data)?data:data?.channels||[];
+ return data?.archiveOnly?items:items.filter(channel=>!channel.archived);}
 function renderChannels(){
- const data=state.channelData,list=make('div',undefined,'ac-channel-grid'),manage=can('channels.manage');
+ const data=state.channelData,list=make('div',undefined,'ac-channel-grid'),historical=data?.archiveOnly===true;
+ const manage=!historical&&can('channels.manage');
  for(const channel of channels()){
   const e=make('article',undefined,'ac-channel-card');e.dataset.state=channel.state;
-  const top=make('div',undefined,'ac-channel-top'),symbol=make('span',undefined,'ac-channel-symbol');symbol.append(icon('whatsapp'));top.append(symbol,make('span',channelStates[channel.state]||channel.state,'ac-channel-status'));
-  e.append(top,make('h3',channel.name||'WhatsApp Business'),make('p',channel.number?'+'+String(channel.number).replace(/^\+/,''):'Número disponível após o pareamento','ac-channel-number'));
+  const top=make('div',undefined,'ac-channel-top'),symbol=make('span',undefined,'ac-channel-symbol');symbol.append(icon('whatsapp'));
+  top.append(symbol,make('span',historical&&channel.state==='offline'?'Pausado para migração':channelStates[channel.state]||channel.state,'ac-channel-status'));
+  e.append(top,make('h3',channel.name||'WhatsApp Business'),make('p',channel.number?'+'+String(channel.number).replace(/^\+/,'')
+    :historical?'Número histórico indisponível':'Número disponível após o pareamento','ac-channel-number'));
   const isDefault=channel.isDefault||channel.id===data.defaultChannelId;if(isDefault)e.append(make('span','Saída padrão','ac-badge'));
+  if(historical&&channel.id===data.historicalDefaultChannelId)e.append(make('span','Saída padrão anterior','ac-badge'));
   if(manage){
    const buttons=permitted(make('div',undefined,'ac-channel-actions'),'channels.manage');
    buttons.append(button(channel.state==='online'?'Ver conexão':'Conectar',()=>pairChannel(channel.id),'primary'),button('Renomear',()=>renameChannel(channel),'ac-text'));
@@ -162,7 +167,12 @@ function renderChannels(){
   form.onsubmit=async event=>{event.preventDefault();if(!can('channels.manage'))return;let created;const ok=await mutate(async()=>{created=await api('/channels','POST',{name:name.value.trim()});},'',submit);if(ok){await load();window.dispatchEvent(new Event('crm:channels-changed'));await pairChannel(created.channel?.id||created.id);}};
   body.append(form);
  }
- body.append(make('p','Todos os números desta conta compartilham o Inbox e as etapas do funil. Na conversa, escolha qual número usará para responder.','ac-muted'));
+ if(historical){
+  const message=data.needsReview?'Concilie o catálogo histórico antes de reativar os números.'
+    :channels().some(channel=>!channel.archived)?'Os números recuperados aguardam a homologação do pareamento.'
+    :channels().length?'Os números arquivados estão disponíveis para consulta.':'Nenhum número histórico foi recuperado para esta conta.';
+  body.append(make('p',message,'ac-muted'));
+ }else body.append(make('p','Todos os números desta conta compartilham o Inbox e as etapas do funil. Na conversa, escolha qual número usará para responder.','ac-muted'));
 }
 async function renameChannel(channel){if(!can('channels.manage'))return;const panel=make('dialog',undefined,'ac-rename');const form=make('form');const heading=make('h2','Como identificar este número?');const name=input('text','Ex.: Comercial ou Suporte');name.value=channel.name||'WhatsApp';name.maxLength=80;name.required=true;const save=make('button','Salvar nome','primary');save.type='submit';const actions=make('div',undefined,'ac-pair-actions');actions.append(button('Cancelar',()=>panel.close(),'ac-secondary'),save);form.append(heading,field('Nome do WhatsApp',name),actions);panel.append(form);document.body.append(panel);panel.addEventListener('close',()=>panel.remove());form.onsubmit=async event=>{event.preventDefault();if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{name:name.value.trim()}),'Nome atualizado.',save)){panel.close();await load();window.dispatchEvent(new Event('crm:channels-changed'));}};panel.showModal();name.select();}
 let pairingDialog,pairingTimer,pairingVersion=0;
@@ -186,6 +196,26 @@ export async function openAccountCenter(nextTab='workspaces'){
   try{state.me=(await api('/auth/me')).user;if(can('team.view')){await openTeamCenter();return;}}catch(error){init();if(!dialog.open)dialog.showModal();report(error.message,true);return;}
   await openAccountCenter('workspaces');report('Seu acesso não permite visualizar a equipe desta empresa.',true);return;
  }
- init();tab=typeof nextTab==='string'&&titles[nextTab]?nextTab:'workspaces';if(!dialog.open)dialog.showModal();title.textContent=titles[tab][0];description.textContent=titles[tab][1];clearInterval(poll);await load();if(tab==='channels')poll=setInterval(async()=>{if(!dialog.open||pairingDialog?.open||busy)return;try{state.channelData=await api('/channels');if(document.activeElement?.tagName==='INPUT')return;render();}catch{}},5000);
+ init();tab=typeof nextTab==='string'&&titles[nextTab]?nextTab:'workspaces';if(!dialog.open)dialog.showModal();title.textContent=titles[tab][0];description.textContent=titles[tab][1];clearInterval(poll);await load();
+ if(tab==='channels'&&!state.channelData?.archiveOnly)poll=setInterval(async()=>{
+  if(!dialog.open||tab!=='channels'||pairingDialog?.open||busy)return;
+  const request=epoch;
+  try{
+   const catalog=await api('/channels');
+   if(request!==epoch||!dialog.open||tab!=='channels'||document.activeElement?.tagName==='INPUT')return;
+   state.channelData=catalog;render();
+  }catch{}
+ },5000);
 }
 window.openAccountCenter=openAccountCenter;
+document.addEventListener('crm:permissions-changed',()=>{
+ if(tab!=='channels')return;
+ epoch++;
+ state.channelData=null;
+ clearInterval(poll);
+ if(pairingDialog?.open)pairingDialog.close();
+ if(!dialog?.open)return;
+ body.replaceChildren();
+ if(!can('channels.view'))dialog.close();
+ else void openAccountCenter('channels');
+});

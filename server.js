@@ -1026,11 +1026,26 @@ const server=createServer(async(request,response)=>{
       } finally { if(!allowed&&media?.authorizedLeadId!==undefined)media.bytes.fill(0); }
       return sendAttachment(response, media, request.headers.range);
     }
+    const channelMatch=/^\/api\/channels\/([a-zA-Z0-9-]+)(?:\/(connect|disconnect))?$/.exec(path);
+    if(runtime.readOfflineWhatsAppCatalog&&method==='GET'&&(path==='/api/channels'||path==='/api/channel'||channelMatch&&!channelMatch[2])){
+      const listing=path==='/api/channels';
+      const selectedId=channelMatch?.[1]??params.get('channelId');
+      const result=await runtime.readOfflineWhatsAppCatalog({includeArchived:listing?params.get('includeArchived')==='1':Boolean(selectedId)},async tx=>{
+        const member=await currentMember(request,tx);
+        enforceRoutePermissions({user:member,path,method,params});
+      });
+      await currentMember();
+      if(listing)return json(response,200,result);
+      const channel=selectedId&&result.channels.find(item=>item.id===selectedId);
+      if(selectedId&&!channel)throw new RequestError(404,'Número de WhatsApp não encontrado.');
+      if(channelMatch)return json(response,200,{...channel,archiveOnly:true});
+      return json(response,200,{state:'offline',...channel,channelId:selectedId,onlineCount:0,
+        totalChannels:result.channels.filter(item=>!item.archived).length,archiveOnly:true});
+    }
     if (path === '/api/channels') {
       if(method==='GET')return json(response,200,{channels:pool.listChannels({includeArchived:params.get('includeArchived')==='1'}),defaultChannelId:pool.defaultId()});
       if(method==='POST'){const input=await readWorkspaceJson(request);return json(response,201,pool.create({name:input.name}));}
     }
-    const channelMatch=/^\/api\/channels\/([a-zA-Z0-9-]+)(?:\/(connect|disconnect))?$/.exec(path);
     if(channelMatch){const [,channelId,action]=channelMatch;
       if(!action&&method==='GET')return json(response,200,pool.status(channelId,{includeQr:params.get('pairing')==='1'&&hasPermission(user,'channels.manage')}));
       if(!action&&method==='PATCH'){const input=await readWorkspaceJson(request);if(input.isDefault===true)pool.setDefaultId(channelId);if(input.name!==undefined)pool.update(channelId,{name:input.name});publishUpdate();return json(response,200,pool.get(channelId));}

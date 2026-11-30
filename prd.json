@@ -1721,6 +1721,19 @@
       "priority": 134,
       "passes": true,
       "notes": "Plano 04-78, migração 091, corte integrado 15, Chromium em duas larguras, um ensaio de fila com envelope inválido e revisão 57 testes mais seis sondagens."
+    },
+    {
+      "id": "QA-15",
+      "title": "Consultar o catálogo histórico do WhatsApp no PostgreSQL",
+      "description": "Exibir canais recuperados, estados de pausa e o padrão histórico na Central de contas.",
+      "acceptanceCriteria": [
+        "Validar catálogo, padrão histórico, escopo e integridade após restauro.",
+        "Exibir apenas os campos autorizados em desktop e celular e limpar o catálogo após revogação.",
+        "Preservar o estado de pausa e impedir que um número histórico habilite o envio."
+      ],
+      "priority": 135,
+      "passes": true,
+      "notes": "Plano 05-15. Corte integrado 15, provas PostgreSQL direcionadas 2, Chromium em duas larguras e revisão 27 testes mais cinco provas de integridade."
     }
   ]
 }

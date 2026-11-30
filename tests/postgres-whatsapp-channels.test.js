@@ -10,7 +10,7 @@ import { reconcileLegacyIdentity } from '../storage/legacy-identity.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { legacyWhatsAppPlanSha256, prepareLegacyWhatsAppArchiveSource } from '../storage/legacy-whatsapp.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
-import { importLegacyWhatsAppChannels, whatsappChannelDefaultPosition, withArchivedWhatsAppChannel, withArchivedWhatsAppDefault } from '../storage/whatsapp-channels.js';
+import { importLegacyWhatsAppChannels, readOfflineWhatsAppCatalog, whatsappChannelDefaultPosition, withArchivedWhatsAppChannel, withArchivedWhatsAppDefault } from '../storage/whatsapp-channels.js';
 import { at, edit } from './legacy-calendar-fixture.js';
 import { channelsFile, legacyWorkflowFixture } from './legacy-workflow-fixture.js';
 
@@ -187,6 +187,21 @@ test('archives and restores the exact WhatsApp selection and configuration with 
   assert.equal((await readPrivate(live, 'default', 4)).payload.historicalPaused, true);
   assert.equal(await readDefault(live, 'default', ({ bytes }) => JSON.parse(bytes).channelId), secondary);
   assert.equal(await readDefault(live, peer, ({ bytes }) => JSON.parse(bytes).candidateOrdinal), 1);
+  const operational=(target,workspaceId,includeArchived=false)=>withWorkspaceTransaction(target.pool,workspaceId,
+    tx=>readOfflineWhatsAppCatalog(tx,historical,workspaceId,{includeArchived}),{readOnlySnapshot:true});
+  const normal=await operational(live,'default');
+  assert.equal(normal.defaultChannelId,null);
+  assert.equal(normal.historicalDefaultChannelId,secondary);
+  assert.equal(normal.needsReview,true);
+  assert.deepEqual(normal.channels.map(channel=>[channel.id,channel.state,channel.number]),
+    [[secondary,'offline',mainAccount.split('@')[0]],['primary','offline',null]]);
+  const peerCatalog=await operational(live,peer);
+  assert.equal(peerCatalog.needsReview,true);
+  assert.equal(peerCatalog.historicalDefaultChannelId,null);
+  assert.ok(peerCatalog.channels.every(channel=>channel.number===null));
+  const inclusive=await operational(live,'default',true);
+  assert.equal(inclusive.channels.find(channel=>channel.id===archived).state,'archived');
+  assert.deepEqual((await operational(live,absent)).channels,[]);
   await withWorkspaceTransaction(live.pool, 'default', async tx => {
     for (const table of ['whatsapp_channels', 'whatsapp_channel_selections']) {
       const { rows } = await tx.query(`SELECT DISTINCT workspace_id FROM crm.${table}`);
@@ -199,6 +214,7 @@ test('archives and restores the exact WhatsApp selection and configuration with 
     return result;
   });
   await assert.rejects(readDefault({ ...live, pool: altered }, 'default', () => assert.fail()), rejected('RECORD_ENVELOPE_INVALID', 'default'));
+  await assert.rejects(operational({...live,pool:altered},'default'),{code:'RECORD_ENVELOPE_INVALID'});
 
   const listener = await restored.pool.connect();
   try {
@@ -213,6 +229,7 @@ test('archives and restores the exact WhatsApp selection and configuration with 
       selection: { ...result.selection, replayed: result.selection.archived.length } });
   }
   assert.deepEqual(await readPrivate(restored, 'default', 1), original);
+  assert.deepEqual(await operational(restored,'default',true),inclusive);
   assert.equal(await readDefault(restored, 'default', ({ bytes }) => JSON.parse(bytes).channelId), secondary);
   assert.equal(noActive.mock.callCount(), 0);
   assert.equal(network.mock.callCount(), 0);

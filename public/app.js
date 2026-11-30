@@ -14,6 +14,7 @@ let inboxPipelineFilter='all';
 let currentLeadStages=[];
 let inboxFilter = 'all';
 let channelState = 'offline';
+let channelArchiveOnly = false;
 let whatsappChannels = [];
 let defaultReplyChannel = '';
 let selectedReplyChannel = '';
@@ -529,11 +530,16 @@ const channelLabels = {
 async function refreshChannel() {
   if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
   const request = ++channelRequest;
-  const result = await api(channel.open ? '/channel?pairing=1' : '/channel');
+  const pairing=channel.open&&!channelArchiveOnly&&window.crmAccess?.can('channels.manage');
+  const result = await api(pairing ? '/channel?pairing=1' : '/channel');
   if (request !== channelRequest) return;
-  const [short, description] = channelLabels[result.state];
+  channelArchiveOnly = result.archiveOnly === true;
+  const [short, description] = channelArchiveOnly
+    ? ['Em migração', 'Os números recuperados aguardam a homologação do pareamento.']
+    : channelLabels[result.state];
   channelState = result.state;
   await refreshReplyChannels();
+  if (request !== channelRequest) return;
   renderNativeLabels();
   updateSend();
   const sync = result.history;
@@ -544,32 +550,43 @@ async function refreshChannel() {
       ? 'WhatsApp conectado. Novas mensagens aparecem automaticamente.'
       : 'Conectado. Aguardando o histórico do aparelho. Se você atualizou da versão anterior, veja como parear novamente no README.';
   const historyStatus = byId('history-status');
-  const text = (result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} números conectados. Os leads de todos os números ficam neste mesmo painel.` : result.state === 'online' ? syncText : short + '. As conversas já sincronizadas continuam disponíveis.';
+  const text = channelArchiveOnly ? 'Os números de WhatsApp estão em migração. O histórico recuperado continua disponível.'
+    : (result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} números conectados. Os leads de todos os números ficam neste mesmo painel.`
+    : result.state === 'online' ? syncText : short + '. As conversas já sincronizadas continuam disponíveis.';
   if (historyStatus.textContent !== text) historyStatus.textContent = text;
   historyStatus.hidden = byId('channel-filter').value === 'demo';
-  byId('channel-pill').textContent = (result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} conectados` : short;
+  byId('channel-pill').textContent = !channelArchiveOnly&&(result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} conectados` : short;
   byId('channel-dot').dataset.state = result.onlineCount>0 ? 'online' : result.state;
-  byId('channel-cta').textContent = (result.totalChannels||1)>1 ? 'Gerenciar números' : result.state === 'online' ? 'Ver conexão do WhatsApp' : 'Conectar WhatsApp';
+  byId('channel-cta').textContent = channelArchiveOnly ? 'Ver status do WhatsApp'
+    : (result.totalChannels||1)>1 ? 'Gerenciar números' : result.state === 'online' ? 'Ver conexão do WhatsApp' : 'Conectar WhatsApp';
   if (!channel.open) return;
+  channel.querySelector('.pairing-steps').hidden=channelArchiveOnly;
+  channel.querySelector('.channel-intro').textContent=channelArchiveOnly
+    ? 'O histórico recuperado está disponível para consulta.' : 'Conecte sua conta para transformar conversas em relacionamentos.';
+  byId('qr-frame').hidden=channelArchiveOnly;
   const status = byId('channel-status');
   const message = [result.detail ?? description, result.code && 'Código da conexão: ' + result.code + '.'].filter(Boolean).join(' ');
   if (status.textContent !== message) status.textContent = message;
-  const offline = result.state === 'offline';
+  const offline = result.state === 'offline' && !channelArchiveOnly;
   const needsFresh = offline && result.savedSession;
   byId('connect').hidden = !offline || (needsFresh && result.code === 401);
   byId('connect').textContent = needsFresh ? 'Tentar reconectar' : 'Gerar QR do WhatsApp';
   byId('fresh-connect').hidden = !needsFresh;
   byId('fresh-note').hidden = !needsFresh;
   const qr = byId('channel-qr');
-  qr.hidden = !result.qr;
-  byId('qr-placeholder').hidden = Boolean(result.qr);
+  const code = channelArchiveOnly ? null : result.qr;
+  qr.hidden = !code;
+  byId('qr-placeholder').hidden = channelArchiveOnly || Boolean(code);
   byId('qr-placeholder').textContent = result.state === 'online' ? '✓ Aparelho vinculado' : 'O QR aparece aqui quando o WhatsApp Web enviar o código.';
-  if (result.qr && qr.getAttribute('src') !== result.qr) qr.src = result.qr;
-  if (!result.qr) qr.removeAttribute('src');
+  if (code && qr.getAttribute('src') !== code) qr.src = code;
+  if (!code) qr.removeAttribute('src');
 }
 
 function openChannel() {
   report(channel);
+  for (const id of ['connect','fresh-connect','fresh-note','qr-placeholder','qr-frame']) byId(id).hidden = true;
+  channel.querySelector('.pairing-steps').hidden=true;
+  byId('channel-status').textContent='Consultando o canal…';
   channel.showModal();
   refreshChannel().catch(error => report(channel, error));
 }
@@ -627,6 +644,7 @@ byId('demo-form').onsubmit = async event => {
 };
 
 async function connectWhatsApp(fresh) {
+  if(channelArchiveOnly)return;
   const buttons = [byId('connect'), byId('fresh-connect')];
   for (const button of buttons) button.disabled = true;
   report(channel);
@@ -1162,6 +1180,14 @@ document.addEventListener('crm:permissions-changed', () => {
   pendingQuickReply = undefined;
   if (quickDialog.open) quickDialog.close();
   if (saveDraftDialog.open) saveDraftDialog.close();
+  channelRequest++;
+  channelChoicesRequest++;
+  channelArchiveOnly=false;
+  whatsappChannels=[];
+  defaultReplyChannel='';
+  selectedReplyChannel='';
+  if(channel.open)channel.close();
+  renderReplyChannels();
 });
 
 function stopRecording() {
@@ -1573,7 +1599,8 @@ function initChatContext() {
 async function refreshReplyChannels(){
   if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
   const request=++channelChoicesRequest;const data=await api('/channels');if(request!==channelChoicesRequest)return;
-  const next=Array.isArray(data)?data:data.channels||[];defaultReplyChannel=data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
+  const next=Array.isArray(data)?data:data.channels||[];
+  defaultReplyChannel=data.archiveOnly?'':data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
   const changed=JSON.stringify(next)!==JSON.stringify(whatsappChannels);whatsappChannels=next;if(changed){renderReplyChannels();renderNativeLabels();renderBoard();updateSend();if(currentLead){delete byId('history').dataset.marker;renderMessages(currentMessages,oldestHasMore);}}
 }
 function renderReplyChannels(){
@@ -1708,6 +1735,7 @@ window.addEventListener('crm:channels-changed',()=>{void refreshReplyChannels().
 window.addEventListener('crm:team-changed',()=>{void refreshTeam();});
 
 function pollChannel() {
+  if(channelArchiveOnly)return;
   refreshChannel().catch(error => {
     if (channel.open) report(channel, error);
     else byId('channel-pill').textContent = 'Servidor indisponível';

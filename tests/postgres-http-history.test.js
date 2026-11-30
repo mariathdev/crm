@@ -23,6 +23,7 @@ import { createOperations } from '../operations.js';
 import { createWorkflowEngine } from '../workflow.js';
 import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
 import { importLegacyWorkflowRuns } from '../storage/workflow-runs.js';
+import { importLegacyWhatsAppChannels } from '../storage/whatsapp-channels.js';
 import { importLegacySavedReplies, readArchivedSavedReplyPage } from '../storage/saved-reply-archives.js';
 import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
 import { createCalendarEventRepository } from '../storage/calendar-events.js';
@@ -1681,14 +1682,17 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const tasksSource = join(emailArchive.sourceDirectory, 'operations.sqlite');
   const workflowSource = join(emailArchive.sourceDirectory, 'workflows.sqlite');
   const savedReplySource = join(emailArchive.sourceDirectory, 'inbox.sqlite');
+  const channelSource = join(emailArchive.sourceDirectory, 'channels.sqlite');
   renameSync(emailSource, emailSource + '.hold');
   try {
     renameSync(tasksSource, tasksSource + '.hold');
     renameSync(workflowSource, workflowSource + '.hold');
     renameSync(savedReplySource, savedReplySource + '.hold');
+    renameSync(channelSource, channelSource+'.hold');
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       await verifyHttpEmailArchive(api, owner.cookie, emailArchive);
+      await verifyOfflineWhatsAppChannels(api,owner.cookie,emailArchive.whatsapp);
       emailArchive.linkedContactId = await exerciseArchivedEmailLink(api, owner.cookie, password, emailArchive, captureProof.id, inboundProof.id);
       await verifyHttpTaskArchive(api, owner.cookie, emailArchive.task);
       await verifyHttpCalendarArchive(api, owner.cookie, emailArchive.calendar);
@@ -1700,6 +1704,13 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       assert.equal(wrongCompany.status,409,wrongCompany.body);
       const denied = await api('/api/auth/login', { email: readerEmail, password });
       const leadOnly = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+      assert.equal((await api('/api/channels',undefined,leadOnly.cookie)).status,403);
+      const peerSession=await api('/api/auth/login',{email:ownerEmail,password});
+      const inPeer=await api('/api/accounts/switch',{workspaceId:provisioned.id},peerSession.cookie);
+      assert.equal(inPeer.status,200,inPeer.body);
+      const emptyChannels=await api('/api/channels',undefined,inPeer.cookie);
+      assert.equal(emptyChannels.status,200,emptyChannels.body);
+      assert.deepEqual(JSON.parse(emptyChannels.body).channels,[]);
       assert.equal((await api('/api/quick-replies',undefined,leadOnly.cookie)).status,403);
       assert.equal((await api('/api/quick-replies/'+emailArchive.savedReplies.file.id+'/attachment',undefined,leadOnly.cookie)).status,403);
       assert.equal((await api('/api/tasks', undefined, denied.cookie)).status, 403);
@@ -1718,6 +1729,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     if (existsSync(tasksSource + '.hold')) renameSync(tasksSource + '.hold', tasksSource);
     if (existsSync(workflowSource + '.hold')) renameSync(workflowSource + '.hold', workflowSource);
     if (existsSync(savedReplySource + '.hold')) renameSync(savedReplySource + '.hold', savedReplySource);
+    if (existsSync(channelSource+'.hold')) renameSync(channelSource+'.hold',channelSource);
   }
   await withWorkspaceTransaction(pool, 'default', async tx => {
     assert.equal((await tx.query('SELECT 1 FROM crm.email_messages WHERE operational_lead_link IS NOT NULL')).rowCount, 0);
@@ -1825,6 +1837,24 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     await sourceAuth.setup({ email: ownerEmail, password, token }, { headers: {}, socket: { remoteAddress: '127.0.0.1' } });
   } finally { sourceAuth.close(); }
   openCrm(join(sourceDirectory, 'inbox.sqlite')).close();
+  const whatsapp={
+    primary:{id:'primary',name:'WhatsApp histórico comercial sintético',number:'5511987600195'},
+    archived:{id:randomUUID(),name:'WhatsApp histórico arquivado sintético',number:'5511987600295'},
+    local:{id:randomUUID(),name:'WhatsApp histórico com conta local',number:null}
+  };
+  const localWaAccount='77115533000095@lid';
+  const channelFixture=new DatabaseSync(join(sourceDirectory,'channels.sqlite'));
+  try{
+    channelFixture.exec(`CREATE TABLE whatsapp_channels(id TEXT PRIMARY KEY,name TEXT NOT NULL,account TEXT,
+      archived INTEGER NOT NULL,paused INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+      CREATE TABLE channel_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+      INSERT INTO channel_settings VALUES ('default','primary');`);
+    const insert=channelFixture.prepare('INSERT INTO whatsapp_channels VALUES (?,?,?,?,?,?,?)');
+    const stamp='2027-02-01T16:00:00.000Z';
+    insert.run(whatsapp.primary.id,whatsapp.primary.name,whatsapp.primary.number+'@s.whatsapp.net',0,1,stamp,stamp);
+    insert.run(whatsapp.archived.id,whatsapp.archived.name,whatsapp.archived.number+'@s.whatsapp.net',1,1,stamp,stamp);
+    insert.run(whatsapp.local.id,whatsapp.local.name,localWaAccount,0,1,stamp,stamp);
+  }finally{channelFixture.close();}
   const address = 'caixa-arquivada-http@example.test';
   const subject = 'E-mail sintético arquivado pelo PostgreSQL';
   const text = 'Conteúdo confirmado com o arquivo SQLite indisponível.';
@@ -1954,6 +1984,9 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     const runs = await importLegacyWorkflowRuns({ pool, auditPool, keyProvider }, sourceDirectory, manifest, { workspaceId: 'default' });
     assert.equal(runs.archived.length, 1);
     assert.equal(runs.workersPaused, true);
+    const channels=await importLegacyWhatsAppChannels({pool,auditPool,keyProvider},sourceDirectory,manifest,{workspaceId:'default'});
+    assert.equal(channels.catalog.archived.length,3);
+    assert.equal(channels.selection.archived[0].state,'recorded');
   } finally { await auditPool.end(); }
   const selected = { workspaceId: 'default', ordinal: 1, sourceManifestSha256: plan.manifestSha256, emailPlanSha256: plan.planSha256 };
   const custody = readFileSync(join(sourceDirectory, 'email-vault.key'));
@@ -2011,7 +2044,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       (workspace_id,source_manifest_sha256,material_ordinal) VALUES ($1,$2,$3)`,
     ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
-  return { id, incompleteId, creation, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
+  return { id, incompleteId, creation, whatsapp, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
     task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker, savedReplies };
 }
 
@@ -2971,6 +3004,33 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
   assert.equal(download.bytes.toString('utf8'), fileText);
 }
 
+async function verifyOfflineWhatsAppChannels(api,cookie,{primary,archived,local}) {
+  const result=await api('/api/channels',undefined,cookie);
+  assert.equal(result.status,200,result.body);
+  const catalog=JSON.parse(result.body);
+  assert.equal(catalog.defaultChannelId,null);
+  assert.equal(catalog.historicalDefaultChannelId,primary.id);
+  assert.equal(catalog.archiveOnly,true);
+  assert.equal(catalog.needsReview,false);
+  assert.deepEqual(catalog.channels.map(channel=>channel.id).sort(),[primary.id,local.id].sort());
+  for(const expected of [primary,local]){
+    assert.deepEqual(catalog.channels.find(channel=>channel.id===expected.id),
+      {...expected,state:'offline',archived:false,isDefault:false});
+  }
+  const extended=await api('/api/channels?includeArchived=1',undefined,cookie);
+  assert.equal(extended.status,200,extended.body);
+  assert.deepEqual(JSON.parse(extended.body).channels.find(channel=>channel.id===archived.id),
+    {...archived,state:'archived',archived:true,isDefault:false});
+  const detail=await api('/api/channels/'+primary.id+'?pairing=1',undefined,cookie);
+  assert.equal(detail.status,200,detail.body);
+  assert.doesNotMatch(detail.body,/qr|savedSession|s\.whatsapp\.net|77115533000095/);
+  const offline=await api('/api/channel?channelId='+primary.id,undefined,cookie);
+  assert.equal(offline.status,200,offline.body);
+  assert.equal(JSON.parse(offline.body).onlineCount,0);
+  assert.equal((await api('/api/channels/'+primary.id+'/connect',{},cookie)).status,409);
+  assert.equal((await api('/api/channels/'+randomUUID(),undefined,cookie)).status,404);
+}
+
 async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId, attachmentId, subject, text, filename, fileText }, leadId, differentLead) {
   const path = '/api/email/messages/' + id;
   const attach = (active, selected) => api(path + '/link', { leadId:selected }, active, {}, 'PATCH');
@@ -3165,6 +3225,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
+      await verifyOfflineWhatsAppChannels((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,emailArchive.whatsapp);
       const {id,leadId,name,email}=emailArchive.createdContact;
       const createdMail=await api('/api/email/messages/'+id,undefined,signed.cookie,headers);
       assert.equal(createdMail.status,200,createdMail.body);
@@ -3693,9 +3754,10 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   assert.deepEqual(JSON.parse((await api('/api/leads/4', undefined, leadsOnly.cookie)).body).messages, []);
   const channels = await api('/api/channels', undefined, owner.cookie);
   assert.equal(channels.status, 200, channels.body);
-  assert.deepEqual(JSON.parse(channels.body), { channels: [], defaultChannelId: null });
+  assert.deepEqual(JSON.parse(channels.body), { channels: [], defaultChannelId: null,
+    historicalDefaultChannelId:null,archiveOnly:true,needsReview:false });
   const channelStatus = await api('/api/channel', undefined, owner.cookie);
-  assert.deepEqual(JSON.parse(channelStatus.body), { state: 'offline', channelId: null, onlineCount: 0, totalChannels: 0 });
+  assert.deepEqual(JSON.parse(channelStatus.body), { state: 'offline', channelId: null, onlineCount: 0, totalChannels: 0,archiveOnly:true });
   assert.equal((await api('/api/channel?channelId=numero-arquivado&pairing=1', undefined, owner.cookie)).status, 404);
   const mailboxes = await api('/api/email/accounts', undefined, owner.cookie);
   assert.equal(mailboxes.status, 200, mailboxes.body);

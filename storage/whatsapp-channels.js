@@ -4,6 +4,8 @@ import { isLegacyChannelId } from './legacy-channel-source.js';
 import { legacyWhatsAppConfigurationMetadata, legacyWhatsAppPlanSha256, maxWhatsAppChannelBytes,
   prepareLegacyWhatsAppArchiveSource, whatsappChannelFingerprint } from './legacy-whatsapp.js';
 import { withWorkspaceTransaction } from './postgres.js';
+import { withBatchRecordEncryption } from './record-encryption.js';
+import { RequestError } from '../server-utils.js';
 import { importOrdinalArchives, openOrdinalEnvelope, ordinalArchivePosition, readOrdinalEnvelope, withOrdinalArchive,
   workflowArchiveFailure } from './workflow-archive.js';
 
@@ -116,4 +118,50 @@ export function withArchivedWhatsAppChannel(ports, selection, use) {
 
 export function withArchivedWhatsAppDefault(ports, selection, use) {
   return withOrdinalArchive(defaultSelection, ports, selection, use);
+}
+
+const previewChannelsLimit = 50;
+const pendingCatalog = () => new RequestError(409,'Concilie o catálogo histórico de WhatsApp desta empresa.');
+
+export async function readOfflineWhatsAppCatalog(tx, keyProvider, workspaceId, { includeArchived=false } = {}) {
+  const { rows:roots } = await tx.query(`SELECT pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256",
+      pg_catalog.encode(channel_plan_sha256,'hex') AS "channelPlanSha256" FROM crm.whatsapp_channel_selections
+    WHERE workspace_id=$1 LIMIT 2`,[workspaceId]);
+  const { rows:records } = await tx.query(`SELECT ordinal,pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256"
+    FROM crm.whatsapp_channels WHERE workspace_id=$1 ORDER BY ordinal LIMIT ${previewChannelsLimit+1}`,[workspaceId]);
+  const result = {channels:[],defaultChannelId:null,historicalDefaultChannelId:null,archiveOnly:true,needsReview:false};
+  if (!roots.length && !records.length) return result;
+  if (roots.length!==1 || records.length>previewChannelsLimit || records.some(row=>row.sourceManifestSha256!==roots[0].sourceManifestSha256)) {
+    throw pendingCatalog();
+  }
+  const selection={workspaceId,...roots[0]};
+  return withBatchRecordEncryption(keyProvider,async encryption=>{
+    const selectedScope=whatsappChannelDefaultPosition(selection);
+    const selected=await readOrdinalEnvelope(tx,defaultSelection,selectedScope);
+    const historic=await openOrdinalEnvelope(encryption,defaultSelection,selectedScope,selected,(_bytes,payload)=>payload);
+    if(records.length>historic.channelCount || records.some(row=>row.ordinal>historic.channelCount))throw pendingCatalog();
+    const ids=new Set();
+    for(const {ordinal} of records){
+      const scope=whatsappChannelPosition({...selection,ordinal});
+      const row=await readOrdinalEnvelope(tx,channels,scope);
+      const channel=await openOrdinalEnvelope(encryption,channels,scope,row,(_bytes,{id,name,account})=>({
+        id,name,number:row.accountState==='recorded'&&/^\d{7,15}@s\.whatsapp\.net$/.test(account??'')?account.split('@')[0]:null,
+        state:row.state==='archived'?'archived':'offline',archived:row.state==='archived',isDefault:false
+      }));
+      if(ids.has(channel.id)||/[\u0000-\u001f\u007f]/.test(channel.name))throw pendingCatalog();
+      ids.add(channel.id);
+      if(row.accountState==='ambiguous')result.needsReview=true;
+      if (selected.channelOrdinal===ordinal) {
+        const archivedSelection=targetFields.map(key=>selected[key]);
+        const actualSelection=[ordinal,scope.batchId,...archiveCoordinate(row)];
+        if(channel.archived||row.accountState==='ambiguous'||historic.channelId!==channel.id
+          ||!isDeepStrictEqual(archivedSelection,actualSelection))throw pendingCatalog();
+        result.historicalDefaultChannelId=channel.id;
+      }
+      if (includeArchived||!channel.archived) result.channels.push(channel);
+    }
+    if(selected.state==='recorded'&&!result.historicalDefaultChannelId)throw pendingCatalog();
+    result.needsReview||=selected.state==='requires_review'||historic.catalogState==='unrecorded'||records.length!==historic.channelCount;
+    return result;
+  });
 }

@@ -55,7 +55,8 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 
 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
-           calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False):
+           calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
+           whatsapp_catalog_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -140,6 +141,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_contact_profile_history", "inbox_confirmed_drafts",
                     "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses", "inbox_canonical_contact_emails",
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages", "email_archived_lead_links",
+                    "whatsapp_channels", "whatsapp_channel_selections",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
                     "operation_task_records", "operation_task_revisions", "operation_task_notifications",
                     "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
@@ -167,6 +169,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "alterado-depois-do-vinculo@example.test", "reaproveitar@xn--comrcio-dya.test",
                             "reaproveitar@ｃｏｍéｒｃｉｏ.test",
                             "E-mail sintético arquivado pelo PostgreSQL", "Anexo sintético restaurado pelo PostgreSQL.",
+                            "WhatsApp histórico comercial sintético", "5511987600195", "77115533000095@lid",
                             "Retorno comercial arquivado", "Tarefa sintética migrada com o e-mail.",
                             "Tarefa nativa cifrada", "Descrição guardada na revisão PostgreSQL.", "Alerta cifrado de prazo nativo",
                             "Agenda sintética restaurada pelo PostgreSQL", "Compromisso sintético restaurado pelo PostgreSQL",
@@ -1140,6 +1143,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         print("PostgreSQL: cópia cifrada preservou seis canais, três seleções e seus checkpoints.")
         run(*psql, "-d", "crm_whatsapp_catalog_restore_fixture", "-c", "NOTIFY crm_test_whatsapp_catalog_restore_complete")
 
+    def run_whatsapp_catalog(*, build=False):
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
+                           "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
+                           "node", "--test", "--test-reporter=spec", "tests/postgres-whatsapp-channels.test.js"],
+                          WHATSAPP_CATALOG_RESTORE_READY, restore_whatsapp_catalog,
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+
     def restore_ai_agent_archive():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -1385,6 +1395,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE crm_workflow_{domain}{state}_fixture TEMPLATE crm_fixture")
             run_workflow_archive(build=True)
             run_workflow_runs_archive()
+            return
+        if whatsapp_catalog_only:
+            for database in ("crm_whatsapp_catalog_fixture", "crm_whatsapp_catalog_restore_fixture"):
+                run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
+                    "-c", f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
+                    "-c", f"GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
+            run_whatsapp_catalog(build=True)
             return
         if email_mailbox_only:
             prepare_email_mailbox_archive()
@@ -1841,10 +1858,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                            "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-events.test.js"],
                           WORKFLOW_EVENTS_RESTORE_READY, restore_workflow_events,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
-        run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-whatsapp-channels.test.js"],
-                          WHATSAPP_CATALOG_RESTORE_READY, restore_whatsapp_catalog,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        run_whatsapp_catalog()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-ai-agent-archive.test.js"],
                           AI_AGENT_ARCHIVE_RESTORE_READY, restore_ai_agent_archive,
@@ -1874,8 +1888,10 @@ if __name__ == "__main__":
     profile.add_argument("--meeting-archive-only", action="store_true", help="executa a carga e o restauro de transcrições")
     profile.add_argument("--company-archive-only", action="store_true", help="executa a carga e o restauro de perfis e materiais")
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
+    profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
            calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
-           company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only)
+           company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
+           whatsapp_catalog_only=args.whatsapp_catalog_only)
