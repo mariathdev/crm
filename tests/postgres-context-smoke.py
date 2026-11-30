@@ -680,11 +680,12 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         else:
             raise RuntimeError("O restauro aceitou um recibo de automação sem sua etapa aplicada.")
         stage_commands = [effect.rsplit(b", ", 2)[1] for effect in stage_effects]
-        stage_only_receipt = [line for line in dump.splitlines(keepends=True)
-                              if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
-                              and line.split(b", ", 6)[1] in stage_commands
-                              and line.split(b", ", 6)[5] == b"NULL"
-                              and line.rstrip().endswith(b", NULL, NULL);")]
+        workflow_receipts = [(line, line.rstrip().removesuffix(b");").split(b", "))
+                             for line in dump.splitlines(keepends=True)
+                             if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")]
+        stage_only_receipt = [line for line, values in workflow_receipts
+                              if values[1] in stage_commands and values[5] == b"NULL"
+                              and values[14:16] == [b"NULL", b"NULL"]]
         if not stage_only_receipt:
             raise RuntimeError("A cópia precisa identificar a movimentação de automação sem etiquetas.")
         try:
@@ -697,12 +698,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         applied_waits = {line.split(b", ", 9)[1]: line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.operation_workflow_local_waits ")
                          and line.split(b", ", 9)[8] == b"'applied'"}
-        stage_wait_receipts = [line for line in dump.splitlines(keepends=True)
-                               if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
-                               and line.split(b", ", 6)[1] in applied_waits
-                               and line.split(b", ", 6)[5] == b"NULL"
-                               and line.rsplit(b", ", 4)[1] == b"true"
-                               and line.rsplit(b", ", 3)[1] == b"NULL"]
+        stage_wait_receipts = [line for line, values in workflow_receipts
+                               if values[1] in applied_waits and values[5] == b"NULL"
+                               and values[12:14] == [b"true", b"NULL"]]
         if len(applied_waits) < 2 or not stage_wait_receipts:
             raise RuntimeError("A cópia precisa conter esperas aplicadas, inclusive a etapa mantida.")
         stage_wait_receipt = stage_wait_receipts[0]
@@ -743,9 +741,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro falhou antes de conferir o ator da espera.") from failure
         else:
             raise RuntimeError("O restauro aceitou uma espera e um recibo com atores diferentes.")
-        text_receipts = [line for line in dump.splitlines(keepends=True)
-                         if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
-                         and line.split(b", ", 6)[5] == b"NULL" and re.search(rb", NULL, [1-9][0-9]*\);\r?\n$", line)]
+        text_receipts = [line for line, values in workflow_receipts
+                         if values[5] == b"NULL" and values[14] == b"NULL"
+                         and re.fullmatch(rb"[1-9][0-9]*", values[15])]
         if len(text_receipts) != 1:
             raise RuntimeError("A cópia precisa conter um recibo de automação com texto avulso.")
         text_receipt = text_receipts[0]
@@ -763,9 +761,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError("O restauro falhou antes de conferir a referência da mensagem da automação.") from failure
             else:
                 raise RuntimeError("O restauro aceitou uma mensagem ou um recibo de automação sem sua referência.")
-        delayed_text_receipts = [line for line in dump.splitlines(keepends=True)
-                                 if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
-                                 and line.split(b", ", 2)[1] in applied_waits and not line.rstrip().endswith(b", NULL);")]
+        delayed_text_receipts = [line for line, values in workflow_receipts
+                                 if values[1] in applied_waits and values[15] != b"NULL"]
         if len(delayed_text_receipts) != 2:
             raise RuntimeError("A cópia precisa conter os dois recibos de mensagem registrados depois da espera.")
         delayed_text_wait = applied_waits[delayed_text_receipts[0].split(b", ", 2)[1]]
