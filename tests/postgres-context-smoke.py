@@ -235,7 +235,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         manual = pulse["manual"]
         if (pulse["schemaVersion"] != observed_version or manual["uncertain"] < 1
                 or not isinstance(manual["due"], int) or not isinstance(manual["paused"], int)
-                or set(pulse["attempts"]) != {"email", "conversion", "oauth"}
+                or set(pulse["attempts"]) != {"email", "conversion", "oauth", "calendar", "workflowHttp"}
                 or len(result) > 2048):
             raise RuntimeError("A consulta agregada das filas divergiu da massa de conciliação.")
         for marker in (b"19995550110", b"CRM_SYNTHETIC_WHATSAPP_BOUND", b"JOB01B_CONTEUDO_SINTETICO_"):
