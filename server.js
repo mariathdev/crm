@@ -843,8 +843,9 @@ const server=createServer(async(request,response)=>{
         }
         const receipt=await runtime.runLocalWorkflow({id,leadId,version:revision,commandId},requireViewer);
         await requireCurrentLead(leadId);
-        if(!receipt.waiting&&!receipt.blocked)publishUpdate();
-        return json(response,receipt.waiting?202:200,receipt);
+        const pending=receipt.waiting||receipt.publicationPending;
+        if(!pending&&!receipt.blocked)publishUpdate();
+        return json(response,pending?202:200,receipt);
       }
       if(!action&&runtime.mutateWorkflowDraft&&(['PUT','DELETE'].includes(method)&&id||method==='POST'&&!id)){
         const input=await readWorkspaceJson(request,512*1024);

@@ -2733,8 +2733,21 @@
         "Confirmar a pausa da cópia e recusar vínculo ausente."
       ],
       "priority": 212,
+      "passes": true,
+      "notes": "Plano 04-115. PostgreSQL 128, duas intenções cifradas, cópia, pausa e inicialização verificados."
+    },
+    {
+      "id": "MIG-114",
+      "title": "Executar tentativa HTTPS de automação no PostgreSQL",
+      "description": "Reservar a intenção uma vez, confirmar o recibo da tentativa e conciliar a cópia.",
+      "acceptanceCriteria": [
+        "Reautorizar empresa, ator, contato, revisão e destino antes do envio.",
+        "Recusar recibo divergente e confirmação tardia.",
+        "Preservar a tentativa interrompida e separar a pausa da incerteza."
+      ],
+      "priority": 213,
       "passes": false,
-      "notes": "Plano 04-115. Serviço de fila em verificação com PostgreSQL 128."
+      "notes": "Plano 04-116. Reserva e recibo no esquema 129 em verificação."
     }
   ]
 }

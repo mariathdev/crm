@@ -1029,3 +1029,11 @@ SELECT NOT EXISTS (
   \ir 127-calendar-effect-attempts.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (127, 'calendar-effect-attempts');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 128
+) AS apply_128 \gset
+\if :apply_128
+  \ir 128-workflow-http-outbox.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (128, 'workflow-http-outbox');
+\endif

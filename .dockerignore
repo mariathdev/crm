@@ -57,6 +57,7 @@
 !workspace-services.js
 !storage/
 !storage/postgres.js
+!storage/workflow-http-outbox.js
 !storage/calendar-validation-profile.js
 !storage/local-pinned-https.js
 !storage/private-validation-settings.js
