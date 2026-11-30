@@ -2304,8 +2304,21 @@
         "Recuperar a intenção cifrada com a venda e a referência autenticada."
       ],
       "priority": 179,
+      "passes": true,
+      "notes": "Plano 04-99. PostgreSQL 112, Chromium, quatro intenções cifradas, vínculo de restauração e revisão independente."
+    },
+    {
+      "id": "PROV-09",
+      "title": "Entregar conversões PostgreSQL ao receptor HTTPS sintético",
+      "description": "Confirmar payload, autorização, reserva e incerteza sem credencial comercial.",
+      "acceptanceCriteria": [
+        "Entregar Meta CTWA e Google ao endpoint de validação conhecido com TLS.",
+        "Gravar a reserva antes da requisição e conferir o recibo do mesmo ID.",
+        "Preservar o estado após reinício e manter o transporte desativado na VPS."
+      ],
+      "priority": 180,
       "passes": false,
-      "notes": "Plano 04-99 em verificação. O próximo recorte exercita o transporte HTTPS sintético."
+      "notes": "Plano 06-09 em execução. A homologação usa receptor isolado e registros sintéticos."
     }
   ]
 }

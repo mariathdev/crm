@@ -24,6 +24,7 @@ import { createEmailOutbound, syntheticEmailMailbox, validateEmailOutbound } fro
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
+import { createAdConversionIntents } from './ad-conversion-intents.js';
 import { readLinkedAdDeliveries } from './ad-conversion-deliveries.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
@@ -94,7 +95,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, vpsValidation = false }) {
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -104,7 +105,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, vpsValidation });
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
   let configuration;
@@ -180,6 +181,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await holder.query('SELECT sale_id FROM crm.inbox_contact_first_sales LIMIT 0');
+    await holder.query('SELECT sale_id FROM crm.ad_conversion_intents LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
@@ -285,7 +287,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const attribution = createInboxContactAttribution({ pool:writerPool, keyProvider });
-  const firstSales = createInboxContactFirstSales(keyProvider, attribution);
+  const conversionIntents = createAdConversionIntents(keyProvider, conversionCurrency);
+  const firstSales = createInboxContactFirstSales(keyProvider, attribution, {
+    recordConversion: conversionCurrency ? conversionIntents.record : undefined
+  });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
@@ -1128,10 +1133,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
             const viewer = await requireViewer(tx);
             if (!await canReadArchivedLead(tx, viewer)(leadId)) throw new RequestError(404,'Lead indisponível para este acesso.');
-            const sales = await firstSales.list(tx, workspaceId, leadId, { showAttribution:hasPermission(viewer,'tracking.view') });
+            const showAttribution = hasPermission(viewer,'tracking.view');
+            const sales = await firstSales.list(tx, workspaceId, leadId, { showAttribution });
             const deliveries = await readLinkedAdDeliveries(tx, keyProvider, workspaceId, leadId);
+            const intents = await conversionIntents.list(tx, workspaceId, leadId, { showAttribution });
             const catalog = currentCatalog();
-            return { archiveOnly:true, dispatchPaused:true, deliveries, sales:sales.map(sale => ({
+            return { archiveOnly:true, dispatchPaused:true, deliveries, ...(intents.length && { intents }), sales:sales.map(sale => ({
               ...sale, pipelineName:catalog?.pipelines.find(item => item.id === sale.pipelineId)?.name ?? sale.pipelineId,
               stageName:catalog?.stages.find(item => item.id === sale.stageId && item.pipelineId === sale.pipelineId)?.name ?? sale.stageId
             })) };

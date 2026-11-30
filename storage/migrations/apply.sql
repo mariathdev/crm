@@ -901,3 +901,11 @@ SELECT NOT EXISTS (
   \ir 111-workflow-wait-restore-resumes.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (111, 'workflow-wait-restore-resumes');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 112
+) AS apply_112 \gset
+\if :apply_112
+  \ir 112-ad-conversion-intents.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (112, 'ad-conversion-intents');
+\endif

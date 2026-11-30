@@ -156,6 +156,29 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "ALTER TABLE crm.email_outbound_attempts ENABLE TRIGGER email_outbound_transition;")
         run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {isolated} FROM PUBLIC; GRANT CONNECT ON DATABASE {isolated} TO crm_runtime")
 
+    def verify_conversion_intent_copy():
+        dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
+                   "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
+                   "--table=crm.ad_conversion_intents", stdout=subprocess.PIPE).stdout
+        markers = (b"ctwa_prova_intencao_cifrada", b"gclid_prova_intencao_cifrada")
+        if dump.count(b"INSERT INTO crm.ad_conversion_intents ") != 4 or any(
+                marker in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers):
+            raise RuntimeError("A cópia lógica perdeu intenções de conversão ou expôs identificadores de clique.")
+        states = run(*psql, "-d", "crm_auth_before_recovery", "-At", "-c",
+                     "SELECT coalesce(provider,''),state,count(*) FROM crm.ad_conversion_intents GROUP BY 1,2 ORDER BY 1,2",
+                     stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if states != ["|blocked|2", "google|queued|1", "meta|queued|1"]:
+            raise RuntimeError("A cópia PostgreSQL divergiu das intenções de conversão aceitas.")
+        try:
+            run(*psql, "-d", "crm_auth_before_recovery", "--single-transaction", "-c",
+                "DELETE FROM crm.ad_conversion_intents", capture_output=True, encoding="utf-8")
+        except subprocess.CalledProcessError as error:
+            if "first_sale_conversion_proof" not in error.stderr:
+                raise RuntimeError("O vínculo da primeira venda falhou por um motivo divergente.") from None
+        else:
+            raise RuntimeError("A cópia aceitou perder as intenções vinculadas ao primeiro ganho.")
+        print("Conversões PostgreSQL: cópia preservou quatro intenções cifradas e recusou perder seus vínculos.", flush=True)
+
     def copy_auth_before_recovery():
         target = "crm_auth_before_recovery"
         run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
@@ -1664,6 +1687,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                               after=("PostgreSQL: fila de saída pronta para cópia antes da confirmação.", copy_outbound_before_ack))
             restore_auth_mail()
             restore_outbound_mail()
+            verify_conversion_intent_copy()
             return
         if transport_only:
             fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")

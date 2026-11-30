@@ -307,7 +307,7 @@ function retryDialog(delivery) {
 }
 
 function clearLeadPanel() { leadEpoch++; leadController?.abort(); clearTimeout(leadTimer); lead = undefined; leadSignature = undefined; leadPanel?.remove(); leadPanel = undefined; }
-function renderLeadConversionArchive(sales, deliveries, open, restoreFocus) {
+function renderLeadConversionArchive(sales, deliveries, intents, open, restoreFocus) {
   const details = el('details',undefined,'ads-lead-details');
   details.open = open;
   const summary = el('summary'), heading = el('span',undefined,'ads-lead-heading');
@@ -342,6 +342,23 @@ function renderLeadConversionArchive(sales, deliveries, open, restoreFocus) {
     }
     body.append(el('h4','Entregas importadas'),history);
   }
+    if (intents.length) {
+      const queued = el('ol',undefined,'ads-steps');
+      const descriptions = { 'missing-click':'Identificador de clique ausente', 'ambiguous-click':'Identificadores de clique conflitantes',
+        'invalid-click':'Identificador de clique inválido',
+        'missing-value':'Valor da venda ausente' };
+      for (const intent of intents) {
+        const item = el('li');
+        const provider = intent.provider === 'meta' ? 'Meta Ads' : intent.provider === 'google' ? 'Google Ads'
+          : intent.provider === null ? 'Destino a conferir' : 'Conversão de validação';
+        item.append(el('strong',provider),badge(intent.state === 'blocked' ? 'Requer revisão' : 'Intenção registrada',
+          intent.state === 'blocked' ? 'amber' : 'blue'),
+        el('p',money(intent.value,intent.currency)+' · '+dateTime(intent.occurredAt)));
+        if (intent.reason) item.append(el('p',descriptions[intent.reason]));
+        queued.append(item);
+      }
+      body.append(el('h4','Intenções de conversão'),queued);
+    }
   details.append(summary,body);
   leadPanel.append(details);
   if (restoreFocus) summary.focus({ preventScroll:true });
@@ -355,8 +372,8 @@ async function loadLeadPanel(currentLead,container) {
   try {
     const value = await api('/ads-conversions/deliveries?leadId=' + encodeURIComponent(currentLead.id),'GET',undefined,signal); if (signal.aborted || epoch !== leadEpoch || !leadPanel?.isConnected) return;
     const archiveOnly = value.archiveOnly === true;
-    const rows = list(value,'deliveries'), sales = list(value,'sales');
-    const signature = JSON.stringify([archiveOnly,rows,sales,currentLead.outcome,currentLead.value]);
+    const rows = list(value,'deliveries'), sales = list(value,'sales'), intents = list(value,'intents');
+    const signature = JSON.stringify([archiveOnly,rows,sales,intents,currentLead.outcome,currentLead.value]);
     if (leadSignature === signature) return;
     const wasOpen = leadPanel.querySelector('details')?.open ?? false;
     const focused = same && leadPanel.contains(document.activeElement);
@@ -364,7 +381,7 @@ async function loadLeadPanel(currentLead,container) {
     leadSignature = signature;
     leadPanel.dataset.archiveOnly = String(archiveOnly);
     leadPanel.replaceChildren();
-    if (archiveOnly) { renderLeadConversionArchive(sales,rows,wasOpen,focused); return; }
+    if (archiveOnly) { renderLeadConversionArchive(sales,rows,intents,wasOpen,focused); return; }
     const details = el('details',undefined,'ads-lead-details'); details.open = wasOpen || rows.some(row => ['blocked','failed','uncertain'].includes(row.status)); const summary = el('summary'),heading = el('span',undefined,'ads-lead-heading'); heading.append(icon('trend'),el('strong','Conversões de tráfego')); summary.append(heading); if (rows.length) summary.append(statusBadge(rows[0].status)); else summary.append(badge(currentLead.outcome === 'won' ? 'Venda ganha' : 'Aguardando venda','neutral')); details.append(summary);
     const body = el('div',undefined,'ads-lead-body'); if (currentLead.outcome === 'won' && (currentLead.value === null || currentLead.value === undefined || currentLead.value === '')) body.append(note('Informe o valor da venda no lead para preparar a conversão.'));
     const deliveries = el('div',undefined,'ads-lead-deliveries'); renderDeliveryRows(deliveries,rows,{compact:true}); body.append(deliveries); if (manage()) body.append(button('Abrir tráfego e conversões',() => openAdsConversionsCenter(),'ads-text-button')); details.append(body); leadPanel.append(details);

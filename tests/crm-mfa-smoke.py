@@ -121,7 +121,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 
 @contextmanager
-def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False):
+def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -129,6 +129,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
            'WHATSAPP_ENABLED': '0'})
     if postgres:
         env.update({'CRM_REQUIRE_POSTGRES': '1', 'CRM_DEMO_POSTGRES': '1'})
+    if ads_currency:
+        env['CRM_DEMO_AD_CONVERSION_CURRENCY'] = ads_currency
     if relay:
         port, certificate = relay
         env.update({'CRM_DEMO_INVITATION_CAPTURE': '1', 'CRM_DEMO_INVITATION_SMTP_PORT': str(port),
@@ -191,7 +193,7 @@ def api(context, origin, path, expected=200, *, data=None, method=None, request_
     response = context.request.fetch(origin + '/api' + path, method=method or ('POST' if data is not None else 'GET'),
                                      data=data, headers=headers, max_redirects=0,
                                      ignore_https_errors=True, timeout=15000)
-    assert response.status == expected, (path, response.status, expected)
+    assert response.status == expected, (path, response.status, expected, response.json().get('error', ''))
     return response.json()
 
 
@@ -408,6 +410,109 @@ def check_postgres_outbound_email(origin, directory, backend, owner, page):
             api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
             api(owner, origin, '/email/messages/' + accepted['id'] + criteria, 404)
         print('SMTP de saída PostgreSQL: aceite assíncrono, destinatário revalidado e reinício sem repetir tentativa reservada.')
+
+
+def check_postgres_ad_conversion_intents(origin, directory, backend, owner, page):
+    lead_path = '/leads/'
+    delivery_path = '/ads-conversions/deliveries?leadId='
+    meta_click = 'CTWA_PROVA_INTENCAO_CIFRADA'
+    google_click = 'GCLID_PROVA_INTENCAO_CIFRADA'
+
+    with crm(directory, backend, origin, postgres=True, ads_currency='BRL'):
+        workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de conversões'})['workspace']['id']
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+
+        def register(label, traffic, value):
+            contact = api(owner, origin, '/demo/inbound', 201, data={
+                'address': 'conversao-test-' + label, 'name': 'Conversão de validação ' + label, 'body': 'Entrada sintética'})['id']
+            path = lead_path + str(contact)
+            api(owner, origin, path, data={'traffic': traffic}, method='PATCH', command_id=str(uuid4()))
+            api(owner, origin, path, data={'outcome': {'status': 'won', 'value': value}}, method='PATCH')
+            history = api(owner, origin, delivery_path + str(contact))
+            assert history['dispatchPaused'] is True and len(history['intents']) == 1
+            assert meta_click not in json.dumps(history) and google_click not in json.dumps(history)
+            return contact, history['intents'][0]
+
+        meta, intent = register('meta', {'ctwa_clid': meta_click}, 120.25)
+        assert (intent['provider'], intent['state'], intent['currency'], intent['value']) == ('meta', 'queued', 'BRL', 120.25)
+        _, google = register('google', {'gclid': google_click}, 85)
+        assert google['provider'] == 'google' and google['state'] == 'queued'
+        _, blocked = register('confusa', {'ctwa_clid': meta_click, 'gclid': google_click}, 99)
+        assert blocked['provider'] is None and blocked['state'] == 'blocked' and blocked['reason'] == 'ambiguous-click'
+        _, malformed = register('invalida', {'gclid': 'identificador sintético com espaços'}, 10)
+        assert malformed['provider'] is None and malformed['state'] == 'blocked' and malformed['reason'] == 'invalid-click'
+
+        meta_path = lead_path + str(meta)
+        api(owner, origin, meta_path, data={'traffic': {'gclid': google_click}}, method='PATCH', command_id=str(uuid4()))
+        api(owner, origin, meta_path, data={'outcome': {'status': 'open'}}, method='PATCH')
+        api(owner, origin, meta_path, data={'outcome': {'status': 'won', 'value': 999}}, method='PATCH')
+        assert api(owner, origin, delivery_path + str(meta))['intents'] == [intent]
+
+        page.goto(origin + '/')
+        page.evaluate('async id => { await window.crmAccessReady; return window.crmOpenLead(id); }', meta)
+        panel = page.locator('#lead-ads-conversions-panel')
+        panel.locator('summary').press('Enter')
+        expect(panel.get_by_text('Intenções de conversão', exact=True)).to_be_visible()
+        expect(panel.get_by_text('Meta Ads', exact=True)).to_be_visible()
+        api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+        api(owner, origin, delivery_path + str(meta), 404)
+    print('Conversões PostgreSQL: intenção atômica, Meta CTWA, Google, bloqueio de origem ambígua e escopo da carteira.')
+
+
+def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
+    name = 'Espera recuperada em validação'
+    label = 'Retomada confirmada'
+    with crm(directory, backend, origin, postgres=True) as (_, environment):
+        workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de espera recuperada'})['workspace']['id']
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+        lead_id = api(owner, origin, '/demo/inbound', 201, data={
+            'address': 'espera-validacao-retomada', 'name': 'Conversa da espera recuperada', 'body': 'Entrada sintética'})['id']
+        workflow = api(owner, origin, '/workflows', 201, command_id=str(uuid4()), data={'name': name,
+            'trigger': {'type': 'manual'}, 'graph': {'start': 'wait', 'nodes': [
+                {'id': 'wait', 'type': 'delay', 'seconds': 12, 'next': 'tag'}, {'id': 'tag', 'type': 'tag', 'label': label}]}})['flow']
+        command = str(uuid4())
+        route = '/workflows/' + workflow['id'] + '/run'
+        body = {'leadId': lead_id, 'version': workflow['version']}
+        api(owner, origin, route, 202, data=body, command_id=command)
+    subprocess.run(['node', 'server.js', '--prepare-restored-auth'], env=environment, cwd=ROOT,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    with crm(directory, backend, origin, postgres=True):
+        page.goto(origin + '/login?workspace=' + workspace, wait_until='domcontentloaded')
+        login_form(page, OWNER, password)
+        confirm = page.get_by_role('button', name='Confirmar chave de acesso')
+        expect(confirm).to_be_focused()
+        confirm.press('Enter')
+        page.wait_for_url(origin + '/')
+        assert api(owner, origin, '/auth/me')['user']['workspaceId'] == workspace
+        query = f'?leadId={lead_id}&version={workflow["version"]}'
+        receipt = api(owner, origin, route + query)['receipt']
+        assert receipt['paused'] and receipt['restoreGeneration'] == '1'
+        api(owner, origin, route, 409, data={**body, 'commandId': command, 'restoreGeneration': '2'}, method='PATCH')
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.evaluate('async () => { await window.crmAccessReady; return window.openWorkflowStudio(); }')
+        page.get_by_role('button', name='Rascunhos', exact=True).click()
+        page.get_by_role('button', name=name, exact=True).press('Enter')
+        page.locator('.wf-trigger-title').press('Enter')
+        page.get_by_label('Conversa de demonstração').select_option(str(lead_id))
+        resume = page.get_by_role('button', name='Retomar espera', exact=True)
+        expect(resume).to_be_visible()
+        with page.expect_response(lambda response: response.url.endswith('/api' + route) and response.request.method == 'PATCH') as resumed:
+            resume.press('Enter')
+        assert resumed.value.status == 200
+        confirmation = resumed.value.json()
+        assert confirmation == {'commandId': command, 'resumed': True, 'replayed': False}
+        replay = api(owner, origin, route, data={**body, 'commandId': command, 'restoreGeneration': '1'}, method='PATCH')
+        assert replay['replayed'] is True
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            receipt = api(owner, origin, route + query)['receipt']
+            if receipt.get('completedAt'):
+                break
+            time.sleep(.1)
+        assert receipt.get('tagSteps') == 1
+        assert api(owner, origin, '/leads/' + str(lead_id))['lead']['labels'].count(label) == 1
+        api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+    print('Automação PostgreSQL: confirmado o mesmo comando pelo ator original após restauração.')
 
 
 def check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page):
@@ -1041,6 +1146,8 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
             assert not any(directory.rglob('*.sqlite*'))
             print('HTTPS PostgreSQL: origem diferente recusada, chave preservada e sessão anterior revogada.')
         check_postgres_outbound_email(origin, directory, backend, owner, page)
+        check_postgres_workflow_resume(origin, directory, backend, owner, page, new_password)
+        check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password)
     finally:
