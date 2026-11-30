@@ -740,11 +740,14 @@ function renderTrigger() {
  if (flow.trigger.type === 'keyword') { const keyword = textInput(flow.trigger.keyword || '', 'Ex.: orçamento'); keyword.maxLength = 100; keyword.onfocus = snapshot; keyword.oninput = () => { flow.trigger.keyword = keyword.value; markDirty(); }; inspector.append(field('Palavra-chave exata', keyword, 'A comparação ignora maiúsculas, minúsculas e espaços nas pontas.')); }
  const start = selectInput([['', 'Selecione o primeiro bloco'], ...allNodes().map(node => [node.id, node.title || types[node.type].name])], flow.graph?.start || ''); start.onchange = () => { if (!flow.graph) return; snapshot(); flow.graph.start = start.value; markDirty(); }; inspector.append(field('Primeiro bloco', start));
  if(flow.nativeDraft){
-  const tags = allNodes().filter(node => node.type === 'tag');
-  const canRun = canEditFlow() && Boolean(window.crmAccess?.can('tags.manage') ?? window.crmSessionUser?.()?.permissions?.includes('tags.manage'));
-  if (canRun && flow.trigger.type === 'manual' && tags.length && tags.length <= 10
-    && allNodes().every(node => ['tag', 'stop'].includes(node.type))) {
-   renderLocalRun();
+  const nodes=allNodes();
+  const tags=nodes.filter(node=>node.type==='tag').length;
+  const stages=nodes.filter(node=>node.type==='stage').length;
+  const canEffect=capability=>Boolean(window.crmAccess?.can(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
+  if (canEditFlow() && flow.trigger.type==='manual' && tags+stages>0 && tags<=10 && stages<=1
+    && (!tags||canEffect('tags.manage')) && (!stages||canEffect('leads.edit'))
+    && nodes.every(node=>['tag','stage','stop'].includes(node.type))) {
+   renderLocalRun(stages===1);
   } else {
    inspector.append(make('p', 'O gatilho fica salvo no rascunho. A execução automática está pausada.', 'wf-inspector-help'));
   }
@@ -766,24 +769,26 @@ function renderTrigger() {
  if (flow.trigger.type === 'manual') { const lead = selectInput([['', 'Escolha uma conversa'], ...leads.map(item => [String(item.id), item.name + (item.channel === 'demo' ? ' · teste' : '')])], ''); const run = button('Iniciar nesta conversa', async () => { if (!lead.value) return notify('Selecione uma conversa.', true); if (dirty) return notify('Salve suas alterações antes de iniciar uma execução real.', true); if (!window.confirm('Iniciar este fluxo na conversa selecionada? Os blocos poderão enviar mensagens e executar integrações.')) return; run.disabled = true; try { await api('/workflows/' + flow.id + '/run', 'POST', { leadId: Number(lead.value) }); notify('Execução iniciada. Acompanhe em Histórico.'); } catch (error) { notify(error.message, true); } finally { run.disabled = false; } }, 'wf-outline-button'); inspector.append(field('Execução manual', lead), run); }
  inspector.append(make('p', 'Fluxos novos começam como rascunho. Ative e salve quando todos os caminhos estiverem revisados.', 'wf-inspector-help'));
 }
-function renderLocalRun() {
+function renderLocalRun(hasStage) {
  const runFlow = flow;
  const eligible = leads.filter(item => item.channel === 'demo' && item.created_source === 'postgres:demo');
  if (!eligible.length) {
-  inspector.append(make('p', 'Crie uma conversa de demonstração para aplicar as etiquetas deste fluxo.', 'wf-inspector-help'));
+  inspector.append(make('p', 'Crie uma conversa de demonstração para executar este fluxo.', 'wf-inspector-help'));
   return;
  }
  const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
- const run = button('Executar etiquetas', async () => {
+ const run = button(hasStage?'Executar fluxo':'Executar etiquetas', async () => {
   if (!lead.value) return notify('Selecione uma conversa.', true);
-  if (dirty) return notify('Salve as alterações antes de executar as etiquetas.', true);
+  if (dirty) return notify('Salve as alterações antes de executar o fluxo.', true);
   run.disabled = true;
   lead.disabled = true;
   try {
-   const { tagSteps } = await writeDraft('/workflows/' + runFlow.id + '/run', 'POST', {
+   const { tagSteps,stageChanged } = await writeDraft('/workflows/' + runFlow.id + '/run', 'POST', {
     leadId: Number(lead.value), version: runFlow.version
    });
-   if (flow === runFlow) notify(tagSteps === 1 ? 'Um passo de etiqueta concluído.' : `${tagSteps} passos de etiqueta concluídos.`);
+   const labels=tagSteps===1?'Um passo de etiqueta concluído.':`${tagSteps} passos de etiqueta concluídos.`;
+   const movement=stageChanged===true?'A etapa foi atualizada.':'A conversa já estava na etapa escolhida.';
+   if(flow===runFlow)notify(hasStage?[movement,tagSteps&&labels].filter(Boolean).join(' '):labels);
   } catch (error) {
    if (flow === runFlow) notify(error.message, true);
   } finally {

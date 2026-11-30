@@ -1695,6 +1695,19 @@
       "priority": 132,
       "passes": true,
       "notes": "Plano 04-76, migração 089, corte integrado 15, revisão 50 testes e 12 casos. A conferência inicial linear deve passar no volume comercial."
+    },
+    {
+      "id": "MIG-75",
+      "title": "Executar etapa de funil em uma automação manual PostgreSQL",
+      "description": "Reaproveitar a movimentação comercial com etiqueta e recibo no mesmo commit.",
+      "acceptanceCriteria": [
+        "Confirmar permissão por efeito, repetição e reversão de mudanças parciais.",
+        "Preservar histórico, sessão de atendimento e leitura de recibos anteriores.",
+        "Recusar o restauro que perdeu só o movimento ou o recibo correspondente."
+      ],
+      "priority": 133,
+      "passes": true,
+      "notes": "Plano 04-77. Migração 090, corte integrado 15, prova em Chromium 1440/390 e revisão independente 57 testes mais oito provas."
     }
   ]
 }

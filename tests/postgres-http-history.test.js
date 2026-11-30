@@ -1791,7 +1791,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, emailArchive.savedReplies.text);
       await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, savedReplyWrites.text);
       const localRun = await exerciseLocalWorkflowRun(api, owner.cookie, password, inboundProof.id, captureProof.id, changes.saved);
-      return { ...changes, localRun };
+      const stageRun=await exerciseLocalStageRun(api,owner.cookie,password,pool);
+      return { ...changes, localRun,stageRun };
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
   const archiveBeforeReturn = readFileSync(workflowSource);
@@ -2278,6 +2279,103 @@ async function exerciseLocalWorkflowRun(api, cookie, password, leadId, otherLead
   assert.equal(retired.status, 200, retired.body);
   assert.equal((await execute(input)).status, 404);
   return { path, input, commandId, receipt, label };
+}
+
+async function exerciseLocalStageRun(api,cookie,password,pool) {
+  const name='Conversa sintética para automação de etapa';
+  const opened=await api('/api/demo/inbound',{name,address:'etapa-workflow-fixture-090',body:'Entrada de teste.'},cookie);
+  assert.equal(opened.status,201,opened.body);
+  const {id:leadId}=JSON.parse(opened.body);
+  const leadPath='/api/leads/'+leadId;
+  const loadLead=async()=>{
+    const result=await api(leadPath,undefined,cookie);
+    assert.equal(result.status,200,result.body);
+    return JSON.parse(result.body).lead;
+  };
+  const initial=await loadLead();
+  const [stageId]=initial.pipelineStages.find(([id])=>id!==initial.stage);
+  const label='Etiqueta sintética de etapa';
+  const drafts=[];
+  const createDraft=async ({tag,destination})=>{
+    const nodes=[{id:'stage',type:'stage',pipelineId:initial.pipeline_id,stageId:destination,next:'stop'},{id:'stop',type:'stop'}];
+    if(tag)nodes.unshift({id:'tag',type:'tag',label:tag,next:'stage'});
+    const response=await api('/api/workflows',{name,trigger:{type:'manual'},graph:{start:nodes[0].id,nodes}},cookie,
+      {'Idempotency-Key':randomUUID()});
+    assert.equal(response.status,201,response.body);
+    const {id,version}=JSON.parse(response.body).flow;
+    drafts.push({id,version});
+    return {path:'/api/workflows/'+id+'/run',input:{leadId,version}};
+  };
+  const badTag='Etiqueta que deve ser revertida';
+  const invalid=await createDraft({tag:badTag,destination:'sem-etapa-fixture-090'});
+  const execute=(draft,key=randomUUID(),active=cookie)=>api(draft.path,draft.input,active,{'Idempotency-Key':key});
+  const invalidReply=await execute(invalid);
+  assert.equal(invalidReply.status,400,invalidReply.body);
+  assert.equal((await loadLead()).labels.includes(badTag),false);
+  const command=await createDraft({tag:label,destination:stageId});
+  const stageOnly=await createDraft({destination:stageId});
+  const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
+  const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
+  const commandId=randomUUID();
+  try {
+    const permissions=['automations.manage','leads.view','leads.view_all'];
+    assert.equal((await grant([...permissions,'tags.manage'])).status,200);
+    const tagsOnly=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal((await execute(command,randomUUID(),tagsOnly.cookie)).status,403);
+    assert.equal((await loadLead()).stage,initial.stage);
+    const [first,replay]=await Promise.all([execute(command,commandId),execute(command,commandId)]);
+    assert.equal(first.status,200,first.body);
+    assert.equal(replay.status,200,replay.body);
+    const receipt=JSON.parse(first.body);
+    assert.deepEqual(JSON.parse(replay.body),receipt);
+    assert.equal(receipt.tagSteps,1);
+    assert.equal(receipt.stageChanged,true);
+    assert.equal((await loadLead()).stage,stageId);
+    assert.ok((await loadLead()).labels.includes(label));
+    assert.equal((await grant([...permissions,'leads.edit'])).status,200);
+    const stagesOnly=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal((await execute(command,randomUUID(),stagesOnly.cookie)).status,403);
+    const noChangeKey=randomUUID();
+    const noChange=await execute(stageOnly,noChangeKey,stagesOnly.cookie);
+    assert.equal(noChange.status,200,noChange.body);
+    const noop=JSON.parse(noChange.body);
+    assert.equal(noop.tagSteps,0);
+    assert.equal(noop.stageChanged,false);
+    assert.deepEqual(JSON.parse((await execute(stageOnly,noChangeKey,stagesOnly.cookie)).body),noop);
+    const stageOnlyContact=await api('/api/demo/inbound',{name:'Conversa com automação só de etapa',
+      address:'etapa-workflow-unica-090',body:'Entrada sintética independente.'},cookie);
+    assert.equal(stageOnlyContact.status,201,stageOnlyContact.body);
+    const stageOnlyId=JSON.parse(stageOnlyContact.body).id;
+    const movedOnly=await execute({...stageOnly,input:{...stageOnly.input,leadId:stageOnlyId}},
+      randomUUID(),stagesOnly.cookie);
+    assert.equal(movedOnly.status,200,movedOnly.body);
+    assert.equal(JSON.parse(movedOnly.body).stageChanged,true);
+    assert.equal(JSON.parse(movedOnly.body).tagSteps,0);
+    const stageOnlyPath='/api/leads/'+stageOnlyId;
+    const terminal=await api(stageOnlyPath,{outcome:{status:'won',value:100}},cookie,{},'PATCH');
+    assert.equal(terminal.status,200,terminal.body);
+    assert.equal((await api(stageOnlyPath,{handoff:true},cookie,{},'PATCH')).status,200);
+    const terminalStage=JSON.parse((await api(stageOnlyPath,undefined,cookie)).body).lead.stage;
+    const terminalDraft=await createDraft({destination:terminalStage});
+    const handling=()=>withWorkspaceTransaction(pool,'default',async tx=>(await tx.query(`
+      SELECT sequence FROM crm.inbox_native_handling_sessions WHERE contact_id=$1 AND closed_key_id IS NULL`,[stageOnlyId])).rows);
+    const before=await handling();
+    assert.equal(before.length,1);
+    const terminalNoop=await execute({...terminalDraft,input:{...terminalDraft.input,leadId:stageOnlyId}},randomUUID(),stagesOnly.cookie);
+    assert.equal(terminalNoop.status,200,terminalNoop.body);
+    assert.equal(JSON.parse(terminalNoop.body).stageChanged,false);
+    assert.deepEqual(await handling(),before);
+    assert.equal((await grant(permissions)).status,200);
+    const revoked=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal((await execute(stageOnly,noChangeKey,revoked.cookie)).status,403);
+    return {...command,commandId,receipt,stageId,label};
+  } finally {
+    assert.equal((await grant(reader.permissions)).status,200);
+    for(const {id,version} of drafts){
+      const retired=await api('/api/workflows/'+id+'?drafts=1',{version},cookie,{'Idempotency-Key':randomUUID()},'DELETE');
+      assert.equal(retired.status,200,retired.body);
+    }
+  }
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
@@ -2929,10 +3027,11 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const touches = (await tx.query(`SELECT e.contact_id,e.revision,e.ciphertext,s.current_revision
       FROM crm.inbox_contact_attribution_entries e JOIN crm.inbox_contact_attribution_state s USING (workspace_id,contact_id)
       ORDER BY e.contact_id,e.revision`)).rows;
-    const stageMoves = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision')).rows;
+    const stageMoves = (await tx.query(`SELECT contact_id,revision,workflow_run_command_id,ciphertext
+      FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision`)).rows;
     const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
-    const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,ciphertext
+    const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,stage_step,stage_revision,ciphertext
       FROM crm.operation_workflow_local_runs ORDER BY command_id`)).rows;
     const emailLinks = (await tx.query(`SELECT message_batch_id,link_id,contact_id,ciphertext
       FROM crm.email_archived_lead_links ORDER BY message_batch_id`)).rows;
@@ -2985,6 +3084,13 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const labeled = await api('/api/leads/' + localRun.input.leadId, undefined, signed.cookie, headers);
       assert.equal(labeled.status, 200, labeled.body);
       assert.equal(JSON.parse(labeled.body).lead.labels.filter(label => label === localRun.label).length, 1);
+      const {stageRun}=workflowDraftWrites;
+      const stageReplay=await api(stageRun.path,stageRun.input,signed.cookie,{...headers,'Idempotency-Key':stageRun.commandId});
+      assert.equal(stageReplay.status,200,stageReplay.body);
+      assert.deepEqual(JSON.parse(stageReplay.body),stageRun.receipt);
+      const moved=JSON.parse((await api('/api/leads/'+stageRun.input.leadId,undefined,signed.cookie,headers)).body).lead;
+      assert.equal(moved.stage,stageRun.stageId);
+      assert.equal(moved.labels.filter(label=>label===stageRun.label).length,1);
       await verifyNativeSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,savedReplyWrites);
       await verifySavedReplySimulation((path,body,cookie)=>api(path,body,cookie,headers),
         signed.cookie,workflowDraftWrites.saved.id,emailArchive.savedReplies.text);

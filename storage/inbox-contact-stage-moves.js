@@ -8,8 +8,11 @@ const invalid = () => Object.assign(new Error('O histórico de movimentação do
   { code: 'INBOX_STAGE_MOVE_INVALID' });
 const stageId = value => typeof value === 'string' && value.length > 0 && value.length <= 100 && value.isWellFormed() && !value.includes('\0');
 const operatorId = value => Boolean(value) && isLegacyActorId(value);
-const context = (workspaceId, id, revision, ordinal, catalogRevision) => ({ workspaceId, purpose: 'inbox-contact-stage-move',
-  recordId: JSON.stringify([postgresRecordId(id), String(revision), ordinal, catalogRevision === null ? null : String(catalogRevision)]) });
+const context = (workspaceId, id, revision, ordinal, catalogRevision, workflowCommandId) => ({
+  workspaceId, purpose: 'inbox-contact-stage-move',
+  recordId: JSON.stringify([postgresRecordId(id), String(revision), ordinal, catalogRevision === null ? null : String(catalogRevision),
+    ...(workflowCommandId ? [workflowCommandId] : [])])
+});
 
 const validValue = value => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12);
 
@@ -35,7 +38,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
   async function decodeRevision(workspaceId, id, row) {
     const { pipelineId, before, after, actorId, at, change } = await encryption.open(
-      context(workspaceId, id, row.revision, row.pipeline_ordinal, row.catalog_revision), row);
+      context(workspaceId, id, row.revision, row.pipeline_ordinal, row.catalog_revision, row.workflow_run_command_id), row);
     const previous = placement(before, pipelineId);
     const current = placement(after, pipelineId);
     if (pipelineId !== current.pipelineId || !operatorId(actorId) || !Number.isSafeInteger(at) || isDeepStrictEqual(previous, current)) throw invalid();
@@ -53,7 +56,8 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
   }
 
   async function latest(tx, workspaceId, id) {
-    const { rows: [row] } = await tx.query(`SELECT revision,pipeline_ordinal,catalog_revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+    const { rows: [row] } = await tx.query(`SELECT revision,pipeline_ordinal,catalog_revision,workflow_run_command_id,
+      envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
       FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision DESC LIMIT 1`,
     [workspaceId, postgresRecordId(id)]);
     return row ? decodeRevision(workspaceId, id, row) : null;
@@ -73,24 +77,26 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     return current ? currentPlacement(frozen, reconcilePlacement(current, frozen, catalog)) : frozen;
   }
 
-  async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, next, change) {
+  async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, next, change, workflowCommandId = null) {
     const id = postgresRecordId(frozen.leadId);
     await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, id]);
     const current = await latest(tx, workspaceId, id);
     if (!operatorId(actorId)) throw invalid();
     const before = reconcilePlacement(current, frozen, catalog);
     const after = placement(next(before));
-    if (isDeepStrictEqual(before, after)) return currentPlacement(frozen, before);
+    const result = (position, revision) => ({ ...currentPlacement(frozen, position), ...(workflowCommandId && {stageRevision:revision}) });
+    if (isDeepStrictEqual(before, after)) return result(before, null);
     const revision = (current?.revision ?? 0) + 1;
     const ordinal = catalog.pipelines.findIndex(item => item.id === after.pipelineId) + 1;
     const catalogRevision = revisions?.get(after.pipelineId)?.revision ?? null;
-    const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(workspaceId, id, revision, ordinal, catalogRevision),
+    const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(
+      context(workspaceId, id, revision, ordinal, catalogRevision, workflowCommandId),
       { pipelineId:after.pipelineId, actorId, at, before, after, ...(change && { change }) });
     await tx.query(`INSERT INTO crm.inbox_contact_stage_moves
-      (workspace_id,contact_id,revision,pipeline_ordinal,catalog_revision,envelope_version,key_id,nonce,tag,ciphertext)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [workspaceId, id, revision, ordinal, catalogRevision, version, keyId, nonce, tag, ciphertext]);
-    return currentPlacement(frozen, after);
+      (workspace_id,contact_id,revision,pipeline_ordinal,catalog_revision,envelope_version,key_id,nonce,tag,ciphertext,workflow_run_command_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [workspaceId, id, revision, ordinal, catalogRevision, version, keyId, nonce, tag, ciphertext, workflowCommandId]);
+    return result(after, String(revision));
   }
 
   return {
@@ -102,7 +108,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
           SELECT revision,pg_catalog.octet_length(ciphertext) AS bytes
           FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision LIMIT $3+1
         ), room AS (SELECT count(*)<=$3 AND sum(bytes)<=$4 AS allowed FROM sample)
-        SELECT entry.revision,entry.pipeline_ordinal,entry.catalog_revision,entry.envelope_version AS version,
+        SELECT entry.revision,entry.pipeline_ordinal,entry.catalog_revision,entry.workflow_run_command_id,entry.envelope_version AS version,
           entry.key_id AS "keyId",entry.nonce,entry.tag,room.allowed,sample.bytes,
           CASE WHEN room.allowed THEN entry.ciphertext END AS ciphertext
         FROM sample CROSS JOIN room JOIN crm.inbox_contact_stage_moves entry
@@ -124,7 +130,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
       }
       return events;
     },
-    async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions, at = Date.now()) {
+    async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions, at = Date.now(), workflowCommandId) {
       if (!stageId(destination)) throw new RequestError(400, 'Informe uma etapa válida.');
       const stage = catalog?.stages.find(item => item.id === destination);
       if (!frozen || !stage) {
@@ -136,7 +142,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
         const outcome = stage.outcome ?? (before.outcome === 'won' ? 'open' : before.outcome);
         const lostReason = stage.outcome === null && outcome === 'lost' ? before.lostReason : null;
         return { ...before, stageId:destination, outcome, lostReason };
-      });
+      }, undefined, workflowCommandId);
     },
     async setOutcome(tx, workspaceId, frozen, input, actorId, catalog, revisions, at = Date.now()) {
       if (!frozen || !catalog) throw new RequestError(409, 'O contato precisa de um funil antes de registrar o resultado.');

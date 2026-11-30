@@ -157,6 +157,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_saved_reply_retirement_state")
         synthetic_values = ("Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
                             "clique-sintetico-cifrado", "origem-sintetica-inicial", "origem-sintetica-final", "Etiqueta durável sintética 085",
+                            "Conversa sintética para automação de etapa", "Etiqueta sintética de etapa", "etapa-workflow-fixture-090",
                             "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -253,6 +254,32 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro falhou antes de verificar a origem ausente do contato.") from failure
         else:
             raise RuntimeError("O restauro aceitou um contato com origem removida.")
+        stage_effects = [line for line in dump.splitlines(keepends=True)
+                         if line.startswith(b"INSERT INTO crm.inbox_contact_stage_moves ")
+                         and re.search(rb", '[0-9a-f-]{36}'\);\r?\n$", line)]
+        if len(stage_effects) != 2:
+            raise RuntimeError("A cópia precisa conter as duas movimentações comerciais produzidas por automação.")
+        try:
+            run(*restore, input=dump.replace(stage_effects[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_workflow_local_run_stage_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir a movimentação ausente da automação.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou um recibo de automação sem sua etapa aplicada.")
+        stage_commands = [effect.rsplit(b", ", 1)[1].split(b")", 1)[0] for effect in stage_effects]
+        stage_only_receipt = [line for line in dump.splitlines(keepends=True)
+                              if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
+                              and line.split(b", ", 6)[1] in stage_commands
+                              and line.split(b", ", 6)[5] == b"NULL"]
+        if len(stage_only_receipt) != 1:
+            raise RuntimeError("A cópia precisa identificar a movimentação de automação sem etiquetas.")
+        try:
+            run(*restore, input=dump.replace(stage_only_receipt[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_stage_move_workflow_receipt_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir o recibo ausente da etapa.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou a movimentação de uma automação sem seu recibo.")
         handling_rows = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_native_handling_sessions ")]
         third_session = [line for line in handling_rows if line.split(b", ", 3)[2] == b"3"]

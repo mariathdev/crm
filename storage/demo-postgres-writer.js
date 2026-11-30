@@ -143,7 +143,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.operation_workflow_local_runs LIMIT 0');
+    await holder.query('SELECT stage_step FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_native_handling_sessions LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
@@ -512,6 +512,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       const baseline = operationalCatalogs.get(workspaceId);
       const currentCatalog = () => operationalPipelineCatalog(baseline, stageHistories.get(workspaceId));
+      async function changeCommercialPosition(tx,id,lead,{stage,outcome,pipeline},actor,workflowCommandId) {
+        const history=await catalogs.readStageHistoryInTransaction(tx,workspaceId,baseline);
+        const catalog=operationalPipelineCatalog(baseline,history);
+        const frozen=await initialLink(tx,id,catalog);
+        const changedAt=Date.now();
+        let moved;
+        if(pipeline!==undefined)moved=await stageMoves.transfer(tx,workspaceId,frozen,pipeline,actor.id,catalog,history,changedAt);
+        else if(outcome!==undefined)moved=await stageMoves.setOutcome(tx,workspaceId,frozen,outcome,actor.id,catalog,history,changedAt);
+        else moved=await stageMoves.move(tx,workspaceId,frozen,stage,actor.id,catalog,history,changedAt,workflowCommandId);
+        if(lead.created_source===nativeDemoContactSource && (!workflowCommandId || moved.stageRevision!==null)) {
+          const at=new Date(changedAt).toISOString();
+          if(moved.outcome!=='open')await handling.stop(tx,workspaceId,id,at);
+          else if(moved.pipelineId!==lead.pipeline_id)await handling.transfer(tx,workspaceId,id,moved.pipelineId,at);
+        }
+        return moved;
+      }
       async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId } = {}) {
         const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
         const catalog = operationalPipelineCatalog(baseline, history);
@@ -787,8 +803,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (lead.channel !== 'demo' || lead.created_source !== nativeDemoContactSource) {
               throw new RequestError(409, 'Escolha um contato criado na conversa de demonstração.');
             }
-            return workflowDrafts.runLocalInTransaction(tx, workspaceId, actor, command,
-              (step, execution) => display.editLabels(tx, workspaceId, command.leadId, actor.id, step, execution));
+            return workflowDrafts.runLocalInTransaction(tx, workspaceId, actor, command, {
+              editLabels:(step,execution)=>display.editLabels(tx,workspaceId,command.leadId,actor.id,step,execution),
+              async moveStage(step,commandId) {
+                if(step.pipelineId&&step.pipelineId!==lead.pipeline_id) {
+                  throw new RequestError(409,'Escolha uma etapa do funil atual desta conversa.');
+                }
+                const moved=await changeCommercialPosition(tx,command.leadId,lead,{stage:step.stageId},actor,commandId);
+                return moved.stageRevision;
+              }
+            });
           });
         },
         readSavedReplyArchive({ after, id }, requireViewer) {
@@ -1279,19 +1303,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               return { ...lead, handoff:active, draft:null };
             }
             if (stage !== undefined || outcome !== undefined || pipeline !== undefined) {
-              const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
-              const catalog = operationalPipelineCatalog(baseline, history);
-              const frozen = await initialLink(tx, id, catalog);
-              const changedAt=Date.now();
-              let moved;
-              if (pipeline !== undefined) moved = await stageMoves.transfer(tx, workspaceId, frozen, pipeline, editor.id, catalog, history, changedAt);
-              else if (outcome !== undefined) moved = await stageMoves.setOutcome(tx, workspaceId, frozen, outcome, editor.id, catalog, history, changedAt);
-              else moved = await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history, changedAt);
-              if (lead.created_source===nativeDemoContactSource) {
-                const at=new Date(changedAt).toISOString();
-                if (moved.outcome!=='open') await handling.stop(tx,workspaceId,id,at);
-                else if (moved.pipelineId!==lead.pipeline_id) await handling.transfer(tx,workspaceId,id,moved.pipelineId,at);
-              }
+              const moved=await changeCommercialPosition(tx,id,lead,{stage,outcome,pipeline},editor);
               return { ...lead, pipeline_id:moved.pipelineId, stage:moved.stageId, outcome:moved.outcome,
                 lost_reason:moved.lostReason, value:moved.value, pipeline_pinned:moved.pinned,
                 pipeline_routing_state:moved.routingState, routed_rule_id:moved.routedRuleId };

@@ -725,3 +725,11 @@ SELECT NOT EXISTS (
   \ir 089-canonical-contact-emails.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (89, 'canonical-contact-emails');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 90
+) AS apply_090 \gset
+\if :apply_090
+  \ir 090-operation-workflow-stage-effects.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (90, 'operation-workflow-stage-effects');
+\endif

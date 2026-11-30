@@ -631,11 +631,7 @@ const server=createServer(async(request,response)=>{
           ||typeof commandId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(commandId)){
           throw new RequestError(400,'Informe o contato, a versão e a chave da execução.');
         }
-        const receipt=await runtime.runLocalWorkflow({id,leadId,version,commandId},async tx=>{
-          const actor=await requireViewer(tx);
-          if(!hasPermission(actor,'tags.manage'))throw new RequestError(403,'Seu acesso não permite alterar etiquetas.');
-          return actor;
-        });
+        const receipt=await runtime.runLocalWorkflow({id,leadId,version,commandId},requireViewer);
         await requireCurrentLead(leadId);
         publishUpdate();
         return json(response,200,receipt);

@@ -92,27 +92,35 @@ function draftView(row, fields) {
     version: Number.isSafeInteger(revision) ? revision : row.revision };
 }
 
-function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId, labelRevision }) {
+function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId, labelRevision, stageStep, stageRevision }) {
   return { workspaceId, purpose: 'operation-workflow-local-run',
-    recordId: JSON.stringify([commandId, id, revision, leadId, actorId, labelRevision]) };
+    recordId: JSON.stringify([commandId, id, revision, leadId, actorId, labelRevision, ...(stageStep ? [stageRevision] : [])]) };
 }
 
-function localTagSteps(draft) {
-  if (draft.trigger.type !== 'manual' || !draft.graph?.nodes.some(node => node.type === 'tag')
-    || draft.graph.nodes.length > 11 || draft.graph.nodes.some(node => !['tag', 'stop'].includes(node.type))) {
-    throw new RequestError(409, 'Use um fluxo manual com até dez etiquetas e um encerramento opcional.');
+function localSteps(draft) {
+  const nodes = draft.graph?.nodes ?? [];
+  if (draft.trigger.type !== 'manual' || !nodes.some(node => ['tag','stage'].includes(node.type))
+    || nodes.length > 12 || nodes.some(node => !['tag','stage','stop'].includes(node.type))) {
+    throw new RequestError(409, 'Use um fluxo manual com até dez etiquetas, uma etapa e um encerramento opcional.');
   }
   const graph = validateGraph(draft.graph);
-  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const byId = new Map(graph.nodes.map(node => [node.id, node]));
   const steps = [];
-  for (let node = nodes.get(graph.start); node?.type === 'tag'; node = nodes.get(node.next)) {
-    if (!node.label.isWellFormed() || /[\u0000-\u001f\u007f]/.test(node.label)) {
+  for (let node = byId.get(graph.start); node && node.type !== 'stop'; node = byId.get(node.next)) {
+    if (node.type==='tag' && (!node.label.isWellFormed() || /[\u0000-\u001f\u007f]/.test(node.label))) {
       throw new RequestError(400, 'Informe etiquetas válidas no fluxo.');
     }
-    steps.push({ action: node.action, value: node.label });
+    steps.push(node);
   }
-  if (steps.length > 10) throw new RequestError(409, 'Use até dez etiquetas por execução.');
-  return steps;
+  const tagSteps = steps.filter(node => node.type==='tag').length;
+  const stageSteps = steps.length - tagSteps;
+  if (!steps.length || tagSteps>10 || stageSteps>1) throw new RequestError(409,'Use até dez etiquetas e uma etapa por execução.');
+  return { steps, tagSteps, stageStep:stageSteps===1 };
+}
+
+function requireLocalEffects(member, { tags, stage }) {
+  if (tags && !hasPermission(member, 'tags.manage')) throw new RequestError(403,'Seu acesso não permite aplicar etiquetas por automação.');
+  if (stage && !hasPermission(member, 'leads.edit')) throw new RequestError(403,'Seu acesso não permite mover a etapa por automação.');
 }
 
 export function createOperationWorkflowDrafts(keyProvider) {
@@ -143,37 +151,44 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const replies = await readSavedReplyReferences(tx, keyProvider, workspaceId, references);
       return simulateWorkflowGraph(draft.graph, inputs, id => replies.get(id), simulationBudget);
     },
-    async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, editLabels) {
-      if (!hasPermission(member, 'automations.manage') || !hasPermission(member, 'tags.manage')) {
-        throw new RequestError(403, 'Seu acesso não permite aplicar etiquetas por automação.');
-      }
+    async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { editLabels, moveStage }) {
+      if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite executar automações.');
       const requested = { id, revision: String(version), leadId: postgresRecordId(leadId), commandId, actorId: member.id };
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
         [JSON.stringify(['operation-workflow-local-run', workspaceId, commandId])]);
       const { rows: [saved] } = await tx.query(`SELECT workflow_id AS id, workflow_revision::text AS revision,
           contact_id::text AS "leadId", actor_user_id AS "actorId", command_id AS "commandId", envelope_version AS version,
-          label_revision::text AS "labelRevision",
+          label_revision::text AS "labelRevision",stage_step AS "stageStep",stage_revision::text AS "stageRevision",
           key_id AS "keyId", nonce, tag, ciphertext
         FROM crm.operation_workflow_local_runs WHERE workspace_id=$1 AND command_id=$2`, [workspaceId, commandId]);
       if (saved) {
         if (Object.keys(requested).some(key => saved[key] !== requested[key])) throw conflict();
+        requireLocalEffects(member,{tags:saved.labelRevision!==null,stage:saved.stageStep});
         return { commandId, ...(await encryption.open(localRunContext(workspaceId, saved), saved)) };
       }
       await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId, id]);
       const row = await read(tx, workspaceId, id);
       if (!row || row.retired) throw unavailable();
       if (row.revision !== requested.revision) throw new RequestError(409, 'A automação mudou. Reabra o rascunho.');
-      const steps = localTagSteps(decodeDetails(await open(workspaceId, row)));
-      for (const [index, step] of steps.entries()) await editLabels(step, { commandId, recordUnchanged: index === steps.length - 1 });
-      const { rows: [{ labelRevision }] } = await tx.query(`
+      const {steps,tagSteps,stageStep}=localSteps(decodeDetails(await open(workspaceId, row)));
+      requireLocalEffects(member,{tags:tagSteps>0,stage:stageStep});
+      let tagIndex=0,stageRevision=null;
+      for (const step of steps) {
+        if(step.type==='stage')stageRevision=await moveStage(step,commandId);
+        else await editLabels({action:step.action,value:step.label},{commandId,recordUnchanged:++tagIndex===tagSteps});
+      }
+      const label = tagSteps>0 && (await tx.query(`
         SELECT max(revision)::text AS "labelRevision" FROM crm.inbox_contact_label_history
-        WHERE workspace_id=$1 AND contact_id=$2`, [workspaceId, requested.leadId]);
-      const result = { tagSteps: steps.length, completedAt: new Date().toISOString() };
-      const sealed = await encryption.seal(localRunContext(workspaceId, { ...requested, labelRevision }), result);
+        WHERE workspace_id=$1 AND contact_id=$2`, [workspaceId, requested.leadId])).rows[0];
+      const labelRevision=label?.labelRevision??null;
+      if ((tagSteps>0 && labelRevision===null) || (stageStep && stageRevision===undefined)) throw invalid();
+      const result = { tagSteps, completedAt: new Date().toISOString(), ...(stageStep && {stageChanged:stageRevision!==null}) };
+      const sealed = await encryption.seal(localRunContext(workspaceId, { ...requested, labelRevision, stageStep, stageRevision }), result);
       await tx.query(`INSERT INTO crm.operation_workflow_local_runs
-        (workspace_id,command_id,workflow_id,workflow_revision,contact_id,label_revision,actor_user_id,envelope_version,key_id,nonce,tag,ciphertext)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [workspaceId, commandId, id, requested.revision,
-        requested.leadId, labelRevision, member.id, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext]);
+        (workspace_id,command_id,workflow_id,workflow_revision,contact_id,label_revision,actor_user_id,envelope_version,key_id,nonce,tag,ciphertext,
+          stage_step,stage_revision)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [workspaceId, commandId, id, requested.revision,
+        requested.leadId, labelRevision, member.id, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext,stageStep,stageRevision]);
       return { commandId, ...result };
     },
     async listInTransaction(tx, workspaceId, after = null) {
