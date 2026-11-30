@@ -47,4 +47,9 @@ COPY tests/postgres-webauthn-browser-seed.mjs ./tests/
 USER node
 CMD ["/opt/crm-browser/bin/python", "/app/tests/crm-16-integration-smoke.py"]
 
+FROM postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35 AS postgres-backup-test
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pgbackrest=2.60.1-1.pgdg12+1 \
+    && rm -rf /var/lib/apt/lists/*
+
 FROM app AS preview

@@ -23,6 +23,7 @@ CI_STEPS = (
     "Testes Node em contêiner",
     "PostgreSQL e migração",
     "Recuperação pontual PostgreSQL",
+    "Repositório cifrado PostgreSQL",
     "Prévia PostgreSQL persistente no Compose",
     "Rotação de chaves OpenBao",
     "Preparar Chromium",

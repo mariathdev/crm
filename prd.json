@@ -1929,6 +1929,19 @@
       "priority": 150,
       "passes": false,
       "notes": "Plano 04-86. Validação local com dados fictícios."
+    },
+    {
+      "id": "OPS-18",
+      "title": "Verificar backup físico cifrado com pgBackRest",
+      "description": "Restaurar a base e o WAL cifrados em ambiente PostgreSQL isolado.",
+      "acceptanceCriteria": [
+        "Confirmar a cifra e verificar o repositório e o segmento arquivado.",
+        "Recusar a chave incorreta e manter o destino vazio.",
+        "Recuperar o ponto escolhido, preservar RLS e exigir a etapa no CI."
+      ],
+      "priority": 151,
+      "passes": true,
+      "notes": "Plano 07-15. PostgreSQL 18.7 e pgBackRest 2.60.1 em Compose sem rede. Revisão independente concluída."
     }
   ]
 }

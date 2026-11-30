@@ -130,6 +130,7 @@ A [jornada HTTPS em Chromium](phases/06-provedores/06-04-SUMMARY.md) verifica ca
 A [prévia PostgreSQL reproduzível](phases/07-operacao/07-03-SUMMARY.md) confirma a retenção de escritas e o retorno da prontidão após reiniciar o processo da aplicação em Compose.
 A [carga mista sintética](phases/07-operacao/07-06-SUMMARY.md) mede leitura, escrita, repetição de recibo e cálculo de resposta durante operações concorrentes.
 O [ensaio de recuperação pontual](phases/07-operacao/07-14-SUMMARY.md) valida a cópia física, o arquivo WAL e a recuperação do cluster PostgreSQL até um ponto nomeado.
+O [repositório cifrado de ensaio](phases/07-operacao/07-15-SUMMARY.md) repete o restauro pontual a partir da base e do WAL cifrados com pgBackRest.
 
 ### Phase 8: Avaliação independente e lançamento
 

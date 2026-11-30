@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 142
-  completed_plans: 140
+  total_plans: 143
+  completed_plans: 141
   percent: 99
 ---
 
@@ -20,9 +20,9 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-16, 06-01 a 06-04, 07-01 a 07-14 e 08-01 a 08-05 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-16, 06-01 a 06-04, 07-01 a 07-15 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — a automação manual registrou texto na conversa PostgreSQL e recuperou o mesmo recibo no restauro.
+Last activity: 2026-11-30 — o pgBackRest restaurou a base e o WAL cifrados até o ponto escolhido e recusou a chave incorreta.
 
 ## Próxima sessão
 

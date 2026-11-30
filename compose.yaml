@@ -194,6 +194,24 @@ services:
       - /tmp:rw,nosuid,nodev,mode=1777
     command: ["/opt/crm-browser/bin/python", "/app/tests/crm-mfa-smoke.py", "--postgres"]
 
+  postgres-encrypted-recovery:
+    profiles: [test-postgres]
+    build:
+      context: .
+      target: postgres-backup-test
+    user: postgres
+    entrypoint: [/bin/bash, /fixtures/postgres-encrypted-repository.sh]
+    command: []
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./storage/migrations:/migrations:ro
+      - ./tests/postgres-encrypted-repository.sh:/fixtures/postgres-encrypted-repository.sh:ro
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=384m,mode=1777
+
 networks:
   postgres-fixture:
     internal: true
