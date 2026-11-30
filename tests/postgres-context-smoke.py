@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import json
 import os
 import re
 import secrets
@@ -58,7 +59,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
            whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False,
-           imap_inbound_only=False, oauth_authorization_only=False):
+           imap_inbound_only=False, oauth_authorization_only=False, queue_pulse_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -221,6 +222,66 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         else:
             raise RuntimeError("A conexão sem exclusividade alterou a autenticação restaurada.")
         run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+
+    def verify_queue_pulse():
+        sql = (ROOT / "deploy" / "postgres-queue-pulse.sql").read_bytes()
+        result = run(*psql, "-d", "crm_fixture", "-qAt", stdout=subprocess.PIPE, input=sql).stdout
+        pulse = json.loads(result)
+        if set(pulse) != {"observedAt", "schemaVersion", "manual", "workflows", "attempts"}:
+            raise RuntimeError("A consulta de filas devolveu campos divergentes.")
+        observed_version = int(run(*psql, "-d", "crm_fixture", "-qAt", "-c",
+                                   "SELECT max(version) FROM crm.schema_migrations", stdout=subprocess.PIPE).stdout)
+        manual = pulse["manual"]
+        if (pulse["schemaVersion"] != observed_version or manual["uncertain"] < 1
+                or not isinstance(manual["due"], int) or not isinstance(manual["paused"], int)
+                or set(pulse["attempts"]) != {"email", "conversion", "oauth"}
+                or len(result) > 2048):
+            raise RuntimeError("A consulta agregada das filas divergiu da massa de conciliação.")
+        for marker in (b"19995550110", b"CRM_SYNTHETIC_WHATSAPP_BOUND", b"JOB01B_CONTEUDO_SINTETICO_"):
+            if marker in result:
+                raise RuntimeError("A consulta de filas exibiu dados do fixture.")
+        try:
+            run(*psql, "-d", "crm_fixture", "-qAt", capture_output=True, input=b"SET SESSION AUTHORIZATION crm_runtime;\n" + sql)
+        except subprocess.CalledProcessError as error:
+            if b"permission denied to set role" not in error.stderr:
+                raise RuntimeError("O runtime falhou por um motivo inesperado na consulta operacional.") from None
+        else:
+            raise RuntimeError("O runtime recebeu acesso à leitura agregada das empresas.")
+        target = "crm_queue_pulse_probe"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
+        try:
+            run(*psql, "-d", target, "-f", "-", input=b"""
+              WITH fixture AS (
+                INSERT INTO crm.send_intents
+                  (workspace_id,id,kind,command_id,available_at,envelope_version,key_id,nonce,tag,ciphertext,created_at)
+                SELECT '9c550003-e023-469a-9aee-2d211dc509c5',gen_random_uuid(),'manual-message',gen_random_uuid(),
+                  '1970-01-01T00:00:00Z',1,'pulse-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),
+                  decode('ffff','hex'),statement_timestamp()-interval '10 seconds'
+                FROM generate_series(1,2) RETURNING workspace_id,id
+              )
+              INSERT INTO crm.manual_send_restore_holds (workspace_id,intent_id)
+                SELECT workspace_id,id FROM fixture ORDER BY id LIMIT 1;
+              INSERT INTO crm.email_outbound_attempts (workspace_id,id,command_id,contact_id,account_id,state,
+                started_at,reserved_at,ended_at,envelope_version,key_id,nonce,tag,ciphertext)
+              SELECT '9c550003-e023-469a-9aee-2d211dc509c5',gen_random_uuid(),gen_random_uuid(),27,gen_random_uuid(),state,
+                statement_timestamp()-interval '1 day',
+                CASE WHEN state='started' THEN statement_timestamp()-interval '10 seconds' END,
+                CASE WHEN state='paused' THEN statement_timestamp() END,
+                1,'pulse-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('ffff','hex')
+              FROM (VALUES ('queued'),('paused'),('started')) AS fixture(state);
+            """)
+            augmented = json.loads(run(*psql, "-d", target, "-qAt", stdout=subprocess.PIPE, input=sql).stdout)
+            if augmented["manual"]["due"] != manual["due"] + 1 or augmented["manual"]["paused"] != manual["paused"] + 1:
+                raise RuntimeError("A consulta confundiu espera vencida com pausa de restauração.")
+            email = augmented["attempts"]["email"]
+            previous_email = pulse["attempts"]["email"]
+            if any(email[state] != previous_email[state] + 1 for state in ("queued", "paused", "inFlight")):
+                raise RuntimeError("A consulta não distinguiu fila, pausa e tentativa SMTP.")
+            if previous_email["inFlight"] == 0 and not 8 <= email["oldestInFlightSeconds"] < 60:
+                raise RuntimeError("A idade da tentativa começou antes da reserva SMTP.")
+        finally:
+            run(*psql, "-d", "postgres", "-c", f"DROP DATABASE {target}")
+        print("PostgreSQL: consulta agregada conferiu a conciliação e recusou elevação de papel.", flush=True)
 
     def restore_whatsapp_configuration(target):
         table = "crm.whatsapp_channel_configuration"
@@ -1950,6 +2011,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             prepare_ai_action_run_archive()
             run_ai_action_run_archive(build=True)
             return
+        if queue_pulse_only:
+            run("run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
+                "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)
+            verify_queue_pulse()
+            return
         if task_archive_only:
             for database in ("crm_operation_tasks_fixture", "crm_operation_tasks_restore_fixture", "crm_operation_alerts_fixture",
                              "crm_operation_alerts_restore_fixture"):
@@ -2033,6 +2099,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         if cutover_only:
             run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
                 "node", "--test", "tests/postgres-send-intents.test.js", "tests/postgres-send-reconciliation.test.js", env=environment)
+            verify_queue_pulse()
             return
         prepare_ai_action_run_archive()
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_restore_fixture TEMPLATE crm_fixture")
@@ -2283,6 +2350,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 or any(marker in job_dump or marker.hex().encode("ascii") in job_dump.lower() for marker in markers)):
             raise RuntimeError("A cópia da fila diverge da contagem ou expõe dados legíveis.")
         print("PostgreSQL: a cópia incluiu 18 intenções, nove tentativas e histórico com destinatário e recibo cifrados.")
+        verify_queue_pulse()
         run("run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "postgres-context-check",
             "node", "--test", "tests/postgres-import-batches.test.js", env=environment)
         import_dump = run(
@@ -2489,6 +2557,7 @@ if __name__ == "__main__":
     profile.add_argument("--company-archive-only", action="store_true", help="executa a carga e o restauro de perfis e materiais")
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
     profile.add_argument("--oauth-authorization-only", action="store_true", help="executa a prova do estado OAuth do PostgreSQL")
+    profile.add_argument("--queue-pulse-only", action="store_true", help="executa a conciliação de envio e a consulta operacional")
     profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
     profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
     profile.add_argument("--webauthn-browser-only", action="store_true", help="executa a jornada HTTPS de WebAuthn no PostgreSQL")
@@ -2501,4 +2570,5 @@ if __name__ == "__main__":
            company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
            whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only,
            webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only,
-           imap_inbound_only=args.imap_inbound_only, oauth_authorization_only=args.oauth_authorization_only)
+           imap_inbound_only=args.imap_inbound_only, oauth_authorization_only=args.oauth_authorization_only,
+           queue_pulse_only=args.queue_pulse_only)

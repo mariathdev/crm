@@ -2668,8 +2668,21 @@
         "Recusar o papel do aplicativo e manter conteúdo e identificadores fora da saída."
       ],
       "priority": 207,
+      "passes": true,
+      "notes": "Plano 07-22. Agregados, papel de leitura, reserva SMTP, pausa e incerteza verificados no PostgreSQL."
+    },
+    {
+      "id": "MIG-111",
+      "title": "Registrar efeito de publicação de compromisso junto da escrita PostgreSQL",
+      "description": "Vincular a revisão de agenda ao destino permitido e preparar a cópia com efeitos suspensos.",
+      "acceptanceCriteria": [
+        "Gravar revisão e intenção na mesma transação e repetir o comando original.",
+        "Conservar o destino cifrado na mesma empresa e rejeitar um redirecionamento implícito.",
+        "Conferir o vínculo na cópia e pausar os efeitos recuperados."
+      ],
+      "priority": 208,
       "passes": false,
-      "notes": "Plano 07-22 em verificação com prévia e fixture PostgreSQL."
+      "notes": "Plano 04-113 em execução. PostgreSQL 126 e fila cifrada de compromissos."
     }
   ]
 }

@@ -196,3 +196,14 @@ O comando grava identidade, permissões, funil, inventários iniciais e comprova
 ## Eventos de prontidão
 
 No host da prévia, `node deploy/postgres-health-observer.mjs` acompanha a porta local 4211. Use `CRM_PREVIEW_PORT` para selecionar outra porta de loopback que exponha a sonda `/health/postgres`. Três falhas consecutivas geram `postgres_unready`. Duas respostas 204 consecutivas geram `postgres_recovered` com o mesmo identificador e a duração observada. A saída JSON por linha contém somente horário, severidade, motivo e correlação operacional. Finalize com `SIGINT` ou `SIGTERM` no Linux. O coletor e o destinatário de plantão fazem parte do aceite de operação da VPS.
+
+### Filas pendentes e conciliação
+
+No diretório da distribuição, a operação pode consultar o PostgreSQL pelo socket local do contêiner. O script assume o papel de leitura `crm_backup` durante uma transação somente de leitura com limite de quatro segundos.
+
+```bash
+docker compose -f deploy/vps.postgres.compose.yaml exec -T --user postgres postgres \
+  psql -X -qAt -d crm < deploy/postgres-queue-pulse.sql
+```
+
+`due` conta trabalhos com prazo elegível e `paused` conta suspensões registradas. `expiredReservations` indica reservas manuais recuperáveis. `expiredAttempts` e `uncertain` indicam tentativas que precisam de conciliação. `oldestDueSeconds` e `oldestInFlightSeconds` usam o relógio do PostgreSQL. Idades ficam nulas quando a categoria está vazia. A saída agrega empresas e inclui somente versão de esquema, horário, categorias, contagens e idades. Registre metas e canal de plantão antes de configurar um agendamento.
