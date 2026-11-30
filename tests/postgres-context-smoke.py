@@ -56,7 +56,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
-           whatsapp_catalog_only=False, selective_restore_only=False):
+           whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -1457,6 +1457,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 encoding="utf-8", capture_output=True)
         except subprocess.CalledProcessError:
             raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
+        if webauthn_browser_only:
+            run("run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser", env=environment)
+            return
         if ai_action_run_only:
             prepare_ai_action_run_archive()
             run_ai_action_run_archive(build=True)
@@ -1989,9 +1992,11 @@ if __name__ == "__main__":
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
     profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
     profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
+    profile.add_argument("--webauthn-browser-only", action="store_true", help="executa a jornada HTTPS de WebAuthn no PostgreSQL")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
            calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
            company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
-           whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only)
+           whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only,
+           webauthn_browser_only=args.webauthn_browser_only)

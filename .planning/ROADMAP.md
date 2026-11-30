@@ -113,6 +113,8 @@ A [transferência entre funis](phases/05-qualidade/05-07-SUMMARY.md) registra a 
 
 **Aceite** — Responsáveis técnicos e comerciais assinam por provedor, tipo de conta e cenário. Duplicatas e revogações ficam reconciliadas, participantes informados e evidências sanitizadas. Disponibilidade, custos e aprovações de terceiros constam no inventário de lançamento.
 
+A [jornada HTTPS em Chromium](phases/06-provedores/06-04-SUMMARY.md) verifica cadastro e recuperação WebAuthn com identidade nativa PostgreSQL em ambiente sintético.
+
 ### Phase 7: Operação e recuperação
 
 **Goal**: A equipe suporta o volume contratado, protege o ciclo de vida dos dados e restaura a operação dentro de limites acordados.  

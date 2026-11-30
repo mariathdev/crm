@@ -178,6 +178,22 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=384m,mode=1777
 
+  postgres-webauthn-browser:
+    profiles: [test-postgres]
+    build:
+      context: .
+      target: test-browser
+    working_dir: /tmp
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [postgres-fixture]
+    extra_hosts: ["crm.webauthn.test:127.0.0.1"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    command: ["/opt/crm-browser/bin/python", "/app/tests/crm-mfa-smoke.py", "--postgres"]
+
 networks:
   postgres-fixture:
     internal: true

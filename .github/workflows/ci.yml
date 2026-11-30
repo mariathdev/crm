@@ -45,6 +45,8 @@ jobs:
         run: python3 tests/openbao-key-smoke.py
       - name: Preparar Chromium
         run: docker compose --profile test build test-browser
+      - name: WebAuthn PostgreSQL por HTTPS
+        run: python3 tests/postgres-context-smoke.py --webauthn-browser-only
       - name: Jornada integrada do CRM
         run: docker compose --profile test run --rm test-browser
       - name: Convites e MFA

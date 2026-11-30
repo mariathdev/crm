@@ -216,6 +216,7 @@
 !tests/legacy-meeting-fixture.js
 !tests/crm-16-integration-smoke.py
 !tests/crm-mfa-smoke.py
+!tests/postgres-webauthn-browser-seed.mjs
 !tests/team-invitations-smoke.py
 !tests/postgres-context-check.mjs
 !tests/postgres-attachment-check.mjs

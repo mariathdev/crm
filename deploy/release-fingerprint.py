@@ -26,6 +26,7 @@ CI_STEPS = (
     "Prévia PostgreSQL persistente no Compose",
     "Rotação de chaves OpenBao",
     "Preparar Chromium",
+    "WebAuthn PostgreSQL por HTTPS",
     "Jornada integrada do CRM",
     "Convites e MFA",
 )

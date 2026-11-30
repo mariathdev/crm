@@ -1890,6 +1890,32 @@
       "priority": 147,
       "passes": true,
       "notes": "Plano 04-84, migração 094, corte integrado 15, Chromium 1440/390 com upload e 55 testes na revisão independente."
+    },
+    {
+      "id": "PROV-04",
+      "title": "Verificar WebAuthn por HTTPS com identidade PostgreSQL",
+      "description": "Executar a jornada privilegiada em Chromium num Compose interno usando TLS e identidade sintética.",
+      "acceptanceCriteria": [
+        "Exigir a chave e proteger o cookie da sessão confirmada.",
+        "Recusar outra origem e preservar a credencial depois de reiniciar.",
+        "Recuperar a senha com a chave, revogar a sessão anterior e exigir a nova etapa no CI."
+      ],
+      "priority": 148,
+      "passes": true,
+      "notes": "Plano 06-04. Dois testes completos de Chromium em Linux, incluindo a regressão anterior, e revisão independente."
+    },
+    {
+      "id": "MIG-83",
+      "title": "Registrar mensagem de automação na conversa sintética",
+      "description": "Executar texto de um fluxo manual imediato na mesma transação PostgreSQL do recibo e dos outros efeitos.",
+      "acceptanceCriteria": [
+        "Exigir permissão de resposta, acesso à conversa e conferir supressão.",
+        "Gravar uma mensagem com autoria da automação mesmo com comandos repetidos.",
+        "Restaurar mensagem e recibo e recusar a cópia que perde a referência."
+      ],
+      "priority": 149,
+      "passes": false,
+      "notes": "Plano 04-85. Mensagens adiadas e transportes continuam nos respectivos planos."
     }
   ]
 }

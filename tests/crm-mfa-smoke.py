@@ -40,7 +40,7 @@ def spare_port():
 
 
 @contextmanager
-def tls_fixture(directory, backend):
+def tls_fixture(directory, backend, hostname='localhost'):
     openssl = shutil.which('openssl')
     if not openssl and os.name == 'nt' and (git := shutil.which('git')):
         candidate = Path(git).parent.parent / 'usr/bin/openssl.exe'
@@ -49,8 +49,8 @@ def tls_fixture(directory, backend):
     if not openssl:
         raise RuntimeError('Instale OpenSSL para gerar o certificado descartável do teste.')
     key, cert = directory / 'test-key.pem', directory / 'test-cert.pem'
-    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
-                    '-addext', 'subjectAltName=DNS:localhost', '-days', '1', '-keyout', str(key), '-out', str(cert)],
+    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + hostname,
+                    '-addext', 'subjectAltName=DNS:' + hostname, '-days', '1', '-keyout', str(key), '-out', str(cert)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     public = subprocess.check_output([openssl, 'x509', '-in', str(cert), '-pubkey', '-noout'])
     spki = subprocess.run([openssl, 'pkey', '-pubin', '-outform', 'DER'], input=public, stdout=subprocess.PIPE, check=True).stdout
@@ -107,7 +107,7 @@ def tls_fixture(directory, backend):
     thread = threading.Thread(target=proxy.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f'https://localhost:{proxy.server_port}', pin, cert.read_text(encoding='ascii')
+        yield f'https://{hostname}:{proxy.server_port}', pin, cert.read_text(encoding='ascii')
     finally:
         proxy.shutdown()
         proxy.server_close()
@@ -115,12 +115,14 @@ def tls_fixture(directory, backend):
 
 
 @contextmanager
-def crm(directory, backend, origin, *, setup=False):
+def crm(directory, backend, origin, *, setup=False, postgres=False):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
            'CRM_BIND_ADDRESS': '127.0.0.1', 'CRM_PUBLIC_ORIGIN': origin, 'CRM_REQUIRE_PRIVILEGED_MFA': '1',
            'WHATSAPP_ENABLED': '0'})
+    if postgres:
+        env.update({'CRM_REQUIRE_POSTGRES': '1', 'CRM_DEMO_POSTGRES': '1'})
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
         log = Path(temp) / 'startup.log'
         with log.open('wb') as output:
@@ -482,24 +484,109 @@ def check_security(browser, origin, alternate, directory, backend, certificate):
     owner.close()
 
 
+def check_postgres_security(browser, origin, alternate, directory, backend, certificate):
+    password = secrets.token_urlsafe(24)
+    directory.mkdir(mode=0o700)
+    subprocess.run(['node', 'tests/postgres-webauthn-browser-seed.mjs', str(directory)], cwd=ROOT,
+                   input=json.dumps({'email': OWNER, 'ownerPassword': password}), encoding='utf-8', check=True)
+    owner, page, _, _ = browser_session(browser, [origin, alternate])
+    try:
+        with crm(directory, backend, origin, postgres=True) as (_, environment):
+            endpoint = urlsplit(origin)
+            trusted = ssl.create_default_context(cadata=certificate)
+            with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=trusted, timeout=5)) as client:
+                client.request('GET', '/api/auth/status')
+                response = client.getresponse()
+                assert response.status == 200 and response.getheader('Strict-Transport-Security')
+                response.read()
+                client.request('GET', '/health/postgres')
+                assert client.getresponse().status == 404
+            with closing(HTTPConnection('127.0.0.1', backend, timeout=5)) as client:
+                client.request('GET', '/health/postgres')
+                response = client.getresponse()
+                assert response.status == 204
+                response.read()
+                client.request('GET', '/api/auth/status', headers={'Host': endpoint.netloc})
+                assert client.getresponse().status == 403
+
+            page.set_viewport_size({'width': 390, 'height': 820})
+            page.goto(origin + '/login', wait_until='domcontentloaded')
+            login_form(page, OWNER, password)
+            enrollment = page.get_by_role('button', name='Cadastrar chave de acesso')
+            expect(enrollment).to_be_focused()
+            assert cookie_names(owner, origin) == {PENDING}
+            api(owner, origin, '/auth/me', 401)
+            enrollment.press('Enter')
+            page.wait_for_url(origin + '/')
+            assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+            assert len(api(owner, origin, '/auth/mfa/credentials')['credentials']) == 1
+            session = next(cookie for cookie in owner.cookies(origin) if cookie['name'] == SESSION)
+            assert session['secure'] and session['httpOnly'] and session['sameSite'] == 'Strict'
+            api(owner, origin, '/auth/login', 403, data={'email': OWNER, 'password': password}, request_origin=alternate)
+            print('HTTPS PostgreSQL: Chromium registrou a chave e o cookie Secure exigiu confirmação.')
+
+        with crm(directory, backend, origin, postgres=True):
+            assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+            page.set_viewport_size({'width': 1440, 'height': 900})
+            challenge = api(owner, origin, '/auth/login', 202, data={'email': OWNER, 'password': password})['mfa']
+            assert challenge['type'] == 'authenticate'
+            page.goto(alternate + '/fixture-origin')
+            wrong_origin = native_assertion(page, challenge)
+            api(owner, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': wrong_origin})
+            assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+
+        subprocess.run(['node', 'server.js', '--prepare-demo-auth-recovery'], env=environment, cwd=ROOT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        private_link = directory / 'setup-private' / 'first-access.txt'
+        recovery = private_link.read_text(encoding='utf-8').strip()
+        assert private_link.stat().st_mode & 0o077 == 0 and recovery.startswith(origin + '/login#recovery=')
+        new_password = secrets.token_urlsafe(24)
+        with crm(directory, backend, origin, postgres=True):
+            page.goto(recovery, wait_until='domcontentloaded')
+            login_form(page, OWNER, new_password, setup=True)
+            verify = page.get_by_role('button', name='Confirmar chave de acesso')
+            expect(verify).to_be_focused()
+            verify.press('Enter')
+            page.wait_for_url(origin + '/')
+            assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+            former = browser.new_context()
+            try:
+                former.add_cookies([session])
+                api(former, origin, '/auth/me', 401)
+                former.clear_cookies()
+                api(former, origin, '/auth/login', 401, data={'email': OWNER, 'password': password})
+                current = api(former, origin, '/auth/login', 202, data={'email': OWNER, 'password': new_password})
+                assert current['mfa']['type'] == 'authenticate' and cookie_names(former, origin) == {PENDING}
+            finally:
+                former.close()
+            assert not any(directory.rglob('*.sqlite*'))
+            print('HTTPS PostgreSQL: origem diferente recusada, chave preservada e sessão anterior revogada.')
+    finally:
+        owner.close()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--chromium', default=shutil.which('chromium'))
+    parser.add_argument('--postgres', action='store_true')
     args = parser.parse_args()
     with TemporaryDirectory(prefix='crm-mfa-') as temp, sync_playwright() as playwright:
         directory = Path(temp)
         backend = spare_port()
-        with tls_fixture(directory, backend) as (origin, pin, certificate), tls_fixture(directory, backend) as (alternate, alternate_pin, _):
+        hostname = 'crm.webauthn.test' if args.postgres else 'localhost'
+        with tls_fixture(directory, backend, hostname) as (origin, pin, certificate), tls_fixture(directory, backend, hostname) as (alternate, alternate_pin, _):
             browser_env = {**os.environ, 'XDG_CONFIG_HOME': str(directory / 'browser-config'),
                            'XDG_CACHE_HOME': str(directory / 'browser-cache')}
+            browser_env.pop('CRM_TEST_PG_PASSWORD', None)
             browser = playwright.chromium.launch(executable_path=args.chromium, env=browser_env,
                                                  args=[f'--ignore-certificate-errors-spki-list={pin},{alternate_pin}'])
             try:
-                check_security(browser, origin, alternate, directory / 'data', backend, certificate)
+                journey = check_postgres_security if args.postgres else check_security
+                journey(browser, origin, alternate, directory / 'data', backend, certificate)
             except BrowserError as error:
                 steps = ' → '.join(f'{frame.name}:{frame.lineno}' for frame in extract_tb(error.__traceback__)
                                    if frame.filename == __file__)
-                message = re.sub(r'(#(?:setup|token)=)[A-Za-z0-9_-]+', r'\1[oculto]', str(error))
+                message = re.sub(r'(#(?:setup|token|recovery)=)[A-Za-z0-9_-]+', r'\1[oculto]', str(error))
                 raise RuntimeError(f'{steps}\n{message}') from None
             finally:
                 browser.close()
