@@ -4,6 +4,8 @@ A publicação de 28 de novembro de 2026 usa a versão `a44cb2470418046cedef552f
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
+O manifesto atualizado exige PostgreSQL e usa a sonda do banco no Compose. A versão publicada de 28 de novembro permanece até o aceite do escritor com a origem HTTPS da VPS. Aplicar o manifesto novo antes desse aceite encerraria o app no teste inicial de configuração. O escritor atual da prévia atende o ambiente sintético. [Corte integrado](../.planning/phases/04-migracao/04-75-PLAN.md)
+
 ## Primeiro acesso
 
 O usuário do desafio do Caddy é `validacao`. Na estação Windows que provisionou a VPS, a senha está no arquivo `CRM VPS acesso.dpapi.txt` em `%LOCALAPPDATA%\FollowLeadz\Credenciais`. O e-mail inicial da homologação é `proprietario@example.test`. O link de configuração, guardado separadamente em `CRM VPS primeiro acesso.dpapi.txt`, vale 30 minutos a partir da emissão e é de uso único. O operador define a senha do aplicativo e cadastra seu próprio autenticador WebAuthn.

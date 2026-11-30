@@ -25,6 +25,7 @@ services:
     environment:
       CRM_BIND_ADDRESS: 127.0.0.1
       CRM_PUBLIC_ORIGIN: https://crm.followleadz.com.br
+      CRM_REQUIRE_POSTGRES: "1"
       CRM_REQUIRE_PRIVILEGED_MFA: "1"
       CRM_OWNER_EMAIL: ${CRM_OWNER_EMAIL:-proprietario@example.test}
       PORT: "4184"
@@ -37,7 +38,7 @@ services:
       edge:
         aliases: [followleadz-crm-gateway]
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:4184/login').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"]
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4184/health/postgres').then(r => process.exit(r.status === 204 ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 4s
       start_period: 10s

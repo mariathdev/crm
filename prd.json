@@ -1530,6 +1530,18 @@
       "priority": 119,
       "passes": true,
       "notes": "Plano 08-03 verificado em Linux amd64 com a revisão 87738d1 e revisão independente."
+    },
+    {
+      "id": "OPS-10",
+      "title": "Exigir PostgreSQL na partida do perfil de publicação",
+      "description": "Impedir abertura da base histórica quando o escritor PostgreSQL obrigatório estiver ausente e acompanhar sua prontidão.",
+      "acceptanceCriteria": [
+        "Demonstrar encerramento com configuração ausente em Windows e Linux.",
+        "Demonstrar HTTP 204 na prévia com PostgreSQL e confirmar a sonda do Compose."
+      ],
+      "priority": 120,
+      "passes": true,
+      "notes": "Plano 07-07 verificado em dois sistemas e revisão independente. A VPS mantém a versão anterior à promoção PostgreSQL."
     }
   ]
 }
