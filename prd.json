@@ -2865,6 +2865,32 @@
       "priority": 222,
       "passes": true,
       "notes": "Plano 06-21. HTTPS local, concorrência, reinício, atualização da revisão e retirada da permissão passaram."
+    },
+    {
+      "id": "REL-12",
+      "title": "Publicar a revisão aprovada no PostgreSQL da VPS",
+      "description": "Atualizar a homologação existente preservando o backup e a identidade da imagem.",
+      "acceptanceCriteria": [
+        "Conferir CI, arquivo Git e imagem exatos.",
+        "Conferir o backup privado e a migração PostgreSQL.",
+        "Verificar prontidão, borda HTTPS e transportes comerciais pausados."
+      ],
+      "priority": 223,
+      "passes": true,
+      "notes": "Plano 08-11. Revisão 55a71bd e esquema PostgreSQL 130 ativos na VPS."
+    },
+    {
+      "id": "OPS-28",
+      "title": "Reaplicar oposição posterior ao backup",
+      "description": "Preservar a supressão de contato no PostgreSQL antes da abertura de um destino restaurado.",
+      "acceptanceCriteria": [
+        "Autenticar a oposição e o contato no destino restaurado.",
+        "Manter um único registro após repetição e isolar empresas.",
+        "Bloquear efeitos da conversa sem copiar seu texto."
+      ],
+      "priority": 224,
+      "passes": false,
+      "notes": "Plano 07-25. Implementação e ensaio sintético em andamento."
     }
   ]
 }

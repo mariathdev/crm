@@ -151,6 +151,7 @@ O [diário do observador](phases/07-operacao/07-24-SUMMARY.md) preserva a identi
 **Aceite** — Produto, Segurança, Privacidade e Operações registram a decisão de liberar por funcionalidade e empresa. A expansão depende da janela de observação e dos limites acordados na fase 7. Cada pendência tem responsável, data e critério de encerramento.
 
 O [dossiê da homologação PostgreSQL](phases/08-lancamento/08-07-SUMMARY.md) identifica a revisão publicada e reúne as evidências de publicação, isolamento e recuperação para a avaliação independente.
+A [atualização da homologação na VPS](phases/08-lancamento/08-11-SUMMARY.md) registra a imagem aprovada, a transação das migrações e as sondas de borda.
 
 ## Dependências que afetam o calendário
 
