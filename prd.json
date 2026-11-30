@@ -3268,6 +3268,19 @@
       "priority": 253,
       "passes": true,
       "notes": "Plano 07-37. DPAPI conferido em tmpfs, prévia 137 respondeu 204 após a retirada, VPS 136 saudável."
+    },
+    {
+      "id": "QA-33",
+      "title": "Preservar o foco no cartão durante atualizações em tempo real",
+      "description": "Manter a navegação por teclado na caixa e no pipeline comercial durante a chegada de dados.",
+      "acceptanceCriteria": [
+        "Preservar o foco no cartão após uma nova mensagem e após mudar de etapa.",
+        "Usar a busca como destino quando o cartão sai da lista.",
+        "Preservar o foco da busca enquanto chegam atualizações."
+      ],
+      "priority": 254,
+      "passes": true,
+      "notes": "Plano 05-33. Chromium com duas sessões sobre PostgreSQL 137 descartável."
     }
   ]
 }

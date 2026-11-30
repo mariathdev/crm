@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 245
-  completed_plans: 244
+  total_plans: 246
+  completed_plans: 245
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 8 of 8 (Avaliação independente e lançamento)
-Plan: 08-15 · publicação do esquema 137
+Phase: 5 of 8 (Qualidade do produto e marca)
+Plan: 05-33 · foco durante atualizações da caixa e do pipeline
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-32, 06-01 a 06-27, 07-01 a 07-37 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-33, 06-01 a 06-27, 07-01 a 07-37 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — A VPS roda 368af9b no PostgreSQL 18.7 e esquema 136. A prévia 137 voltou com zero arquivos SQLite depois do arquivo cifrado e verificado das oito fontes antigas. A regressão ampla PostgreSQL do 137 passou fora do GitHub Actions. O CI 46514936712 recusou iniciar por cobrança ou limite.
+Last activity: 2026-11-30 — A Fase 5 avançou com uma prova de foco sob atualização em tempo real no PostgreSQL 137. A VPS segue no esquema 136 aprovado. A publicação 08-15 permanece vinculada ao CI.
 
 ## Próxima sessão
 

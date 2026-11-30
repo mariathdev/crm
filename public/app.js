@@ -172,6 +172,17 @@ function labelKey(value) {
   return value.normalize('NFC').toLocaleLowerCase('pt-BR');
 }
 
+function replaceLeadCards(container, ...children) {
+  const active = document.activeElement;
+  const leadId = container.contains(active) ? active.dataset.leadId : undefined;
+  const top = container.scrollTop;
+  container.replaceChildren(...children);
+  container.scrollTop = top;
+  if (leadId === undefined) return;
+  const card = container.querySelector(`button[data-lead-id="${CSS.escape(leadId)}"]`);
+  (card ?? byId('lead-search')).focus();
+}
+
 function renderBoard() {
   if (!boardData) return;
   updateStageOptions();
@@ -203,15 +214,14 @@ function renderBoard() {
   byId('board-count').textContent = String(visible.length);
   if (view === 'inbox') {
     const list = byId('chat-list');
-    const top = list.scrollTop;
-    list.replaceChildren(...visible.map(lead => leadCard(lead, false)));
+    const cards = visible.map(lead => leadCard(lead, false));
     if (!visible.length) {
       const empty = make('div', undefined, 'list-empty');
       const filtered = query || filter.value || inboxFilter !== 'all';
       empty.append(icon(filtered ? 'search' : 'messages'), make('strong', filtered ? 'Nenhuma conversa encontrada' : 'Tudo pronto para o primeiro olá'), make('p', filtered ? 'Tente outro nome, etiqueta ou tipo de atendimento.' : activeChannel === 'demo' ? 'Crie uma conversa de teste e explore seu novo Inbox.' : 'Suas conversas aparecem aqui quando o WhatsApp estiver conectado.'));
-      list.append(empty);
+      cards.push(empty);
     }
-    list.scrollTop = top;
+    replaceLeadCards(list, ...cards);
     return;
   }
   if (draggedLead) return;
@@ -222,7 +232,7 @@ function renderBoard() {
   const stageIds = new Set(stages.map(([id]) => id));
   const unplaced = visible.filter(lead => !stageIds.has(lead.stage));
   const columns = unplaced.length ? [...stages, [null, 'Sem etapa']] : stages;
-  byId('board').replaceChildren(...columns.map(([id, label]) => {
+  replaceLeadCards(byId('board'), ...columns.map(([id, label]) => {
     const cards = id === null ? unplaced : visible.filter(lead => lead.stage === id);
     const column = make('section', undefined, 'column');
     const heading = make('h2', label);
@@ -305,6 +315,7 @@ function option(value, label) {
 function leadCard(lead, draggable) {
   const card = make('button', undefined, 'card');
   card.type = 'button';
+  card.dataset.leadId = String(lead.id);
   card.draggable = draggable;
   card.setAttribute('aria-pressed', String(lead.id === selectedId));
   const header = make('span', undefined, 'card-header');
