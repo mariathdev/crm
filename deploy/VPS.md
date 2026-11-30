@@ -31,14 +31,27 @@ Se o primeiro acesso vencer antes da inscrição, reinicie `app` e `gateway` no 
 
 ## Atualização e reversão
 
-Envie uma revisão específica do repositório privado. Gere o pacote com `git -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. No checkout Git, execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar` e preserve o manifesto aprovado. Após a transferência, confira `sha256sum crm-release.tar` contra `git_archive_sha256` do manifesto e só prossiga quando coincidirem. Extraia com `tar -xpf` em `/opt/followleadz-crm/releases/<revisão>` sob o diretório protegido. Manter as permissões do arquivo permite que o usuário sem privilégios dentro da imagem leia a aplicação. O arquivo `config/release.env` identifica a revisão e o caminho do verificador. Em `config/validation-users`, mantenha apenas o usuário e o hash bcrypt com modo `0440` e grupo `1000` para leitura no contêiner. Os arquivos operacionais ficam fora do Git.
+Envie uma revisão específica do repositório privado. Gere o pacote com `git -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. No checkout Git, execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar` e preserve o manifesto aprovado. Após a transferência, confira `sha256sum crm-release.tar` contra `git_archive_sha256` do manifesto e só prossiga quando coincidirem. Extraia com `tar -xpf` em um diretório novo e vazio em `/opt/followleadz-crm/releases/<revisão>`. Proteja o caminho e restrinja a edição até o fim da construção. Manter as permissões do arquivo permite que o usuário sem privilégios dentro da imagem leia a aplicação. O arquivo `config/release.env` identifica a revisão e o caminho do verificador. Em `config/validation-users`, mantenha apenas o usuário e o hash bcrypt com modo `0440` e grupo `1000` para leitura no contêiner. Os arquivos operacionais ficam fora do Git.
 
-Na pasta da revisão, execute:
+No arquivo privado `release.env`, use a revisão completa em `CRM_RELEASE` e copie `git_archive_sha256` para `CRM_ARCHIVE_SHA256`. Construa a imagem na pasta extraída da distribuição conferida. No checkout Git que consulta o mesmo daemon da promoção, execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar --verify-image followleadz-crm:<revisão>`. O verificador compara os rótulos declarados na construção e registra o ID de configuração local e a arquitetura. A procedência depende da construção controlada a partir do TAR conferido. Uma imagem publicada em registro requer também o digest do manifesto distribuído.
+
+Na pasta da revisão, valide a configuração e construa a imagem.
 
 ```bash
 docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml config -q
 docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml build app
-docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml up -d --wait
+docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml pull gateway
+```
+
+Depois do aceite, use o valor `image.image_id` do manifesto na promoção.
+
+```bash
+crm_image_id='sha256:<ID completo do manifesto>'
+printf '%s\n' "$crm_image_id" | grep -Eq '^sha256:[0-9a-f]{64}$' || exit 1
+CRM_APPROVED_IMAGE="$crm_image_id" docker compose --env-file /opt/followleadz-crm/config/release.env \
+  -f deploy/vps.compose.yaml up -d --wait --no-build --pull never || exit 1
+crm_container_id=$(docker compose --env-file /opt/followleadz-crm/config/release.env -f deploy/vps.compose.yaml ps -q app) || exit 1
+test "$(docker inspect --format '{{.Image}}' "$crm_container_id")" = "$crm_image_id"
 ```
 
 Confirme o HTTP 401 para visitantes e credenciais incorretas, o HTTP 200 em `/login` com acesso autorizado, o bloqueio de origem alternativa e a saúde dos serviços do site principal. A verificação do deploy confirmou esses resultados, o redirecionamento HTTP 308, HSTS e `Cache-Control: private, no-store`. A inscrição do autenticador do operador deve ser conferida no primeiro acesso.

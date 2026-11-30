@@ -36,10 +36,25 @@ def archive_fingerprint(commit):
     return digest
 
 
+def verified_image(tag, commit, archive_hash):
+    fields = ('{"id":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},'
+              '"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},'
+              '"archive":{{json (index .Config.Labels "com.followleadz.crm.git-archive-sha256")}}}')
+    result = subprocess.run(("docker", "image", "inspect", "--format", fields, "--", tag),
+                            capture_output=True, check=True)
+    image = json.loads(result.stdout)
+    image_id = image.get("id")
+    if (not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) or
+            image.get("revision") != commit or image.get("archive") != archive_hash):
+        raise ValueError("A imagem diverge da revisão ou do TAR conferido.")
+    return {"reference": tag, "image_id": image_id, "os": image.get("os"), "architecture": image.get("architecture")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", default="HEAD")
     parser.add_argument("--verify-archive", type=Path, help="compare o TAR recebido com o arquivo da revisão")
+    parser.add_argument("--verify-image", help="confira a revisão e o SHA-256 do TAR nos metadados de uma imagem local")
     args = parser.parse_args()
     commit = git("rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}").decode().strip()
     tree = git("rev-parse", commit + "^{tree}").decode().strip()
@@ -63,6 +78,13 @@ def main():
         "last_postgres_migration": versions[-1],
         "inputs_sha256": {path: hashlib.sha256(git("show", f"{commit}:{path}")).hexdigest() for path in ARTIFACT_INPUTS},
     }
+    if args.verify_image is not None:
+        try:
+            result["image"] = verified_image(args.verify_image, commit, archive_hash)
+        except ValueError:
+            parser.exit(1, "A imagem diverge da revisão ou do TAR conferido.\n")
+        except (OSError, subprocess.CalledProcessError):
+            parser.exit(2, "Não foi possível consultar a imagem local do candidato.\n")
     print(json.dumps(result, indent=2, sort_keys=True))
 
 

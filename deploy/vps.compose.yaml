@@ -15,10 +15,13 @@ x-runtime: &runtime
 services:
   app:
     <<: *runtime
-    image: followleadz-crm:${CRM_RELEASE:?Informe a revisão do CRM}
+    image: ${CRM_APPROVED_IMAGE:-followleadz-crm:${CRM_RELEASE:?Informe a revisão do CRM}}
     build:
       context: ..
       target: app
+      args:
+        CRM_BUILD_REVISION: ${CRM_RELEASE:?Informe a revisão do CRM}
+        CRM_ARCHIVE_SHA256: ${CRM_ARCHIVE_SHA256:?Informe o SHA-256 do pacote aprovado}
     environment:
       CRM_BIND_ADDRESS: 127.0.0.1
       CRM_PUBLIC_ORIGIN: https://crm.followleadz.com.br

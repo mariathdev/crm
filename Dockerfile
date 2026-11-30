@@ -10,6 +10,10 @@ FROM scratch AS source
 COPY --exclude=*.test.js --exclude=tests . /app/
 
 FROM dependencies AS app
+ARG CRM_BUILD_REVISION
+ARG CRM_ARCHIVE_SHA256
+LABEL org.opencontainers.image.revision="${CRM_BUILD_REVISION}" \
+      com.followleadz.crm.git-archive-sha256="${CRM_ARCHIVE_SHA256}"
 COPY --from=source /app/ ./
 ENV DATA_DIR=/var/lib/follow-leadz
 RUN install -d -m 0700 -o node -g node "$DATA_DIR"
