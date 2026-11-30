@@ -1554,6 +1554,19 @@
       "priority": 121,
       "passes": true,
       "notes": "Plano 07-08 verificado em Compose, no restauro lógico e em revisão independente. A ativação do OpenBao na VPS continua pendente."
+    },
+    {
+      "id": "QA-09",
+      "title": "Executar etiquetas de uma automação manual no PostgreSQL",
+      "description": "Executar etiquetas na conversa sintética com carteira autorizada, revisão fixada e recibo cifrado.",
+      "acceptanceCriteria": [
+        "Demonstrar isolamento, concorrência e replay pelo mesmo comando.",
+        "Restaurar e repetir o comando no PostgreSQL, recusando cópias incompletas.",
+        "Operar pelo teclado no Chromium após perda da confirmação HTTP."
+      ],
+      "priority": 122,
+      "passes": true,
+      "notes": "Plano 05-09 verificado em Chromium, no restauro PostgreSQL e em revisão independente. Gatilhos e demais efeitos continuam pendentes."
     }
   ]
 }

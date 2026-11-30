@@ -197,7 +197,7 @@ function dashboardHeader(loading) {
  }
  if(draftMode){
   const summary=make('div');
-  summary.append(make('h1','Rascunhos de automação'),make('p','Gatilhos e efeitos pausados neste ambiente.','wf-muted'));
+  summary.append(make('h1','Rascunhos de automação'),make('p','Gatilhos automáticos pausados neste ambiente.','wf-muted'));
   intro.append(summary);
   if(!loading){
    const actions=make('div',undefined,'wf-row-actions');
@@ -740,7 +740,14 @@ function renderTrigger() {
  if (flow.trigger.type === 'keyword') { const keyword = textInput(flow.trigger.keyword || '', 'Ex.: orçamento'); keyword.maxLength = 100; keyword.onfocus = snapshot; keyword.oninput = () => { flow.trigger.keyword = keyword.value; markDirty(); }; inspector.append(field('Palavra-chave exata', keyword, 'A comparação ignora maiúsculas, minúsculas e espaços nas pontas.')); }
  const start = selectInput([['', 'Selecione o primeiro bloco'], ...allNodes().map(node => [node.id, node.title || types[node.type].name])], flow.graph?.start || ''); start.onchange = () => { if (!flow.graph) return; snapshot(); flow.graph.start = start.value; markDirty(); }; inspector.append(field('Primeiro bloco', start));
  if(flow.nativeDraft){
-  inspector.append(make('p','O gatilho fica salvo no rascunho. A execução está pausada.','wf-inspector-help'));
+  const tags = allNodes().filter(node => node.type === 'tag');
+  const canRun = canEditFlow() && Boolean(window.crmAccess?.can('tags.manage') ?? window.crmSessionUser?.()?.permissions?.includes('tags.manage'));
+  if (canRun && flow.trigger.type === 'manual' && tags.length && tags.length <= 10
+    && allNodes().every(node => ['tag', 'stop'].includes(node.type))) {
+   renderLocalRun();
+  } else {
+   inspector.append(make('p', 'O gatilho fica salvo no rascunho. A execução automática está pausada.', 'wf-inspector-help'));
+  }
   return;
  }
  if (flow.trigger.type === 'webhook') {
@@ -758,6 +765,33 @@ function renderTrigger() {
  }
  if (flow.trigger.type === 'manual') { const lead = selectInput([['', 'Escolha uma conversa'], ...leads.map(item => [String(item.id), item.name + (item.channel === 'demo' ? ' · teste' : '')])], ''); const run = button('Iniciar nesta conversa', async () => { if (!lead.value) return notify('Selecione uma conversa.', true); if (dirty) return notify('Salve suas alterações antes de iniciar uma execução real.', true); if (!window.confirm('Iniciar este fluxo na conversa selecionada? Os blocos poderão enviar mensagens e executar integrações.')) return; run.disabled = true; try { await api('/workflows/' + flow.id + '/run', 'POST', { leadId: Number(lead.value) }); notify('Execução iniciada. Acompanhe em Histórico.'); } catch (error) { notify(error.message, true); } finally { run.disabled = false; } }, 'wf-outline-button'); inspector.append(field('Execução manual', lead), run); }
  inspector.append(make('p', 'Fluxos novos começam como rascunho. Ative e salve quando todos os caminhos estiverem revisados.', 'wf-inspector-help'));
+}
+function renderLocalRun() {
+ const runFlow = flow;
+ const eligible = leads.filter(item => item.channel === 'demo' && item.created_source === 'postgres:demo');
+ if (!eligible.length) {
+  inspector.append(make('p', 'Crie uma conversa de demonstração para aplicar as etiquetas deste fluxo.', 'wf-inspector-help'));
+  return;
+ }
+ const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
+ const run = button('Executar etiquetas', async () => {
+  if (!lead.value) return notify('Selecione uma conversa.', true);
+  if (dirty) return notify('Salve as alterações antes de executar as etiquetas.', true);
+  run.disabled = true;
+  lead.disabled = true;
+  try {
+   const { tagSteps } = await writeDraft('/workflows/' + runFlow.id + '/run', 'POST', {
+    leadId: Number(lead.value), version: runFlow.version
+   });
+   if (flow === runFlow) notify(tagSteps === 1 ? 'Um passo de etiqueta concluído.' : `${tagSteps} passos de etiqueta concluídos.`);
+  } catch (error) {
+   if (flow === runFlow) notify(error.message, true);
+  } finally {
+   run.disabled = false;
+   lead.disabled = false;
+  }
+ }, 'wf-outline-button');
+ inspector.append(field('Conversa de demonstração', lead), run);
 }
 function removeNode() {
  if(!canEditFlow())return;closeBlockPicker();

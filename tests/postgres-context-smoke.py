@@ -149,11 +149,12 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
                     "workflow_runs", "workflow_run_directory", "operation_workflow_drafts", "operation_workflow_draft_revisions",
+                    "operation_workflow_local_runs",
                     "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments",
                     "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
                     "operation_saved_reply_retirement_state")
         synthetic_values = ("Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
-                            "clique-sintetico-cifrado", "origem-sintetica-inicial", "origem-sintetica-final",
+                            "clique-sintetico-cifrado", "origem-sintetica-inicial", "origem-sintetica-final", "Etiqueta durável sintética 085",
                             "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -203,7 +204,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_company_archive_material_removal_state",), (b"operation_company_archive_material_state_fk",)),
             ((b"workflow_definitions", b"workflow_runs", b"workflow_run_directory"), (b"workflow_definition_directory_parent_fk",)),
             ((b"workflow_runs",), (b"workflow_run_directory_parent_fk",)),
-            ((b"operation_workflow_draft_revisions",), (b"operation_workflow_draft_current_fk",)),
+            ((b"operation_workflow_draft_revisions",), (b"operation_workflow_draft_current_fk", b"operation_workflow_local_run_revision_fk")),
+            ((b"inbox_contact_label_history",), (b"operation_workflow_local_run_label_fk",)),
+            ((b"operation_workflow_local_runs",), (b"inbox_contact_label_workflow_receipt_fk",)),
             ((b"saved_reply_archive_attachments",), (b"saved_reply_archive_requires_attachment_fk",)),
             ((b"operation_saved_reply_attachments",), (b"operation_saved_reply_requires_attachment_fk",)),
             ((b"operation_saved_reply_retirements",), (b"operation_saved_reply_retirement_receipt_fk",)),
@@ -215,7 +218,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 run(*restore, input=incomplete, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except subprocess.CalledProcessError as failure:
                 if all(constraint not in failure.stderr for constraint in constraints):
-                    raise RuntimeError("O restauro parcial falhou antes de validar a referência esperada.") from failure
+                    tables = ", ".join(table.decode("ascii") for table in omitted)
+                    raise RuntimeError(f"O restauro parcial sem {tables} falhou antes de validar a referência esperada.") from failure
             else:
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
         calendar_revisions = [line for line in dump.splitlines(keepends=True)

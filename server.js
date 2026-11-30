@@ -567,7 +567,7 @@ const server=createServer(async(request,response)=>{
       const saved = crm.addQuickReply(input.name.slice(0,64), '', media);
       return json(response, 201, { quickId: saved.id, attachment: saved.attachment });
     }
-    const workflowArchiveRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(logs|test))?)?$/.exec(path);
+    const workflowArchiveRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(logs|test|run))?)?$/.exec(path);
     if(runtime.readWorkflowArchive&&workflowArchiveRoute){
       const id=workflowArchiveRoute[1]??null;
       const action=workflowArchiveRoute[2];
@@ -586,6 +586,25 @@ const server=createServer(async(request,response)=>{
         await currentMember();
         if(replyVersion!==runtime.savedReplyVersion())throw new RequestError(409,'A biblioteca mudou. Execute a prévia novamente.');
         return json(response,200,preview);
+      }
+      if(action==='run'){
+        if(method!=='POST'||!runtime.runLocalWorkflow)throw new RequestError(405,'Método indisponível para automações.');
+        const input=await readWorkspaceJson(request,4096);
+        const commandId=request.headers['idempotency-key'];
+        const {leadId,version}=input;
+        if(Object.keys(input).some(key=>!['leadId','version'].includes(key))||!Number.isSafeInteger(leadId)||leadId<1
+          ||!(/^([1-9][0-9]{0,18})$/).test(typeof version==='string'||Number.isSafeInteger(version)?String(version):'')
+          ||typeof commandId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(commandId)){
+          throw new RequestError(400,'Informe o contato, a versão e a chave da execução.');
+        }
+        const receipt=await runtime.runLocalWorkflow({id,leadId,version,commandId},async tx=>{
+          const actor=await requireViewer(tx);
+          if(!hasPermission(actor,'tags.manage'))throw new RequestError(403,'Seu acesso não permite alterar etiquetas.');
+          return actor;
+        });
+        await requireCurrentLead(leadId);
+        publishUpdate();
+        return json(response,200,receipt);
       }
       if(!action&&runtime.mutateWorkflowDraft&&(['PUT','DELETE'].includes(method)&&id||method==='POST'&&!id)){
         const input=await readWorkspaceJson(request,512*1024);

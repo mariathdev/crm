@@ -128,6 +128,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_workflow_local_runs LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
     holder?.release(true);
@@ -396,11 +397,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'PUT' && path === '/api/company-profile') return;
       if (method === 'POST' && path === '/api/company-files') return;
       if (method === 'DELETE' && /^\/api\/company-files\/[^/]{1,12288}$/.test(path)) return;
-      const workflowRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(logs|test))?)?$/.exec(path);
+      const workflowRoute = /^\/api\/workflows(?:\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/(logs|test|run))?)?$/.exec(path);
       if (workflowRoute) {
         const [, id, action] = workflowRoute;
-        if (method === 'GET' && action !== 'test') return;
-        if (method === 'POST' && (!id || action === 'test')) return;
+        if (method === 'GET' && (!action || action === 'logs')) return;
+        if (method === 'POST' && (!id || ['test', 'run'].includes(action))) return;
         if (['PUT','DELETE'].includes(method) && id && !action) return;
       }
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
@@ -686,6 +687,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         simulateWorkflowDraft(id, input, requireEditor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx =>
             workflowDrafts.simulateInTransaction(tx, workspaceId, await requireEditor(tx), id, input));
+        },
+        runLocalWorkflow(command, requireActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const actor = await requireActor(tx);
+            const lead = await loadLeadInTransaction(tx, command.leadId,
+              { lock: true, commercial: true, canRead: candidate => canAccessLead(actor, candidate) });
+            if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (lead.channel !== 'demo' || lead.created_source !== nativeDemoContactSource) {
+              throw new RequestError(409, 'Escolha um contato criado na conversa de demonstração.');
+            }
+            return workflowDrafts.runLocalInTransaction(tx, workspaceId, actor, command,
+              (step, execution) => display.editLabels(tx, workspaceId, command.leadId, actor.id, step, execution));
+          });
         },
         readSavedReplyArchive({ after, id }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {

@@ -20,9 +20,11 @@ function validate(record) {
 export function createInboxContactDisplay({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
   const context = (workspaceId, id) => ({ workspaceId, purpose: 'inbox-contact-display', recordId: postgresRecordId(id) });
-  const historyContext = (workspaceId, id, revision) => ({
-    workspaceId, purpose: 'inbox-contact-label-history', recordId: JSON.stringify([postgresRecordId(id), String(revision)])
-  });
+  const historyContext = (workspaceId, id, revision, commandId) => {
+    const record = [postgresRecordId(id), String(revision)];
+    if (commandId) record.push(commandId);
+    return { workspaceId, purpose: 'inbox-contact-label-history', recordId: JSON.stringify(record) };
+  };
   const handoffContext = (workspaceId, id, revision) => ({
     workspaceId, purpose:'inbox-contact-handoff', recordId:JSON.stringify([postgresRecordId(id), String(revision)])
   });
@@ -36,11 +38,12 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
   }
 
   async function latestLabels(tx, workspaceId, id) {
-    const { rows: [row] } = await tx.query(`SELECT revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+    const { rows: [row] } = await tx.query(`SELECT revision,workflow_run_command_id AS "commandId",
+        envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
       FROM crm.inbox_contact_label_history WHERE workspace_id=$1 AND contact_id=$2
       ORDER BY revision DESC LIMIT 1`, [workspaceId, postgresRecordId(id)]);
     if (!row) return null;
-    const { labels, actorId, at } = await encryption.open(historyContext(workspaceId, id, row.revision), row);
+    const { labels, actorId, at } = await encryption.open(historyContext(workspaceId, id, row.revision, row.commandId), row);
     if (!validLabels(labels) || !actorId || typeof actorId !== 'string' || !isLegacyActorId(actorId) || !Number.isSafeInteger(at)) throw failure();
     return { labels, revision: Number(row.revision) };
   }
@@ -110,24 +113,29 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
         WHERE m.workspace_id=$1 AND m.contact_id=$2 AND m.id=$4 AND m.direction='out'
         ON CONFLICT (workspace_id, contact_id) DO NOTHING`, [workspaceId, postgresRecordId(contactId), jobId, postgresRecordId(messageId)]);
     },
-    async editLabels(tx, workspaceId, id, actorId, { action, value }) {
+    async editLabels(tx, workspaceId, id, actorId, { action, value }, { commandId = null, recordUnchanged = false } = {}) {
       const current = await latestLabels(tx, workspaceId, id);
       const previous = current?.labels ?? (await readFrozen(tx, workspaceId, id)).labels;
       const key = labelKey(value);
       const matching = previous.some(label => labelKey(label) === key);
-      if ((action === 'add' && matching) || (action === 'remove' && !matching)) return previous;
-      const labels = action === 'add'
-        ? [...previous, value].sort((left, right) => Buffer.compare(Buffer.from(labelKey(left)), Buffer.from(labelKey(right))))
-        : previous.filter(label => labelKey(label) !== key);
+      const changed = action === 'add' ? !matching : matching;
+      if (!changed && !recordUnchanged) return previous;
+      let labels = previous;
+      if (changed) {
+        labels = action === 'add'
+          ? [...previous, value].sort((left, right) => Buffer.compare(Buffer.from(labelKey(left)), Buffer.from(labelKey(right))))
+          : previous.filter(label => labelKey(label) !== key);
+      }
       const revision = (current?.revision ?? 0) + 1;
-      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(historyContext(workspaceId, id, revision),
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(historyContext(workspaceId, id, revision, commandId),
         { labels, actorId, at: Date.now() });
       if (ciphertext.length > 4 * 1024 * 1024) {
         throw Object.assign(new Error('As etiquetas do contato excedem o tamanho permitido.'), { code: 'INBOX_DISPLAY_LIMIT', status: 413 });
       }
       await tx.query(`INSERT INTO crm.inbox_contact_label_history
-        (workspace_id,contact_id,revision,envelope_version,key_id,nonce,tag,ciphertext)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, postgresRecordId(id), revision, version, keyId, nonce, tag, ciphertext]);
+        (workspace_id,contact_id,revision,envelope_version,key_id,nonce,tag,ciphertext,workflow_run_command_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [workspaceId, postgresRecordId(id), revision, version, keyId, nonce, tag,
+        ciphertext, commandId]);
       return labels;
     },
     hasLabelRevisions(workspaceId) {

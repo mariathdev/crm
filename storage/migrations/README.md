@@ -606,3 +606,9 @@ Restaure `crm.inbox_contact_attribution_state` e `crm.inbox_contact_attribution_
 ### 084 · Catálogo de chaves Transit por empresa
 
 Execute `provision-transit-key-custodian.sql` como administrador PostgreSQL antes de `apply.sql`, inclusive ao atualizar um volume existente. O catálogo consulta envelopes e ponteiros pelo `crm_runtime`, sob o contexto da empresa. Use um pool dedicado com prazos de aquisição e consulta. Um login operacional restrito pode assumir `crm_transit_key_custodian` para publicar uma nova versão após conferir a abertura do envelope no Transit para o contexto exato. Separe esse login da credencial Transit de leitura. O papel de backup lê envelopes e ponteiros, e a abertura dos registros restaurados exige acesso ao Transit correspondente. A prévia continua com custódia sintética local até o aceite da integração operacional do OpenBao.
+
+### 085 · Recibo de execução manual de etiquetas
+
+A execução grava a revisão de automação usada, o contato, a revisão final de etiquetas e o recibo cifrado em uma transação. A autorização exige `automations.manage`, `tags.manage` e acesso à carteira. Mesmo quando as etiquetas já estão no estado esperado, o comando tem uma revisão final própria. Uma repetição válida devolve o recibo existente, inclusive após retirar o rascunho. Uma nova execução requer uma revisão vigente.
+
+Restaure `crm.operation_workflow_local_runs`, as revisões da automação e `crm.inbox_contact_label_history` juntas. O vínculo recíproco é verificado no commit do restauro. O caminho novo usa somente contatos do canal de demonstração e efeitos internos de etiquetas. O leitor anterior à 085 precisa de conciliação das revisões gravadas com o novo contexto criptográfico antes de voltar a abrir a caixa.

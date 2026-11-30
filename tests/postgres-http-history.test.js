@@ -1771,7 +1771,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const changes = await exerciseWorkflowDrafts(api, owner.cookie);
       await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, emailArchive.savedReplies.text);
       await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, savedReplyWrites.text);
-      return changes;
+      const localRun = await exerciseLocalWorkflowRun(api, owner.cookie, password, inboundProof.id, captureProof.id, changes.saved);
+      return { ...changes, localRun };
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
   const archiveBeforeReturn = readFileSync(workflowSource);
@@ -2110,7 +2111,7 @@ async function exerciseWorkflowDrafts(api, cookie) {
   const originalReceipt = await command('/api/workflows', input, 'POST', createKey);
   assert.equal(originalReceipt.status, 201, originalReceipt.body);
   assert.deepEqual(JSON.parse(originalReceipt.body).flow, draft);
-  assert.equal((await command(path+'/run', {leadId: 1})).status, 409);
+  assert.equal((await command(path+'/run', {leadId: 1, version: saved.version})).status, 409);
   assert.equal((await api(path+'/webhook', undefined, cookie)).status, 409);
   const retiredInput = { name: 'Rascunho retirado durante o ensaio' }, retiredCreateKey = randomUUID();
   const second = await command('/api/workflows', retiredInput, 'POST', retiredCreateKey);
@@ -2164,6 +2165,52 @@ async function verifyWorkflowDrafts(api, cookie, { saved, removedId }) {
   assert.equal((await api('/api/workflows/'+('-'.repeat(36))+'/test', {}, cookie)).status, 409);
   const unchanged = await api('/api/workflows/'+saved.id+'?drafts=1', undefined, cookie);
   assert.deepEqual(JSON.parse(unchanged.body).flow, saved);
+}
+
+async function exerciseLocalWorkflowRun(api, cookie, password, leadId, otherLeadId, unsupported) {
+  const label = 'Etiqueta durável sintética 085';
+  const created = await api('/api/workflows', { name: 'Etiquetas da demonstração', trigger: { type: 'manual' },
+    graph: { start: 'tag', nodes: [{ id: 'tag', type: 'tag', label, next: 'done' }, { id: 'done', type: 'stop' }] }
+  }, cookie, { 'Idempotency-Key': randomUUID() });
+  assert.equal(created.status, 201, created.body);
+  const { id, version } = JSON.parse(created.body).flow;
+  const path = '/api/workflows/' + id + '/run';
+  const input = { leadId, version };
+  const commandId = randomUUID();
+  const execute = (body, key = randomUUID(), endpoint = path) => api(endpoint, body, cookie, { 'Idempotency-Key': key });
+  assert.equal((await api(path, input, cookie)).status, 400);
+  assert.equal((await execute({ ...input, version: version + 1 })).status, 409);
+  assert.equal((await execute({ ...input, leadId: Number.MAX_SAFE_INTEGER })).status, 404);
+  assert.equal((await execute({ ...input, leadId: otherLeadId })).status, 409);
+  assert.equal((await execute({ ...input, version: unsupported.version }, randomUUID(), '/api/workflows/' + unsupported.id + '/run')).status, 409);
+  const reader = JSON.parse((await api('/api/team', undefined, cookie)).body).members.find(member => member.email === readerEmail);
+  const setPermissions = permissions => api('/api/team/' + reader.id, { permissions }, cookie, {}, 'PATCH');
+  try {
+    for (const [permissions, expected] of [
+      [['automations.manage', 'leads.view', 'leads.view_all'], 403],
+      [['automations.manage', 'tags.manage', 'leads.view'], 404]
+    ]) {
+      assert.equal((await setPermissions(permissions)).status, 200);
+      const restricted = await api('/api/auth/login', { email: readerEmail, password });
+      assert.equal(restricted.status, 200, restricted.body);
+      assert.equal((await api(path, input, restricted.cookie, { 'Idempotency-Key': commandId })).status, expected);
+    }
+  } finally { assert.equal((await setPermissions(reader.permissions)).status, 200); }
+  const responses = await Promise.all([execute(input, commandId), execute(input, commandId)]);
+  for (const reply of responses) assert.equal(reply.status, 200, reply.body);
+  const receipt = JSON.parse(responses[0].body);
+  assert.deepEqual(JSON.parse(responses[1].body), receipt);
+  assert.equal(receipt.tagSteps, 1);
+  assert.equal(receipt.commandId, commandId);
+  assert.equal((await execute({ ...input, version: version + 1 }, commandId)).status, 409);
+  const unchanged = await execute(input);
+  assert.equal(unchanged.status, 200, unchanged.body);
+  assert.notEqual(JSON.parse(unchanged.body).commandId, commandId);
+  const retired = await api('/api/workflows/' + id + '?drafts=1', { version }, cookie,
+    { 'Idempotency-Key': randomUUID() }, 'DELETE');
+  assert.equal(retired.status, 200, retired.body);
+  assert.equal((await execute(input)).status, 404);
+  return { path, input, commandId, receipt, label };
 }
 
 async function verifyHttpCompanyArchive(api,cookie,expected,native,{documentRemoved=false}={}){
@@ -2683,7 +2730,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const stageMoves = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision')).rows;
     const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
-    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound };
+    const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,ciphertext
+      FROM crm.operation_workflow_local_runs ORDER BY command_id`)).rows;
+    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns };
   })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
@@ -2707,6 +2756,13 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
       await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyWorkflowDrafts((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, workflowDraftWrites);
+      const { localRun } = workflowDraftWrites;
+      const replay = await api(localRun.path, localRun.input, signed.cookie, { ...headers, 'Idempotency-Key': localRun.commandId });
+      assert.equal(replay.status, 200, replay.body);
+      assert.deepEqual(JSON.parse(replay.body), localRun.receipt);
+      const labeled = await api('/api/leads/' + localRun.input.leadId, undefined, signed.cookie, headers);
+      assert.equal(labeled.status, 200, labeled.body);
+      assert.equal(JSON.parse(labeled.body).lead.labels.filter(label => label === localRun.label).length, 1);
       await verifyNativeSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,savedReplyWrites);
       await verifySavedReplySimulation((path,body,cookie)=>api(path,body,cookie,headers),
         signed.cookie,workflowDraftWrites.saved.id,emailArchive.savedReplies.text);

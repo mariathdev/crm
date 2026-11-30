@@ -685,3 +685,11 @@ SELECT NOT EXISTS (
   \ir 084-workspace-transit-key-catalog.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (84, 'workspace-transit-key-catalog');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 85
+) AS apply_085 \gset
+\if :apply_085
+  \ir 085-operation-workflow-local-runs.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (85, 'operation-workflow-local-runs');
+\endif
