@@ -808,12 +808,12 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
   try {
    const result=checking||receiptOnly ? await readReceipt(lead.value)
      : await writeDraft(endpoint,'POST',{leadId:Number(lead.value),version:runFlow.version});
-   const {tagSteps,stageChanged,messageId,waiting,blocked,dueAt}=result??{};
+   const {tagSteps,stageChanged,messageId,waiting,blocked,paused,dueAt}=result??{};
    if(waiting){
     checking=true;
     const date=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(dueAt));
     run.textContent='Conferir execução';
-    if(flow===runFlow)notify('A automação está agendada para '+date+'.');
+    if(flow===runFlow)notify(paused?'A espera foi pausada no restauro. Confira os efeitos no histórico.':'A automação está agendada para '+date+'.',paused);
     return;
    }
    checking=false;

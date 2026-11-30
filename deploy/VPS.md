@@ -97,6 +97,14 @@ O comando exige a conexão exclusiva do escritor. Ele elimina sessões, desafios
 
 A liberação do gateway também depende de conferir o estado das demais filas restauradas. [Plano operacional](../.planning/phases/07-operacao/07-17-PLAN.md)
 
+### Retorno da publicação para PostgreSQL
+
+Retire o gateway do destino atual e pare a aplicação e os executores antes de copiar o banco. Confira se nenhuma transação do papel da aplicação continua aberta. Copie o PostgreSQL, o WAL necessário e os objetos cifrados para o destino isolado. Preserve as chaves históricas e a evidência da última gravação confirmada por empresa.
+
+Bloqueie novas conexões no banco substituído depois de validar a cópia. Aplique as migrações exigidas pela revisão que passará a receber tráfego e mantenha o destino aberto apenas à rede privada de validação. Execute `--prepare-restored-auth` em cada banco recém-restaurado antes de iniciar o aplicativo. A migração 106 registra uma pausa durável para cada envio manual ainda pendente ou reservado e para cada espera de automação em aberto. A ficha mantém os agendamentos disponíveis para cancelamento individual após a conferência. A automação mostra a pausa no comprovante da execução. Compare tentativas inconclusivas com o provedor antes de criar novos envios.
+
+Confirme a prontidão HTTP 204, a trava do escritor, o login com WebAuthn e a presença dos dados e anexos posteriores ao corte nas empresas de teste. Só então aponte o gateway para o destino. Registre revisão, esquema, instante de corte, origem e destino PostgreSQL e resultados das sondas. [Ensaio de retorno](../.planning/phases/04-migracao/04-95-PLAN.md)
+
 ### Arquivo histórico de campanhas
 
 Mantenha a origem sem escrita e o aplicativo PostgreSQL parado. Use o inventário aprovado do corte com o tamanho e SHA-256 de cada `inbox.sqlite` por empresa. O importador abre uma cópia temporária conferida. Use um diretório temporário privado em armazenamento cifrado para executar a carga.

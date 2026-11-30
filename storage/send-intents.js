@@ -11,6 +11,8 @@ const intentKinds = new Set(['manual-message', 'campaign-message']);
 const blockedReasons = new Set(['membership_inactive', 'reply_denied', 'lead_out_of_scope', 'destination_unavailable', 'suppressed', 'schedule_unverified']);
 const scheduleColumns = `job.id, job.kind, job.command_id, job.available_at, job.state, job.blocked_reason,
   job.envelope_version, job.key_id, job.nonce, job.tag, job.ciphertext, schedule.legacy_schedule_id::text AS legacy_schedule_id`;
+const restoredHold = `EXISTS (SELECT 1 FROM crm.manual_send_restore_holds hold
+  WHERE hold.workspace_id=job.workspace_id AND hold.intent_id=job.id)`;
 class CampaignAttemptDeferred extends Error {}
 
 function checkWorkspace(workspaceId) {
@@ -113,7 +115,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
     const payload = await schedulePayload(workspaceId, contactId, row);
     if (!payload) return null;
     const { body, media, accountId, channelId, legacyScheduleId } = payload;
-    const state = { started: 'sending', reserved: 'sending', confirmed: 'sent' }[row.state] ?? row.state;
+    const state = row.restored_hold ? 'paused' : ({ started: 'sending', reserved: 'sending', confirmed: 'sent' }[row.state] ?? row.state);
     return { id: legacyScheduleId ? Number(legacyScheduleId) : row.id, due_at: row.available_at.toISOString(), body, status: state, blocked_reason: row.blocked_reason,
       channel_id: channelId, account: accountId,
       ...(media && { attachment: { kind: media.kind, name: media.name, mime: media.mime } }) };
@@ -196,7 +198,8 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       const contactId = postgresRecordId(contact);
       if (jobId !== null && !isUuid(jobId)) throw new TypeError('Informe a intenção agendada.');
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
-        const { rows } = await tx.query(`SELECT ${scheduleColumns} FROM crm.manual_scheduled_sends schedule
+        const { rows } = await tx.query(`SELECT ${scheduleColumns}, ${restoredHold}
+            AND job.state IN ('pending','reserved') AS restored_hold FROM crm.manual_scheduled_sends schedule
           JOIN crm.send_intents job ON job.workspace_id=schedule.workspace_id AND job.id=schedule.intent_id
           WHERE schedule.workspace_id=$1 AND schedule.contact_id=$2 AND ($3::uuid IS NULL OR job.id=$3)
           ORDER BY job.state IN ('pending','reserved','started') DESC, job.available_at DESC, job.id LIMIT 100`, [workspaceId, contactId, jobId]);
@@ -264,6 +267,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
           SELECT job.id FROM crm.send_intents job
           WHERE job.workspace_id = $1 AND available_at <= pg_catalog.statement_timestamp()
             AND job.kind = $6
+            AND NOT ${restoredHold}
             AND ($4::uuid IS NULL OR job.id = $4)
             AND (NOT $5::boolean OR EXISTS (SELECT 1 FROM crm.manual_scheduled_sends schedule
               WHERE schedule.workspace_id=job.workspace_id AND schedule.intent_id=job.id))
@@ -295,8 +299,9 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       return withWorkspaceTransaction(pool, workspaceId, async tx => {
         const { rows: [held] } = await tx.query(`
           SELECT id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
-          FROM crm.send_intents
+          FROM crm.send_intents AS job
           WHERE workspace_id = $1 AND id = $2 AND lease_id = $3 AND state = 'reserved'
+            AND NOT ${restoredHold}
           FOR UPDATE
         `, [workspaceId, jobId, leaseId]);
         if (!held) return null;
@@ -394,12 +399,13 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         SELECT job.id, job.kind, job.command_id, job.available_at, job.state, job.lease_id,
           job.envelope_version, job.key_id, job.nonce, job.tag, job.ciphertext, a.id AS attempt_id,
+          ${restoredHold} AND job.state IN ('pending','reserved') AS restored_hold,
           a.receipt_version, a.receipt_key_id, a.receipt_nonce, a.receipt_tag, a.receipt_ciphertext
         FROM crm.send_intents job LEFT JOIN crm.send_attempts a ON a.workspace_id = job.workspace_id
           AND a.intent_id = job.id AND a.lease_id = job.lease_id
         WHERE job.workspace_id = $1 AND job.id = $2
       `, [workspaceId, jobId]));
-      if (row?.state !== 'confirmed') return row ? { state: row.state } : null;
+      if (row?.state !== 'confirmed') return row ? { state: row.restored_hold ? 'paused' : row.state } : null;
       const identity = { jobId, attemptId: row.attempt_id, leaseId: row.lease_id };
       const receipt = await encryption.open(receiptContext(workspaceId, identity), receiptEnvelope(row));
       const result = { state: row.state, externalId: receipt.providerReference };

@@ -1398,6 +1398,7 @@ const server=createServer(async(request,response)=>{
             }
             if (result.state==='blocked') throw new RequestError(403,'O envio perdeu a autorização.');
             if (result.state==='uncertain') throw new RequestError(502,'Envio sem confirmação. Confira a conversa antes de tentar novamente.');
+            if (result.state==='paused') throw new RequestError(409,'Envio pausado no restauro. Confira a conversa antes de criar outro envio.');
             throw new RequestError(409,'Já há uma resposta em processamento para esta chave.');
           }
           const delivery=deliveryFor(lead,{channelId:data.channelId});

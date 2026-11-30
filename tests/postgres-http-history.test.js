@@ -54,6 +54,7 @@ import { firstSaleScope } from '../storage/inbox-contact-first-sales.js';
 import { createDurableManualSend } from '../storage/durable-manual-send.js';
 import { createManualSendAuthorization } from '../storage/manual-send-worker.js';
 import { createSendIntentRepository } from '../storage/send-intents.js';
+import { createOperationWorkflowLocalWaits } from '../storage/operation-workflow-local-waits.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
 import { withLegacyHistorySnapshot } from '../storage/legacy-history.js';
 import { importLegacyHistory } from '../storage/legacy-history-import.js';
@@ -314,6 +315,8 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
+    let closingPool;
+    const closePool = () => closingPool ??= pool.end();
     const password = randomBytes(24).toString('base64url');
     const configuration = { secret: randomBytes(32).toString('base64url'), directory, workspaces: {} };
     const dataDirectory = join(directory, 'data');
@@ -474,9 +477,9 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
         });
       }
       await exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces });
-      await exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces });
+      await exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces });
     } finally {
-      await pool.end();
+      await closePool();
       rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -838,7 +841,7 @@ async function exerciseWebAuthnRecovery({ dataDirectory, pool, origin, password,
   }, options);
 }
 
-async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, repository, password, workspaces }) {
+async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces }) {
   const marker = join(dataDirectory, 'postgres-demo-writer.json');
   const disabled = () => assert.fail('Um segundo escritor não pode aceitar requisições.');
   const bootFailure = /CRM encerrou durante a inicialização/;
@@ -1953,6 +1956,27 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     exerciseNativeCampaigns(api, pool, password, routingPeer), { demoWriter:true }));
   const campaignDispatchProof = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
     exerciseCampaignDispatch(api, pool, password, routingPeer, dataDirectory), { demoWriter: true, campaignFailure: true }));
+  const publicationProof = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+    assert.equal((await api('/health/postgres')).status, 204);
+    const written = [];
+    for (const { id: workspaceId } of workspaces) {
+      const login = await api('/api/auth/login', { email: ownerEmail, password, workspaceId });
+      assert.equal(login.status, 200, login.body);
+      const address = 'retorno-publicacao-' + workspaceId.slice(-12);
+      const source = await api('/api/demo/inbound', { name: 'Contato de retorno ' + (written.length + 1), address, body: 'Recebida após o corte.' }, login.cookie);
+      assert.equal(source.status, 201, source.body);
+      const { id } = JSON.parse(source.body);
+      const body = 'Retorno pós-corte da empresa ' + workspaceId;
+      const sent = await api('/api/leads/' + id, { body }, login.cookie, { 'Idempotency-Key': randomUUID() });
+      assert.equal(sent.status, 201, sent.body);
+      const conversation = await api('/api/leads/' + id, undefined, login.cookie);
+      assert.equal(conversation.status, 200);
+      const { messages } = JSON.parse(conversation.body);
+      assert.ok(messages.some(message => message.body === body));
+      written.push({ workspaceId, id, body, address });
+    }
+    return written;
+  }, { demoWriter: true }));
   const blockedCampaignReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedCampaignReturn.code, 1);
   assert.match(blockedCampaignReturn.stderr, /DEMO_CAMPAIGN_RETURN_UNAVAILABLE/);
@@ -1965,10 +1989,29 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(blockedReturn.code, 1);
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
-    await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
+    const intents = createSendIntentRepository({ pool, keyProvider, recordConfirmation() {
+      throw new Error('A origem do ensaio está parada.');
+    } });
+    const heldBody = 'Agendamento vencido pausado no retorno PostgreSQL.';
+    const heldContact = String(publicationProof[0].id);
+    const { jobId: heldJobId } = await intents.enqueue('default', { kind: 'manual-message', commandId: randomUUID(),
+      actorId: 'owner', leadId: heldContact, availableAt: '1970-01-01T00:00:00.000Z', accountId: 'demo', channelId: 'demo',
+      body: heldBody, scheduled: true }, (tx, id) => intents.linkScheduleInTransaction(tx, 'default', heldContact, id));
+    const { path: waitPath, id: workflowId, input: { version } } = workflowDraftWrites.waits.entries.accepted;
+    const heldWait = { commandId: randomUUID(), id: workflowId, revision: String(version), leadId: heldContact, actorId: 'owner' };
+    await withWorkspaceTransaction(pool, 'default', async tx => {
+      const { rows: [lock] } = await tx.query(
+        "SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0)) AS acquired");
+      assert.equal(lock.acquired, true);
+      await createOperationWorkflowLocalWaits(keyProvider).enqueue(tx, 'default',
+        heldWait, { tags: true, stage: false, seconds: 6 }, Date.now() - 10_000);
+    });
+    const waitStatusPath = waitPath + '?' + new URLSearchParams({ leadId: heldContact, version });
+    await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, closePool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
       inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
-      routing, routingDraft, firstSaleLead, icsWrites, campaignProof, campaignDispatchProof, campaignArchiveProofFile, firstProof });
+      routing, routingDraft, firstSaleLead, icsWrites, campaignProof, campaignDispatchProof, campaignArchiveProofFile, firstProof, publicationProof,
+      heldJobId, heldBody, heldWait, waitStatusPath, keyProvider });
   }
 }
 
@@ -4278,10 +4321,10 @@ async function exerciseCampaignDispatch(api, pool, password, peer, dataDirectory
   return { path: competing, active };
 }
 
-async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
+async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, closePool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
   eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof,
-  campaignProof, campaignDispatchProof, campaignArchiveProofFile, firstProof }) {
+  campaignProof, campaignDispatchProof, campaignArchiveProofFile, firstProof, publicationProof, heldJobId, heldBody, heldWait, waitStatusPath, keyProvider }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -4327,6 +4370,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
   assert.ok(expectedExtraIndex>100);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   try {
+    await closePool();
     const listener = await recovered.connect();
     try {
       await listener.query('LISTEN crm_test_writer_restore_complete');
@@ -4334,6 +4378,10 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       console.log('PostgreSQL: escritor pronto para cópia lógica integral.');
       await notification;
     } finally { listener.release(); }
+    const sourceProbe = fixturePool(5432, 'crm_http_fixture');
+    try {
+      await assert.rejects(sourceProbe.query('SELECT 1'), { code: '55000' });
+    } finally { await sourceProbe.end(); }
     assert.equal(await withWorkspaceTransaction(recovered, 'default', async tx =>
       (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts')).rowCount), 1);
     assert.deepEqual(await summarize(recovered), expected);
@@ -4343,6 +4391,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     assert.equal(expectedIndex.flat().length-staleIndex.flat().length,expectedExtraIndex);
     const prepared = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
     assert.equal(prepared.code, 0, prepared.stderr);
+    const again = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
+    assert.equal(again.code, 0, again.stderr);
+    assert.deepEqual(JSON.parse(again.stdout), JSON.parse(prepared.stdout));
     const wrongEvidence = join(directory, 'empty-campaign-proof.json');
     writeFileSync(wrongEvidence, JSON.stringify({ proof: [] }), { mode: 0o600, flag: 'wx' });
     const missingEvidence = await runConfiguredRollback(directory,
@@ -4356,6 +4407,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     assert.deepEqual(counts, { workspaces: workspaces.length + 1, verified: 6 });
     assert.deepEqual(proof.map(item => item.manifest).sort(), firstProof.map(item => item.manifest).sort());
     await withServer(directory, null, async api => {
+      assert.equal((await api('/health/postgres')).status, 204);
       assert.deepEqual(await indexContents(recovered),expectedIndex);
       assert.equal((await api('/api/auth/me', undefined, sourceCookie, headers)).status, 401);
       const pending = await api('/api/auth/login', { email: ownerEmail, password }, undefined, headers);
@@ -4364,6 +4416,29 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(mfa.type, 'authenticate');
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
+      const postCutoverProof = async (entry, cookie) => {
+        const response = await api('/api/leads/' + entry.id, undefined, cookie, headers);
+        assert.equal(response.status, 200, response.body);
+        const { lead, messages, schedules } = JSON.parse(response.body);
+        assert.equal(lead.address, entry.address);
+        assert.equal(messages.filter(message => message.body === entry.body).length, 1);
+        return schedules;
+      };
+      const restoredSchedules = await postCutoverProof(publicationProof[0], signed.cookie);
+      assert.equal(restoredSchedules.find(schedule => schedule.id === heldJobId)?.status, 'paused');
+      assert.equal(restoredSchedules.find(schedule => schedule.id === heldJobId)?.body, heldBody);
+      const restoredSends = createSendIntentRepository({ pool: recovered, keyProvider });
+      assert.equal(await restoredSends.reserveNext('default', { jobId: heldJobId, scheduledOnly: true }), null);
+      assert.deepEqual(await restoredSends.result('default', heldJobId), { state: 'paused' });
+      assert.equal(await withWorkspaceTransaction(recovered, 'default', async tx =>
+        (await tx.query('SELECT 1 FROM crm.send_attempts WHERE intent_id=$1', [heldJobId])).rowCount), 0);
+      const waitResponse = await api(waitStatusPath, undefined, signed.cookie, headers);
+      assert.equal(waitResponse.status, 200, waitResponse.body);
+      const { receipt } = JSON.parse(waitResponse.body);
+      assert.equal(receipt.commandId, heldWait.commandId);
+      assert.equal(receipt.paused, true);
+      assert.equal(await withWorkspaceTransaction(recovered, 'default', async tx =>
+        (await tx.query('SELECT 1 FROM crm.operation_workflow_local_runs WHERE command_id=$1', [heldWait.commandId])).rowCount), 0);
       const restoredInvitations = await api('/api/team/invitations', undefined, signed.cookie, headers);
       assert.equal(restoredInvitations.status, 200);
       assert.deepEqual(JSON.parse(restoredInvitations.body).invitations, invitationProof.list);
@@ -4548,6 +4623,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal((await api('/api/media/' + whatsappMedia.audio_id, undefined, signed.cookie, headers)).body, '%PDF-whatsapp-Empresa 1');
       const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, signed.cookie, headers);
       assert.equal(switched.status, 200, switched.body);
+      await postCutoverProof(publicationProof[1], switched.cookie);
       const peer = await api('/api/leads/2', undefined, switched.cookie, headers);
       assert.equal(peer.status, 200, peer.body);
       assert.notEqual(JSON.parse(peer.body).lead.name, contact.name);

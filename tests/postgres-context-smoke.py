@@ -660,6 +660,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
               WHERE entry.workspace_id=victim.workspace_id;
         """
         run(*restore, input=dump + stale_lookup, stdout=subprocess.PIPE)
+        run(*psql, "-d", "postgres", "-c", "ALTER DATABASE crm_http_fixture WITH ALLOW_CONNECTIONS false")
+        run(*psql, "-d", "postgres", "-c",
+            "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname='crm_http_fixture'",
+            stdout=subprocess.PIPE)
         run(*psql, "-d", "crm_http_recovered_fixture", "-c", "NOTIFY crm_test_writer_restore_complete")
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
 

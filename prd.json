@@ -2150,6 +2150,19 @@
       "priority": 167,
       "passes": true,
       "notes": "Plano 04-94. PostgreSQL 105, corte e restauro de duas empresas com 16 testes. Revisão independente com 24 testes Node, 15 casos de codificação e sondagens adicionais."
+    },
+    {
+      "id": "MIG-93",
+      "title": "Recuperar a publicação em outro destino PostgreSQL",
+      "description": "Preservar os dados posteriores ao corte e pausar entregas e esperas recuperadas.",
+      "acceptanceCriteria": [
+        "Gravar em duas empresas após o corte e reler o histórico no destino PostgreSQL restaurado.",
+        "Impedir que o banco substituído receba novas conexões durante o retorno.",
+        "Manter pendências recuperadas em pausa e reabrir a aplicação com o autenticador existente."
+      ],
+      "priority": 168,
+      "passes": true,
+      "notes": "Plano 04-95. PostgreSQL 106, corte e restauro com 16 testes e revisão independente com 24 regressões e sondagens."
     }
   ]
 }

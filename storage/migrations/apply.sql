@@ -853,3 +853,11 @@ SELECT NOT EXISTS (
   \ir 105-operation-campaign-archive.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (105, 'operation-campaign-archive');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 106
+) AS apply_106 \gset
+\if :apply_106
+  \ir 106-runtime-queue-restore-holds.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (106, 'runtime-queue-restore-holds');
+\endif

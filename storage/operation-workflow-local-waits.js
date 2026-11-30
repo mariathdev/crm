@@ -4,6 +4,8 @@ import { RequestError } from '../server-utils.js';
 const fields = `command_id AS "commandId",workflow_id AS id,workflow_revision::text AS revision,
   contact_id::text AS "leadId",actor_user_id AS "actorId",queued_at::text AS "queuedAt",due_at::text AS "dueAt",
   state,closed_at::text AS "closedAt",attempt_count AS "attemptCount",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
+const restoredHold = `EXISTS (SELECT 1 FROM crm.workflow_wait_restore_holds held
+  WHERE held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id)`;
 const invalid = () => Object.assign(new Error('A espera da automação diverge dos dados autenticados.'), {
   code:'WORKFLOW_LOCAL_WAIT_INVALID'
 });
@@ -33,7 +35,7 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
   return {
     open,
     async read(tx,workspaceId,commandId) {
-      const {rows:[row]}=await tx.query(`SELECT ${fields} FROM crm.operation_workflow_local_waits
+      const {rows:[row]}=await tx.query(`SELECT ${fields}, ${restoredHold} AS "restoredHold" FROM crm.operation_workflow_local_waits wait
         WHERE workspace_id=$1 AND command_id=$2`,[workspaceId,commandId]);
       return open(workspaceId,row);
     },
@@ -67,8 +69,8 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
       return row;
     },
     async claim(tx,workspaceId,now) {
-      const {rows:[row]}=await tx.query(`SELECT ${fields} FROM crm.operation_workflow_local_waits
-        WHERE workspace_id=$1 AND state='pending' AND COALESCE(next_attempt_at,due_at)<=$2
+      const {rows:[row]}=await tx.query(`SELECT ${fields} FROM crm.operation_workflow_local_waits wait
+        WHERE workspace_id=$1 AND state='pending' AND COALESCE(next_attempt_at,due_at)<=$2 AND NOT ${restoredHold}
         ORDER BY COALESCE(next_attempt_at,due_at),command_id LIMIT 1 FOR UPDATE SKIP LOCKED`,[workspaceId,now]);
       return row;
     },

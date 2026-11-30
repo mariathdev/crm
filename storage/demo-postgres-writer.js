@@ -143,6 +143,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0)) AS acquired");
     if (!lock.acquired) throw new Error('Escritor concorrente.');
     await holder.query('SELECT 1 FROM crm.send_intents LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.manual_send_restore_holds LIMIT 0');
     await holder.query('SELECT legacy_schedule_id FROM crm.manual_scheduled_sends LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
@@ -176,6 +177,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT sale_id FROM crm.inbox_contact_first_sales LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.workflow_wait_restore_holds LIMIT 0');
     const waitMessages = await holder.query(`SELECT 1 FROM pg_catalog.pg_constraint
       WHERE conrelid='crm.operation_workflow_local_runs'::regclass
         AND conname='operation_workflow_local_run_wait_messages_check' AND convalidated`);
@@ -406,6 +408,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         for (const { id } of identity.allWorkspaces()) {
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
           await campaignDispatch.pauseRestored(tx, id);
+          await tx.query(`INSERT INTO crm.manual_send_restore_holds (workspace_id,intent_id)
+            SELECT workspace_id,id FROM crm.send_intents
+            WHERE workspace_id=$1 AND kind='manual-message' AND state IN ('pending','reserved')
+            ON CONFLICT (workspace_id,intent_id) DO NOTHING`, [id]);
+          await tx.query(`INSERT INTO crm.workflow_wait_restore_holds (workspace_id,command_id)
+            SELECT workspace_id,command_id FROM crm.operation_workflow_local_waits
+            WHERE workspace_id=$1 AND state='pending'
+            ON CONFLICT (workspace_id,command_id) DO NOTHING`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
         return { cancelled, revoked };

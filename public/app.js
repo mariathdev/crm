@@ -1477,7 +1477,8 @@ byId('flow-form').onsubmit = async event => {
 const scheduleLabels = {
   waiting: 'Aguardando o passo anterior', blocked: 'Roteiro interrompido por falta de confirmação',
   pending: 'Aguardando envio', sending: 'Enviando', sent: 'Enviada',
-  cancelled: 'Cancelada', uncertain: 'Envio sem confirmação. Confira a conversa antes de reenviar.'
+  cancelled: 'Cancelada', uncertain: 'Envio sem confirmação. Confira a conversa antes de reenviar.',
+  paused: 'Pausada após o restauro. Confira a conversa antes de reagendar.'
 };
 const blockedScheduleLabels = {
   actor_missing: 'Agendamento antigo sem responsável identificado. Revise a mensagem antes de reagendar.',
@@ -1505,7 +1506,7 @@ function renderSchedules() {
     details.append(make('strong', [label, date].filter(Boolean).join(' · ')),
       make('p', job.body || job.attachment?.name || ''), make('small', status));
     row.append(details);
-    if (!job.historical && (['pending', 'blocked'].includes(job.status) || (job.run_id && job.status === 'waiting'))) {
+    if (!job.historical && (['pending', 'blocked', 'paused'].includes(job.status) || (job.run_id && job.status === 'waiting'))) {
       const cancel = make('button', job.run_id ? 'Cancelar roteiro' : 'Cancelar');
       cancel.type = 'button';
       cancel.onclick = async () => {

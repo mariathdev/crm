@@ -24,7 +24,7 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
       // A completed or uncertain attempt remains visible even after the channel changes state.
       jobId = previous.jobId;
       const result = await repository.result(workspaceId, jobId);
-      if (!dueAt && ['confirmed', 'blocked', 'uncertain'].includes(result?.state)) return result;
+      if (!dueAt && ['confirmed', 'blocked', 'uncertain', 'paused'].includes(result?.state)) return result;
       if (legacyScheduleId && media && ['pending', 'reserved'].includes(result?.state)) {
         try {
           await mediaStore.use(workspaceId, jobId, media, () => {});

@@ -107,7 +107,8 @@ function requireLocalEffects(member, { tags, stage, message }) {
     throw new RequestError(403, 'Seu acesso não permite registrar mensagens por automação.');
   }
 }
-const waitResult=wait=>({commandId:wait.commandId,waiting:true,dueAt:new Date(Number(wait.dueAt)).toISOString()});
+const waitResult=wait=>({commandId:wait.commandId,waiting:true,dueAt:new Date(Number(wait.dueAt)).toISOString(),
+  ...(wait.restoredHold && {paused:true})});
 
 function waitCoversEffects(wait, { tags, stage, message }) {
   if (wait.branching) return (!tags || wait.tags) && (!stage || wait.stage) && (!message || wait.message);
