@@ -186,6 +186,26 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
       return result.url === display ? next(fixture, context) : result;
     } });
   }
+  if (process.env.CRM_TEST_CAMPAIGN_FAILURE === '1') {
+    const dispatch = new URL('../storage/operation-campaign-dispatch.js', import.meta.url).href;
+    const source = `import { createOperationCampaignDispatch as base } from ${JSON.stringify(dispatch + '?original')};
+      import { unlinkSync } from 'node:fs';
+      import { join } from 'node:path';
+      export function createOperationCampaignDispatch(options) {
+        const repository = base(options);
+        return { ...repository, async linkMessage(...args) {
+          await repository.linkMessage(...args);
+          try { unlinkSync(join(process.env.DATA_DIR, 'fail-campaign-confirmation')); }
+          catch (error) { if (error.code === 'ENOENT') return; throw error; }
+          throw new Error('Interrupção sintética antes da confirmação da campanha.');
+        } };
+      }`;
+    const fixture = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+    registerHooks({ resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      return result.url === dispatch ? next(fixture, context) : result;
+    } });
+  }
   if (process.env.CRM_TEST_WORKSPACE_SEED !== undefined) {
     const catalog = new URL('../storage/pipeline-catalog.js', import.meta.url).href;
     const original = JSON.stringify(catalog + '?original');
@@ -1873,6 +1893,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     exerciseNativeFirstSales(api, pool, password, keyProvider, routingPeer), { demoWriter:true }));
   const campaignProof = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
     exerciseNativeCampaigns(api, pool, password, routingPeer), { demoWriter:true }));
+  const campaignDispatchProof = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
+    exerciseCampaignDispatch(api, pool, password, routingPeer, dataDirectory), { demoWriter: true, campaignFailure: true }));
   const blockedCampaignReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedCampaignReturn.code, 1);
   assert.match(blockedCampaignReturn.stderr, /DEMO_CAMPAIGN_RETURN_UNAVAILABLE/);
@@ -1888,7 +1910,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
       inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
-      routing, routingDraft, firstSaleLead, icsWrites, campaignProof });
+      routing, routingDraft, firstSaleLead, icsWrites, campaignProof, campaignDispatchProof });
   }
 }
 
@@ -4102,9 +4124,106 @@ async function exerciseNativeCampaigns(api, pool, password, peer) {
   return { path: item, detail: { ...result, status: 'cancelled', cancelledAt: JSON.parse(cancelled.body).campaign.cancelledAt } };
 }
 
+async function exerciseCampaignDispatch(api, pool, password, peer, dataDirectory) {
+  const owner = await api('/api/auth/login', { email: ownerEmail, password });
+  const unrelated = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+  const otherCompany = await api('/api/auth/login', { email: ownerEmail, password, workspaceId: peer });
+  const inbound = (index, body) => api('/api/demo/inbound', {
+    name: 'Destinatário de campanha ' + index, address: 'campanha-native-104-' + index, body
+  }, owner.cookie);
+  const recipient = async index => {
+    const response = await inbound(index, 'Entrada de campanha.');
+    assert.equal(response.status, 201, response.body);
+    return JSON.parse(response.body).id;
+  };
+  const [first, stopped, last, preserved, pending] = [await recipient(1), await recipient(2), await recipient(3),
+    await recipient(4), await recipient(5)];
+  const text = 'Mensagem sintética enfileirada 104.';
+  const draft = async (leads, interval, duration) => {
+    const response = await api('/api/campaigns', { title: 'Campanha 104', body: text, leads, interval, duration, consent: true, acceptRisk: true },
+      owner.cookie, { 'Idempotency-Key': randomUUID() });
+    assert.equal(response.status, 201, response.body);
+    return '/api/campaigns/' + JSON.parse(response.body).campaign.id;
+  };
+  const activate = (path, key, cookie = owner.cookie, input = { confirmed: true }) =>
+    api(path + '/activate', input, cookie, { 'Idempotency-Key': key });
+  const detail = async path => {
+    const response = await api(path, undefined, owner.cookie);
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body).campaign;
+  };
+  const rows = path => withWorkspaceTransaction(pool, 'default', async tx => (await tx.query(`
+    SELECT job.state, job.blocked_reason, attempt.started_at, item.message_id, item.contact_id
+    FROM crm.operation_campaign_intents item JOIN crm.send_intents job ON job.workspace_id=item.workspace_id AND job.id=item.intent_id
+    LEFT JOIN crm.send_attempts attempt ON attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id
+    WHERE item.campaign_id=$1 ORDER BY item.ordinal`, [path.split('/').at(-1)])).rows);
+  async function expectCampaign(path, condition) {
+    let campaign;
+    for (let index = 0; index < 120; index += 1) {
+      campaign = await detail(path);
+      if (condition(campaign)) return campaign;
+      await sleep(250);
+    }
+    assert.fail('A campanha permaneceu em ' + campaign.status + ' com ' + campaign.sent + ' envios confirmados.');
+  }
+
+  const path = await draft([last, stopped, first], 10, 120);
+  const key = randomUUID();
+  assert.equal((await activate(path, key, unrelated.cookie)).status, 403);
+  assert.equal((await activate(path, key, otherCompany.cookie)).status, 404);
+  assert.equal((await activate(path, key, owner.cookie, { confirmed: false })).status, 400);
+  assert.equal((await api(path + '/activate', { confirmed: true }, owner.cookie)).status, 400);
+  const submissions = await Promise.all([activate(path, key), activate(path, key)]);
+  for (const response of submissions) assert.equal(response.status, 202, response.body);
+  assert.equal((await activate(path, randomUUID())).status, 409);
+  await expectCampaign(path, campaign => campaign.sent === 1);
+  const suppression = await inbound(2, 'SAIR');
+  assert.equal(suppression.status, 201, suppression.body);
+  assert.equal((await activate(path, key)).status, 202);
+  const competing = await draft([preserved, pending], 900, 1800);
+  assert.equal((await activate(competing, randomUUID())).status, 409);
+  const finished = await expectCampaign(path, campaign => campaign.status === 'finished');
+  assert.deepEqual([finished.total, finished.sent, finished.blocked, finished.remaining], [3, 2, 1, 0]);
+  const effects = await rows(path);
+  assert.deepEqual(effects.map(row => row.state), ['confirmed', 'blocked', 'confirmed']);
+  assert.deepEqual(effects.map(row => Number(row.contact_id)), [first, stopped, last]);
+  assert.equal(effects[1].blocked_reason, 'suppressed');
+  assert.equal(effects[1].started_at, null);
+  assert.equal(effects[1].message_id, null);
+  assert.ok(effects[2].started_at - effects[0].started_at >= 10_000);
+  const conversation = JSON.parse((await api('/api/leads/' + last, undefined, owner.cookie)).body);
+  assert.deepEqual(conversation.messages.filter(message => message.body === text).map(message => message.sender_kind), ['automation']);
+  const cancelledPath = await draft([preserved, pending], 120, 600);
+  assert.equal((await activate(cancelledPath, key)).status, 409);
+  const started = await activate(cancelledPath, randomUUID());
+  assert.equal(started.status, 202, started.body);
+  await expectCampaign(cancelledPath, campaign => campaign.sent === 1);
+  const cancelled = await api(cancelledPath, undefined, owner.cookie, {}, 'DELETE');
+  assert.equal(cancelled.status, 200, cancelled.body);
+  assert.deepEqual((await rows(cancelledPath)).map(row => row.state), ['confirmed', 'cancelled']);
+  const uncertainPath = await draft([first, last], 10, 120);
+  writeFileSync(join(dataDirectory, 'fail-campaign-confirmation'), '1', { flag: 'wx' });
+  const uncertainRun = await activate(uncertainPath, randomUUID());
+  assert.equal(uncertainRun.status, 202, uncertainRun.body);
+  const uncertain = await expectCampaign(uncertainPath, campaign => campaign.status === 'uncertain');
+  assert.deepEqual([uncertain.sent, uncertain.uncertain, uncertain.remaining], [0, 1, 1]);
+  const unresolved = await rows(uncertainPath);
+  assert.deepEqual(unresolved.map(row => row.state), ['uncertain', 'pending']);
+  assert.ok(unresolved[0].started_at && !unresolved[0].message_id && !unresolved[1].started_at);
+  assert.equal((await activate(competing, randomUUID())).status, 409);
+  assert.equal((await api(uncertainPath, undefined, owner.cookie, {}, 'DELETE')).status, 200);
+  assert.deepEqual((await rows(uncertainPath)).map(row => row.state), ['uncertain', 'cancelled']);
+  const newRun = await activate(competing, randomUUID());
+  assert.equal(newRun.status, 202, newRun.body);
+  const active = await expectCampaign(competing, campaign => campaign.sent === 1);
+  assert.equal(active.remaining, 1);
+  return { path: competing, active };
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof, campaignProof }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof,
+  campaignProof, campaignDispatchProof }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -4164,6 +4283,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     assert.equal(staleIndex.flat().filter(row=>row.key_id==='fixture-stale-key').length,2);
     assert.equal(staleIndex.at(-1).length,0);
     assert.equal(expectedIndex.flat().length-staleIndex.flat().length,expectedExtraIndex);
+    const prepared = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
+    assert.equal(prepared.code, 0, prepared.stderr);
     await withServer(directory, null, async api => {
       assert.deepEqual(await indexContents(recovered),expectedIndex);
       assert.equal((await api('/api/auth/me', undefined, sourceCookie, headers)).status, 401);
@@ -4179,6 +4300,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const restoredCampaignDraft = await api(campaignProof.path, undefined, signed.cookie, headers);
       assert.equal(restoredCampaignDraft.status, 200);
       assert.deepEqual(JSON.parse(restoredCampaignDraft.body).campaign, campaignProof.detail);
+      const restoredDispatch = await api(campaignDispatchProof.path, undefined, signed.cookie, headers);
+      assert.equal(restoredDispatch.status, 200);
+      assert.deepEqual(JSON.parse(restoredDispatch.body).campaign, { ...campaignDispatchProof.active, status: 'paused' });
       assert.equal((await api('/api/invitations/inspect', { workspaceId: 'default', token: invitationProof.consumed }, undefined, headers)).status, 410);
       const firstSales = await api(firstSaleLead.path, undefined, signed.cookie, headers);
       assert.equal(firstSales.status, 200, firstSales.body);
@@ -5424,7 +5548,7 @@ async function exercisePostgresContactCapture({ dataDirectory, pool, password, p
 }
 
 async function withServer(directory, encrypted, run, { demoWriter = false, ffmpegPath, mfaOrigin,
-  failDraftConfirmation = false, showStartupError = false, workspaceSeedFixture, captureInvitations } = {}) {
+  failDraftConfirmation = false, showStartupError = false, workspaceSeedFixture, captureInvitations, campaignFailure } = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
@@ -5436,6 +5560,7 @@ async function withServer(directory, encrypted, run, { demoWriter = false, ffmpe
       ...(demoWriter && { ...demoEnvironment(), CRM_TEST_REJECT_SQLITE: '1' }),
       ...(captureInvitations && { CRM_DEMO_INVITATION_CAPTURE: '1' }),
       ...(failDraftConfirmation && { CRM_TEST_FAIL_DRAFT_CONFIRMATION: '1' }),
+      ...(campaignFailure && { CRM_TEST_CAMPAIGN_FAILURE: '1' }),
       ...(workspaceSeedFixture && { CRM_TEST_WORKSPACE_SEED: workspaceSeedFixture }),
       ...mfaEnvironment(mfaOrigin),
       ...(ffmpegPath && { FFMPEG_PATH: ffmpegPath }),

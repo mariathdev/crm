@@ -7,9 +7,11 @@ import { sameSendMedia, validSendMediaDescriptor } from './send-media.js';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const reference = /^[a-zA-Z0-9][a-zA-Z0-9_.:@+-]{0,127}$/;
 const purpose = 'send-intent';
+const intentKinds = new Set(['manual-message', 'campaign-message']);
 const blockedReasons = new Set(['membership_inactive', 'reply_denied', 'lead_out_of_scope', 'destination_unavailable', 'suppressed', 'schedule_unverified']);
 const scheduleColumns = `job.id, job.kind, job.command_id, job.available_at, job.state, job.blocked_reason,
   job.envelope_version, job.key_id, job.nonce, job.tag, job.ciphertext, schedule.legacy_schedule_id::text AS legacy_schedule_id`;
+class CampaignAttemptDeferred extends Error {}
 
 function checkWorkspace(workspaceId) {
   if (!isPostgresWorkspaceId(workspaceId)) throw new TypeError('Informe a empresa autorizada para a intenção de envio.');
@@ -29,12 +31,14 @@ function isReference(value) {
 
 function parseCommand(command) {
   if (!command || typeof command !== 'object' || Object.keys(command).length
-    !== 8 + ['media', 'scheduled', 'legacyScheduleId', 'usedDraft'].filter(field => Object.hasOwn(command, field)).length) {
+    !== 8 + ['media', 'scheduled', 'legacyScheduleId', 'usedDraft', 'campaignId'].filter(field => Object.hasOwn(command, field)).length) {
     throw new TypeError('Informe o comando de envio manual completo.');
   }
-  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled, legacyScheduleId, usedDraft } = command;
-  if (kind !== 'manual-message' || !isUuid(commandId) || !(actorId === 'owner' || isUuid(actorId))
+  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled, legacyScheduleId, usedDraft, campaignId } = command;
+  const campaign = kind === 'campaign-message';
+  if (!intentKinds.has(kind) || !isUuid(commandId) || !(actorId === 'owner' || isUuid(actorId))
     || !isReference(channelId) || !isReference(accountId)
+    || (campaign ? !isUuid(campaignId) || media || scheduled || legacyScheduleId || usedDraft : Object.hasOwn(command, 'campaignId'))
     || (Object.hasOwn(command, 'media') && !validSendMediaDescriptor(media))
     || (Object.hasOwn(command, 'scheduled') && scheduled !== true)
     || (Object.hasOwn(command, 'legacyScheduleId') && (!scheduled || !validLegacyScheduleId(legacyScheduleId)))
@@ -49,7 +53,8 @@ function parseCommand(command) {
   const contact = postgresRecordId(leadId);
   if (BigInt(contact) < 1n) throw new TypeError('Informe um lead válido para o envio.');
   return { kind, commandId, availableAt, payload: { actorId, leadId: contact, channelId, accountId, body,
-    ...(media && { media }), ...(scheduled && { scheduled }), ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }) } };
+    ...(media && { media }), ...(scheduled && { scheduled }), ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }),
+    ...(campaign && { campaignId }) } };
 }
 
 function encryptionContext(workspaceId, { id, kind, commandId, availableAt }) {
@@ -88,9 +93,12 @@ function parseReceipt(receipt) {
 }
 
 /** Callers obtain the workspace and author from authenticated context and authorize the resource before enqueueing. */
-export function createSendIntentRepository({ pool, keyProvider, recordConfirmation }) {
+export function createSendIntentRepository({ pool, keyProvider, recordConfirmation, recordCampaignStart }) {
   if (recordConfirmation !== undefined && typeof recordConfirmation !== 'function') {
     throw new TypeError('Informe o gravador transacional da confirmação.');
+  }
+  if (recordCampaignStart !== undefined && typeof recordCampaignStart !== 'function') {
+    throw new TypeError('Informe o gravador transacional do início da campanha.');
   }
   const encryption = createRecordEncryption(keyProvider);
   async function schedulePayload(workspaceId, contactId, row) {
@@ -113,23 +121,23 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
 
   return {
     /** applyBusinessChange may use only this transaction for persistence. External effects follow startAttempt. */
-    async enqueue(workspaceId, command, applyBusinessChange) {
+    async enqueue(workspaceId, command, applyBusinessChange, transaction) {
       checkWorkspace(workspaceId);
       if (typeof applyBusinessChange !== 'function') throw new TypeError('Informe a alteração de negócio transacional.');
       const { kind, commandId, availableAt, payload } = parseCommand(command);
-      if ((payload.media || payload.scheduled || payload.usedDraft) && !recordConfirmation) throw new TypeError('Informe a gravação transacional do histórico.');
+      if ((payload.media || payload.scheduled || payload.usedDraft || payload.campaignId) && !recordConfirmation) throw new TypeError('Informe a gravação transacional do histórico.');
       if (recordConfirmation) payload.historyRequired = true;
       const intent = { id: randomUUID(), kind, commandId, availableAt };
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(encryptionContext(workspaceId, intent), payload);
 
-      const existing = await withWorkspaceTransaction(pool, workspaceId, async tx => {
+      const enqueueInTransaction = async tx => {
         // At READ COMMITTED the replay lookup uses a fresh snapshot after the unique constraint resolves the race.
         const inserted = await tx.query(`
           INSERT INTO crm.send_intents (
-            workspace_id, id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            workspace_id, id, kind, command_id, available_at, envelope_version, key_id, nonce, tag, ciphertext, campaign_link_id
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
           ON CONFLICT (workspace_id, kind, command_id) DO NOTHING
-        `, [workspaceId, intent.id, kind, commandId, availableAt, version, keyId, nonce, tag, ciphertext]);
+        `, [workspaceId, intent.id, kind, commandId, availableAt, version, keyId, nonce, tag, ciphertext, payload.campaignId ? intent.id : null]);
         if (inserted.rowCount) {
           await applyBusinessChange(tx, intent.id);
           return null;
@@ -140,7 +148,8 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         `, [workspaceId, kind, commandId]);
         if (!row) throw new Error('A intenção existente não pôde ser localizada.');
         return row;
-      });
+      };
+      const existing = transaction ? await enqueueInTransaction(transaction) : await withWorkspaceTransaction(pool, workspaceId, enqueueInTransaction);
       if (!existing) return { jobId: intent.id, availableAt, replayed: false };
 
       const original = describeIntent(existing);
@@ -241,16 +250,20 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       });
     },
 
-    async reserveNext(workspaceId, { leaseMs = 30_000, jobId = null, scheduledOnly = false } = {}) {
+    async reserveNext(workspaceId, { leaseMs = 30_000, jobId = null, scheduledOnly = false, kind = 'manual-message' } = {}) {
       if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 15 * 60_000) {
         throw new TypeError('Informe um prazo de reserva entre 1 ms e 15 minutos.');
       }
       if (jobId !== null && !isUuid(jobId)) throw new TypeError('Informe uma intenção válida para a reserva.');
+      if (!intentKinds.has(kind) || (kind === 'campaign-message' && (!jobId || scheduledOnly))) {
+        throw new TypeError('Informe uma intenção vinculada à campanha.');
+      }
       const leaseId = randomUUID();
       const { rows: [row] } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
         WITH next_intent AS (
           SELECT job.id FROM crm.send_intents job
           WHERE job.workspace_id = $1 AND available_at <= pg_catalog.statement_timestamp()
+            AND job.kind = $6
             AND ($4::uuid IS NULL OR job.id = $4)
             AND (NOT $5::boolean OR EXISTS (SELECT 1 FROM crm.manual_scheduled_sends schedule
               WHERE schedule.workspace_id=job.workspace_id AND schedule.intent_id=job.id))
@@ -264,7 +277,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         FROM next_intent
         WHERE job.workspace_id = $1 AND job.id = next_intent.id
         RETURNING job.id, job.kind, job.command_id, job.available_at, job.lease_expires_at
-      `, [workspaceId, leaseId, leaseMs, jobId, scheduledOnly]));
+      `, [workspaceId, leaseId, leaseMs, jobId, scheduledOnly, kind]));
       if (!row) return null;
 
       const intent = describeIntent(row);
@@ -291,14 +304,15 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         const intent = describeIntent(held);
         const payload = await encryption.open(encryptionContext(workspaceId, intent), envelopeFrom(held));
         if (payload.historyRequired && !recordConfirmation) return null;
-        const { actorId, leadId, channelId, accountId } = payload;
+        const { actorId, leadId, channelId, accountId, campaignId } = payload;
+        if (intent.kind === 'campaign-message' && (!isUuid(campaignId) || !recordCampaignStart)) return null;
         let reason = null;
         if (scheduledOnly || payload.scheduled) {
           const { rowCount } = await tx.query(`SELECT 1 FROM crm.manual_scheduled_sends WHERE workspace_id=$1 AND intent_id=$2 AND contact_id=$3
             AND legacy_schedule_id IS NOT DISTINCT FROM $4::bigint`, [workspaceId, jobId, leadId, payload.legacyScheduleId ?? null]);
           if (!payload.scheduled || rowCount !== 1) reason = 'schedule_unverified';
         }
-        reason ??= await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId });
+        reason ??= await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId, ...(campaignId && { campaignId, jobId }) });
         if (reason !== null) {
           if (!blockedReasons.has(reason)) throw new TypeError('A autorização deve devolver um motivo conhecido ou null.');
           const blocked = await tx.query(`
@@ -322,8 +336,14 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
           RETURNING started_at
         `, [workspaceId, jobId, leaseId, attemptId]);
         if (!attempt) return null;
+        if (campaignId && !await recordCampaignStart({ tx, workspaceId, campaignId, jobId, attemptId })) {
+          throw new CampaignAttemptDeferred();
+        }
         return { jobId, attemptId, startedAt: attempt.started_at.toISOString(),
           job: Object.freeze({ jobId, actorId, leadId, channelId, accountId, body: payload.body, ...(payload.media && { media: payload.media }) }) };
+      }).catch(error => {
+        if (error instanceof CampaignAttemptDeferred) return null;
+        throw error;
       });
     },
 
@@ -419,11 +439,11 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
             || payload.accountId !== evidence.accountId) return false;
         if (payload.historyRequired) {
           if (!recordConfirmation) return false;
-          const { actorId, leadId, channelId, accountId, body, media, usedDraft } = payload;
+          const { actorId, leadId, channelId, accountId, body, media, usedDraft, campaignId } = payload;
           const saved = await recordConfirmation({
             tx, workspaceId, jobId, attemptId,
             message: Object.freeze({ actorId, leadId, channelId, accountId, body, ...(media && { media }), ...(usedDraft && { usedDraft }),
-              providerReference: evidence.providerReference })
+              ...(campaignId && { campaignId }), providerReference: evidence.providerReference })
           });
           if (saved?.contactId !== leadId || typeof saved.messageId !== 'string' || BigInt(postgresRecordId(saved.messageId)) < 1n) {
             throw Object.assign(new Error('O histórico da confirmação não foi registrado.'), { code: 'SEND_HISTORY_UNCONFIRMED' });

@@ -1,7 +1,7 @@
 import { canAccessLead, hasPermission } from '../permissions.js';
 
 /** Read the current membership, resource and destination under the caller's transaction. */
-export function createManualSendAuthorization({ findActor, findLead, findDestination, isSuppressed }) {
+export function createManualSendAuthorization({ findActor, findLead, findDestination, isSuppressed, capability = 'inbox.reply' }) {
   if (![findActor, findLead, findDestination, isSuppressed].every(read => typeof read === 'function')) {
     throw new TypeError('Informe os leitores de autorização para o envio manual.');
   }
@@ -10,7 +10,7 @@ export function createManualSendAuthorization({ findActor, findLead, findDestina
     const scope = { tx, workspaceId };
     const actor = await findActor({ ...scope, actorId });
     if (actor?.id !== actorId || actor.active !== true) return 'membership_inactive';
-    if (!hasPermission(actor, 'inbox.reply')) return 'reply_denied';
+    if (!hasPermission(actor, capability)) return 'reply_denied';
     const lead = await findLead({ ...scope, leadId });
     if (String(lead?.id) !== leadId || !canAccessLead(actor, lead)) return 'lead_out_of_scope';
 

@@ -1293,15 +1293,15 @@
     {
       "id": "MIG-73",
       "title": "Verificar a migração integrada e a reversão de escrita",
-      "description": "Concluir o ensaio de fase com a mesma cópia, reconciliação por empresa e transição segura entre SQLite e PostgreSQL.",
+      "description": "Concluir o ensaio com a origem histórica congelada, reconciliação por empresa e retorno da publicação para um destino PostgreSQL.",
       "acceptanceCriteria": [
         "Restaurar dados e objetos cifrados no destino isolado e repetir a carga com os checkpoints existentes.",
         "Demonstrar o escritor ativo, efeitos pausados durante o corte e retomada com deduplicação.",
-        "Exercitar reversão depois de gravações no destino e registrar a cobertura dos domínios."
+        "Recuperar em PostgreSQL as gravações feitas após o corte e registrar a cobertura dos domínios e das filas."
       ],
       "priority": 100,
       "passes": false,
-      "notes": "Plano 04-75. O escritor de demonstração passou as jornadas já migradas com abertura SQLite bloqueada. A história permanece aberta até cobrir os demais fluxos e filas do PRD e demonstrar o corte no ambiente de homologação."
+      "notes": "Planos 04-75 e 04-95. O escritor de demonstração passou as jornadas migradas com abertura SQLite bloqueada. O retorno da publicação deve preservar as escritas no PostgreSQL. A história permanece aberta para as demais filas, a troca do destino e o corte de homologação."
     },
     {
       "id": "QA-01",
@@ -2123,7 +2123,20 @@
       ],
       "priority": 165,
       "passes": true,
-      "notes": "Plano 04-92. PostgreSQL 103, 16 testes de corte e restauro, Chromium 1440/390 e 46 regress?es independentes."
+      "notes": "Plano 04-92. PostgreSQL 103, 16 testes de corte e restauro, Chromium 1440/390 e 46 regressões independentes."
+    },
+    {
+      "id": "MIG-91",
+      "title": "Ativar campanhas na fila durável do PostgreSQL",
+      "description": "Executar campanhas sintéticas com janela, intervalo, confirmação única e histórico protegido.",
+      "acceptanceCriteria": [
+        "Confirmar a ativação por empresa e ator e enfileirar todos os destinatários em uma transação.",
+        "Revalidar carteira e opt-out ao gravar a tentativa. Preservar intervalo, cancelamento e confirmação inconclusiva.",
+        "Recuperar a campanha e os comprovantes no PostgreSQL com envio pausado quando houver trabalho em aberto."
+      ],
+      "priority": 166,
+      "passes": true,
+      "notes": "Plano 04-93. PostgreSQL 104, corte e restauro com 16 testes, Chromium 1440/390 e 35 regressões independentes com 12 sondagens adicionais."
     }
   ]
 }

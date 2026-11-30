@@ -156,7 +156,7 @@ async function messageImportContact(tx, workspaceId, contactId, source, lock = f
 const messageMetadataFields = new Set([
   'sourceCreatedAt', 'account', 'channelId', 'rawExternalId', 'senderUserId', 'senderUserName',
   'senderKind', 'receivedKind', 'pipelineId', 'legacyAttachmentId', 'attachmentId',
-  'attachmentKind', 'attachmentName', 'attachmentMime', 'localWorkflowCommandId'
+  'attachmentKind', 'attachmentName', 'attachmentMime', 'localWorkflowCommandId', 'campaignIntentId'
 ]);
 
 function prepareMessage(workspaceId, contactId, message) {
@@ -179,16 +179,20 @@ function prepareMessage(workspaceId, contactId, message) {
   };
 }
 
-async function insertMessage(tx, context, envelope, { nativeInbound = false, workflowCommandId = null } = {}) {
+async function insertMessage(tx, context, envelope, { nativeInbound = false, workflowCommandId = null, campaignIntentId = null } = {}) {
   const { workspaceId, recordId, contactId, direction, createdAt } = context;
-  const workflow = workflowCommandId !== null;
-  if (nativeInbound && workflow) throw new TypeError('Informe uma única origem para a mensagem.');
+  const outbound = workflowCommandId ?? campaignIntentId;
+  if ([nativeInbound, workflowCommandId !== null, campaignIntentId !== null].filter(Boolean).length > 1) {
+    throw new TypeError('Informe uma única origem para a mensagem.');
+  }
+  const referenceColumn = nativeInbound ? ', inbox_inbound_id' : workflowCommandId !== null ? ', workflow_run_command_id'
+    : campaignIntentId !== null ? ', campaign_intent_id' : '';
   await tx.query(`
     INSERT INTO crm.messages (
       workspace_id, id, contact_id, direction, created_at, envelope_version, key_id, nonce, tag, ciphertext
-      ${nativeInbound ? ', inbox_inbound_id' : workflow ? ', workflow_run_command_id' : ''}
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${nativeInbound ? ', $2' : workflow ? ', $11' : ''})
-  `, [workspaceId, recordId, contactId, direction, createdAt, ...envelopeValues(envelope), ...(workflow ? [workflowCommandId] : [])]);
+      ${referenceColumn}
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${nativeInbound ? ', $2' : outbound !== null ? ', $11' : ''})
+  `, [workspaceId, recordId, contactId, direction, createdAt, ...envelopeValues(envelope), ...(outbound !== null ? [outbound] : [])]);
   return { contactId, messageId: recordId };
 }
 
@@ -201,6 +205,9 @@ export async function openMessage(encryption, workspaceId, contactId, messageId,
   );
   if ((metadata?.localWorkflowCommandId ?? null) !== (row.workflow_run_command_id ?? null)) {
     throw Object.assign(new Error('A mensagem diverge do seu comando de automação.'), { code: 'WORKFLOW_MESSAGE_INVALID' });
+  }
+  if ((metadata?.campaignIntentId ?? null) !== (row.campaign_intent_id ?? null)) {
+    throw Object.assign(new Error('A mensagem diverge da intenção de campanha.'), { code: 'CAMPAIGN_MESSAGE_INVALID' });
   }
   return { id: messageId, contactId, direction, createdAt, body, externalId, ...(metadata !== undefined && { metadata }) };
 }
@@ -336,7 +343,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
     },
     async latestMessageInTransaction(tx, workspaceId, id, { includeHistory }) {
       const contactId = postgresRecordId(id);
-      const envelope = includeHistory ? `,direction,workflow_run_command_id,envelope_version AS message_version,
+      const envelope = includeHistory ? `,direction,workflow_run_command_id,campaign_intent_id,envelope_version AS message_version,
         key_id AS message_key_id,nonce AS message_nonce,tag AS message_tag,ciphertext AS message_ciphertext` : '';
       const { rows: [row] } = await tx.query(`SELECT m.id::text, m.created_at${envelope}
         FROM crm.messages m WHERE workspace_id=$1 AND contact_id=$2 ORDER BY m.created_at DESC,m.id DESC LIMIT 1`, [workspaceId, contactId]);
@@ -484,6 +491,9 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       if ((prepared.metadata?.localWorkflowCommandId ?? null) !== (evidence?.workflowCommandId ?? null)) {
         throw new TypeError('Vincule a mensagem ao comando de automação.');
       }
+      if ((prepared.metadata?.campaignIntentId ?? null) !== (evidence?.campaignIntentId ?? null)) {
+        throw new TypeError('Vincule a mensagem à intenção de campanha.');
+      }
       const { context, envelope } = await sealedMessage(workspaceId, contactId, { ...prepared, id: messageId });
       return insertMessage(tx, context, envelope, evidence);
     },
@@ -530,7 +540,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
         const { rows } = await withWorkspaceTransaction(pool, workspaceId, async tx => {
           await lockContact(tx);
           return tx.query(`
-            SELECT id::text AS id, direction, created_at, workflow_run_command_id, envelope_version AS message_version,
+            SELECT id::text AS id, direction, created_at, workflow_run_command_id, campaign_intent_id, envelope_version AS message_version,
                    key_id AS message_key_id, nonce AS message_nonce, tag AS message_tag, ciphertext AS message_ciphertext
               FROM crm.messages WHERE workspace_id = $1 AND contact_id = $2 AND id = ANY($3::bigint[])
           `, [workspaceId, contactId, ids]);
@@ -565,7 +575,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       const older = before !== undefined;
       if (older) parameters.push(postgresRecordId(before));
       const { rows } = await withWorkspaceTransaction(pool, workspaceId, tx => tx.query(`
-        SELECT m.id, m.direction, m.created_at, m.workflow_run_command_id, m.envelope_version AS message_version,
+        SELECT m.id, m.direction, m.created_at, m.workflow_run_command_id, m.campaign_intent_id, m.envelope_version AS message_version,
                m.key_id AS message_key_id, m.nonce AS message_nonce, m.tag AS message_tag,
                m.ciphertext AS message_ciphertext
           FROM crm.messages m
@@ -592,7 +602,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       ), checked AS (
         SELECT *, sum(size) FILTER (WHERE position<=${historyPageSize}) OVER () AS bytes FROM recent
       )
-      SELECT message.id,message.created_at,message.direction,message.workflow_run_command_id,checked.bytes,
+      SELECT message.id,message.created_at,message.direction,message.workflow_run_command_id,message.campaign_intent_id,checked.bytes,
         message.envelope_version AS message_version,message.key_id AS message_key_id,message.nonce AS message_nonce,
         message.tag AS message_tag,
         CASE WHEN checked.bytes<=$3 AND checked.position<=${historyPageSize} THEN message.ciphertext END AS message_ciphertext
@@ -615,7 +625,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       ), budget AS (
         SELECT count(*)<=$3 AND sum(bytes)<=$4 AS allowed FROM sample
       )
-      SELECT message.id,message.created_at,message.direction,message.workflow_run_command_id,budget.allowed,
+      SELECT message.id,message.created_at,message.direction,message.workflow_run_command_id,message.campaign_intent_id,budget.allowed,
         message.envelope_version AS message_version,message.key_id AS message_key_id,message.nonce AS message_nonce,
         message.tag AS message_tag,CASE WHEN budget.allowed THEN message.ciphertext END AS message_ciphertext,sample.bytes
       FROM sample CROSS JOIN budget JOIN crm.messages message ON message.workspace_id=$1 AND message.id=sample.id
@@ -634,7 +644,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
           projected.push({
             direction, createdAt, account:metadata?.account, channelId:metadata?.channelId,
             receivedKind:metadata?.receivedKind, senderKind:metadata?.senderKind, senderUserId:metadata?.senderUserId,
-            localWorkflowCommandId:metadata?.localWorkflowCommandId
+            localWorkflowCommandId:metadata?.localWorkflowCommandId, campaignIntentId:metadata?.campaignIntentId
           });
         }
         return projected;
@@ -649,7 +659,7 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
                c.nonce AS contact_nonce, c.tag AS contact_tag, c.ciphertext AS contact_ciphertext,
                m.envelope_version AS message_version, m.key_id AS message_key_id,
                m.nonce AS message_nonce, m.tag AS message_tag, m.ciphertext AS message_ciphertext,
-               m.direction, m.created_at, m.workflow_run_command_id, ${liveProfileColumns()}
+               m.direction, m.created_at, m.workflow_run_command_id, m.campaign_intent_id, ${liveProfileColumns()}
           FROM crm.contacts c
           JOIN crm.messages m ON m.workspace_id = c.workspace_id AND m.contact_id = c.id
           ${liveProfileJoin}

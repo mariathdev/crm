@@ -17,6 +17,11 @@ let campaignEpoch = 0;
 let campaignDetailEpoch = 0;
 let campaignAttempt;
 let campaignDraftMode = false;
+const activationAttempts = new Map();
+const campaignStatusLabels = {
+  draft: 'Rascunho', active: 'Em andamento', finished: 'Concluída', cancelled: 'Cancelada',
+  paused: 'Pausada após restauro', uncertain: 'Envio sem confirmação', expired: 'Janela encerrada'
+};
 let configurationLoaded = false;
 let sessionDraft;
 const trainingFields = [
@@ -756,20 +761,43 @@ async function renderCampaigns(listing, epoch = campaignEpoch) {
   const rows = Array.isArray(result) ? result : result.campaigns;
   get('campaign-history').replaceChildren(...rows.map(item => {
     const row = el('div', undefined, 'saved-row');
-    if (result.draftOnly) {
-      row.append(el('span', `${item.title} · ${item.total} destinatários · ${item.status === 'cancelled' ? 'Cancelado' : 'Rascunho'}`));
+    if (result.native || result.draftOnly) {
+      const size = item.status === 'draft' ? `${item.total} destinatários` : `${item.sent}/${item.total} enviados`;
+      row.append(el('span', `${item.title} · ${size} · ${campaignStatusLabels[item.status] || item.status}`
+        + (item.remaining ? ` · ${item.remaining} na fila` : '')
+        + (item.blocked ? ` · ${item.blocked} bloqueados` : '')
+        + (item.uncertain && item.status !== 'uncertain' ? ` · ${item.uncertain} sem confirmação` : '')));
       row.append(button('Abrir detalhes', () => openCampaignDetail(item, epoch)));
-      if (result.canManage && item.status === 'draft') row.append(button('Cancelar rascunho', async () => {
+      if (result.canManage && result.canActivate && item.status === 'draft') row.append(button('Ativar demonstração', async event => {
+        if (!confirm('Ativar o envio sintético apenas para os destinatários autorizados deste rascunho?')) return;
+        const control = event.currentTarget;
+        control.disabled = true;
         try {
-          clearCampaignDetail();
-          await api('/campaigns/' + encodeURIComponent(item.id), 'DELETE');
-          if (!campaign.open || epoch !== campaignEpoch) return;
-          clearCampaignDetail();
-          await renderCampaigns(undefined, epoch);
+          if (!activationAttempts.has(item.id)) activationAttempts.set(item.id, crypto.randomUUID());
+          await api('/campaigns/' + encodeURIComponent(item.id) + '/activate', 'POST', { confirmed: true },
+            { 'Idempotency-Key': activationAttempts.get(item.id) });
+          activationAttempts.delete(item.id);
+          if (campaign.open && epoch === campaignEpoch) {
+            report('campaign-status', 'Campanha ativada no canal de demonstração.');
+            await renderCampaigns(undefined, epoch);
+          }
         } catch (error) {
           if (campaign.open && epoch === campaignEpoch) report('campaign-status', error.message);
-        }
+        } finally { control.disabled = false; }
       }));
+      if (result.canManage && ['draft', 'active', 'uncertain', 'paused', 'expired'].includes(item.status)) {
+        row.append(button(item.status === 'draft' ? 'Cancelar rascunho' : 'Cancelar pendentes', async () => {
+          try {
+            clearCampaignDetail();
+            await api('/campaigns/' + encodeURIComponent(item.id), 'DELETE');
+            if (!campaign.open || epoch !== campaignEpoch) return;
+            clearCampaignDetail();
+            await renderCampaigns(undefined, epoch);
+          } catch (error) {
+            if (campaign.open && epoch === campaignEpoch) report('campaign-status', error.message);
+          }
+        }));
+      }
       return row;
     }
     row.append(el('span', `${item.title} · ${item.sent}/${item.total} enviados · ${item.remaining} na fila`
@@ -812,7 +840,7 @@ get('open-campaigns').onclick = async () => {
   try {
     const listing = await api('/campaigns');
     if (!campaign.open || epoch !== campaignEpoch) return;
-    campaignDraftMode = listing.draftOnly === true;
+    campaignDraftMode = listing.native === true || listing.draftOnly === true;
     get('campaign-title').textContent = campaignDraftMode ? 'Campanhas' : 'Disparos';
     get('campaign-history-title').textContent = campaignDraftMode ? 'Rascunhos recentes' : 'Disparos recentes';
     get('campaign-draft-hint').hidden = !campaignDraftMode || !listing.canManage;
@@ -845,6 +873,7 @@ campaign.addEventListener('close', () => {
   clearTimeout(campaignDataTimer);
   clearCampaignDetail();
   campaignAttempt = undefined;
+  activationAttempts.clear();
   get('campaign-form').reset();
   contacts = [];
   results = [];

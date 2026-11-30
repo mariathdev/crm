@@ -247,6 +247,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_calendar_ics_keys",
                     "company_profiles","company_materials","company_material_directory","company_logo_links",
                     "operation_campaign_drafts","operation_campaign_recipients","operation_campaign_cancellations",
+                    "operation_campaign_dispatches","operation_campaign_intents",
                     "operation_company_profiles","operation_company_profile_revisions",
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
@@ -369,6 +370,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
             ((b"operation_calendar_ics_keys",), (b"calendar_event_ics_identity_fk",)),
             ((b"operation_campaign_cancellations",), (b"operation_campaign_draft_receipt_fk",)),
+            ((b"operation_campaign_intents",), (b"operation_campaign_message_intent_fk", b"operation_campaign_send_link_fk")),
+            ((b"operation_campaign_dispatches",), (b"operation_campaign_intents_workspace_id_campaign_id_fkey",)),
             ((b"company_materials", b"company_logo_links", b"operation_company_material_uploads", b"operation_company_material_removals",
               b"operation_company_materials", b"operation_company_profile_revisions"), (b"company_material_directory_parent_fk",)),
             ((b"operation_company_profile_revisions",), (b"operation_company_profile_current_fk",)),
@@ -476,6 +479,19 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError("O restauro falhou antes de conferir a referência da espera.") from failure
             else:
                 raise RuntimeError("O restauro aceitou uma espera aplicada sem sua referência.")
+        campaign_links = [line.split(b", ", 5)[3] for line in dump.splitlines()
+                          if line.startswith(b"INSERT INTO crm.operation_campaign_intents ") and line.split(b", ", 5)[4] != b"NULL"]
+        campaign_attempt = next((line for line in dump.splitlines(keepends=True)
+                                 if line.startswith(b"INSERT INTO crm.send_attempts ") and line.split(b", ", 3)[2] in campaign_links), None)
+        if not campaign_attempt:
+            raise RuntimeError("A cópia precisa conter a tentativa que confirmou uma mensagem de campanha.")
+        try:
+            run(*restore, input=dump.replace(campaign_attempt, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_campaign_message_attempt_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir o comprovante de entrega da campanha.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou uma entrega de campanha sem seu comprovante.")
         actor = stage_wait.split(b", ", 6)[5]
         another_actor = next((line.split(b", ", 6)[5] for line in dump.splitlines()
                               if line.startswith(b"INSERT INTO crm.operation_workflow_local_waits ")
@@ -498,7 +514,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         text_receipt = text_receipts[0]
         text_command = text_receipt.split(b", ", 2)[1]
         text_messages = [line for line in dump.splitlines(keepends=True)
-                         if line.startswith(b"INSERT INTO crm.messages ") and line.rstrip().endswith(b", " + text_command + b");")]
+                         if line.startswith(b"INSERT INTO crm.messages ") and line.rstrip().endswith(b", " + text_command + b", NULL);")]
         if len(text_messages) != 1:
             raise RuntimeError("A cópia precisa conter a mensagem ligada ao recibo de texto.")
         for removed, constraint in ((text_messages[0], b"workflow_local_receipt_message_fk"),

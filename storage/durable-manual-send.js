@@ -5,10 +5,12 @@ import { describeSendMedia } from './send-media.js';
 const immediate = '1970-01-01T00:00:00.000Z';
 
 /** Ports must authorize against the active writer and share its transaction for all local writes. */
-export function createDurableManualSend({ workspaceId, pool, keyProvider, authorize, send, recordConfirmation, mediaStore, onReconciled }) {
+export function createDurableManualSend({ workspaceId, pool, keyProvider, authorize, authorizeCampaign, send, recordConfirmation,
+  recordCampaignStart, mediaStore, onReconciled }) {
   if (typeof recordConfirmation !== 'function') throw new TypeError('Informe a gravação transacional do histórico.');
-  const repository = createSendIntentRepository({ pool, keyProvider, recordConfirmation });
+  const repository = createSendIntentRepository({ pool, keyProvider, recordConfirmation, recordCampaignStart });
   const run = createManualSendWorker({ repository, authorize, send, onReconciled });
+  const runCampaign = authorizeCampaign && createManualSendWorker({ repository, authorize: authorizeCampaign, send, onReconciled });
   async function accept({ commandId, actorId, leadId, channelId, body, resolveDelivery, assertCurrent, upload, dueAt, usedDraft = false }, legacyScheduleId) {
     const availableAt = dueAt ?? immediate;
     let media = upload && describeSendMedia(upload);
@@ -71,6 +73,10 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
     accept: command => accept(command),
     importSchedule: (command, legacyScheduleId) => accept(command, legacyScheduleId),
     dispatchScheduled: () => run(workspaceId, { scheduledOnly: true }),
+    ...(runCampaign && {
+      enqueueCampaign: (tx, command, link) => repository.enqueue(workspaceId, { ...command, kind: 'campaign-message' }, link, tx),
+      dispatchCampaign: jobId => runCampaign(workspaceId, { jobId, kind: 'campaign-message' })
+    }),
     schedules: leadId => repository.schedules(workspaceId, leadId),
     cancelSchedule: (leadId, jobId, assertCurrent) => repository.cancelSchedule(workspaceId, leadId, jobId, assertCurrent)
   };

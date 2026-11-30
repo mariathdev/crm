@@ -121,6 +121,15 @@ export function createOperationCampaigns({ keyProvider, clock = Date.now }) {
       return { ...dto(row, input, await cancellation(tx, workspaceId, row)), contacts: manifest.contacts,
         body: input.body, interval: input.interval, duration: input.duration };
     },
+    async dispatchable(tx, workspaceId, id, readContact) {
+      const row = await find(tx, workspaceId, id);
+      if (!row) throw unavailable();
+      const manifest = await scopedManifest(tx, workspaceId, row, readContact);
+      if (!manifest) throw unavailable();
+      const input = await openDraft(workspaceId, row, manifest.ids);
+      return { draft: dto(row, input, await cancellation(tx, workspaceId, row)), input,
+        hasSuppression: manifest.contacts.some(contact => contact.optedOut) };
+    },
     async draft(tx, workspaceId, actorId, commandId, data, readContact) {
       if (!campaignIdPattern.test(commandId ?? '')) throw new RequestError(400, 'Informe uma chave de idempotência para o rascunho.');
       const input = normalizeDraft(data);

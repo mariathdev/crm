@@ -38,6 +38,7 @@ import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
 import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createOperationCampaigns } from './operation-campaigns.js';
+import { createOperationCampaignDispatch } from './operation-campaign-dispatch.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxContactAttribution } from './inbox-contact-attribution.js';
@@ -160,6 +161,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT delivery_attempt_id FROM crm.auth_invitations LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_recovery_requests LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_drafts LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_campaign_dispatches LIMIT 0');
+    await holder.query('SELECT campaign_intent_id FROM crm.messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
@@ -217,6 +220,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail,
     assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
   const campaigns = createOperationCampaigns({ keyProvider });
+  const campaignDispatch = createOperationCampaignDispatch({ pool: writerPool, keyProvider });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const canonicalEmails = createInboxCanonicalEmailIndex({ keyProvider, readLookupKeyIds:() => [keyId],
     readContact:repository.readContactInTransaction });
@@ -392,6 +396,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
       const { cancelled, revoked } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
+        for (const { id } of identity.allWorkspaces()) {
+          await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
+          await campaignDispatch.pauseRestored(tx, id);
+        }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
         return { cancelled, revoked };
       });
@@ -483,7 +491,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     },
     enforce(path, method, publicPage) {
       if (method === 'GET' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path))
-        || method === 'POST' && path === '/api/campaigns'
+        || method === 'POST' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}\/activate$/.test(path))
         || method === 'DELETE' && /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path)) return;
       if (recoveryRelay && method === 'POST' && path === '/api/auth/recovery/request') return;
       if (captureInvitations) {
@@ -569,9 +577,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       async function nativeTiming(tx, id, before, budget) {
         const history = await repository.timingHistoryInTransaction(tx, workspaceId, id, before, budget);
-        return history.flatMap(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId, localWorkflowCommandId }) => {
+        return history.flatMap(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId, localWorkflowCommandId, campaignIntentId }) => {
           const knownIncoming = direction === 'in' && receivedKind === nativeDemoContactSource;
-          const knownSender = senderKind === 'human' || (senderKind === 'automation' && localWorkflowCommandId);
+          const knownSender = senderKind === 'human' || (senderKind === 'automation' && (localWorkflowCommandId || campaignIntentId));
           const knownOutgoing = direction === 'out' && knownSender && typeof senderUserId === 'string' && senderUserId;
           if (account !== 'demo' || channelId !== 'demo' || (!knownIncoming && !knownOutgoing)) {
             throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
@@ -750,7 +758,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           })) };
         }
       };
-      const authorize = createManualSendAuthorization({
+      const authorizationPorts = {
         findActor: async ({ tx, actorId }) => {
           const actor = await auth.workspaceUser(workspaceId, actorId, tx);
           return actor && { ...actor, active: true };
@@ -758,9 +766,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         findLead: ({ tx, leadId }) => loadLeadInTransaction(tx, leadId, { lock: true }),
         findDestination: ({ lead }) => lead.channel === 'demo' ? { channelId: 'demo', accountId: 'demo', ready: true } : null,
         isSuppressed: ({ lead }) => lead.optedOut
-      });
+      };
+      const authorize = createManualSendAuthorization(authorizationPorts);
+      const authorizeCampaign = createManualSendAuthorization({ ...authorizationPorts, capability: 'campaigns.manage' });
       const durable = createDurableManualSend({
         workspaceId, pool: writerPool, keyProvider, authorize, mediaStore, onReconciled: publishUpdate,
+        recordCampaignStart: campaignDispatch.recordStart,
+        async authorizeCampaign(input) {
+          return await authorizeCampaign(input) ?? await campaignDispatch.authorize(input);
+        },
         async send({ jobId, leadId, accountId, channelId, media }) {
           if (media) await mediaStore.use(workspaceId, jobId, media, () => {});
           return { accepted: true, leadId, accountId, channelId, providerReference: demoProviderReference(randomUUID()) };
@@ -771,7 +785,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             let attachment;
             const confirmedAt = new Date().toISOString();
             const saved = await repository.appendMessageInTransaction(tx, workspaceId, message.leadId, messageId => {
-              const metadata = { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' };
+              const metadata = { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId,
+                senderKind: message.campaignId ? 'automation' : 'human', ...(message.campaignId && { campaignIntentId: jobId }) };
               if (media) {
                 const mediaId = demoMediaId(messageId);
                 const id = targetAttachmentId(workspaceId, messageId, mediaId);
@@ -780,11 +795,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                   attachmentName: media.name, attachmentMime: media.mime });
               }
               return { direction: 'out', body: message.body, externalId: message.providerReference, createdAt:confirmedAt, metadata };
-            });
+            }, message.campaignId ? { campaignIntentId: jobId } : undefined);
             if (!saved) throw new Error('O histórico confirmado não foi gravado.');
+            if (message.campaignId) await campaignDispatch.linkMessage(tx, workspaceId, message.campaignId, jobId, saved.messageId);
             if (message.usedDraft === true) await display.consumeDraft(tx, workspaceId, { ...saved, jobId, body: message.body });
             const origin = await display.readReportOrigin(tx, workspaceId, message.leadId);
-            if (origin.created_source === nativeDemoContactSource) {
+            if (!message.campaignId && origin.created_source === nativeDemoContactSource) {
               const member = await auth.workspaceUser(workspaceId, message.actorId, tx);
               const lead = member && await loadLeadInTransaction(tx,message.leadId,{ commercial:true,includeDisplay:false,
                 canRead: row => canAccessLead(member,row) });
@@ -1441,16 +1457,31 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           }
         },
         readCampaignDrafts(assertMember) {
-          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.list(tx, workspaceId, readContact));
+          return withCampaignAccess(assertMember, async (tx, member, readContact) => {
+            const result = [];
+            for (const item of await campaigns.list(tx, workspaceId, readContact)) result.push(await campaignDispatch.summary(tx, workspaceId, item));
+            return result;
+          });
         },
         readCampaignDraft(id, assertMember) {
-          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.detail(tx, workspaceId, id, readContact), true);
+          return withCampaignAccess(assertMember, async (tx, member, readContact) =>
+            campaignDispatch.summary(tx, workspaceId, await campaigns.detail(tx, workspaceId, id, readContact)), true);
         },
         draftCampaign(id, input, assertMember) {
           return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.draft(tx, workspaceId, member.id, id, input, readContact));
         },
         revokeCampaignDraft(id, assertMember) {
-          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.revoke(tx, workspaceId, member.id, id, readContact));
+          return withCampaignAccess(assertMember, async (tx, member, readContact) => {
+            const draft = await campaigns.revoke(tx, workspaceId, member.id, id, readContact);
+            await campaignDispatch.cancel(tx, workspaceId, id);
+            return campaignDispatch.summary(tx, workspaceId, draft);
+          });
+        },
+        activateCampaign(id, commandId, assertMember) {
+          return withCampaignAccess(assertMember, async (tx, member, readContact) => {
+            const candidate = await campaigns.dispatchable(tx, workspaceId, id, readContact);
+            return campaignDispatch.activate(tx, workspaceId, member.id, commandId, candidate, durable.enqueueCampaign);
+          });
         },
         readLeadAuthority(id, tx) {
           return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });
@@ -1725,7 +1756,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         async tickScheduled() {
           if (ticking) return;
           ticking = true;
-          try { if (await durable.dispatchScheduled()) publishUpdate(); }
+          try {
+            if (await durable.dispatchScheduled()) publishUpdate();
+            const campaignJob = await campaignDispatch.next(workspaceId);
+            if (campaignJob && await durable.dispatchCampaign(campaignJob)) publishUpdate();
+          }
           finally { ticking = false; }
         },
         team: () => auth.team(workspaceId),
