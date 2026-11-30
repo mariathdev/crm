@@ -167,7 +167,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT reserved_at FROM crm.email_outbound_attempts LIMIT 0');
-    await holder.query('SELECT id FROM crm.email_imap_history LIMIT 0');
+    await holder.query('SELECT id,linked_contact_id FROM crm.email_imap_history LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
@@ -1526,21 +1526,25 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (query.accountId === validationImapAccountId || (query.id && !query.accountId)) {
               const imap = await imapMailbox(tx);
               if (query.direction && !['in','out'].includes(query.direction)) throw new RequestError(400, 'O filtro de e-mail é inválido.');
-              if (query.id && query.leadId === undefined && query.direction !== 'out' && canReadMailbox(member, imap)) {
-                const message = await imapHistory.detail(tx, workspaceId, imap, member, query.id);
-                if (message) return { message };
-              }
-              if (query.accountId === validationImapAccountId && imap) {
-                if (!canReadMailbox(member, imap)) return null;
-                if (query.id) return null;
+              if (canReadMailbox(member, imap)) {
+                let leadId = null;
                 if (query.leadId !== undefined) {
-                  let leadId;
                   try { leadId = postgresRecordId(query.leadId); }
                   catch { throw new RequestError(400, 'O filtro de contato é inválido.'); }
                   if (!await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível.');
                 }
-                if (query.direction === 'out' || query.leadId !== undefined) return pageEmailHistory([], query.page, query.limit);
-                return imapHistory.page(tx, workspaceId, imap, member, query);
+                if (query.id && query.direction !== 'out') {
+                  const message = await imapHistory.detail(tx, workspaceId, imap, member, query.id, canReadLead);
+                  const unmatched = [true,'1','true'].includes(query.unmatched);
+                  if (message && (leadId === null || String(message.leadId) === leadId) && (!unmatched || message.leadId === null)) return { message };
+                }
+                if (query.accountId === validationImapAccountId) {
+                  if (query.id) return null;
+                  if (query.direction === 'out') return pageEmailHistory([], query.page, query.limit);
+                  return imapHistory.page(tx, workspaceId, imap, member, query, canReadLead);
+                }
+              } else if (query.accountId === validationImapAccountId && imap) {
+                return null;
               }
             }
             const eligible = hasValidation && ![true, '1', 'true'].includes(query.unmatched) && (!query.direction || query.direction === 'out');
@@ -1561,10 +1565,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const extra = !query.accountId ? async ({ selectedLead, includeLinked, direction }) => {
               const combined = eligible && includeLinked && direction !== 'in'
                 ? await outboundEmail.read(tx, workspaceId, { ...query, accountId, leadId: selectedLead }, canReadLead) : [];
-              if (!selectedLead && direction !== 'out') {
+              if (direction !== 'out') {
                 const imap = await imapMailbox(tx);
                 if (canReadMailbox(member, imap)) {
-                  const inbound = await imapHistory.page(tx, workspaceId, imap, member, query, { complete: true });
+                  const inbound = await imapHistory.page(tx, workspaceId, imap, member, query, canReadLead, { complete: true });
                   combined.push(...inbound.messages);
                 }
               }
@@ -1640,11 +1644,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         linkArchivedEmail({ id, leadId }, requireEditor) {
           return mutateArchivedEmail(requireEditor,async (tx,member,canReadLead)=>{
             if (!await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível para este acesso.');
+            const loadAddress = async () => leadEmail(await repository.readContactInTransaction(tx, workspaceId, leadId, { maximumBytes:65536 }));
+            const imap = await imapMailbox(tx);
+            if (canReadMailbox(member, imap)) {
+              const linked = await imapHistory.bindLead(tx, workspaceId, imap, member, id, leadId, loadAddress, canReadLead);
+              if (linked !== null) return { message:{ id, leadId }, changed:linked };
+            }
             const message=await emailForAssociation(tx,member,id,canReadLead);
             if (message.leadId === leadId) return { message: { id, leadId }, changed: false };
             if (message.leadId !== null || !message.archiveBatchId) throw new RequestError(409, 'O e-mail já tem vínculo. Atualize o histórico.');
-            const contact = await repository.readContactInTransaction(tx, workspaceId, leadId, { maximumBytes:65536 });
-            if (!archivedCounterparties(message).has(leadEmail(contact))) {
+            if (!archivedCounterparties(message).has(await loadAddress())) {
               throw new RequestError(409, 'O endereço do contato precisa coincidir com o remetente ou destinatário do e-mail.');
             }
             await archivedEmail.linkInTransaction(tx, workspaceId, member, { batchId:message.archiveBatchId, contactId:String(leadId) });
@@ -1711,7 +1720,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 (await readEmailArchive(tx, member, { id: messageId }, batchId))?.message);
               if (!file) {
                 const imap = await imapMailbox(tx);
-                if (canReadMailbox(member, imap)) file = await imapHistory.attachment(tx, workspaceId, imap, member, id);
+                if (canReadMailbox(member, imap)) {
+                  file = await imapHistory.attachment(tx, workspaceId, imap, member, id, canReadArchivedLead(tx, member));
+                }
               }
               return file;
             });

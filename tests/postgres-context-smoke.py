@@ -190,8 +190,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     def copy_auth_before_recovery():
         target = "crm_auth_before_recovery"
-        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
-        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture ALLOW_CONNECTIONS false")
+        run(*psql, "-d", "postgres", "-c",
+            f"REVOKE ALL ON DATABASE {target} FROM PUBLIC, crm_runtime; ALTER DATABASE {target} ALLOW_CONNECTIONS true")
+        restore_native_imap_history(target)
         run(*psql, "-d", target, "-c",
             "INSERT INTO crm.auth_recovery_requests (id,subject_digest,state,created_at,envelope_version,key_id,nonce,tag,ciphertext) "
             "VALUES (gen_random_uuid(),repeat('1',64),'queued',(extract(epoch from now())*1000)::bigint,"
@@ -204,23 +206,40 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O preparo da cópia precisa recusar uma conexão sem exclusividade.") from None
         else:
             raise RuntimeError("A conexão sem exclusividade alterou a autenticação restaurada.")
+        run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {target} TO crm_runtime")
 
-    def verify_imap_history_copy():
+    def restore_native_imap_history(target):
+        tables = ("email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_imap_lead_links")
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
-                   "--table=crm.email_imap_received", "--table=crm.email_imap_history", stdout=subprocess.PIPE).stdout
+                   *(f"--table=crm.{table}" for table in tables),
+                   stdout=subprocess.PIPE).stdout
         markers = (b"Recepcao de validacao", b"cliente@example.test", b"Arquivo de validacao", b"nota.html")
-        if (dump.count(b"INSERT INTO crm.email_imap_received ") != 3 or dump.count(b"INSERT INTO crm.email_imap_history ") != 3
+        inserts = [[row for row in dump.splitlines() if row.startswith(f"INSERT INTO crm.{table} ".encode())] for table in tables]
+        if (list(map(len, inserts)) != [1, 1, 3, 3, 1]
                 or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
             raise RuntimeError("A projeção IMAP divergiu do total cifrado da caixa.")
+        clear = [f"DELETE FROM crm.{table};".encode() for table in reversed(tables)]
+        restore = b"\n".join([b"SET CONSTRAINTS ALL DEFERRED;", *clear, *(row for table in inserts for row in table)]) + b"\n"
+        run(*psql, "-d", target, "--single-transaction", "-f", "-", input=restore, stdout=subprocess.PIPE)
+
+    def verify_imap_history_copy():
         try:
-            run(*psql, "-d", "crm_auth_before_recovery", "-c", "DELETE FROM crm.email_imap_history",
+            run(*psql, "-d", "crm_auth_before_recovery", "-c", "DELETE FROM crm.email_imap_history WHERE linked_contact_id IS NULL",
                 capture_output=True, encoding="utf-8")
         except subprocess.CalledProcessError as error:
             if "email_imap_received_projection_proof" not in error.stderr:
                 raise RuntimeError("A cópia recusou a remoção da projeção por motivo divergente.") from None
         else:
             raise RuntimeError("A cópia IMAP aceitou perder a projeção autenticada.")
+        try:
+            run(*psql, "-d", "crm_auth_before_recovery", "-c", "DELETE FROM crm.email_imap_lead_links",
+                capture_output=True, encoding="utf-8")
+        except subprocess.CalledProcessError as error:
+            if "email_imap_history_lead_link_proof" not in error.stderr:
+                raise RuntimeError("A cópia recusou a remoção do vínculo por motivo divergente.") from None
+        else:
+            raise RuntimeError("A cópia IMAP aceitou perder o vínculo com o contato.")
         print("IMAP PostgreSQL: cópia conservou três projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
 
     def restore_tables():

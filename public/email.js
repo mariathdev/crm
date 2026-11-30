@@ -155,7 +155,7 @@ function renderMessages(focusKey){
 }
 async function fullMessage(message,{signal}={}){
  if(detailsCache.has(message.id))return detailsCache.get(message.id);
- const query=message.archived||message.outbound?new URLSearchParams({accountId:message.accountId,direction:message.direction,
+ const query=message.archived||message.outbound||message.syntheticInbound?new URLSearchParams({accountId:message.accountId,direction:message.direction,
   ...(message.leadId?{leadId:String(message.leadId)}:{unmatched:'1'})}):null;
  const raw=await api('/email/messages/'+encodeURIComponent(message.id)+(query?'?'+query:''),'GET',undefined,{signal});
  const detail=raw.message||raw;if(!signal?.aborted)detailsCache.set(message.id,detail);return detail;
@@ -242,7 +242,7 @@ function matchedEmail(value){
 async function openLinkDialog(message){
  await currentSession();if(!canLinkLead())return;if(linkDialog?.open){linkDialog.focus();return;}
  const dialog=newDialog('Vincular ao lead','Escolha o contato que deve receber este e-mail em seu histórico.','em-link-dialog');linkDialog=dialog;const form=el('form',undefined,'em-dialog-body'),status=el('p',undefined,'em-dialog-feedback');status.hidden=true;status.setAttribute('role','status');form.append(status);dialog.append(form);dialog.showModal();
- if(canCreateLead()&&(!message.archived||message.canCreateLeadArchived)){const create=button('Criar lead deste e-mail',()=>{dialog.close();void openCreateLeadDialog(message);},'em-button em-secondary');const suggestion=el('div',undefined,'em-create-lead-suggestion');suggestion.append(el('p','Ainda não existe um contato para esta pessoa?'),create);form.append(suggestion);}
+ if(canCreateLead()&&((!message.archived&&!message.syntheticInbound)||message.canCreateLeadArchived)){const create=button('Criar lead deste e-mail',()=>{dialog.close();void openCreateLeadDialog(message);},'em-button em-secondary');const suggestion=el('div',undefined,'em-create-lead-suggestion');suggestion.append(el('p','Ainda não existe um contato para esta pessoa?'),create);form.append(suggestion);}
  let leads;
  try{leads=await visibleLeads();if(!dialog.open)return;}catch(error){tell(status,error.message,true);return;}
  if(message.canLinkArchived){
@@ -263,7 +263,7 @@ function contactFromMessage(message){
 }
 async function openCreateLeadDialog(message){
  await currentSession();if(!canCreateLead())return;if(createLeadDialog?.open){createLeadDialog.focus();return;}
- const archived=message.archived===true;
+ const archived=message.archived===true||message.syntheticInbound===true;
  if(archived&&!message.canCreateLeadArchived)return;
  const contact=contactFromMessage(message),dialog=newDialog('Criar lead deste e-mail','Transforme esta conversa em uma oportunidade com o histórico já vinculado.','em-create-lead-dialog');createLeadDialog=dialog;
  const form=el('form',undefined,'em-dialog-body');form.id='email-create-lead-form';form.dataset.permission='email.view leads.create';const status=el('p',undefined,'em-dialog-feedback');status.hidden=true;status.setAttribute('role','status');

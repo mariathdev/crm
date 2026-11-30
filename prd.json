@@ -2421,8 +2421,21 @@
         "Verificar a referência cruzada e preservar a cifra na cópia."
       ],
       "priority": 188,
+      "passes": true,
+      "notes": "Plano 04-102. PostgreSQL 117, vínculo único, endereço exato, carteira e restauro de cinco tabelas com leitura do anexo."
+    },
+    {
+      "id": "MIG-101",
+      "title": "Criar uma ficha a partir do e-mail recebido no PostgreSQL",
+      "description": "Reusar a busca canônica e gravar o contato, a origem e o vínculo na mesma transação.",
+      "acceptanceCriteria": [
+        "Criar pelo leitor e preservar a origem autenticada no funil.",
+        "Repetir e reutilizar contatos permitidos. Recusar endereços ambíguos.",
+        "Recusar perda da origem ou do vínculo na recuperação."
+      ],
+      "priority": 189,
       "passes": false,
-      "notes": "Plano 04-102 em execução. A área de associação usa o histórico PostgreSQL da caixa."
+      "notes": "Plano 04-103 em execução. Usa a caixa IMAP PostgreSQL e a mesma política de carteira."
     }
   ]
 }

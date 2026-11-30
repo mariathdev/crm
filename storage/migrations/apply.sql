@@ -941,3 +941,11 @@ SELECT NOT EXISTS (
   \ir 116-email-imap-message-receipts.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (116, 'email-imap-message-receipts');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 117
+) AS apply_117 \gset
+\if :apply_117
+  \ir 117-email-imap-lead-links.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (117, 'email-imap-lead-links');
+\endif

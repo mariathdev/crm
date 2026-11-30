@@ -583,6 +583,8 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     back = page.get_by_role('button', name='Voltar à lista', exact=True)
                     expect(back).to_be_focused()
                     page.keyboard.press('Tab')
+                    expect(page.get_by_role('button', name='Vincular lead', exact=True)).to_be_focused()
+                    page.keyboard.press('Tab')
                     attachment_link = page.get_by_role('link', name=re.compile('nota.html'))
                     expect(attachment_link).to_be_focused()
                     with page.expect_download() as waiting:
@@ -658,6 +660,44 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     oversized = next(item for item in listing['messages'] if item.get('importStatus') == 'oversized')
                     oversized_detail = api(owner, origin, '/email/messages/' + oversized['id'] + criteria)['message']
                     assert oversized_detail['remoteSize'] == 1100000 and oversized_detail['attachments'] == []
+                    api(owner, origin, '/contact-tools', data={'rows': [
+                        {'nome': 'Contato da recepção', 'email': 'cliente@example.test'},
+                        {'nome': 'Contato de outro endereço', 'email': 'outro-imap@example.test'}
+                    ]})
+                    leads = api(owner, origin, '/workspace-context')['leads']
+                    contact = next(lead for lead in leads if lead['email'] == 'cliente@example.test')
+                    other = next(lead for lead in leads if lead['email'] == 'outro-imap@example.test')
+                    link_path = '/email/messages/' + message_id + '/link'
+                    message.press('Enter')
+                    link_button = page.get_by_role('button', name='Vincular lead', exact=True)
+                    expect(link_button).to_be_visible()
+                    link_button.press('Enter')
+                    link_dialog = page.get_by_role('dialog', name='Vincular ao lead')
+                    expect(link_dialog.get_by_role('button', name='Criar lead deste e-mail')).to_have_count(0)
+                    options = link_dialog.locator('#email-link-lead option')
+                    expect(options).to_have_count(2)
+                    expect(options.nth(1)).to_have_attribute('value', str(contact['id']))
+                    page.keyboard.press('Escape')
+                    expect(link_dialog).to_be_hidden()
+                    api(owner, origin, link_path, 409, data={'leadId': other['id']}, method='PATCH')
+                    cookie = '; '.join(item['name'] + '=' + item['value'] for item in owner.cookies(origin))
+
+                    def link_same_message():
+                        with closing(HTTPSConnection('127.0.0.1', parsed.port, timeout=10, context=ssl._create_unverified_context())) as conn:
+                            conn.request('PATCH', '/api' + link_path, json.dumps({'leadId': contact['id']}),
+                                         {'Host': parsed.netloc, 'Origin': origin, 'Content-Type': 'application/json', 'Cookie': cookie})
+                            result = conn.getresponse()
+                            return result.status, json.loads(result.read())
+
+                    with ThreadPoolExecutor(max_workers=2) as runner:
+                        links = list(runner.map(lambda _: link_same_message(), range(2)))
+                    assert links == [(200, {'message': {'id': message_id, 'leadId': contact['id']}})] * 2
+                    api(owner, origin, link_path, 409, data={'leadId': other['id']}, method='PATCH')
+                    assert api(owner, origin, detail_path)['message']['leadId'] == contact['id']
+                    assert api(owner, origin, '/email/messages' + criteria + '&unmatched=1')['total'] == 2
+                    lead_filter = '?leadId=' + str(contact['id'])
+                    history = api(owner, origin, '/email/messages' + lead_filter)
+                    assert [item['id'] for item in history['messages']] == [message_id]
                 with crm(directory, backend, origin, postgres=True):
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
@@ -672,6 +712,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     expect(mobile_message).to_be_visible()
                     mobile_message.press('Enter')
                     expect(page.get_by_role('heading', name='Recepcao de validacao 1')).to_be_focused()
+                    expect(page.get_by_role('button', name='Abrir lead', exact=True)).to_be_visible()
                     default_name = next(item['name'] for item in api(owner, origin, '/accounts')['workspaces'] if item['id'] == 'default')
                     menu = page.locator('#workspace-menu')
                     page.evaluate("window.openAccountCenter('workspaces')")
@@ -687,6 +728,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
             finally:
                 server.stdin.close()
     print('IMAP PostgreSQL: teclado, texto, anexo, mudança de empresa durante FETCH e leitura offline verificados.')
+    return workspace, detail_path, attachment_path, contact['id']
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
@@ -865,7 +907,8 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
             recipient.close()
 
 
-def check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, current_password):
+def check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, current_password,
+                                  imap_link):
     subprocess.run(['node', 'server.js', '--prepare-demo-auth-recovery'], env=environment, cwd=ROOT,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     admin_file = directory / 'setup-private' / 'first-access.txt'
@@ -911,7 +954,7 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
 
             check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
                                           admin_access['mfa'], admin_token, link.group(1), original_admin, current_password,
-                                          staged_invite, invitation['id'], pending, sink, certificate)
+                                          staged_invite, invitation['id'], pending, sink, certificate, imap_link)
 
             with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
                 page.goto(link.group(), wait_until='domcontentloaded')
@@ -969,7 +1012,7 @@ while (true) {
 
 def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
                                   challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
-                                  invitation_id, pending_invitations, sink, certificate):
+                                  invitation_id, pending_invitations, sink, certificate, imap_link):
     with TemporaryDirectory(prefix='crm-before-recovery-') as temp:
         restored = Path(temp)
         config = write_fixture_database_configuration(directory, restored, 'crm_auth_before_recovery')
@@ -983,10 +1026,11 @@ def check_restored_authentication(browser, origin, directory, backend, environme
         for expected, invitations in ((2, pending_invitations), (0, 0)):
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
-            assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
-                                                  'authenticationPrepared': True,
-                                                  'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
-                                                           'earlierGenerations': 0, 'verifiedMessages': 3}}
+            report = json.loads(result.stdout)
+            assert report == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
+                              'authenticationPrepared': True,
+                              'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
+                                       'earlierGenerations': 0, 'verifiedMessages': 3}}, report
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
@@ -1010,6 +1054,12 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                 assert len(api(owner, origin, '/auth/mfa/credentials')['credentials']) == 1 and len(sink.messages) == 2
                 reviewed = next(item for item in api(owner, origin, '/team/invitations')['invitations'] if item['id'] == invitation_id)
                 assert reviewed['status'] == 'revoked' and reviewed['deliveryStatus'] == 'sent'
+                workspace, detail_path, attachment_path, contact_id = imap_link
+                api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+                assert api(owner, origin, detail_path)['message']['leadId'] == contact_id
+                attachment = owner.request.get(origin + '/api' + attachment_path, ignore_https_errors=True)
+                assert attachment.ok and attachment.body() == b'<h1>Arquivo de validacao</h1>'
+                api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
         finally:
             stale.close()
             owner.clear_cookies()
@@ -1382,9 +1432,9 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_outbound_email(origin, directory, backend, owner, page)
         check_postgres_workflow_resume(origin, directory, backend, owner, page, new_password)
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
-        check_postgres_imap_inbox(origin, directory, backend, owner, page)
+        imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
-        check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password)
+        check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:
         owner.close()
 

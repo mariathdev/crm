@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 180
-  completed_plans: 178
+  total_plans: 181
+  completed_plans: 179
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração PostgreSQL)
-Plan: 04-102 · vínculo da recepção IMAP ao contato
+Plan: 04-103 · criar contato pela recepção IMAP
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-10, 07-01 a 07-21 e 08-01 a 08-09 têm verificação registrada.
 
-Last activity: 2026-11-30 — Execução e recuperação exigem PostgreSQL por padrão. O corte e a caracterização explícita passaram.
+Last activity: 2026-11-30 — Mensagem IMAP vinculada à ficha e reaberta com anexo após a restauração lógica.
 
 ## Próxima sessão
 
