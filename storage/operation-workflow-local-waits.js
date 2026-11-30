@@ -11,6 +11,7 @@ const scope = (workspaceId,{commandId,id,revision,leadId,actorId,queuedAt,dueAt,
   workspaceId,purpose:'operation-workflow-local-wait',
   recordId:JSON.stringify([commandId,id,revision,leadId,actorId,queuedAt,dueAt,state,closedAt])
 });
+const waitDetails = ({ tags, stage, branching }) => ({ version: branching ? 2 : 1, tags, stage });
 
 export function createOperationWorkflowLocalWaits(keyProvider) {
   const encryption = createRecordEncryption(keyProvider);
@@ -18,9 +19,9 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
   async function open(workspaceId,row) {
     if(!row)return null;
     const value=await encryption.open(scope(workspaceId,row),row);
-    if(value.version!==1||typeof value.tags!=='boolean'||typeof value.stage!=='boolean'||!(value.tags||value.stage)
+    if(![1,2].includes(value.version)||typeof value.tags!=='boolean'||typeof value.stage!=='boolean'||!(value.tags||value.stage)
       ||!Number.isSafeInteger(Number(row.dueAt))||!['pending','applied','blocked'].includes(row.state))throw invalid();
-    return { ...row,tags:value.tags,stage:value.stage };
+    return { ...row,tags:value.tags,stage:value.stage,branching:value.version===2 };
   }
 
   return {
@@ -36,7 +37,7 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
         ORDER BY queued_at DESC,command_id DESC LIMIT 1`,[workspaceId,id,revision,leadId,actorId]);
       return row?.command_id??null;
     },
-    async enqueue(tx,workspaceId,requested,{tags,stage,seconds},now) {
+    async enqueue(tx,workspaceId,requested,{tags,stage,branching=false,seconds},now) {
       if(!Number.isSafeInteger(seconds)||seconds<1||seconds>604800||typeof tags!=='boolean'||typeof stage!=='boolean'||!(tags||stage))throw invalid();
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
         [JSON.stringify(['operation-workflow-target-wait',workspaceId,requested.id,requested.revision,requested.leadId,requested.actorId])]);
@@ -45,11 +46,12 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
       [workspaceId,requested.id,requested.revision,requested.leadId,requested.actorId]);
       if(existing){
         const active=await open(workspaceId,existing);
-        if(active.tags!==tags||active.stage!==stage||Number(active.dueAt)-Number(active.queuedAt)!==seconds*1000)throw invalid();
+        if(active.tags!==tags||active.stage!==stage||active.branching!==branching
+          ||Number(active.dueAt)-Number(active.queuedAt)!==seconds*1000)throw invalid();
         throw new RequestError(409,'Esta conversa já tem uma espera pendente nesta revisão do fluxo.');
       }
       const row={...requested,queuedAt:String(now),dueAt:String(now+seconds*1000),state:'pending',closedAt:null};
-      const {version,keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),{version:1,tags,stage});
+      const {version,keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),waitDetails({tags,stage,branching}));
       await tx.query(`INSERT INTO crm.operation_workflow_local_waits
         (workspace_id,command_id,workflow_id,workflow_revision,contact_id,actor_user_id,queued_at,due_at,state,
           envelope_version,key_id,nonce,tag,ciphertext)
@@ -73,9 +75,7 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
     async resolve(tx,workspaceId,pending,state,now) {
       if(!['applied','blocked'].includes(state)||pending.state!=='pending'||now<Number(pending.dueAt))throw invalid();
       const row={...pending,state,closedAt:String(now)};
-      const {keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),{
-        version:1,tags:pending.tags,stage:pending.stage
-      });
+      const {keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),waitDetails(pending));
       const {rowCount}=await tx.query(`UPDATE crm.operation_workflow_local_waits SET
         state=$3,closed_at=$4,key_id=$5,nonce=$6,tag=$7,ciphertext=$8,next_attempt_at=NULL
         WHERE workspace_id=$1 AND command_id=$2 AND state='pending'`,

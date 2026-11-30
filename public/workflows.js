@@ -743,9 +743,10 @@ function renderTrigger() {
  if(flow.nativeDraft){
   const plan=localWorkflowPlan(flow.graph);
   const canEffect=capability=>Boolean(window.crmAccess?.can(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
-  if (canEditFlow() && flow.trigger.type==='manual' && plan?.connected && plan.fieldsComplete && plan.paths.some(({tags, stage})=>
-    (!tags||canEffect('tags.manage')) && (!stage||canEffect('leads.edit')))) {
-   renderLocalRun(plan);
+  const canRunPath=({tags, stage})=>(!tags||canEffect('tags.manage')) && (!stage||canEffect('leads.edit'));
+  if (canEditFlow() && flow.trigger.type==='manual' && plan?.connected && plan.fieldsComplete
+    && plan.paths.some(canRunPath)) {
+   renderLocalRun(plan,plan.paths.every(canRunPath));
   } else {
    inspector.append(make('p', 'O gatilho fica salvo no rascunho. A execução automática está pausada.', 'wf-inspector-help'));
   }
@@ -767,7 +768,7 @@ function renderTrigger() {
  if (flow.trigger.type === 'manual') { const lead = selectInput([['', 'Escolha uma conversa'], ...leads.map(item => [String(item.id), item.name + (item.channel === 'demo' ? ' · teste' : '')])], ''); const run = button('Iniciar nesta conversa', async () => { if (!lead.value) return notify('Selecione uma conversa.', true); if (dirty) return notify('Salve suas alterações antes de iniciar uma execução real.', true); if (!window.confirm('Iniciar este fluxo na conversa selecionada? Os blocos poderão enviar mensagens e executar integrações.')) return; run.disabled = true; try { await api('/workflows/' + flow.id + '/run', 'POST', { leadId: Number(lead.value) }); notify('Execução iniciada. Acompanhe em Histórico.'); } catch (error) { notify(error.message, true); } finally { run.disabled = false; } }, 'wf-outline-button'); inspector.append(field('Execução manual', lead), run); }
  inspector.append(make('p', 'Fluxos novos começam como rascunho. Ative e salve quando todos os caminhos estiverem revisados.', 'wf-inspector-help'));
 }
-function renderLocalRun({paths, condition, delay}) {
+function renderLocalRun({paths, condition, delay},canSchedule) {
  const runFlow = flow;
  const eligible = leads.filter(item => item.channel === 'demo' && item.created_source === 'postgres:demo');
  if (!eligible.length) {
@@ -776,17 +777,18 @@ function renderLocalRun({paths, condition, delay}) {
  }
  const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
  const hasWait=delay!==null;
- const startLabel=hasWait?'Agendar automação':condition||paths[0].stage?'Executar fluxo':'Executar etiquetas';
+ const receiptOnly=hasWait&&!canSchedule;
+ const startLabel=receiptOnly?'Conferir execução':hasWait?'Agendar automação':condition||paths[0].stage?'Executar fluxo':'Executar etiquetas';
  const endpoint='/workflows/'+runFlow.id+'/run';
  const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({leadId,version:runFlow.version}))).receipt;
  let checking=false;
  const run = button(startLabel, async () => {
   if (!lead.value) return notify('Selecione uma conversa.', true);
-  if (dirty&&!checking) return notify('Salve as alterações antes de executar o fluxo.', true);
+  if (dirty&&!checking&&!receiptOnly) return notify('Salve as alterações antes de executar o fluxo.', true);
   run.disabled = true;
   lead.disabled = true;
   try {
-   const result=checking ? await readReceipt(lead.value)
+   const result=checking||receiptOnly ? await readReceipt(lead.value)
      : await writeDraft(endpoint,'POST',{leadId:Number(lead.value),version:runFlow.version});
    const {tagSteps,stageChanged,waiting,blocked,dueAt}=result??{};
    if(waiting){

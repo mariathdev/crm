@@ -30,9 +30,6 @@ def verify_case(page, login, email, password, width, wait, condition):
          "next": "stop", "x": 500, "y": 270},
         {"id": "stop", "type": "stop", "x": 780, "y": 340},
     ]}
-    if wait:
-        graph["start"] = "espera"
-        graph["nodes"].insert(0, {"id": "espera", "type": "delay", "seconds": 5, "next": "tag"})
     takes_stage = not condition or width >= 500
     expected_label = label
     if condition:
@@ -42,6 +39,10 @@ def verify_case(page, login, email, password, width, wait, condition):
         graph["nodes"].append({"id": "alternativa", "type": "tag", "label": label + "-alt", "next": "stop"})
         if not takes_stage:
             expected_label = label + "-alt"
+    if wait:
+        next_step = graph["start"]
+        graph["start"] = "espera"
+        graph["nodes"].insert(0, {"id": "espera", "type": "delay", "seconds": 5, "next": next_step})
     draft = page.request.post(origin + "/api/workflows",
                               data={"name": label, "trigger": {"type": "manual"}, "graph": graph},
                               headers={**headers, "Idempotency-Key": str(uuid4())})
@@ -81,11 +82,11 @@ def verify_case(page, login, email, password, width, wait, condition):
         deadline = monotonic() + 12
         while monotonic() < deadline:
             current = page.request.get(lead_url)
-            if current.ok and current.json()["lead"]["stage"] == stage_id:
+            if current.ok and expected_label in current.json()["lead"]["labels"]:
                 break
             sleep(.25)
         else:
-            raise AssertionError("A etapa não foi aplicada após o prazo da espera.")
+            raise AssertionError("Os efeitos não foram aplicados após o prazo da espera.")
         page.reload()
         page.evaluate("() => window.openWorkflowStudio()")
         page.get_by_role("button", name="Rascunhos", exact=True).click()
@@ -102,7 +103,7 @@ def verify_case(page, login, email, password, width, wait, condition):
     assert lead["labels"].count(expected_label) == 1
     if condition:
         assert (label + "-alt" if takes_stage else label) not in lead["labels"]
-    mode = "espera, " if wait else "condição, " if condition else ""
+    mode = ("espera, " if wait else "") + ("condição, " if condition else "")
     print(f"{width}px, teclado, {mode}recibo reusado e efeitos confirmados.")
 
 
@@ -113,6 +114,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--wait", action="store_true", help="inclui espera persistida antes da etapa e da etiqueta")
     mode.add_argument("--condition", action="store_true", help="escolhe caminhos distintos com base na etapa atual")
+    mode.add_argument("--branch-wait", action="store_true", help="avalia a condição ao fim da espera")
     args = parser.parse_args()
     _, login, email, password = args.login_file.read_text(encoding="utf-8").splitlines()
     address = urlsplit(login)
@@ -124,7 +126,8 @@ def main():
         browser = playwright.chromium.launch(channel=args.channel)
         for width in (1440, 390):
             page = browser.new_page(viewport={"width": width, "height": 900}, is_mobile=width < 500, has_touch=width < 500)
-            verify_case(page, login, email, password, width, args.wait, args.condition)
+            verify_case(page, login, email, password, width, args.wait or args.branch_wait,
+                        args.condition or args.branch_wait)
             page.close()
         browser.close()
 

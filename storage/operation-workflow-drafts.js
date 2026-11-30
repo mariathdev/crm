@@ -106,6 +106,11 @@ function requireLocalEffects(member, { tags, stage }) {
 }
 const waitResult=wait=>({commandId:wait.commandId,waiting:true,dueAt:new Date(Number(wait.dueAt)).toISOString()});
 
+function waitCoversEffects(wait, { tags, stage }) {
+  if (wait.branching) return (!tags || wait.tags) && (!stage || wait.stage);
+  return wait.tags === tags && wait.stage === stage;
+}
+
 export function createOperationWorkflowDrafts(keyProvider) {
   const encryption = createRecordEncryption(keyProvider);
   const waits = createOperationWorkflowLocalWaits(keyProvider);
@@ -156,14 +161,14 @@ export function createOperationWorkflowDrafts(keyProvider) {
         if(saved.waitCommandId){
           const evidence=await waits.read(tx,workspaceId,saved.waitCommandId);
           if(evidence?.state!=='applied'||Object.keys(requested).some(key=>evidence[key]!==requested[key])
-            ||evidence.tags!==(saved.labelRevision!==null)||evidence.stage!==saved.stageStep)throw invalid();
+            ||!waitCoversEffects(evidence,{tags:saved.labelRevision!==null,stage:saved.stageStep}))throw invalid();
         }
         return { commandId, ...(await encryption.open(localRunContext(workspaceId, saved), saved)) };
       }
       const waiting=pending??await waits.read(tx,workspaceId,commandId);
       if(waiting){
         if(Object.keys(requested).some(key=>waiting[key]!==requested[key]))throw conflict();
-        requireLocalEffects(member,waiting);
+        if(!pending)requireLocalEffects(member,waiting);
         if(waiting.state==='blocked'&&!pending)return {commandId,blocked:true,completedAt:new Date(Number(waiting.closedAt)).toISOString()};
         if(waiting.state!=='pending')throw invalid();
         if(!pending)return waitResult(waiting);
@@ -176,19 +181,20 @@ export function createOperationWorkflowDrafts(keyProvider) {
       const draft = decodeDetails(await open(workspaceId, row));
       const plan = draft.trigger.type === 'manual' ? localWorkflowPlan(draft.graph) : null;
       if (!plan) throw new RequestError(409,
-        'Use uma espera ou condição inicial, com até dez etiquetas e uma etapa em cada caminho.');
+        'Use espera e condição no início, com até dez etiquetas e uma etapa em cada caminho.');
       validateGraph(draft.graph);
       if (!plan.fieldsComplete) throw new RequestError(400, 'Informe etiquetas válidas no fluxo.');
       const { condition, delay, paths } = plan;
-      const { steps, tagSteps, tags, stage: stageStep } = paths[condition && !conditionMatches(condition, lead, {}) ? 1 : 0];
-      const rights = { tags, stage: stageStep };
-      requireLocalEffects(member,rights);
+      const queueRights = { tags: paths.some(path => path.tags), stage: paths.some(path => path.stage) };
       if(delay!==null&&!pending){
-        const wait=await waits.enqueue(tx,workspaceId,requested,{...rights,seconds:delay},Date.now());
+        requireLocalEffects(member,queueRights);
+        const wait=await waits.enqueue(tx,workspaceId,requested,{...queueRights,branching:Boolean(condition),seconds:delay},Date.now());
         return waitResult(wait);
       }
-      if(pending&&(delay===null||pending.tags!==rights.tags||pending.stage!==rights.stage
+      if(pending&&(delay===null||pending.branching!==Boolean(condition)||pending.tags!==queueRights.tags||pending.stage!==queueRights.stage
         ||Number(pending.dueAt)-Number(pending.queuedAt)!==delay*1000))throw invalid();
+      const { steps, tagSteps, tags, stage: stageStep } = paths[condition && !conditionMatches(condition, lead, {}) ? 1 : 0];
+      requireLocalEffects(member,{tags,stage:stageStep});
       let tagIndex=0,stageRevision=null;
       for (const step of steps) {
         if(step.type==='stage')stageRevision=await moveStage(step,commandId);

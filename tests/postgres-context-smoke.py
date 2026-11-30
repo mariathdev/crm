@@ -325,9 +325,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         stage_wait_receipts = [line for line in dump.splitlines(keepends=True)
                                if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                                and line.split(b", ", 6)[1] in applied_waits
-                               and line.split(b", ", 6)[5] == b"NULL"]
-        if len(applied_waits) != 2 or len(stage_wait_receipts) != 1:
-            raise RuntimeError("A cópia precisa conter duas esperas aplicadas, uma sem etiquetas.")
+                               and line.split(b", ", 6)[5] == b"NULL"
+                               and line.rsplit(b", ", 2)[1] == b"NULL"]
+        if len(applied_waits) < 2 or not stage_wait_receipts:
+            raise RuntimeError("A cópia precisa conter esperas aplicadas, inclusive a etapa mantida.")
         stage_wait_receipt = stage_wait_receipts[0]
         stage_wait = applied_waits[stage_wait_receipt.split(b", ", 2)[1]]
         for removed, constraint in ((stage_wait_receipt,b"operation_workflow_local_wait_result_fk"),

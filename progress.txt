@@ -985,3 +985,6 @@ O primeiro checkpoint restaurou e repetiu a importação congelada. O segundo re
 
 2026-11-30 | Fase 8 em paralelo | REL-06 aceito
 O Compose padrão passou a selecionar zero serviços da versão antiga. A caracterização histórica usa o perfil e o serviço legacy-preview. Os perfis PostgreSQL e HTTPS histórico foram conferidos. A prévia antiga na porta 4183 foi parada com o volume preservado. A porta 4211 roda a revisão 91e5aa1, migração 091, login 200, prontidão 204 e zero descritores SQLite abertos pelo servidor. Próxima ação. Retomar uma espera e escolher o efeito com os dados e as permissões atuais.
+
+2026-11-30 | Fase 4 e MIG-73 | MIG-78 aceito
+O agendamento cifrado guarda as capacidades dos caminhos e mantém compatibilidade com o formato anterior. Após reinício, o estado atualizado indicou a etapa permitida e a tentativa cujo efeito perdeu a permissão ficou bloqueada. O corte passou 15 verificações e recuperou o recibo do mesmo ator com os direitos do efeito persistido. O Chromium em duas larguras fez escolhas distintas, recuperou a resposta perdida e consultou depois de recarregar. A revisão independente conferiu os formatos, a troca rejeitada de prazo e empresa e a reautorização. Próxima ação. Provisionar a massa inicial e o primeiro acesso de uma prévia nova direto no PostgreSQL.

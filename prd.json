@@ -1799,6 +1799,19 @@
       "priority": 140,
       "passes": true,
       "notes": "Plano 08-05. Prévia principal 4211 na revisão 91e5aa1, migração 091, login 200, prontidão 204 e zero descritores legados."
+    },
+    {
+      "id": "MIG-78",
+      "title": "Escolher um caminho com o estado do PostgreSQL após uma espera",
+      "description": "Persistir as capacidades do agendamento e reautorizar o efeito selecionado na retomada.",
+      "acceptanceCriteria": [
+        "Agendar, editar a conversa, reiniciar e aplicar o efeito que corresponde ao estado atualizado.",
+        "Bloquear o efeito cujo direito foi revogado e preservar a repetição dos recibos anteriores.",
+        "Recuperar o recibo autenticado com os direitos daquele efeito e confirmar as jornadas no navegador."
+      ],
+      "priority": 141,
+      "passes": true,
+      "notes": "Plano 04-80. Corte integrado 15, Chromium 1440 e 390 px e revisão independente de formatos de envelope e reautorização."
     }
   ]
 }

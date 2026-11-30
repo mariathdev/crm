@@ -34,6 +34,7 @@ import { createCompanyProfileRepository } from '../storage/company-profiles.js';
 import { createCompanyMaterialRepository } from '../storage/company-materials.js';
 import { createCompanyArchive } from '../storage/company-archive.js';
 import { createOperationCompanyProfile } from '../storage/operation-company-profile.js';
+import { createOperationWorkflowDrafts } from '../storage/operation-workflow-drafts.js';
 import { planLegacyCompanyProfile } from '../storage/legacy-company-profile.js';
 import { createOperationTaskRepository } from '../storage/operation-tasks.js';
 import { createOperationAlertRepository } from '../storage/operation-alerts.js';
@@ -2487,10 +2488,24 @@ async function exerciseConditionalWorkflow(api, cookie, password) {
 async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},stageId}) {
   const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
   const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
-  const rights=['automations.manage','leads.view','leads.view_all','tags.manage'];
+  const rights=['automations.manage','leads.view','leads.view_all','tags.manage','leads.edit'];
   assert.equal((await grant(rights)).status,200);
   const actor=await api('/api/auth/login',{email:readerEmail,password});
   assert.equal(actor.status,200,actor.body);
+  const opened = await api('/api/demo/inbound', { name: 'Condição na espera PostgreSQL',
+    address: 'condicao-espera-fixture', body: 'Entrada sintética.' }, cookie);
+  assert.equal(opened.status, 201, opened.body);
+  const { id: conditionalLeadId } = JSON.parse(opened.body);
+  const conditionalLeadPath = '/api/leads/' + conditionalLeadId;
+  const initial = JSON.parse((await api(conditionalLeadPath, undefined, cookie)).body).lead;
+  const [conditionalStageId] = initial.pipelineStages.find(([id]) => id !== initial.stage);
+  const marker = 'Marcador após agendar';
+  const fallback = 'Etiqueta que exige permissão';
+  const branch = value => [
+    { id: 'condition', type: 'condition', field: 'tag', operator: 'exists', value, yes: 'stage', no: 'tag' },
+    { id: 'stage', type: 'stage', stageId: conditionalStageId },
+    { id: 'tag', type: 'tag', label: fallback }
+  ];
   const entries={};
   const shapes=[
     ['accepted',[{id:'tag',type:'tag',label:'Etiqueta após reiniciar 091'}]],
@@ -2498,18 +2513,21 @@ async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},sta
     ['obsolete',[{id:'tag',type:'tag',label:'Etiqueta de revisão retirada'}]],
     ['revoked',[{id:'tag',type:'tag',label:'Etiqueta de ator revogado'}]],
     ['invalid',[{id:'tag',type:'tag',label:'Etiqueta da tentativa revertida',next:'stage'},
-      {id:'stage',type:'stage',stageId:'etapa-invalida-091'}]]
+      {id:'stage',type:'stage',stageId:'etapa-invalida-091'}]],
+    ['branchMoved', branch(marker)],
+    ['branchBlocked', branch('Marcador ausente')]
   ];
   for(const [key,nodes] of shapes){
+    const conditional = key.startsWith('branch');
     const draft=await api('/api/workflows',{name:'Espera sintética '+key,trigger:{type:'manual'},
-      graph:{start:'wait',nodes:[{id:'wait',type:'delay',seconds:6,next:nodes[0].id},...nodes]}},
+      graph:{start:'wait',nodes:[{id:'wait',type:'delay',seconds:conditional?9:6,next:nodes[0].id},...nodes]}},
     cookie,{'Idempotency-Key':randomUUID()});
     assert.equal(draft.status,201,draft.body);
     const {id,version}=JSON.parse(draft.body).flow;
-    entries[key]={id,input:{leadId,version},commandId:randomUUID(),path:'/api/workflows/'+id+'/run'};
+    entries[key]={id,input:{leadId:conditional?conditionalLeadId:leadId,version},commandId:randomUUID(),path:'/api/workflows/'+id+'/run'};
   }
   for(const [key,entry] of Object.entries(entries)){
-    const active=key==='revoked'?actor.cookie:cookie;
+    const active=key==='revoked'||key.startsWith('branch')?actor.cookie:cookie;
     const submit=(commandId)=>api(entry.path,entry.input,active,{'Idempotency-Key':commandId});
     const accepted=await submit(entry.commandId);
     assert.equal(accepted.status,202,accepted.body);
@@ -2533,23 +2551,35 @@ async function prepareLocalWorkflowWaits(api,cookie,password,{input:{leadId},sta
   const retired=await api('/api/workflows/'+entries.obsolete.id+'?drafts=1',{version:entries.obsolete.input.version},cookie,
     {'Idempotency-Key':randomUUID()},'DELETE');
   assert.equal(retired.status,200,retired.body);
-  assert.equal((await grant(rights.filter(value=>value!=='tags.manage'))).status,200);
-  return {entries,reader};
+  const changed = await api(conditionalLeadPath, { label: { action: 'add', value: marker } }, cookie, {}, 'PATCH');
+  assert.equal(changed.status, 200, changed.body);
+  const partialRights = rights.filter(value => value !== 'tags.manage');
+  assert.equal((await grant(partialRights)).status, 200);
+  const partialActor = await api('/api/auth/login', { email: readerEmail, password });
+  assert.equal(partialActor.status, 200, partialActor.body);
+  const nextSchedule = await api(entries.branchMoved.path, entries.branchMoved.input, partialActor.cookie,
+    { 'Idempotency-Key': randomUUID() });
+  assert.equal(nextSchedule.status, 403, nextSchedule.body);
+  return {entries,reader,conditionalLeadPath,conditionalStageId,fallback,partialRights};
 }
 
-async function verifyWorkflowWaitRestart({dataDirectory,pool,password,fixture:{entries,reader}}) {
-  const expectedStates=[entries.accepted.commandId,entries.stageOnly.commandId].sort();
+async function verifyWorkflowWaitRestart({dataDirectory,pool,password,
+  fixture:{entries,reader,conditionalLeadPath,conditionalStageId,fallback}}) {
+  const expectedStates=[entries.accepted.commandId,entries.stageOnly.commandId,entries.branchMoved.commandId].sort();
   const read=()=>withWorkspaceTransaction(pool,'default',async tx=>(await tx.query(`
     SELECT command_id,state FROM crm.operation_workflow_local_waits WHERE command_id=ANY($1::uuid[])`,
   [Object.values(entries).map(value=>value.commandId)])).rows);
   const before=await read();
-  assert.equal(before.length,5);
+  assert.equal(before.length,Object.keys(entries).length);
   assert.ok(before.some(row=>row.command_id===entries.accepted.commandId&&row.state==='pending'));
+  assert.ok(before.some(row=>row.command_id===entries.branchMoved.commandId&&row.state==='pending'));
   await withServer(dataDirectory,null,async api=>{
     await until(async()=>(await read()).every(row=>row.state!=='pending'),13000);
     const rows=await read();
     assert.deepEqual(rows.filter(row=>row.state==='applied').map(row=>row.command_id).sort(),expectedStates);
-    assert.equal(rows.filter(row=>row.state==='blocked').length,3);
+    const blocked = rows.filter(row=>row.state==='blocked').map(row=>row.command_id);
+    assert.equal(blocked.length,4);
+    assert.ok(blocked.includes(entries.branchBlocked.commandId));
     const {cookie}=await api('/api/auth/login',{email:ownerEmail,password});
     const replay=entry=>api(entry.path,entry.input,cookie,{'Idempotency-Key':entry.commandId});
     const accepted=await replay(entries.accepted);
@@ -2573,6 +2603,18 @@ async function verifyWorkflowWaitRestart({dataDirectory,pool,password,fixture:{e
     const {labels}=JSON.parse(result.body).lead;
     assert.equal(labels.filter(label=>label==='Etiqueta após reiniciar 091').length,1);
     assert.ok(!labels.some(label=>['Etiqueta de revisão retirada','Etiqueta de ator revogado','Etiqueta da tentativa revertida'].includes(label)));
+    const actor = await api('/api/auth/login', { email: readerEmail, password });
+    const moved = entries.branchMoved;
+    const status = await api(moved.path + '?' + new URLSearchParams(moved.input), undefined, actor.cookie);
+    assert.equal(status.status, 200, status.body);
+    moved.receipt = JSON.parse(status.body).receipt;
+    assert.equal(moved.receipt.stageChanged, true);
+    assert.equal(moved.receipt.tagSteps, 0);
+    const post = await api(moved.path, moved.input, actor.cookie, { 'Idempotency-Key': moved.commandId });
+    assert.deepEqual(JSON.parse(post.body), moved.receipt);
+    const conditional = JSON.parse((await api(conditionalLeadPath, undefined, cookie)).body).lead;
+    assert.equal(conditional.stage, conditionalStageId);
+    assert.equal(conditional.labels.includes(fallback), false);
     assert.equal((await api('/api/team/'+reader.id,{permissions:reader.permissions},cookie,{},'PATCH')).status,200);
     for(const [key,{id,input:{version}}] of Object.entries(entries)){
       if(key==='obsolete')continue;
@@ -3341,6 +3383,15 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const waitReplay=await api(waited.path,waited.input,signed.cookie,{...headers,'Idempotency-Key':waited.commandId});
       assert.equal(waitReplay.status,200,waitReplay.body);
       assert.deepEqual(JSON.parse(waitReplay.body),waited.receipt);
+      const { reader: waitActor, partialRights, entries: waitEntries } = workflowDraftWrites.waits;
+      const branch = waitEntries.branchMoved;
+      const workflowRepository = createOperationWorkflowDrafts(fixtureKeys(configuration.secret, directory));
+      const rejectEffect = () => assert.fail('A leitura do recibo restaurado tentou aplicar um efeito.');
+      const finalReceipt = await withWorkspaceTransaction(recovered, 'default', tx =>
+        workflowRepository.runLocalInTransaction(tx, 'default', { id: waitActor.id, permissions: partialRights },
+          { id: branch.id, ...branch.input, commandId: branch.commandId },
+          { editLabels: rejectEffect, moveStage: rejectEffect }, { replayOnly: true }));
+      assert.deepEqual(finalReceipt, branch.receipt);
       await verifyNativeSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,savedReplyWrites);
       await verifySavedReplySimulation((path,body,cookie)=>api(path,body,cookie,headers),
         signed.cookie,workflowDraftWrites.saved.id,emailArchive.savedReplies.text);
