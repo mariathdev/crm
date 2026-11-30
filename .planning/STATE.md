@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 120
-  completed_plans: 120
+  total_plans: 121
+  completed_plans: 121
   percent: 100
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-14, 06-01 a 06-03, 07-01 a 07-09 e 08-01 a 08-03 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-14, 06-01 a 06-03, 07-01 a 07-10 e 08-01 a 08-03 têm verificação local.
 
-Last activity: 2026-11-30 — a prova SMTP isolada confirmou estados de aceite, recusa e resultado inconclusivo do encaminhador.
+Last activity: 2026-11-30 — a carga PostgreSQL assimétrica confirmou 540 respostas e isolamento da caixa em duas empresas.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência, a caixa persiste intervenções e origem e a automação manual aplica etiquetas. O dashboard usa eventos, respostas e sessões nativas. A operação tem eventos correlacionados de perda e recuperação. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e alimenta a exportação autorizada da Central. Os demais efeitos de automação, históricos externos, reindexação ampla de endereços antigos, transportes de e-mail e corte da VPS continuam pendentes. A próxima sessão verifica carga assimétrica em duas empresas. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência, a caixa persiste intervenções e origem e a automação manual aplica etiquetas. O dashboard usa eventos, respostas e sessões nativas. A operação tem eventos correlacionados de perda e recuperação e verificou carga de duas empresas com SSE e quadros isolados. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e alimenta a exportação autorizada da Central. Os demais efeitos de automação, históricos externos, reindexação ampla de endereços antigos, transportes de e-mail e corte da VPS continuam pendentes. A próxima sessão vincula a execução do CI ao manifesto do candidato. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

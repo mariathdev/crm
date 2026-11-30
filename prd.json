@@ -1656,6 +1656,19 @@
       "priority": 129,
       "passes": true,
       "notes": "Plano 06-03. Três verificações MIME, onze conversas SMTP e revisão independente. Confirmação externa pendente."
+    },
+    {
+      "id": "OPS-13",
+      "title": "Conferir isolamento de empresas sob carga assimétrica",
+      "description": "Exercitar sessões, eventos, recibos e quadros em dois contextos da prévia PostgreSQL.",
+      "acceptanceCriteria": [
+        "Manter duas assinaturas SSE e conferir que cada escrita de controle atualiza somente a própria empresa.",
+        "Comparar os quadros das duas empresas durante a carga, com repetições de envio e indicadores.",
+        "Registrar p95 e erros por empresa na prévia descartável."
+      ],
+      "priority": 130,
+      "passes": true,
+      "notes": "Plano 07-10. 540 operações em 13,526 s e zero erros. Os limites comerciais de volume continuam pendentes."
     }
   ]
 }
