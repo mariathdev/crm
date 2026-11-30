@@ -789,3 +789,11 @@ SELECT NOT EXISTS (
   \ir 097-inbox-contact-first-sales.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (97, 'inbox-contact-first-sales');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 98
+) AS apply_098 \gset
+\if :apply_098
+  \ir 098-operation-calendar-ics.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (98, 'operation-calendar-ics');
+\endif

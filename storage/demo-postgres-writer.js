@@ -148,6 +148,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_calendar_ics_keys LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notification_reads LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
@@ -460,6 +461,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path)
         || /^\/api\/calendars\/[^/]{1,6144}\/export$/.test(path)
         || /^\/api\/calendar-events(?:\/[^/]{1,6144}(?:\/export)?)?$/.test(path))) return;
+      if (method === 'POST' && /^\/api\/calendars\/[a-f0-9-]{36}\/import$/.test(path)) return;
       if (method === 'POST' && path === '/api/calendars') return;
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendars\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/calendar-events') return;
@@ -1113,7 +1115,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (!query) return calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
             const rights = calendarEventRights(tx, member);
             if (query.id) {
-              const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights);
+              const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights, { includeIcsUid });
               if (event) return [event];
             }
             const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid });
@@ -1147,11 +1149,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const calendar = local ?? archived;
             if (!calendar) throw new RequestError(404, 'Agenda indisponível para este acesso.');
             const query = { calendarId, from, to };
-            const events = local ? await calendarEvents.listInTransaction(tx, workspaceId, query, rights)
+            const events = local ? await calendarEvents.listInTransaction(tx, workspaceId, query, rights, { includeIcsUid:true })
               : await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid:true });
             if (events.length > 500) throw new RequestError(422, 'O período tem mais de 500 compromissos visíveis. Escolha um período menor.');
             return { name:calendar.name, events };
           }, { readOnlySnapshot:true });
+        },
+        importCalendarIcs(calendarId, content, requireActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireActor(tx);
+            return calendarEvents.importIcsInTransaction(tx, workspaceId, member, calendarId, content, calendarEventRights(tx, member));
+          });
         },
         mutateCalendar(command, requireActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {

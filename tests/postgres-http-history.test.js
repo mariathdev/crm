@@ -1798,6 +1798,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.match(blockedCalendarReturn.stderr, /DEMO_CALENDAR_RETURN_UNAVAILABLE/);
   const eventWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeEventWrites(api, pool, password, provisioned.id), { demoWriter: true }));
+  const icsWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
+    exerciseNativeIcsImports(api,pool,password,provisioned.id), { demoWriter:true }));
   const taskWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeTaskWrites(api, pool, password, emailArchive.task), { demoWriter: true }));
   const blockedTaskReturn = await runConfiguredRollback(dataDirectory);
@@ -1881,7 +1883,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
       inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
-      routing, routingDraft, firstSaleLead });
+      routing, routingDraft, firstSaleLead, icsWrites });
   }
 }
 
@@ -3302,6 +3304,73 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
   return saved;
 }
 
+async function exerciseNativeIcsImports(api,pool,password,peerId) {
+  const owner=await api('/api/auth/login',{email:ownerEmail,password});
+  const command=(path,input,method='POST',cookie=owner.cookie)=>
+    api(path,input,cookie,{'Idempotency-Key':randomUUID()},method);
+  const create=async name=>{
+    const response=await command('/api/calendars',{name,timezone:'America/Sao_Paulo'});
+    assert.equal(response.status,201,response.body);
+    return JSON.parse(response.body).calendar;
+  };
+  const calendar=await create('Agenda iCalendar nativa para restauro');
+  const fresh=await create('Agenda iCalendar sem lote parcial');
+  const endpoint='/api/calendars/'+calendar.id+'/import';
+  const first={icsUid:'privado-uid-importado-098\\native@example.test',title:'Visita provisória iCalendar PostgreSQL',
+    description:'Pauta preservada no iCalendar.',status:'tentative',start:'2027-04-05T14:00:00Z',end:'2027-04-05T14:45:00Z'};
+  const second={icsUid:'segundo-uid-098@example.test',title:'Visita iCalendar posterior',
+    status:'scheduled',start:'2027-04-05T15:00:00Z',end:'2027-04-05T15:45:00Z'};
+  const importFile=(events,path=endpoint,cookie=owner.cookie)=>command(path,{content:eventsToIcs(events)},'POST',cookie);
+  const reader=await api('/api/auth/login',{email:leadsOnlyEmail,password});
+  assert.equal((await importFile([first],endpoint,reader.cookie)).status,403);
+  const peer=await api('/api/auth/login',{email:ownerEmail,password,workspaceId:peerId});
+  assert.equal((await importFile([first],endpoint,peer.cookie)).status,404);
+  const replies=await Promise.all([importFile([first,second]),importFile([first,second])]);
+  for(const reply of replies)assert.equal(reply.status,200,reply.body);
+  const [initial,repeated]=replies.map(reply=>JSON.parse(reply.body)).sort((left,right)=>right.imported-left.imported);
+  assert.deepEqual([initial.imported,initial.unchanged,repeated.imported,repeated.unchanged],[2,0,0,2]);
+  assert.deepEqual(initial.events,repeated.events);
+  assert.doesNotMatch(replies[0].body,/privado-uid-importado-098|icsSource/);
+  const event=initial.events[0],detail='/api/calendar-events/'+event.id;
+  const edit=await command(detail,{version:1,description:'Anotação local depois da importação.'},'PATCH');
+  assert.equal(edit.status,200,edit.body);
+  const retained=await importFile([first]);
+  assert.equal(retained.status,200,retained.body);
+  assert.deepEqual(JSON.parse(retained.body),{imported:0,unchanged:1,events:[JSON.parse(edit.body).event]});
+  const adjusted=await importFile([{...first,title:'Visita iCalendar atualizada no PostgreSQL'}]);
+  assert.equal(adjusted.status,200,adjusted.body);
+  const revised=JSON.parse(adjusted.body).events[0];
+  assert.deepEqual([revised.id,revised.version,revised.status],[event.id,3,'tentative']);
+  const individual=await api(eventExportPath(revised),undefined,owner.cookie);
+  verifyCalendarEventExport(individual,revised,first.icsUid);
+  const period='/api/calendars/'+calendar.id+'/export?'+new URLSearchParams({from:first.start,to:second.end});
+  const exported=readCalendarExport(await api(period,undefined,owner.cookie),'agenda.ics');
+  assert.deepEqual(exported.map(item=>item.icsUid),[first.icsUid,second.icsUid]);
+  const broken=await importFile([first,{...first,icsUid:'intervalo-em-conflito-098@example.test'}],'/api/calendars/'+fresh.id+'/import');
+  assert.equal(broken.status,409,broken.body);
+  const truncated=eventsToIcs([first]).replace('END:VCALENDAR','BEGIN:VEVENT');
+  assert.equal((await command('/api/calendars/'+fresh.id+'/import',{content:truncated})).status,422);
+  for(const invalid of [[{...first,icsUid:'x'.repeat(301)}],[first,first]]) {
+    assert.equal((await importFile(invalid)).status,422);
+  }
+  await withWorkspaceTransaction(pool,'default',async tx=>{
+    const {rows:[proof]}=await tx.query(`SELECT
+      (SELECT count(*)::integer FROM crm.operation_calendar_ics_keys WHERE calendar_id=$1) AS keys,
+      (SELECT count(*)::integer FROM crm.operation_calendar_event_revisions WHERE calendar_id=$1) AS revisions,
+      (SELECT count(*)::integer FROM crm.operation_calendar_ics_keys WHERE calendar_id=$2) AS partial`,
+    [calendar.id,fresh.id]);
+    assert.deepEqual(proof,{keys:1,revisions:4,partial:0});
+    assert.equal((await tx.query('SELECT 1 FROM crm.operation_calendar_event_revisions WHERE calendar_id=$1',[fresh.id])).rowCount,0);
+  });
+  await withWorkspaceTransaction(pool,peerId,async tx=>{
+    assert.equal((await tx.query('SELECT 1 FROM crm.operation_calendar_ics_keys WHERE calendar_id=$1',[calendar.id])).rowCount,0);
+  });
+  const disabled=await command('/api/calendars/'+calendar.id,{version:calendar.version,active:false},'PATCH');
+  assert.equal(disabled.status,200,disabled.body);
+  assert.equal((await importFile([first])).status,409);
+  return {event:revised,uid:first.icsUid,period,exported};
+}
+
 async function verifyHttpTaskArchive(api, cookie, expected) {
   const context = await api('/api/workspace-context', undefined, cookie);
   assert.equal(context.status, 200, context.body);
@@ -3951,7 +4020,7 @@ async function exerciseNativeFirstSales(api, pool, password, keyProvider, peer) 
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -4143,6 +4212,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(event.status,200,event.body);
       assert.deepEqual(JSON.parse(event.body).event,eventWrites);
       verifyCalendarEventExport(await api(eventExportPath(eventWrites),undefined,signed.cookie,headers),eventWrites);
+      verifyCalendarEventExport(await api(eventExportPath(icsWrites.event),undefined,signed.cookie,headers),icsWrites.event,icsWrites.uid);
+      assert.deepEqual(readCalendarExport(await api(icsWrites.period,undefined,signed.cookie,headers),'agenda.ics'),icsWrites.exported);
       for (const expected of taskWrites.tasks) {
         const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
         assert.equal(opened.status, 200, opened.body);

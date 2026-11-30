@@ -395,6 +395,19 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  if(found&&['PATCH','POST'].includes(method)){const value=ops.notifications(actor).find(row=>row.id===found[1]);if(!value)unavailable();task(value.taskId);return respond(ops.acknowledgeNotification(value.id,actor));}
 
+ const calendarImportRoute=match(path,'/api/calendars/'+uuid+'/import');
+ if(runtime.importCalendarIcs&&calendarImportRoute&&method==='POST'){
+  const input=await read(2*1024*1024+1024);
+  if(Object.keys(input).length!==1||typeof input.content!=='string')throw new RequestError(400,'Escolha um arquivo iCalendar.');
+  const result=await runtime.importCalendarIcs(calendarImportRoute[1],input.content,async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  if(result.imported)runtime.publishUpdate();
+  await currentMember();
+  return respond(result);
+ }
  const periodExportRoute=match(path,'/api/calendars/([^/]{1,6144})/export');
  if(runtime.readCalendarPeriodExport&&periodExportRoute&&method==='GET'){
   let calendarId;

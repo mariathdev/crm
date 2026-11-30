@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { parseIcs } from '../calendar-connectors.js';
 import { operationInstant, operationText } from '../operations-validation.js';
 import { RequestError } from '../server-utils.js';
 import { postgresRecordId } from './postgres.js';
-import { createRecordEncryption } from './record-encryption.js';
+import { createRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+import { deterministicImportBatchId } from './import-batches.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const statuses = ['scheduled', 'tentative', 'cancelled'];
@@ -10,7 +12,7 @@ const fields = ['calendarId','leadId','title','description','location','attendee
   'start','end','status','recordingRequested','transcriptionRequested','requestId','version'];
 const columns = `e.id,e.owner_user_id AS "ownerUserId",r.revision::text,r.command_id AS "commandId",r.actor_user_id AS "actorId",
   r.calendar_id AS "calendarId",r.contact_id::text AS "leadId",r.start_at_ms::text AS "startMs",r.end_at_ms::text AS "endMs",r.status,
-  r.envelope_version AS version,r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext`;
+  r.ics_identity_key_id AS "icsKeyId",r.envelope_version AS version,r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext`;
 const joined = `FROM crm.operation_calendar_events e JOIN crm.operation_calendar_event_revisions r
   ON r.workspace_id=e.workspace_id AND r.event_id=e.id`;
 const current = `${joined} AND r.revision=e.current_revision`;
@@ -20,10 +22,14 @@ const conflict = () => Object.assign(new RequestError(409, 'Este horário confli
 const invalid = () => Object.assign(new Error('O compromisso diverge da revisão autenticada.'), { code: 'CALENDAR_EVENT_REVISION_INVALID' });
 const archiveLimit = () => new RequestError(409, 'Reduza o período para consultar os compromissos.');
 
-function context(workspaceId, { id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status }) {
+function context(workspaceId, { id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status, icsKeyId }) {
   return { workspaceId, purpose: 'operation-calendar-event',
-    recordId: JSON.stringify([id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status]) };
+    recordId: JSON.stringify([id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status,
+      ...(icsKeyId ? [{ icsKeyId }] : [])]) };
 }
+
+const isIcsUid = text => typeof text === 'string' && text.trim() && text.length <= 300
+  && text.isWellFormed() && !/[\x00-\x08\x0b-\x1f\x7f]/.test(text);
 
 function leadKey(value) {
   if (value === undefined || value === null || value === '') return null;
@@ -86,10 +92,11 @@ function eventDraft(input, previous, calendar, cancel) {
   } };
 }
 
-function publicEvent(row, { fingerprint: _fingerprint, ...data }) {
+function publicEvent(row, { fingerprint: _fingerprint, icsSource, ...data }, includeIcsUid = false) {
   const version = Number(row.revision), lead = Number(row.leadId);
   const leadId = row.leadId === null ? null : Number.isSafeInteger(lead) ? lead : row.leadId;
-  return { ...data, id: row.id, ownerUserId: row.ownerUserId, calendarId: row.calendarId, leadId, status: row.status,
+  return { ...data, ...(includeIcsUid && icsSource && { icsUid:icsSource.uid }),
+    id: row.id, ownerUserId: row.ownerUserId, calendarId: row.calendarId, leadId, status: row.status,
     start: new Date(Number(row.startMs)).toISOString(), end: new Date(Number(row.endMs)).toISOString(),
     syncStatus: 'local', version: Number.isSafeInteger(version) ? version : row.revision };
 }
@@ -108,10 +115,16 @@ function validateCommand({ id, input, commandId, cancel }) {
 
 export function createOperationCalendarEvents(keyProvider) {
   const encryption = createRecordEncryption(keyProvider);
-  const open = (workspaceId,row) => encryption.open(context(workspaceId,row),row);
+  const open = async (workspaceId,row) => {
+    const data = await encryption.open(context(workspaceId,row),row);
+    const source = data?.icsSource;
+    if (!data || Boolean(row.icsKeyId) !== Boolean(source)
+      || (source && (!isIcsUid(source.uid) || !/^[a-f0-9]{64}$/.test(source.digest) || source.keyId !== row.icsKeyId))) throw invalid();
+    return data;
+  };
   const read = async (tx,workspaceId,id) => (await tx.query(`SELECT ${columns} ${current}
     WHERE e.workspace_id=$1 AND e.id=$2`, [workspaceId,id])).rows[0];
-  const decode = async (workspaceId,row) => publicEvent(row,await open(workspaceId,row));
+  const decode = async (workspaceId,row,includeIcsUid) => publicEvent(row,await open(workspaceId,row),includeIcsUid);
 
   async function authorize(row, rights, edit = false) {
     if (!row || (row.leadId && !await rights.canReadLead(row.leadId))) return null;
@@ -139,7 +152,7 @@ export function createOperationCalendarEvents(keyProvider) {
     return result.conflict;
   }
 
-  return {
+  const repository = {
     async availabilityInTransaction(tx,workspaceId,calendarId,{ start,end,excludeId = null },rights) {
       if (!uuid.test(calendarId)||!await rights.readCalendar(calendarId)) throw unavailable();
       if (excludeId!==null&&(typeof excludeId!=='string'||!uuid.test(excludeId))) throw new RequestError(400,'Informe um compromisso válido.');
@@ -163,13 +176,13 @@ export function createOperationCalendarEvents(keyProvider) {
       }
       return { available:conflicts.length===0,conflicts };
     },
-    async readInTransaction(tx,workspaceId,id,rights) {
+    async readInTransaction(tx,workspaceId,id,rights,{ includeIcsUid = false } = {}) {
       if (!uuid.test(id)) return null;
       const row = await read(tx,workspaceId,id);
       const calendar = await authorize(row,rights);
-      return calendar ? { ...await decode(workspaceId,row), writable: rights.canEditEvent(calendar,row) } : null;
+      return calendar ? { ...await decode(workspaceId,row,includeIcsUid), writable: rights.canEditEvent(calendar,row) } : null;
     },
-    async listInTransaction(tx,workspaceId,{ calendarId, leadId, from, to, status },rights) {
+    async listInTransaction(tx,workspaceId,{ calendarId, leadId, from, to, status },rights,{ includeIcsUid = false } = {}) {
       const lead = leadKey(leadId);
       if (lead && !await rights.canReadLead(lead)) throw unavailable();
       const start = from ? Date.parse(from) : null,end = to ? Date.parse(to) : null;
@@ -205,14 +218,14 @@ export function createOperationCalendarEvents(keyProvider) {
         WHERE e.workspace_id=$1 ORDER BY r.start_at_ms,e.id`,[workspaceId,authorized.map(row=>row.id),authorized.map(row=>row.revision)]);
       if (records.length!==authorized.length) throw new RequestError(409,'A agenda mudou durante a consulta. Atualize o painel.');
       const events = [];
-      for (const row of records) events.push({ ...await decode(workspaceId,row), writable: rights.canEditEvent(calendars.get(row.calendarId),row) });
+      for (const row of records) events.push({ ...await decode(workspaceId,row,includeIcsUid), writable: rights.canEditEvent(calendars.get(row.calendarId),row) });
       return events;
     },
-    async mutateInTransaction(tx,workspaceId,member,command,rights) {
+    async mutateInTransaction(tx,workspaceId,member,command,rights,imported) {
       const { id=null,input,commandId,cancel=false } = command;
       validateCommand({id,input,commandId,cancel});
       const fingerprint = createHash('sha256').update(JSON.stringify([id,member.id,cancel,
-        fields.map(field=>[field,Object.hasOwn(input,field),input[field]??null])])).digest('hex');
+        fields.map(field=>[field,Object.hasOwn(input,field),input[field]??null]), ...(imported ? [imported] : [])])).digest('hex');
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
         [JSON.stringify(['operation-event-command',workspaceId,commandId])]);
       const repeated = await replay(tx,workspaceId,member,command,rights,fingerprint);
@@ -235,28 +248,77 @@ export function createOperationCalendarEvents(keyProvider) {
       const cancelling = Boolean(previous) && (cancel ||
         input.status==='cancelled' && Object.keys(input).every(key=>key==='status'||key==='version'));
       if (!calendar.active && !cancelling) throw new RequestError(409,'Esta agenda está inativa.');
-      const old = previous && await decode(workspaceId,previous);
+      const previousData = previous && await open(workspaceId,previous);
+      const old = previousData && publicEvent(previous,previousData);
+      const icsSource = imported?.source ?? previousData?.icsSource;
       const draft = eventDraft(input,old,calendar,cancel);
       const revision = BigInt(previous?.revision??0)+1n;
       if (revision>9223372036854775807n) throw new RequestError(409,'O compromisso atingiu o limite de revisões.');
-      const row = { id:id??randomUUID(),ownerUserId:previous?.ownerUserId??member.id,
-        revision:String(revision),commandId,actorId:member.id,...draft.row };
+      const row = { id:id??imported?.eventId??randomUUID(),ownerUserId:previous?.ownerUserId??member.id,
+        revision:String(revision),commandId,actorId:member.id,...draft.row,icsKeyId:icsSource?.keyId??null };
       if (row.leadId && !await rights.canReadLead(row.leadId)) throw unavailable();
       if (await hasOverlap(tx,workspaceId,row)) throw conflict();
       const timestamp = new Date().toISOString();
-      const sealed = await encryption.seal(context(workspaceId,row),{ ...draft.data,fingerprint,createdAt:old?.createdAt??timestamp,updatedAt:timestamp });
+      const sealed = await encryption.seal(context(workspaceId,row),{ ...draft.data,fingerprint,
+        createdAt:old?.createdAt??timestamp,updatedAt:timestamp,...(icsSource&&{icsSource}) });
       if (!previous) await tx.query(`INSERT INTO crm.operation_calendar_events(workspace_id,id,owner_user_id,current_revision)
         VALUES ($1,$2,$3,$4)`,[workspaceId,row.id,row.ownerUserId,row.revision]);
       await tx.query(`INSERT INTO crm.operation_calendar_event_revisions
-        (workspace_id,event_id,revision,command_id,actor_user_id,calendar_id,contact_id,start_at_ms,end_at_ms,status,envelope_version,key_id,nonce,tag,ciphertext)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        (workspace_id,event_id,revision,command_id,actor_user_id,calendar_id,contact_id,start_at_ms,end_at_ms,status,envelope_version,key_id,nonce,tag,ciphertext,ics_identity_key_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
       [workspaceId,row.id,row.revision,row.commandId,row.actorId,row.calendarId,row.leadId,row.startMs,row.endMs,row.status,
-        sealed.version,sealed.keyId,sealed.nonce,sealed.tag,sealed.ciphertext]);
+        sealed.version,sealed.keyId,sealed.nonce,sealed.tag,sealed.ciphertext,row.icsKeyId]);
       if (previous && (await tx.query(`UPDATE crm.operation_calendar_events SET current_revision=$3
         WHERE workspace_id=$1 AND id=$2 AND current_revision=$4`,[workspaceId,row.id,row.revision,previous.revision])).rowCount!==1) throw invalid();
       const event = { ...await decode(workspaceId,await read(tx,workspaceId,row.id)), writable: true };
       const visibilityChanged = Boolean(previous && row.leadId!==previous.leadId);
       return { event, visibilityChanged };
+    },
+    async importIcsInTransaction(tx,workspaceId,member,calendarId,content,rights) {
+      if (!uuid.test(calendarId)) throw unavailable();
+      await rights.lockCalendars([calendarId]);
+      const calendar = await rights.readCalendar(calendarId);
+      if (!calendar?.writable) throw unavailable();
+      if (!calendar.active) throw new RequestError(409,'Esta agenda está inativa.');
+      const parsed = parseIcs(content,{timezone:calendar.timezone,strict:true});
+      if (parsed.errors.length || !parsed.events.length || parsed.events.length>100) {
+        throw new RequestError(422,parsed.errors[0]||'Use um arquivo com um a 100 compromissos.');
+      }
+      const uids = parsed.events.map(event=>event.icsUid);
+      if (!uids.every(isIcsUid)||new Set(uids).size!==uids.length) throw new RequestError(422,'Confira os identificadores únicos dos compromissos.');
+      const { rows:[stored] } = await tx.query(`SELECT key_id AS id,pg_catalog.encode(verification_tag,'hex') AS "verificationTag"
+        FROM crm.operation_calendar_ics_keys WHERE workspace_id=$1 AND calendar_id=$2`, [workspaceId,calendarId]);
+      return withPinnedImportKey(keyProvider,{workspaceId,purpose:'operation-calendar-ics-index'},stored,
+        ['operation-calendar-ics-index',workspaceId,calendarId],async ({pin,digest})=>{
+          if (!stored) await tx.query(`INSERT INTO crm.operation_calendar_ics_keys (workspace_id,calendar_id,key_id,verification_tag)
+            VALUES ($1,$2,$3,pg_catalog.decode($4,'hex'))`, [workspaceId,calendarId,pin.id,pin.verificationTag]);
+          const events=[];
+          let imported=0;
+          for (const {icsUid:uid,...entry} of parsed.events) {
+            const eventId=deterministicImportBatchId(['operation-calendar-ics-event',workspaceId,calendarId,digest([uid])]);
+            const source={uid,keyId:pin.id,digest:digest([uid,entry])};
+            const previous=await read(tx,workspaceId,eventId);
+            if (previous) {
+              if (!await authorize(previous,rights,true)) throw unavailable();
+              const data=await open(workspaceId,previous);
+              if (previous.calendarId!==calendarId || data.icsSource?.uid!==uid || previous.icsKeyId!==pin.id) throw invalid();
+              if (data.icsSource.digest===source.digest) {
+                events.push({...publicEvent(previous,data),writable:true});
+                continue;
+              }
+            }
+            const input={calendarId,description:'',location:'',meetingUrl:'',status:'scheduled',...entry,
+              ...(previous&&{version:previous.revision})};
+            const commandId=deterministicImportBatchId(['operation-calendar-ics-command',workspaceId,member.id,
+              eventId,previous?.revision??'0',source.digest]);
+            const result=await repository.mutateInTransaction(tx,workspaceId,member,
+              {id:previous?eventId:null,input,commandId},rights,{eventId,source});
+            events.push(result.event);
+            imported++;
+          }
+          return {events,imported,unchanged:events.length-imported};
+        });
     }
   };
+  return repository;
 }

@@ -475,6 +475,45 @@ async function renderTranscripts(target,query,signal,force=false){
   }
 }
 
+function calendarImportControl(calendar,panel,feedback){
+  const picker=input('file');
+  picker.accept='.ics,text/calendar';
+  picker.hidden=true;
+  picker.setAttribute('aria-label','Arquivo iCalendar para '+calendar.name);
+  const choose=action('Importar .ics','upload',()=>picker.click(),'ops-secondary');
+  choose.setAttribute('aria-label','Importar .ics em '+calendar.name);
+  const controls=el('div',undefined,'ops-account-actions');
+  controls.append(choose,picker);
+  const epoch=calendarState.permissionEpoch;
+  picker.onchange=async()=>{
+    const file=picker.files[0];
+    picker.value='';
+    if(!file)return;
+    const controller=new AbortController();
+    const close=()=>controller.abort();
+    panel.addEventListener('close',close,{once:true});
+    setBusy(choose,true);
+    info(feedback);
+    try{
+      if(file.size>1024*1024)throw new Error('Use um arquivo iCalendar de até 1 MB.');
+      const bytes=await file.arrayBuffer();
+      let content;
+      try{content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
+      catch{throw new Error('Escolha um arquivo iCalendar UTF-8 válido.');}
+      if(!panel.open||controller.signal.aborted||calendarState.permissionEpoch!==epoch)return;
+      const result=await api('/calendars/'+encodeURIComponent(calendar.id)+'/import','POST',{content},controller.signal);
+      if(!panel.open||controller.signal.aborted||calendarState.permissionEpoch!==epoch)return;
+      info(feedback,result.imported+' alterações gravadas. '+result.unchanged+' compromissos já atualizados.');
+      if(result.imported)void loadCalendar(true);
+    }catch(error){
+      if(!controller.signal.aborted&&panel.open)info(feedback,error instanceof TypeError?'Não foi possível conectar para importar o arquivo.':error.message,true);
+    }finally{
+      panel.removeEventListener('close',close);
+      setBusy(choose,false);
+    }
+  };
+  return controls;
+}
 async function openArchivedCalendars(){
   const panel=modal('Minhas agendas','Consulte agendas próprias e compartilhadas.');
   const body=el('div','Carregando agendas…','ops-dialog-body');
@@ -513,7 +552,10 @@ async function openArchivedCalendars(){
           download.setAttribute('aria-label','Baixar período de '+calendar.name+' (.ics)');
           card.append(download);
         }
-        if(canWriteAgenda()&&calendar.writable)card.append(button('Configurar',()=>{panel.close();void calendarEditor(calendar);},'ops-secondary'));
+        if(canWriteAgenda()&&calendar.writable){
+          card.append(button('Configurar',()=>{panel.close();void calendarEditor(calendar);},'ops-secondary'));
+          if(calendar.active&&!calendar.archived)card.append(calendarImportControl(calendar,panel,feedback));
+        }
         body.append(card);
       }
       if(canWriteAgenda())body.append(action('Adicionar agenda','calendar',()=>{panel.close();void calendarEditor();},'ops-primary'));

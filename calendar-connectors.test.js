@@ -45,6 +45,24 @@ test('strict period export refuses a stored UID colliding with a generated UID',
  assert.equal(parseIcs(eventsToIcs(events)).events.length,2);
 });
 
+test('strict import rejects truncated, nested and ambiguous components before opening a partial batch',()=>{
+ const base={start:'2027-01-01T00:00:00.000Z',end:'2027-01-01T01:00:00.000Z',title:'Compromisso',icsUid:'one@example.test'};
+ const content=eventsToIcs([base]);
+ for(const invalid of [
+  content.replace('END:VCALENDAR','BEGIN:VEVENT'),
+  content.replace('END:VEVENT','BEGIN:VEVENT\r\nEND:VEVENT\r\nEND:VEVENT'),
+  content.replace('END:VEVENT','BEGIN:VALARM\r\nDESCRIPTION:Alarme\r\nEND:VALARM\r\nEND:VEVENT'),
+  content.replace('BEGIN:VEVENT','BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT'),
+  content.replace('END:VEVENT','RDATE:20270102T000000Z\r\nEND:VEVENT'),
+  content.replace('END:VEVENT','ATTENDEE:mailto:incorreto\r\nEND:VEVENT'),
+  content.replace('SUMMARY:Compromisso','SUMMARY:'+'x'.repeat(201)),
+  content.replace('STATUS:CONFIRMED','STATUS:UNKNOWN'),
+  content.replace('STATUS:CONFIRMED','STATUS:CONFIRMED\r\nSTATUS:CANCELLED'),
+  content.replace('DTSTART:20270101T000000Z','DTSTART:20270101T000000Z\r\nDTSTART:20270101T000001Z')
+ ]) assert.throws(()=>parseIcs(invalid,{strict:true}),{status:422});
+ assert.equal(parseIcs(content.replaceAll('BEGIN:','begin:').replaceAll('END:','end:'),{strict:true}).events.length,1);
+});
+
 test('iCalendar rejects normalized invalid dates and nonexistent DST times with one clear skipped event',()=>{
  const wrapper=value=>'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:bad\r\nSUMMARY:Invalid\r\n'+value+'\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
  const invalid=parseIcs(wrapper('DTSTART:20300231T120000Z\r\nDTEND:20300303T130000Z'));assert.equal(invalid.events.length,0);assert.equal(invalid.skipped,1);assert.match(invalid.errors[0],/inválida/);

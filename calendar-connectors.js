@@ -134,9 +134,69 @@ function localDateTime(text,timezone) {
   if([+round.year,+round.month,+round.day,+round.hour,+round.minute,+round.second].some((value,index)=>value!==parts[index]))throw new Error('Horário inválido ou inexistente no fuso da agenda.');
   return new Date(guess).toISOString();
 }
-export function parseIcs(content,{timezone='America/Sao_Paulo'}={}) {
-  if(typeof content!=='string'||Buffer.byteLength(content)>1024*1024||!content.includes('BEGIN:VCALENDAR'))fail(400,'Envie um arquivo iCalendar válido de até 1 MB.','invalid_ics');
-  const lines=content.replace(/\r?\n[ \t]/g,'').split(/\r?\n/),events=[],errors=[];let current;
+function checkedCalendarLines(lines) {
+  const singleProperties=new Set(['UID','DTSTART','DTEND','SUMMARY','DESCRIPTION','LOCATION','STATUS','URL']);
+  const recurrence=new Set(['RRULE','RDATE','EXDATE','EXRULE','RECURRENCE-ID']);
+  const textLimits=new Map([['SUMMARY',200],['DESCRIPTION',10000],['LOCATION',500],['UID',300]]);
+  const calendarProperties=new Map();
+  const scope=[];
+  let opened=false, properties;
+  const normalized=lines.map(line=>{
+    if(!line)return line;
+    const boundary=/^(BEGIN|END):([A-Z]+)$/i.exec(line);
+    if(boundary){
+      const [,direction,component]=boundary.map(value=>value.toUpperCase());
+      if(direction==='BEGIN'){
+        if(scope.length?scope.length!==1||component!=='VEVENT':opened||component!=='VCALENDAR'){
+          fail(422,'O arquivo contém componentes iCalendar aninhados ou incompatíveis.','invalid_ics_components');
+        }
+        scope.push(component);
+        opened=true;
+        if(component==='VEVENT')properties=new Set();
+      }else if(scope.pop()!==component)fail(422,'O arquivo iCalendar está incompleto.','invalid_ics_components');
+      return direction+':'+component;
+    }
+    const separator=separatorOutsideQuotes(line,':');
+    if(!scope.length||separator<1)fail(422,'O arquivo iCalendar está incompleto.','invalid_ics_components');
+    const property=line.slice(0,separator),value=line.slice(separator+1),key=property.split(';')[0].toUpperCase();
+    if(key==='BEGIN'||key==='END')fail(422,'O arquivo contém um delimitador iCalendar inválido.','invalid_ics_components');
+    if(scope.at(-1)==='VCALENDAR'&&(key==='VERSION'||key==='PRODID')){
+      if(calendarProperties.has(key))fail(422,'O arquivo contém propriedades iCalendar duplicadas.','invalid_ics_properties');
+      calendarProperties.set(key,value);
+    }
+    if(scope.at(-1)==='VEVENT'){
+      if(singleProperties.has(key)&&properties.has(key))fail(422,'Um compromisso contém propriedades duplicadas.','invalid_ics_properties');
+      properties.add(key);
+      if(recurrence.has(key)||key==='DURATION'||(['DTSTART','DTEND'].includes(key)&&/^\d{8}$/.test(value))){
+        fail(422,'Use compromissos com início e término, sem recorrência.','unsupported_ics_schedule');
+      }
+      if(textLimits.has(key)&&unescape(value).length>textLimits.get(key)){
+        fail(422,'Um campo do compromisso excede o limite do iCalendar.','invalid_ics_properties');
+      }
+      if(key==='ATTENDEE'&&(!/^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(value)||value.length>261
+        ||(parameterValue(property,'CN')?.length??0)>100)){
+        fail(422,'O arquivo contém um participante inválido.','invalid_ics_attendee');
+      }
+      if(key==='STATUS'&&!['CONFIRMED','TENTATIVE','CANCELLED'].includes(value.toUpperCase())){
+        fail(422,'Um compromisso contém um estado iCalendar inválido.','invalid_ics_status');
+      }
+    }
+    return line;
+  });
+  if(!opened||scope.length)fail(422,'O arquivo iCalendar está incompleto.','invalid_ics_components');
+  if(calendarProperties.get('VERSION')!=='2.0'||!calendarProperties.get('PRODID')){
+    fail(422,'O arquivo precisa identificar a versão 2.0 e o produto iCalendar.','invalid_ics_properties');
+  }
+  return normalized;
+}
+export function parseIcs(content,{timezone='America/Sao_Paulo',strict=false}={}) {
+  if(typeof content!=='string'||Buffer.byteLength(content)>1024*1024
+    ||!(strict?/BEGIN:VCALENDAR/i.test(content):content.includes('BEGIN:VCALENDAR')))fail(400,'Envie um arquivo iCalendar válido de até 1 MB.','invalid_ics');
+  if(strict&&(!content.isWellFormed()||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)/.test(content))){
+    fail(422,'O arquivo contém caracteres incompatíveis com iCalendar.','invalid_ics_properties');
+  }
+  const unfolded=content.replace(/^\uFEFF/,'').replace(/\r?\n[ \t]/g,'').split(/\r?\n/);
+  const lines=strict?checkedCalendarLines(unfolded):unfolded,events=[],errors=[];let current;
   for(const line of lines){
     if(line==='BEGIN:VEVENT'){current={attendees:[]};continue;}
     if(line==='END:VEVENT'){
@@ -152,7 +212,7 @@ export function parseIcs(content,{timezone='America/Sao_Paulo'}={}) {
       else if(key==='DESCRIPTION')current.description=unescape(value).slice(0,10000);
       else if(key==='LOCATION')current.location=unescape(value).slice(0,500);
       else if(key==='URL')current.meetingUrl=value;
-      else if(key==='STATUS')current.status=value==='CANCELLED'?'cancelled':value==='TENTATIVE'?'tentative':'scheduled';
+      else if(key==='STATUS'){const status=value.toUpperCase();current.status=status==='CANCELLED'?'cancelled':status==='TENTATIVE'?'tentative':'scheduled';}
       else if(key==='RRULE'||key==='RECURRENCE-ID')current.recurring=true;
       else if(key==='DTSTART'||key==='DTEND'){const zone=parameterValue(property,'TZID')||timezone;current[key==='DTSTART'?'start':'end']=localDateTime(value,zone);current.timezone=zone;}
       else if(key==='ATTENDEE'){const email=value.replace(/^mailto:/i,'').trim().toLowerCase();if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))current.attendees.push({name:parameterValue(property,'CN')||'',email});}

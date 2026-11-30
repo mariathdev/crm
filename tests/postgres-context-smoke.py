@@ -183,6 +183,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_task_notification_reads", "calendar_settings", "calendar_directory", "calendar_events",
                     "meeting_transcript_import_sources", "meeting_transcript_records",
                     "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions",
+                    "operation_calendar_ics_keys",
                     "company_profiles","company_materials","company_material_directory","company_logo_links",
                     "operation_company_profiles","operation_company_profile_revisions",
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
@@ -225,7 +226,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Mensagem salva nativa cifrada", "Texto nativo privado da biblioteca.",
                             "Anexo nativo da biblioteca.csv", "CSV privado da escrita PostgreSQL.",
                             "Regra de rascunho protegida", "Campanha sintética prioritária", "distribuicao-nativa-fixture",
-                            "primeira-origem-venda-097", "ultimo-clique-venda-097", "clique-depois-da-venda-097")
+                            "primeira-origem-venda-097", "ultimo-clique-venda-097", "clique-depois-da-venda-097",
+                            "privado-uid-importado-098", "intervalo-em-conflito-098", "Visita iCalendar atualizada no PostgreSQL")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -301,6 +303,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_task_notifications",), (b"operation_task_notification_read_fk",)),
             ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
             ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
+            ((b"operation_calendar_ics_keys",), (b"calendar_event_ics_identity_fk",)),
             ((b"company_materials", b"company_logo_links", b"operation_company_material_uploads", b"operation_company_material_removals",
               b"operation_company_materials", b"operation_company_profile_revisions"), (b"company_material_directory_parent_fk",)),
             ((b"operation_company_profile_revisions",), (b"operation_company_profile_current_fk",)),

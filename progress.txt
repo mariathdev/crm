@@ -1042,3 +1042,6 @@ A ficha baixa um compromisso cifrado do PostgreSQL após revalidar sessão, agen
 
 2026-11-30 | Fase 6 e AGE-01 | PROV-06 aceito
 O arquivo iCalendar reúne os compromissos visíveis na agenda e no período da tela. O corte PostgreSQL passou 16 testes, incluindo carteira parcial, outra empresa, agenda migrada e UID no restauro. O download recusa período inválido ou vazio e a revisão conferiu os limites de arquivo e de UID, inclusive colisão e risco de truncamento. O Chromium em 1440 e 390 px baixou pelo teclado e preservou o cancelamento, excluiu outra agenda e outro período. A revisão independente passou 49 testes e sondagens. Próxima ação. Importar iCalendar para a agenda nativa em uma transação deduplicada e proteger o UID no restauro.
+
+2026-11-30 | Fase 4 e AGE-01 | MIG-87 aceito
+A migração 098 importa iCalendar diretamente na agenda PostgreSQL em uma transação. UID cifrado e HMAC por agenda e empresa mantêm a identidade. O corte e restauro passou 16 testes e a revisão independente passou 50 testes e sondagens. Chromium 1440/390 confirmou upgrade 097 para 098 com evento anterior preservado, seleção por teclado, reimportação sem duplicatas e exportação com UID e status. A importação recusa recorrência, dias inteiros, lembretes e definições de fuso embutidas. Próxima ação. Implementar convites nativos de equipe.

@@ -2046,6 +2046,19 @@
       "priority": 159,
       "passes": true,
       "notes": "Plano 06-06. Corte PostgreSQL com 16 testes, Chromium 1440/390 e revisão independente com 49 testes."
+    },
+    {
+      "id": "MIG-87",
+      "title": "Importar iCalendar em uma agenda nativa PostgreSQL",
+      "description": "Registrar um arquivo de compromissos com UID por empresa e agenda e replay transacional.",
+      "acceptanceCriteria": [
+        "Gravar o arquivo integralmente e preservar UID, data, status e acessos.",
+        "Reimportar sem duplicatas e abortar lote conflitante e fora do escopo.",
+        "Reabrir após restauro e recusar perda da chave de identidade fixada."
+      ],
+      "priority": 160,
+      "passes": true,
+      "notes": "Plano 04-89. PostgreSQL 098, 16 testes de corte e restauro, Chromium 1440/390 e 50 testes e sondagens de revisão independente."
     }
   ]
 }
