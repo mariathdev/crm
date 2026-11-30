@@ -22,5 +22,6 @@ scope: homologacao-sintetica
 | Oposição pela ficha | Confirmação e cancelamento por teclado a 390 px, foco no estado persistido, rascunho preservado e resposta antiga descartada. [05-31](05-31-SUMMARY.md) |
 | Criação do contato pelo e-mail com resposta tardia | O formulário fechado recebe 201 depois de Escape, termina o tratamento com prazo e preserva a ficha fechada. [05-32](05-32-SUMMARY.md) |
 | Foco em atualizações ao vivo | O cartão focado continua operável a 390 e 1440 px. A busca recebe o foco se a conversa sai do filtro. O cartão mantém o foco ao mudar de etapa. [05-33](05-33-SUMMARY.md) |
+| Refluxo e atalho para o conteúdo | Caixa e pipeline a 320 e 640 pixels CSS, com ações do cabeçalho visíveis e Tab seguindo para o conteúdo. [05-34](05-34-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

@@ -97,6 +97,23 @@ def check_brand(page):
     print(f"Marca PostgreSQL {width}px. Foco {focus_ratio:.2f}:1. Texto do item ativo {text_ratio:.2f}:1.")
 
 
+def check_compact_reflow(page):
+    skip = page.locator(".skip-link")
+    skip.focus()
+    skip.press("Enter")
+    expect(page.locator("#main-content")).to_be_focused()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.querySelector('main').contains(document.activeElement)")
+    for selector, title in (("#nav-board", "Pipeline comercial"), ("#nav-inbox", "Caixa de entrada")):
+        page.locator(selector).press("Enter")
+        expect(page.locator("#section-name")).to_have_text(title)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for control in ("#focus-search", "#logout", "#user-menu"):
+            bounds = page.locator(control).bounding_box()
+            assert bounds and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= page.viewport_size["width"]
+    print(f"Refluxo PostgreSQL {page.viewport_size['width']} px. Foco no conteudo e cabecalho verificados.")
+
+
 def message_library(page, expected, writable):
     if writable:
         page.locator("#nav-resources").press("Enter")
@@ -278,6 +295,10 @@ def main():
                         send_library_attachment(inbox_page, context, origin, expected)
                 finally:
                     api(context, origin, f"/workflows/{draft['id']}?drafts=1", "DELETE", {"version": 1})
+        for width in (640, 320):
+            with browser.new_context(viewport={"width": width, "height": 720}) as context:
+                api(context, origin, "/auth/login", "POST", {"email": email, "password": password})
+                check_compact_reflow(open_page(context, origin))
         if args.brand_only:
             return
         if args.roles_file:

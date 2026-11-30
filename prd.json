@@ -3281,6 +3281,19 @@
       "priority": 254,
       "passes": true,
       "notes": "Plano 05-33. Chromium com duas sessões sobre PostgreSQL 137 descartável."
+    },
+    {
+      "id": "QA-34",
+      "title": "Manter o cabeçalho e o foco em uma janela estreita",
+      "description": "Validar refluxo e o atalho de teclado para o conteúdo.",
+      "acceptanceCriteria": [
+        "Manter caixa e pipeline utilizáveis a 320 e 640 pixels CSS.",
+        "Levar o foco ao conteúdo principal quando o atalho inicial é ativado.",
+        "Preservar marca e contraste nas larguras anteriores."
+      ],
+      "priority": 255,
+      "passes": true,
+      "notes": "Plano 05-34. Chromium verificou a prévia PostgreSQL 137 em quatro larguras."
     }
   ]
 }
