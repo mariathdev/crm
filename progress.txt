@@ -919,3 +919,6 @@ A transferência conserva valor, catálogo de destino e escolha manual em revis�
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-08 aceito
 A migração 083 preservou a primeira e a última origem nativas, com comandos idempotentes, leitura protegida e autoria e identificadores cifrados. A revisão independente passou 59 testes. O corte integrado passou 15 verificações e recusou o restauro sem estado ou revisão necessária. Chromium 1440/390 confirmou os campos e a repetição depois da perda da resposta, inclusive preservação durante uma atualização da conversa. O histórico de origem legado segue em conciliação. Próxima ação. Associar a imagem local do candidato à revisão e ao TAR verificado.
+
+2026-11-29 | Fase 8 em paralelo | REL-04 aceito
+O TAR canônico de 87738d1 foi conferido e construído em um diretório vazio. O manifesto registrou 83 migrações, Linux amd64 e o ID 60f6b7b43926d6955 da imagem. O Compose executou exatamente esse ID em um contêiner sem rede, verificou a sintaxe do servidor e recusou a associação com outra revisão. A revisão independente confirmou as guardas de seleção e os campos permitidos. Próxima ação. Impedir a partida do perfil de publicação quando o escritor PostgreSQL estiver ausente.

@@ -1518,6 +1518,18 @@
       "priority": 118,
       "passes": true,
       "notes": "Plano 05-08 verificado no Chromium, no restauro PostgreSQL e em revisão independente."
+    },
+    {
+      "id": "REL-04",
+      "title": "Conferir e selecionar a imagem Docker da revisão candidata",
+      "description": "Vincular metadados ao TAR conferido, obter o ID da imagem e executar esse ID pelo Compose local.",
+      "acceptanceCriteria": [
+        "Construir do TAR canônico e recusar imagem de outra revisão.",
+        "Confirmar o mesmo ID no contêiner descartável sem pull ou rebuild."
+      ],
+      "priority": 119,
+      "passes": true,
+      "notes": "Plano 08-03 verificado em Linux amd64 com a revisão 87738d1 e revisão independente."
     }
   ]
 }
