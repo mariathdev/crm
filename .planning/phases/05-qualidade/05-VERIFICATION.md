@@ -24,5 +24,6 @@ scope: homologacao-sintetica
 | Foco em atualizações ao vivo | O cartão focado continua operável a 390 e 1440 px. A busca recebe o foco se a conversa sai do filtro. O cartão mantém o foco ao mudar de etapa. [05-33](05-33-SUMMARY.md) |
 | Refluxo e atalho para o conteúdo | Caixa e pipeline a 320 e 640 pixels CSS, com ações do cabeçalho visíveis e Tab seguindo para o conteúdo. [05-34](05-34-SUMMARY.md) |
 | Recusa e recuperação de envio | Chromium a 1440 e 390 px. 403, modo offline, confirmação perdida, rascunho e repetição com a mesma chave e uma gravação. [05-35](05-35-SUMMARY.md) |
+| Indicadores conhecidos e assinatura no PDF | Três leads, ganho, perda, pendência, conversão de 33,33% e uma resposta humana. Download em 1440 e 390 px com assinatura oficial vetorial. [05-36](05-36-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

@@ -11,6 +11,7 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@pdfmake/svg-to-pdfkit": "0.2.0",
     "@simplewebauthn/server": "14.1.0",
     "baileys": "7.0.0-rc14",
     "html-to-text": "10.0.1",

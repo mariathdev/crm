@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { renderDashboardPdf } from './dashboard-pdf.js';
 
 async function readPdf(bytes){const task=getDocument({data:new Uint8Array(bytes),useSystemFonts:false,disableFontFace:true}),document=await task.promise;const pages=[];try{for(let index=1;index<=document.numPages;index++){const page=await document.getPage(index),content=await page.getTextContent();pages.push(content.items.map(item=>item.str).join(' '));}return {pages,text:pages.join('\n'),count:document.numPages};}finally{await task.destroy();}}
@@ -24,4 +24,25 @@ test('long authorized tables paginate with repeated headers and retain their fin
  const data=snapshot();data.attendants=Array.from({length:115},(_,index)=>({name:'Consultora '+String(index+1).padStart(3,'0')+' · São José dos Campos',conversations:index,humanMessages:index*3,firstResponseSeconds:60+index,averageResponseSeconds:40,won:0}));data.sources=Array.from({length:95},(_,index)=>({source:'Origem '+index,medium:'cpc',campaign:'Campanha '+String(index+1).padStart(3,'0')+' de expansão comercial por região e segmento',leads:1,won:0,value:0,conversionRate:0}));
  const result=await readPdf(await renderDashboardPdf(data,{workspaceName:'Empresa autorizada',generatedAt:'2026-11-17T14:00:00Z'}));
  assert.ok(result.count>=10);assert.ok(result.text.includes('Consultora 115'));assert.ok(result.text.includes('Campanha 095'));assert.equal(result.pages.filter(page=>page.includes('Atendente')&&page.includes('Conversas')&&page.includes('Mensagens')).length>=3,true);assert.ok(result.text.includes(result.count+' / '+result.count));
+});
+
+
+test('the printable signature uses only paths and the official gradient fills', async () => {
+ const bytes = await renderDashboardPdf(snapshot());
+ const objects = bytes.toString('latin1');
+ assert.doesNotMatch(objects, /\/Subtype\s*\/Image\b/);
+ assert.ok((objects.match(/\/ShadingType 2\b/g) ?? []).length >= 2);
+ const task = getDocument({ data: new Uint8Array(bytes) });
+ try {
+  const document = await task.promise;
+  const first = await document.getPage(1);
+  const operators = await first.getOperatorList();
+  const transforms = operators.argsArray.filter((args, i) => operators.fnArray[i] === OPS.transform);
+  const signature = transforms.find(([a, b, c, d, x, y]) => a === 1 && b === 0 && c === 0 && d === 1 && x === 42 && y === 35);
+  const scale = transforms[transforms.indexOf(signature) + 1];
+  assert.ok(signature, 'the signature is aligned in the report header');
+  assert.ok(Math.abs(1280 * scale[0] - 182) < 0.01 && scale[0] === scale[3], 'the SVG is drawn at a uniform 182 pt width');
+ } finally {
+  await task.destroy();
+ }
 });

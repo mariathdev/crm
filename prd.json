@@ -3307,6 +3307,19 @@
       "priority": 256,
       "passes": true,
       "notes": "Plano 05-35. Chromium a 1440 e 390 px com Compose PostgreSQL descartável."
+    },
+    {
+      "id": "QA-36",
+      "title": "Usar a assinatura vetorial no relatório",
+      "description": "Conferir a identidade e os indicadores comerciais no PDF sobre PostgreSQL.",
+      "acceptanceCriteria": [
+        "Desenhar o SVG oficial na escala e posição do cabeçalho.",
+        "Comparar a massa conhecida com os indicadores e baixar PDF em desktop e celular.",
+        "Preservar paginação e proteção do histórico."
+      ],
+      "priority": 257,
+      "passes": true,
+      "notes": "Plano 05-36. Quatro testes PDF e download com massa determinística no PostgreSQL 137."
     }
   ]
 }

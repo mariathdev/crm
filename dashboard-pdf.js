@@ -1,8 +1,13 @@
 import PDFDocument from 'pdfkit';
+import svgToPdf from '@pdfmake/svg-to-pdfkit';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { stageDistribution,sourceDistribution } from './public/dashboard-distributions.js';
 
 const assets=name=>fileURLToPath(new URL('./public/brand/'+name,import.meta.url));
+const reportLogo = readFileSync(assets('crm-logo.svg'), 'utf8');
+const reportLogoWidth = 182;
+const reportLogoViewBox = { width: 1280, height: 290 };
 const colors={navy:'#0C1738',primary:'#2463F4',sky:'#A6D8FF',pale:'#D7E9FF',ink:'#263D60',muted:'#596B85',line:'#DCE5F2',surface:'#F5F8FE',green:'#21856B'};
 const integer=new Intl.NumberFormat('pt-BR'),decimal=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}),currency=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
 const maxRows=500;
@@ -54,7 +59,10 @@ export function renderDashboardPdf(snapshot={},options={}){
     let ly=top+197;for(const item of distribution.items){doc.roundedRect(x,ly+2,7,7,1).fill(item.color);font(7.7,false,colors.ink).text(text(item.label,70),x+13,ly,{width:boxWidth-73,height:14,ellipsis:true});font(7.7,true,colors.navy).text(decimal.format(item.percentage)+'%',x+boxWidth-55,ly,{width:55,align:'right'});ly+=18;}
    }
 
-   doc.image(assets('crm-logo-preview.png'),42,35,{width:166});font(8,true,colors.primary).text('RELATÓRIO COMERCIAL',42+width-170,43,{width:170,align:'right'});font(7.5,false,colors.muted).text('Gerado em '+date(options.generatedAt||Date.now(),true)+' · Brasília',42+width-210,58,{width:210,align:'right'});
+   doc.save().translate(42, 35).scale(reportLogoWidth / reportLogoViewBox.width);
+   svgToPdf(doc, reportLogo, 0, 0, { ...reportLogoViewBox, assumePt: true });
+   doc.restore();
+   font(8,true,colors.primary).text('RELATÓRIO COMERCIAL',42+width-170,43,{width:170,align:'right'});font(7.5,false,colors.muted).text('Gerado em '+date(options.generatedAt||Date.now(),true)+' · Brasília',42+width-210,58,{width:210,align:'right'});
    y=100;paragraph('Uma visão clara do seu crescimento.',{size:23,bold:true,color:colors.navy,gap:8});paragraph(options.workspaceName||'Conta de trabalho',{size:10,bold:true,color:colors.muted,gap:15});
    const filters=options.filters||{},range=snapshot.range||{},pipeline=list(snapshot.pipelines).find(item=>item.id===snapshot.pipelineId);
    const details=[['Período',date(range.from||filters.from)+' a '+date(range.to||filters.to)],['Funil',pipeline?.name||filters.pipelineName||(snapshot.pipelineId==='all'?'Todos os funis':snapshot.pipelineId||filters.pipelineId||'Funil comercial')],['WhatsApp',filters.channelName||filters.channelId||'Todos os números'],['Atendente',filters.userName||filters.userId||'Todos os atendentes liberados'],['Atribuição',((snapshot.traffic?.attribution||filters.attribution)==='last'?'Último':'Primeiro')+' toque'],['Acesso',snapshot.accessScope==='personal'?'Indicadores pessoais':'Dados liberados ao usuário que exportou']];
