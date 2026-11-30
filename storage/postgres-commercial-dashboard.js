@@ -1,5 +1,6 @@
 import { createAnalytics } from '../analytics.js';
 import { hasPermission } from '../permissions.js';
+import { csvCell } from '../public/csv.js';
 import { RequestError } from '../server-utils.js';
 
 export function dashboardQuery(member, filters) {
@@ -71,7 +72,7 @@ export function createPostgresDashboardAnalysis({ member, snapshot, team, userId
         ['Primeira resposta média (s)', summary.firstResponseSeconds], ['Amostras da primeira resposta', summary.firstResponseSamples],
         ['Resposta humana média (s)', summary.averageResponseSeconds], ['Amostras de resposta', summary.responseSamples],
         ['Tempo em atendimento (s)', summary.handleSeconds], ['Amostras de atendimento', summary.handlingSamples]];
-      const summaryCsv = ['"Indicador","Valor"', ...metrics.map(([label, value]) => `"${label}","${value ?? ''}"`)].join('\r\n');
+      const summaryCsv = [['Indicador','Valor'], ...metrics].map(row => row.map(csvCell).join(',')).join('\r\n');
       return '\uFEFF' + summaryCsv + '\r\n\r\n' + analysis.exportCsv(query).slice(1);
     }
   };

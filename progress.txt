@@ -943,3 +943,6 @@ A migração 086 vincula e-mail arquivado ao contato por endereço exato e grava
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-12 aceito
 A migração 087 cifra as sessões nativas e autentica os dias usados no recorte. O ensaio integrado passou 15 verificações, incluindo transferência, troca de responsável, leitura pessoal e recusa de restaurar a cadeia com lacuna ou marcador anterior ao último. O Chromium em duas larguras conferiu amostras, duração, CSV e PDF. A revisão independente passou 51 testes focados. As sessões históricas e de outros canais aguardam conciliação. Próxima ação. Incluir e-mails autorizados no histórico exportável da Central de contatos.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-13 aceito
+A Central exporta o histórico autorizado do PostgreSQL com e-mail e metadados de anexos. A fotografia isolada não usa a conexão de escrita. O corte integrado passou 15 verificações, incluindo escopo pessoal, limite anterior à abertura e recusa de anexo declarado e ausente. A revisão independente passou 53 testes focados. Chromium 1440/390 confirmou proteção de CSV, agrupamento e cancelamento após fechamento ou alteração de permissões. Próxima ação. Criar um contato de e-mail arquivado com busca exata e vínculo atômico.

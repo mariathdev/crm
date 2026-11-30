@@ -270,8 +270,13 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
     },
     async readInTransaction(tx, workspaceId, member,
       { id = null, accountId = null, direction = '', search = '', page, limit, leadId, unmatched } = {},
-      canReadLead, { messageBatchId = null, loadAttachments, operational = false, includeLinkCoordinates = false } = {}) {
+      canReadLead, { messageBatchId = null, loadAttachments, operational = false, includeLinkCoordinates = false,
+        exportMaximumBytes = null } = {}) {
       requireCapability(member, 'email.view');
+      const exporting = exportMaximumBytes !== null;
+      if (exporting && (id || !canReadLead || !loadAttachments || !Number.isSafeInteger(exportMaximumBytes) || exportMaximumBytes < 0)) {
+        throw new TypeError('Informe o escopo e o orçamento da exportação de e-mails.');
+      }
       if (operational) await tx.query("SELECT pg_catalog.set_config('crm.email_operational_links', '1', true)");
       if ((accountId && !uuid.test(accountId)) || (id && !uuid.test(id)) || !['', 'in', 'out'].includes(direction)) {
         throw new RequestError(400, 'O filtro de e-mail é inválido.');
@@ -292,8 +297,9 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
         { direction, selectedLead, canReadLead, authority, messageBatchId }) : new Map();
       const currentLinks = operational && includeLinked && allowed.size ? await operationalLeadLinks(tx, workspaceId, mailboxIds,
         { direction, selectedLead, canReadLead, messageBatchId }) : new Map();
-      const params = [workspaceId, mailboxIds, direction, emailArchiveRows + 1, maximumBytes,
-        [...visibleLinks.keys()], !selectedLead, messageBatchId, [...currentLinks.keys()]];
+      const byteLimit = exporting ? Math.min(exportMaximumBytes, maximumBytes) : maximumBytes;
+      const params = [workspaceId, mailboxIds, direction, emailArchiveRows + 1, byteLimit,
+        [...visibleLinks.keys()], !selectedLead && !exporting, messageBatchId, [...currentLinks.keys()]];
       const { rows } = allowed.size ? await tx.query(`WITH selected AS MATERIALIZED (
           SELECT m.batch_id, pg_catalog.octet_length(m.ciphertext) AS bytes ${checkpointJoin}
           WHERE m.workspace_id=$1 AND m.mailbox_batch_id=ANY($2::uuid[]) AND ($3='' OR m.direction=$3)
@@ -310,9 +316,13 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
           pg_catalog.encode(m.email_plan_sha256,'hex') AS "emailPlanSha256",
           CASE WHEN budget.total<=$5 AND budget.items<$4 THEN m.ciphertext END AS ciphertext
         FROM budget JOIN crm.email_messages m ON m.workspace_id=$1 AND m.batch_id=budget.batch_id`, params) : { rows: [] };
-      if (rows.some(row => row.ciphertext === null)) throw archiveLimit();
+      if (rows.some(row => row.ciphertext === null)) {
+        if (exporting) throw new RequestError(422, 'O histórico de e-mails excede o limite de tamanho desta exportação.');
+        throw archiveLimit();
+      }
       const messages = [];
       const seen = new Set();
+      let projectedBytes = 0, attachmentEntries = 0;
       const needle = String(search).trim().slice(0, 100).toLowerCase();
       for (const row of rows) {
         const mailbox = allowed.get(row.mailboxBatchId);
@@ -334,8 +344,16 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
           if (needle && ![source.subject, text, source.fromJson, source.toJson].some(value => value?.toLowerCase().includes(needle))) return;
           const linkedLead = currentLink?.contactId ?? provenLead;
           const visibleLead = linkedLead !== null && Number.isSafeInteger(Number(linkedLead)) ? Number(linkedLead) : linkedLead;
-          const parts = id && loadAttachments ? await loadAttachments(row, source.id) : { files: [], pending: row.attachmentCount > 0 };
-          messages.push({ id: source.id, accountId: mailbox.id, leadId: visibleLead, direction: row.direction, archived: true,
+          if (exporting) {
+            if (row.attachmentState === 'requires_review') {
+              throw new RequestError(409, 'Concilie as referências de anexos antes de exportar o e-mail.');
+            }
+            attachmentEntries += row.attachmentCount;
+            if (attachmentEntries > 2000) throw new RequestError(422, 'As referências de anexos excedem o limite desta exportação.');
+          }
+          const parts = (id || exporting) && loadAttachments ? await loadAttachments(row, source.id) : { files: [], pending: row.attachmentCount > 0 };
+          if (exporting && parts.pending) throw new RequestError(409, 'Concilie as referências de anexos antes de exportar o e-mail.');
+          const message = { id: source.id, accountId: mailbox.id, leadId: visibleLead, direction: row.direction, archived: true,
             from: archiveParticipants(source.fromJson), to: archiveParticipants(source.toJson), cc: archiveParticipants(source.ccJson),
             subject: source.subject ?? '', date: source.date, createdAt: source.createdAt, messageId: source.messageId,
             inReplyTo: source.inReplyTo, status: row.delivery, importStatus: row.content, sentCopyStatus: row.sentCopy,
@@ -343,15 +361,23 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
             actorUserName: source.authorName,
             ...(operational && linkedLead === null && canLinkMessage(member) && { canLinkArchived:true }),
             ...(includeLinkCoordinates && row.leadState === 'none' && { archiveBatchId:scope.batchId, archiveMailboxEmail:mailbox.email }),
-            ...(id && { text, attachments: parts.files, attachmentsPending: parts.pending }) });
+            ...((id || exporting) && { text, attachments: parts.files, attachmentsPending: parts.pending }) };
+          if (exporting) {
+            projectedBytes += Buffer.byteLength(JSON.stringify(message));
+            if (projectedBytes > byteLimit) throw new RequestError(422, 'O histórico de e-mails excede o limite de tamanho desta exportação.');
+          }
+          messages.push(message);
         });
       }
       if (id) return messages.length ? { message: messages[0], archiveOnly: true } : null;
+      const time = value => Date.parse(value) || 0;
+      messages.sort((a, b) => exporting
+        ? time(a.date) - time(b.date) || time(a.createdAt) - time(b.createdAt) || a.id.localeCompare(b.id)
+        : time(b.date) - time(a.date) || time(b.createdAt) - time(a.createdAt) || a.id.localeCompare(b.id));
+      if (exporting) return { messages, archiveOnly:true };
       const pageSize = Math.max(1, Math.min(100, Math.floor(Number(limit) || 40)));
       const pageNumber = Number.isSafeInteger(Number(page)) ? Math.max(1, Number(page)) : 1;
       const start = Math.min(100000, (pageNumber - 1) * pageSize);
-      const time = value => Date.parse(value) || 0;
-      messages.sort((a, b) => time(b.date) - time(a.date) || time(b.createdAt) - time(a.createdAt) || a.id.localeCompare(b.id));
       return { messages: messages.slice(start, start + pageSize), total: messages.length,
         hasMore: start + pageSize < messages.length, page: pageNumber, limit: pageSize, archiveOnly: true };
     }

@@ -1617,6 +1617,19 @@
       "priority": 126,
       "passes": true,
       "notes": "Plano 05-12 verificado no Chromium, no restauro PostgreSQL e em revisão independente. Sessões arquivadas seguem na conciliação."
+    },
+    {
+      "id": "QA-13",
+      "title": "Exportar e-mails autorizados junto ao contato PostgreSQL",
+      "description": "Incluir mensagens e metadados de anexos nos formatos agrupado e tabular dentro da carteira e caixa atuais.",
+      "acceptanceCriteria": [
+        "Demonstrar leitura só de contatos, exportação de e-mails autorizados e recusa por caixa ou carteira.",
+        "Conferir limites, anexos pendentes, ordenação e proteção contra fórmulas.",
+        "Cancelar a preparação do download ao mudar o acesso ou fechar a Central."
+      ],
+      "priority": 127,
+      "passes": true,
+      "notes": "Plano 05-13 verificado no corte integrado, no Chromium e em revisão independente."
     }
   ]
 }

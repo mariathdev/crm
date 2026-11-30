@@ -1020,6 +1020,20 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return repository.boundedHistoryPageInTransaction(tx, workspaceId, id, before, maximumBytes);
           });
         },
+        async readContactEmailHistory(ids, maximumBytes, checkAccess) {
+          const member=await checkAccess();
+          const allowed=new Set(ids.map(String));
+          const emails=await withWorkspaceTransaction(reportPool,workspaceId,async tx=>{
+            const canRead=canReadArchivedLead(tx,member);
+            const {messages}=await archivedEmail.readInTransaction(tx,workspaceId,member,{},id=>allowed.has(id)&&canRead(id),{
+              operational:true,exportMaximumBytes:maximumBytes,
+              loadAttachments:(parent,messageId)=>archivedEmailAttachments.listInTransaction(tx,workspaceId,parent,messageId)
+            });
+            return messages;
+          },{readOnlySnapshot:true});
+          await checkAccess();
+          return emails;
+        },
         async *exportableContacts({ checkAccess, remainingBytes }) {
           let after = '0';
           for (;;) {

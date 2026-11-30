@@ -221,6 +221,7 @@ const assets = {
   '/invite.js': ['invite.js', 'text/javascript; charset=utf-8'],
   '/invite.css': ['invite.css', 'text/css; charset=utf-8'],
   '/contact-tools.js':['contact-tools.js','text/javascript; charset=utf-8'],
+  '/csv.js':['csv.js','text/javascript; charset=utf-8'],
   '/agents.js': ['agents.js', 'text/javascript; charset=utf-8'],
   '/agents.css': ['agents.css', 'text/css; charset=utf-8'],
   '/workflows.js': ['workflows.js', 'text/javascript; charset=utf-8'],
@@ -424,16 +425,22 @@ const server=createServer(async(request,response)=>{
     if (runtime.readContactHistoryPage) {
       const member = await currentMember();
       const leadAccessVersion = runtime.leadAccessVersion();
+      const includeEmail = Boolean(runtime.readContactEmailHistory && hasPermission(member, 'email.view'));
+      const archiveMailVersion = includeEmail ? runtime.archiveMailVersion() : null;
       const checkAccess = async tx => {
         const viewer = await currentMember(request, tx);
         runtime.assertLeadAccessVersion(leadAccessVersion);
+        if (includeEmail) runtime.assertArchiveMailVersion(archiveMailVersion);
         return viewer;
       };
       const exported = await exportInboxContacts({
         readLeads: remainingBytes => runtime.exportableContacts({ checkAccess, remainingBytes }),
         includeWhatsAppHistory: hasPermission(member, 'inbox.view'),
-        readPage: (id, before, maximumBytes) => runtime.readContactHistoryPage(id, before, maximumBytes, checkAccess), checkAccess
+        readPage: (id, before, maximumBytes) => runtime.readContactHistoryPage(id, before, maximumBytes, checkAccess),
+        readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess) : undefined,
+        checkAccess
       });
+      response.setHeader('Cache-Control','no-store');
       return json(response, 200, exported, contactExportResponseLimit);
     }
     const chat=hasPermission(user,'inbox.view'),mail=hasPermission(user,'email.view');

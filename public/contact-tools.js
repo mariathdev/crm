@@ -1,7 +1,15 @@
+import { csvCell } from './csv.js';
+
 const dialog=document.querySelector('#contact-tools');
 const status=dialog.querySelector('[role=status]');
-async function api(path,body){
-  const response=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+let exportController;
+function cancelExport() { exportController?.abort(); exportController=undefined; }
+dialog.addEventListener('close', cancelExport);
+document.addEventListener('crm:permissions-changed', cancelExport);
+document.addEventListener('crm:archived-email-updated', cancelExport);
+async function api(path,body,signal){
+  const response=await fetch('/api/'+path,{cache:'no-store',signal,
+    ...(body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
   const data=await response.json();
   if(!response.ok)throw Error(data.error||'Falha na operação.');
   return data;
@@ -37,6 +45,7 @@ dialog.querySelector('[data-close]').onclick=()=>dialog.close();
 dialog.onclick=async e=>{
   const btn=e.target.closest('[data-action]');if(!btn)return;
   const op=btn.dataset.action;btn.disabled=true;status.textContent='';
+  let requestedExport;
   try{
     if(op==='create'){
       const form=dialog.querySelector('form');if(!form.reportValidity())return;
@@ -57,21 +66,20 @@ dialog.onclick=async e=>{
       status.textContent=results.filter(r=>r.status==='criado').length+' criados · '+results.filter(r=>r.status==='existente').length+' existentes. '+results.filter(r=>r.erro).map(r=>'Registro '+r.linha+' — '+r.erro).join('\n');
       window.dispatchEvent(new Event('crm:lead-updated'));
     }else if(op==='csv'||op==='json'){
-      const {rows,includesHistory}=await api('contact-tools');
+      cancelExport();
+      requestedExport=exportController=new AbortController();
+      const {rows,includesHistory}=await api('contact-tools',undefined,requestedExport.signal);
+      if(requestedExport.signal.aborted||!dialog.open||!window.crmAccess?.can('dashboard.export'))return;
       let body;
       if(op==='json')body=JSON.stringify(rows,null,2);
       else{
         const contacts=['lead_id','nome','telefone','email'];
         const fields=includesHistory?['id','data','canal','canal_id','conta','direcao','autor','tipo_autor','assunto','texto','anexos']:[];
         const lines=[[...contacts,...fields].join(',')];
-        const quote=value=>{
-          const text=String(value??'');
-          return '"'+(/^\s*[=@+\-]/.test(text)?"'":'')+text.replaceAll('"','""')+'"';
-        };
         for(const lead of rows){
           for(const message of lead.historico?.length?lead.historico:[{}]){
             const values=contacts.map(key=>lead[key]).concat(fields.map(key=>key==='anexos'&&message.anexos?.length?JSON.stringify(message.anexos):key==='anexos'?'':message[key]));
-            lines.push(values.map(quote).join(','));
+            lines.push(values.map(csvCell).join(','));
           }
         }
         body='\uFEFF'+lines.join('\r\n');
@@ -82,6 +90,7 @@ dialog.onclick=async e=>{
       if(!rows.length)status.textContent='Ainda não há anúncios identificados nas conversas acessíveis.';
       for(const r of rows){const line=document.createElement('p');line.textContent=r.title+' (#'+r.id+') · '+r.leads+' leads · '+r.sales+' vendas · '+r.value.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});out.append(line);}
     }
-  }catch(error){status.textContent=error.message;}finally{btn.disabled=false;}
+  }catch(error){if(error.name!=='AbortError')status.textContent=error.message;}
+  finally{if(exportController===requestedExport)exportController=undefined;btn.disabled=false;}
 };
 dialog.querySelector('form').onsubmit=e=>{e.preventDefault();dialog.querySelector('[data-action=create]').click();};

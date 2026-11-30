@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { csvCell } from './csv.js';
 import { setPipelineCatalog,getPipelineCatalog,getDefaultPipelineId } from './pipelines.js';
 import { stageDistribution,sourceDistribution } from './dashboard-distributions.js';
 
@@ -273,12 +274,6 @@ async function leadDialog(row) {
   const attribution=value.attribution||lead.attribution;const source=filters.attribution==='first'?(attribution?.first||attribution?.firstTouch):(attribution?.last||attribution?.lastTouch);if(source){const area=el('div',undefined,'dash-lead-attribution');area.append(el('h3',filters.attribution==='first'?'Origem inicial registrada':'Origem mais recente'));const list=el('dl');for(const [key,label] of [['utm_source','Origem'],['utm_medium','Mídia'],['utm_campaign','Campanha'],['utm_content','Conteúdo'],['utm_term','Termo']])list.append(el('dt',label),el('dd',source[key]||source[key.replace('utm_','')]||'—'));area.append(list);body.append(area);}
   body.append(el('p','Os tempos consideram apenas respostas humanas identificadas. Para entender o cálculo completo, consulte “Como calculamos”.','dash-panel-note'));
  }catch(error){if(dialog.open)body.replaceChildren(el('p',error.message,'dash-detail-error'));}
-}
-function csvCell(value) {
- const text=String(value??'');
- const start=text.replace(/^[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f]+/u,'');
- const safe=/^[\t\r\n]/.test(text)||/^[=+@\-＝＋＠－]/u.test(start)?"'"+text:text;
- return '"'+safe.replaceAll('"','""')+'"';
 }
 async function exportCsv() {
  if(!data||!appliedFilters||exportButton.disabled)return;

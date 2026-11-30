@@ -14,8 +14,15 @@ const exportedMessage = ({ id, createdAt, direction, body, metadata = {} }) => (
     tipo: metadata.attachmentKind ?? 'audio', mime: metadata.attachmentMime ?? 'audio/ogg' }] : []
 });
 
-export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, readPage, checkAccess }) {
+const exportedEmail = ({ id, accountId, date, direction, from, actorUserName, subject, text, attachments }) => ({
+  id, data:date, direcao:direction, canal:'email', conta:accountId,
+  autor:actorUserName || from.map(person => person.address).join(', '),
+  assunto:subject, texto:text, anexos:attachments.map(({ name, mime }) => ({ nome:name, mime }))
+});
+
+export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, readPage, readEmail, checkAccess }) {
   const rows = [];
+  const includesHistory = includeWhatsAppHistory || Boolean(readEmail);
   let bytes = 0;
   const remainingBytes = () => contactExportResponseLimit - bytes;
   function reserve(added) {
@@ -28,9 +35,9 @@ export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, r
     const row = { lead_id: lead.id, nome: lead.name, telefone: lead.address.endsWith('@s.whatsapp.net') ? lead.address.split('@')[0] : '',
       email: lead.email || (lead.channel === 'email' ? lead.address : '') };
     reserve(row);
-    if (includeWhatsAppHistory) {
+    if (includesHistory) {
       const history = [];
-      if (lead.channel === 'whatsapp') {
+      if (includeWhatsAppHistory && lead.channel === 'whatsapp') {
         let before;
         for (;;) {
           const page = await readPage(lead.id, before, remainingBytes());
@@ -46,6 +53,20 @@ export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, r
     }
     rows.push(row);
   }
+  if (readEmail && rows.length) {
+    const contacts=new Map(rows.map(row=>[String(row.lead_id),row]));
+    const emails=await readEmail(rows.map(row=>row.lead_id),remainingBytes());
+    const touched=new Set();
+    for(const message of emails){
+      const lead=contacts.get(String(message.leadId));
+      if(!lead)throw new RequestError(409,'O histórico mudou durante a exportação.');
+      const item=exportedEmail(message);
+      reserve(item);
+      lead.historico.push(item);
+      touched.add(lead);
+    }
+    for(const lead of touched)lead.historico.sort((left,right)=>Date.parse(left.data)-Date.parse(right.data));
+  }
   await checkAccess();
-  return { rows, includesHistory: includeWhatsAppHistory };
+  return { rows, includesHistory };
 }

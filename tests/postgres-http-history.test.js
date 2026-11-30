@@ -38,7 +38,7 @@ import { createOperationTaskRepository } from '../storage/operation-tasks.js';
 import { createOperationAlertRepository } from '../storage/operation-alerts.js';
 import { legacyOperationAlertPlanSha256, planLegacyOperationTasks } from '../storage/legacy-operation-tasks.js';
 import { createEmailMailboxRepository } from '../storage/email-mailboxes.js';
-import { createEmailMessageRepository } from '../storage/email-messages.js';
+import { createArchivedEmailReader, createEmailMessageRepository } from '../storage/email-messages.js';
 import { createEmailAttachmentRepository } from '../storage/email-attachments.js';
 import { importLegacyMemberships } from '../storage/import-memberships.js';
 import { planLegacyEmail } from '../storage/legacy-email.js';
@@ -1726,6 +1726,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       ON link.workspace_id=m.workspace_id AND link.message_batch_id=m.batch_id AND link.link_id=m.operational_lead_link
       WHERE link.contact_id=$1`, [captureProof.id])).rowCount, 1);
   });
+  await verifyEmailExportBoundaries(pool,keyProvider,emailArchive,captureProof.id);
   const blockedInboundReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedInboundReturn.code, 1);
   assert.ok(blockedInboundReturn.stderr.includes('DEMO_INBOUND_RETURN_UNAVAILABLE'));
@@ -1817,15 +1818,22 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const filename = 'Exemplo de anexo.txt', fileText = 'Anexo sintético restaurado pelo PostgreSQL.';
   const raw = await new MailComposer({ from: 'cadastro-postgres@example.test', to: address, subject, text,
     attachments: [{ filename, content: fileText, contentType: 'text/plain' }] }).compile().build();
+  const incompleteRaw = await new MailComposer({ from:address, to:'cadastro-postgres@example.test',
+    subject:'Arquivo de e-mail com referência ausente', text:'Dados sintéticos da prova de completude.' }).compile().build();
   const service = createEmailService({ directory: sourceDirectory, workspaceId: 'default', crm: {},
-    nativeAdapter: () => ({ async list() { return { items: [{ id: 'http-fixture-archive' }] }; }, async raw() { return raw; } }) });
-  let account, id, attachmentId;
+    nativeAdapter: () => ({ async list() { return { items:[{id:'http-fixture-archive'},{id:'http-fixture-incomplete'}] }; },
+      async raw(id) { return id==='http-fixture-incomplete'?incompleteRaw:raw; } }) });
+  let account, id, incompleteId, attachmentId;
   try {
     account = await service.createNativeAccount({ provider: 'microsoft', email: address, oauthAccountId: randomUUID(), shared: true }, { id: 'owner' });
-    assert.equal((await service.syncAccount(account.id)).imported, 1);
-    [{ id }] = service.listMessages({ accountId: account.id, unmatched: true }).messages;
+    assert.equal((await service.syncAccount(account.id)).imported, 2);
+    [{ id }] = service.listMessages({ accountId: account.id, direction:'in', unmatched:true }).messages;
+    [{ id:incompleteId }] = service.listMessages({ accountId:account.id, direction:'out', unmatched:true }).messages;
     [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
+  const emailFixture = new DatabaseSync(join(sourceDirectory,'email.sqlite'));
+  try { emailFixture.prepare('UPDATE email_messages SET attachment_count=1 WHERE id=?').run(incompleteId); }
+  finally { emailFixture.close(); }
   const archiveOwner = { id: 'owner', name: 'Responsável do ensaio', permissions: ['tasks.manage'] };
   let operationTime = Date.parse('2027-02-01T16:00:00.000Z');
   const operations = createOperations({ directory: sourceDirectory, team: [archiveOwner], now: () => operationTime });
@@ -1920,7 +1928,9 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       { getLegacyEmailKey: () => custody });
     assert.ok(mailbox.checkpoint);
   } finally { custody.fill(0); }
-  assert.ok((await createEmailMessageRepository({ pool, keyProvider }).importMessage(sourceDirectory, manifest, selected)).checkpoint);
+  for(const ordinal of [1,2]) {
+    assert.ok((await createEmailMessageRepository({ pool, keyProvider }).importMessage(sourceDirectory,manifest,{...selected,ordinal})).checkpoint);
+  }
   assert.ok((await createEmailAttachmentRepository({ pool, keyProvider }).importAttachment(sourceDirectory, manifest, selected)).checkpoint);
   const taskPlan = await planLegacyOperationTasks(sourceDirectory, manifest);
   const taskCustody = readFileSync(join(sourceDirectory, 'operations-vault.key'));
@@ -1967,8 +1977,26 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
       (workspace_id,source_manifest_sha256,material_ordinal) VALUES ($1,$2,$3)`,
     ['default',Buffer.from(companyPlan.manifestSha256,'hex'),logoOrdinal]));
   } finally { taskCustody.fill(0); }
-  return { id, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
+  return { id, incompleteId, accountId: account.id, address, subject, text, sourceDirectory, attachmentId, filename, fileText,
     task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker, savedReplies };
+}
+
+async function verifyEmailExportBoundaries(pool,keyProvider,{incompleteId,filename},leadId) {
+  const archive=createArchivedEmailReader(keyProvider);
+  const member={id:'owner',permissions:['email.view','email.manage']};
+  const canRead=id=>String(id)===String(leadId);
+  const workspaceId='default';
+  await assert.rejects(withWorkspaceTransaction(pool,workspaceId,tx=>archive.readInTransaction(tx,workspaceId,member,{},canRead,{
+    operational:true, exportMaximumBytes:1, loadAttachments:()=>assert.fail('O orçamento deve recusar a abertura do histórico.')
+  })),{status:422});
+  await assert.rejects(withWorkspaceTransaction(pool,workspaceId,async tx=>{
+    await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0))");
+    const detail=await archive.readInTransaction(tx,workspaceId,member,{id:incompleteId},canRead,
+      {operational:true,includeLinkCoordinates:true});
+    await archive.linkInTransaction(tx,workspaceId,member,{batchId:detail.message.archiveBatchId,contactId:String(leadId)});
+    await archive.readInTransaction(tx,workspaceId,member,{},canRead,{operational:true,exportMaximumBytes:1024*1024,
+      loadAttachments:parent=>({files:parent.attachmentCount?[{name:filename,mime:'text/plain'}]:[],pending:false})});
+  }),{status:409,message:'Concilie as referências de anexos antes de exportar o e-mail.'});
 }
 
 async function verifyHttpSavedReplies(api,cookie,{text,file,sampleBytes,medium,large}) {
@@ -2714,7 +2742,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
   assert.equal(download.bytes.toString('utf8'), fileText);
 }
 
-async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId, attachmentId }, leadId, differentLead) {
+async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId, attachmentId, subject, text, filename, fileText }, leadId, differentLead) {
   const path = '/api/email/messages/' + id;
   const attach = (active, selected) => api(path + '/link', { leadId:selected }, active, {}, 'PATCH');
   const unmatched = '/api/email/messages?' + new URLSearchParams({ accountId, unmatched: '1' });
@@ -2722,7 +2750,7 @@ async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId,
   const grant = permissions => api('/api/team/' + reader.id, { permissions }, cookie, {}, 'PATCH');
   let stream;
   try {
-    assert.equal((await grant(['email.view', 'leads.view', 'leads.edit'])).status, 200);
+    assert.equal((await grant(['email.view', 'leads.view', 'leads.edit', 'dashboard.export'])).status, 200);
     const restricted = await api('/api/auth/login', { email:readerEmail, password });
     assert.equal(restricted.status, 200, restricted.body);
     assert.equal((await api(path, undefined, restricted.cookie)).status, 200);
@@ -2747,6 +2775,29 @@ async function exerciseArchivedEmailLink(api, cookie, password, { id, accountId,
     const filtered = await api('/api/email/messages?leadId=' + leadId, undefined, cookie);
     assert.equal(filtered.status, 200, filtered.body);
     assert.deepEqual(JSON.parse(filtered.body).messages.map(message => message.id), [id]);
+    const contacts = '/api/contact-tools';
+    const inaccessible = await api(contacts, undefined, restricted.cookie);
+    assert.equal(inaccessible.status, 200, inaccessible.body);
+    assert.ok(!inaccessible.body.includes(subject));
+    assert.equal((await grant(['leads.view','leads.view_all','dashboard.export'])).status, 200);
+    const leadReader = await api('/api/auth/login',{email:readerEmail,password});
+    const onlyContacts = await api(contacts,undefined,leadReader.cookie);
+    assert.equal(onlyContacts.status,200,onlyContacts.body);
+    assert.equal(JSON.parse(onlyContacts.body).includesHistory,false);
+    assert.ok(!onlyContacts.body.includes(subject));
+    assert.equal((await grant(['leads.view','leads.view_all','dashboard.export','email.view'])).status, 200);
+    const mailReader = await api('/api/auth/login',{email:readerEmail,password});
+    const onlyMail = await api(contacts,undefined,mailReader.cookie);
+    assert.equal(onlyMail.status,200,onlyMail.body);
+    const exported=JSON.parse(onlyMail.body);
+    assert.equal(exported.includesHistory,true);
+    const [entry]=exported.rows.find(row=>row.lead_id===leadId).historico;
+    assert.equal(entry.canal,'email');
+    assert.equal(entry.conta,accountId);
+    assert.equal(entry.assunto,subject);
+    assert.equal(entry.texto.trim(),text);
+    assert.deepEqual(entry.anexos,[{nome:filename,mime:'text/plain'}]);
+    assert.ok(!onlyMail.body.includes(fileText));
   } finally { stream?.close(); assert.equal((await grant(reader.permissions)).status, 200); }
   return leadId;
 }
