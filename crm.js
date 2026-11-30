@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkedRoutingRules, choosePipeline, defaultPipelineStages as defaultStages, initialPipeline, routingContext } from './pipeline-routing.js';
-import { adClickKeys, trafficKeys } from './lead-tools.js';
+import { normalizeLeadTraffic, trafficKeys } from './lead-tools.js';
 import { checkedContactProfile, InvalidContactIdentifier, isContactOptOutMessage } from './contact-normalization.js';
 
 const quotePattern = /\b(pre[cç]o|valor|or[cç]amento)\b/i;
@@ -485,10 +485,8 @@ export function openCrm(filename, { externalAutomations = false, onInbound } = {
   }
   function recordTouchValue(id,input={}) {
     if(!get.get(id))throw Object.assign(new Error('Contato não encontrado.'),{status:404});
-    if(!input||typeof input!=='object'||Array.isArray(input))throw Object.assign(new Error('Informe os campos de origem do contato.'),{status:400});
-    const data={};for(const key of trafficKeys){const value=input[key]??(key==='landing_url'?input.landingUrl:undefined);if(value!==undefined&&value!==null&&typeof value!=='string')throw Object.assign(new Error('Os campos de origem devem ser texto.'),{status:400});data[key]=String(value??'').trim().slice(0,key.endsWith('url')||key==='referrer'?2000:500)||null;}
-    if(data.landing_url){let url;try{url=new URL(data.landing_url);}catch{throw Object.assign(new Error('Informe uma URL de origem válida.'),{status:400});}if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Object.assign(new Error('A URL de origem deve usar HTTP ou HTTPS.'),{status:400});for(const key of trafficKeys.filter(key=>key.startsWith('utm_')||adClickKeys.includes(key)))data[key]??=url.searchParams.get(key)?.trim().slice(0,500)||null;}
-    if(!trafficKeys.some(key=>data[key]))return null;
+    const data=normalizeLeadTraffic(input);
+    if(!data)return null;
     const occurred=validTime(input.occurredAt??input.occurred_at), eventId=typeof(input.eventId??input.event_id)==='string'?String(input.eventId??input.event_id).slice(0,180):null;
     const fields=trafficKeys.map(key=>data[key]);
     const first=!db.prepare('SELECT 1 FROM lead_touches WHERE lead_id=? LIMIT 1').get(id);

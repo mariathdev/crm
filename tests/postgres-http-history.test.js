@@ -2677,10 +2677,13 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const handoffs = (await tx.query(`SELECT r.contact_id,r.revision,r.ciphertext,s.current_revision
       FROM crm.inbox_contact_handoff_revisions r JOIN crm.inbox_contact_handoff_state s USING (workspace_id,contact_id)
       ORDER BY r.contact_id,r.revision`)).rows;
+    const touches = (await tx.query(`SELECT e.contact_id,e.revision,e.ciphertext,s.current_revision
+      FROM crm.inbox_contact_attribution_entries e JOIN crm.inbox_contact_attribution_state s USING (workspace_id,contact_id)
+      ORDER BY e.contact_id,e.revision`)).rows;
     const stageMoves = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision')).rows;
     const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
-    return { jobs, assignments, handoffs, stageMoves, addresses, inbound };
+    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound };
   })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
@@ -2754,6 +2757,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(created.optedOut, true);
       assert.equal(created.outcome, 'won');
       assert.equal(created.handoff, true);
+      assert.equal(created.attribution.firstTouch.utm_source, 'origem-sintetica-inicial');
+      assert.equal(created.attribution.lastTouch.utm_source, 'origem-sintetica-final');
       assert.ok(newHistory.some(item => item.body === inboundProof.stopText));
       const restoredCapture = await api('/api/leads/' + captureProof.id, undefined, signed.cookie, headers);
       assert.equal(restoredCapture.status, 200, restoredCapture.body);
@@ -3489,6 +3494,32 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     const personal = await api(timing+'?userId=owner', undefined, viewer.cookie);
     assert.equal(personal.status, 200, personal.body);
     assert.equal(JSON.parse(personal.body).firstResponseSamples, 0);
+    const firstOrigin = { landing_url:'https://origem.example.test/?utm_source=origem-sintetica-inicial&gclid=clique-sintetico-cifrado' };
+    const commandId = randomUUID();
+    const touch = (cookie, traffic, key = randomUUID()) => api(endpoint,{traffic},cookie,{'Idempotency-Key':key},'PATCH');
+    assert.equal((await touch(viewer.cookie,firstOrigin)).status,403);
+    assert.equal((await touch(owner.cookie,{landing_url:'https://usuario:segredo@origem.example.test/'})).status,400);
+    const controls = '\u0001'.repeat(500);
+    const oversize = Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_content','utm_term','utm_id',
+      'gclid','gbraid','wbraid','fbclid','fbc','fbp','wa_ad_id','wa_ad_title','ctwa_clid'].map(field => [field,controls]));
+    oversize.referrer = '\u0001'.repeat(2000);
+    oversize.landing_url = 'https://origem.example.test/' + '\u0001'.repeat(1971) + 'x';
+    assert.equal((await touch(owner.cookie,oversize)).status,413);
+    for (const result of await Promise.all([touch(owner.cookie,firstOrigin,commandId),touch(owner.cookie,firstOrigin,commandId)])) {
+      assert.equal(result.status,200,result.body);
+      assert.equal(JSON.parse(result.body).attribution.firstTouch.utm_source,'origem-sintetica-inicial');
+    }
+    assert.equal((await touch(owner.cookie,{utm_source:'comando-alterado'},commandId)).status,409);
+    assert.equal((await grantCreator(['leads.view','leads.view_all','tracking.manage'])).status,200);
+    const editor = await api('/api/auth/login',{email:readerEmail,password});
+    const lastOrigin = await touch(editor.cookie,{utm_source:'origem-sintetica-final'});
+    assert.equal(lastOrigin.status,200,lastOrigin.body);
+    assert.equal(JSON.parse(lastOrigin.body).attribution,undefined);
+    const ownerLead = JSON.parse((await api(endpoint,undefined,owner.cookie)).body).lead;
+    assert.equal(ownerLead.attribution.firstTouch.gclid,'clique-sintetico-cifrado');
+    assert.equal(ownerLead.attribution.lastTouch.utm_source,'origem-sintetica-final');
+    const unshared = JSON.parse((await api(endpoint,undefined,editor.cookie)).body).lead;
+    assert.equal(unshared.attribution,undefined);
     assert.equal((await grantCreator(['inbox.view','leads.view'])).status, 200);
     const stageMoved = await api(endpoint, { stage: 'pgsql-test-stage' }, owner.cookie, {}, 'PATCH');
     assert.equal(stageMoved.status, 200, stageMoved.body);
@@ -3520,6 +3551,8 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     const otherLead = JSON.parse(other.body);
     assert.equal(otherLead.optedOut, false);
     assert.equal(otherLead.handoff, false);
+    assert.deepEqual(JSON.parse((await api('/api/leads/'+otherLead.id,undefined,workspace.cookie)).body).lead.attribution,
+      {firstTouch:null,lastTouch:null});
     assert.deepEqual(JSON.parse((await api('/api/leads/' + otherLead.id, undefined, workspace.cookie)).body)
       .messages.map(message => message.body), ['Histórico da outra empresa']);
     await withWorkspaceTransaction(pool, 'default', async tx => {
@@ -3530,6 +3563,10 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
       const dismissed = (await tx.query(`SELECT revision FROM crm.inbox_contact_handoff_revisions
         WHERE contact_id=3 ORDER BY revision`)).rows;
       assert.deepEqual(dismissed.map(row => row.revision), ['1']);
+      const origins = (await tx.query(`SELECT revision,ciphertext FROM crm.inbox_contact_attribution_entries
+        WHERE contact_id=$1 ORDER BY revision`,[id])).rows;
+      assert.deepEqual(origins.map(row => row.revision), ['1','2']);
+      assert.ok(origins.every(row => !row.ciphertext.includes('clique-sintetico-cifrado') && !row.ciphertext.includes('origem-sintetica-final')));
       const index = await tx.query(`SELECT address_digest,ciphertext FROM crm.inbox_contact_addresses
         WHERE contact_id=$1 AND originated_in_postgres`, [id]);
       assert.equal(index.rowCount, 1);

@@ -1506,6 +1506,18 @@
       "priority": 117,
       "passes": true,
       "notes": "Plano 07-06 verificado com zero respostas inesperadas em 6,91 s na prévia local."
+    },
+    {
+      "id": "QA-08",
+      "title": "Preservar primeira e última origem da conversa no PostgreSQL",
+      "description": "Gravar UTMs e identificadores protegidos, com autorização por lead e repetição segura do comando.",
+      "acceptanceCriteria": [
+        "Distinguir leitura e escrita, preservar a origem inicial e abrir a atualização vigente.",
+        "Recusar uma cópia incompleta e preservar os campos na perda da resposta HTTP."
+      ],
+      "priority": 118,
+      "passes": true,
+      "notes": "Plano 05-08 verificado no Chromium, no restauro PostgreSQL e em revisão independente."
     }
   ]
 }

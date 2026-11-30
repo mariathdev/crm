@@ -916,3 +916,6 @@ O painel exibe primeira resposta, média e amostras de conversas nativas sintét
 
 2026-11-29 | Fases 5 e 7 em paralelo | QA-07 e OPS-09 aceitos
 A transferência conserva valor, catálogo de destino e escolha manual em revisões cifradas. Chromium 1440/390 passou em uma prévia nova com dois funis, junto de 45 testes de revisão independente e do corte integrado. A atribuição histórica por funil segue pendente, com a filtragem bloqueada após transferências. A prévia existente mantém seu catálogo. A carga mista teve 300 requisições em seis clientes, sem respostas inesperadas. O p95 do envio foi 395,07 ms e o das métricas 233,53 ms. Os recibos e as amostras permaneceram estáveis. Próxima ação. Persistir dados da origem comercial na conversa PostgreSQL.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-08 aceito
+A migração 083 preservou a primeira e a última origem nativas, com comandos idempotentes, leitura protegida e autoria e identificadores cifrados. A revisão independente passou 59 testes. O corte integrado passou 15 verificações e recusou o restauro sem estado ou revisão necessária. Chromium 1440/390 confirmou os campos e a repetição depois da perda da resposta, inclusive preservação durante uma atualização da conversa. O histórico de origem legado segue em conciliação. Próxima ação. Associar a imagem local do candidato à revisão e ao TAR verificado.

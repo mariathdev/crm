@@ -596,3 +596,9 @@ Restaure `crm.operation_saved_replies`, `crm.operation_saved_reply_attachments`,
 A migração 081 vincula cada mudança à apresentação original do contato e ao predecessor. A 082 vincula a revisão vigente ao seu histórico. A finalidade `inbox-contact-handoff` cifra estado anterior, estado novo, ator e horário. O comando confirma sessão, permissão comercial e carteira na transação do escritor. A intervenção descarta o rascunho antigo e uma repetição conserva a revisão após esse descarte.
 
 Restaure `crm.inbox_contact_handoff_state` e `crm.inbox_contact_handoff_revisions` com `crm.inbox_contact_display` e as chaves. As restrições deferidas exigem o predecessor e a revisão vigente. O retorno operacional exige conciliação. A prévia demonstra a mudança de estado da caixa com executores de automação e WhatsApp pausados. [Revisões](081-inbox-contact-handoff.sql) · [Estado vigente](082-inbox-contact-handoff-state.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Origem comercial nativa da conversa
+
+A migração 083 cifra origem, UTMs, identificadores de clique, autoria e horário na finalidade `inbox-contact-attribution`. O comando usa o contexto autenticado da empresa e uma chave de idempotência. A consulta de primeira e última origem exige acesso à carteira e permissão de leitura de tráfego. Cadastros cuja origem histórica ainda aguarda conciliação seguem no inventário de migração.
+
+Restaure `crm.inbox_contact_attribution_state` e `crm.inbox_contact_attribution_entries` junto da apresentação dos contatos e das chaves. As restrições exigem o estado, a revisão referenciada e os predecessores. O procedimento de retorno exige conciliar as escritas de origem. [Migração](083-inbox-contact-attribution.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

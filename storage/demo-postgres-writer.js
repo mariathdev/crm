@@ -32,6 +32,7 @@ import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
+import { createInboxContactAttribution } from './inbox-contact-attribution.js';
 import { createInboxMediaRefs, readLegacyMediaReservationIds } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
 import { legacyDemoScheduleHistory } from './demo-legacy-schedules.js';
@@ -126,6 +127,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
     holder?.release(true);
@@ -184,6 +186,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const companyMaterials = createOperationCompanyMaterials(keyProvider);
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
+  const attribution = createInboxContactAttribution({ pool:writerPool, keyProvider });
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
@@ -195,7 +198,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   return {
     async readiness() {
       try {
-        await authPool.query({ text:'SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0', query_timeout:1500 });
+        await authPool.query({ text:'SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0', query_timeout:1500 });
         return true;
       } catch { return false; }
     },
@@ -269,6 +272,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         if (await display.hasHandoffRevisions(id)) {
           throw Object.assign(new Error('As intervenções de atendimento exigem conciliação antes do retorno.'), { code:'DEMO_HANDOFF_RETURN_UNAVAILABLE' });
+        }
+        if (await attribution.hasEntries(id)) {
+          throw Object.assign(new Error('Os registros de origem exigem conciliação antes do retorno.'), { code:'DEMO_ATTRIBUTION_RETURN_UNAVAILABLE' });
         }
         if (await repository.hasInboxProfileChanges(id)) {
           throw Object.assign(new Error('As alterações do perfil do contato exigem conciliação antes do retorno.'), { code: 'DEMO_CONTACT_RETURN_UNAVAILABLE' });
@@ -416,7 +422,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
-        forExport = false, forMetrics = false, maximumBytes } = {}) {
+        includeTracking = false, forExport = false, forMetrics = false, maximumBytes } = {}) {
         const numericId = Number(id);
         if (numericId < 1 || (!Number.isSafeInteger(numericId) && !forExport)) return null;
         const publicId = Number.isSafeInteger(numericId) ? numericId : String(id);
@@ -432,7 +438,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const catalog = currentCatalog();
         const link = await stageMoves.read(tx, workspaceId, await initialLink(tx, id, catalog), catalog);
         const presentation = includeDisplay && await display.readInTransaction(tx, workspaceId, id);
+        const trackingHistoryReady = isNativeContactSource(presentation?.created_source);
+        const traffic = includeTracking && trackingHistoryReady && await attribution.read(tx,workspaceId,id);
         return { ...presentation, ...(contact.channel === 'email' && { draft: null }), ...scoped,
+          ...(traffic && { attribution:traffic }),
+          ...(includeDisplay && { trackingHistoryReady }),
           name: contact.name, address: contact.address, email: contact.email,
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
@@ -443,9 +453,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           pipeline_source: link?.pipelineSource ?? null, pipeline_channel_id: link?.pipelineChannelId ?? null,
           pipeline_email_account_id: link?.pipelineEmailAccountId ?? null };
       }
-      async function loadLead(id, { commercial = true, canRead } = {}) {
+      async function loadLead(id, { commercial = true, canRead, includeTracking = false } = {}) {
         if (!Number.isSafeInteger(id) || id < 1) return null;
-        return withWorkspaceTransaction(writerPool, workspaceId, tx => loadLeadInTransaction(tx, id, { commercial, canRead }));
+        return withWorkspaceTransaction(writerPool, workspaceId, tx => loadLeadInTransaction(tx, id, { commercial, canRead, includeTracking }));
       }
       const baseline = operationalCatalogs.get(workspaceId);
       const currentCatalog = () => operationalPipelineCatalog(baseline, stageHistories.get(workspaceId));
@@ -1002,11 +1012,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { actor, contactId: Number(contactId), lead };
           });
         },
-        async editContact(id, { profile, label, assignment, stage, outcome, handoff, pipeline }, requireEditor, canRead) {
+        async editContact(id, { profile, label, assignment, stage, outcome, handoff, pipeline, traffic }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (traffic !== undefined) {
+              if (!isNativeContactSource(lead.created_source)) {
+                throw new RequestError(409, 'Concilie a origem legada antes de registrar outra interação.');
+              }
+              await attribution.append(tx,workspaceId,id,editor.id,traffic.commandId,traffic.fields);
+              const projection = hasPermission(editor,'tracking.view') && await attribution.read(tx,workspaceId,id);
+              return { ...lead, ...(projection && { attribution:projection }) };
+            }
             if (handoff !== undefined) {
               if (lead.channel === 'email') throw new RequestError(409, 'Use o atendimento da caixa de e-mail para este contato.');
               const active = await display.setHandoff(tx, workspaceId, id, editor.id, handoff);

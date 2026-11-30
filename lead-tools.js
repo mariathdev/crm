@@ -4,6 +4,37 @@ import { checkedContactProfile, InvalidContactIdentifier, normalizeContactEmail,
 export const adClickKeys = Object.freeze(['gclid', 'gbraid', 'wbraid', 'fbclid', 'fbc', 'fbp']);
 export const trafficKeys = Object.freeze(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id',
   ...adClickKeys, 'wa_ad_id', 'wa_ad_title', 'ctwa_clid', 'referrer', 'landing_url']);
+function cleanTrafficField(value, limit, canonical) {
+  const cropped = value?.trim().slice(0,limit);
+  return (canonical ? cropped?.trimEnd().toWellFormed() : cropped) || null;
+}
+
+export function normalizeLeadTraffic(input, { canonical = false } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new RequestError(400, 'Informe os campos de origem do contato.');
+  }
+  const fields = {};
+  for (const key of trafficKeys) {
+    const value = input[key] ?? (key === 'landing_url' ? input.landingUrl : undefined);
+    if (value != null && (typeof value !== 'string' || (canonical && !value.isWellFormed()))) {
+      throw new RequestError(400, 'Os campos de origem devem ser texto.');
+    }
+    const limit = key.endsWith('url') || key === 'referrer' ? 2000 : 500;
+    fields[key] = cleanTrafficField(value,limit,canonical);
+  }
+  if (fields.landing_url) {
+    let url;
+    try { url = new URL(fields.landing_url); }
+    catch { throw new RequestError(400, 'Informe uma URL de origem válida.'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new RequestError(400, 'A URL de origem deve usar HTTP ou HTTPS.');
+    }
+    for (const key of trafficKeys.filter(key => key.startsWith('utm_') || adClickKeys.includes(key))) {
+      fields[key] ??= cleanTrafficField(url.searchParams.get(key),500,canonical);
+    }
+  }
+  return trafficKeys.some(key => fields[key]) ? fields : null;
+}
 
 export function normalizeContact(row, { strict = false } = {}) {
   if (!row || typeof row !== 'object') throw new RequestError(400,'Registro inválido.');

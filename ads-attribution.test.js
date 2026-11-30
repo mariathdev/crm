@@ -5,9 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openCrm } from './crm.js';
+import { normalizeLeadTraffic } from './lead-tools.js';
 
 const fresh=t=>{const crm=openCrm(':memory:',{externalAutomations:true});t.after(()=>crm.close());return crm;};
 const capture=(crm,address,traffic={})=>crm.captureLead({channel:'email',address,traffic});
+
+test('canonical traffic survives a second normalization at the character limit', () => {
+  const nearLimit = 'a'.repeat(499) + ' b';
+  const url = 'https://origem.example.test/?' + new URLSearchParams({ utm_content:nearLimit });
+  const traffic = { utm_source:nearLimit, utm_term:'a'.repeat(499)+'😀', landing_url:url };
+  const normalized = normalizeLeadTraffic(traffic, { canonical:true });
+  assert.equal(normalized.utm_source, 'a'.repeat(499));
+  assert.equal(normalized.utm_content, normalized.utm_source);
+  assert.equal(normalized.utm_term.length, 500);
+  assert.ok(normalized.utm_term.isWellFormed());
+  assert.deepEqual(normalizeLeadTraffic(normalized, { canonical:true }), normalized);
+  assert.equal(normalizeLeadTraffic(traffic).utm_source, 'a'.repeat(499) + ' ');
+});
 
 test('an existing attribution table migrates without changing touch IDs, campaign data or contacts',t=>{
  const folder=mkdtempSync(join(tmpdir(),'crm-ads-attribution-')),file=join(folder,'inbox.sqlite');t.after(()=>rmSync(folder,{recursive:true,force:true}));

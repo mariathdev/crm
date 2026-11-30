@@ -1,5 +1,5 @@
 import {canReadMailbox} from './workspace-service-access.js';
-import {normalizeContact,adRanking} from './lead-tools.js';
+import {normalizeContact,adRanking,normalizeLeadTraffic,trafficKeys} from './lead-tools.js';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -1090,7 +1090,8 @@ const server=createServer(async(request,response)=>{
         const schedules=before||!viewInbox ? undefined : await crm.schedules(lead.id);
         const leadAccessVersion = runtime.leadAccessVersion?.();
         const refreshed = runtime.loadLead
-          ? await runtime.loadLead(lead.id, { canRead: async candidate => canAccessLead(await currentMember(), candidate) }) : crm.get(lead.id);
+          ? await runtime.loadLead(lead.id, { includeTracking:hasPermission(user,'tracking.view'),
+            canRead: async candidate => canAccessLead(await currentMember(), candidate) }) : crm.get(lead.id);
         const member=await currentMember();
         runtime.assertLeadAccessVersion?.(leadAccessVersion);
         const currentLead=requireLeadAccess(member,refreshed);
@@ -1146,6 +1147,17 @@ const server=createServer(async(request,response)=>{
           } else if (typeof data.handoff === 'boolean') {
             change = { handoff:data.handoff };
             capability = 'leads.edit';
+          } else if (data.traffic !== undefined) {
+            const commandId = request.headers['idempotency-key'];
+            if (typeof commandId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(commandId)) {
+              throw new RequestError(400, 'Informe uma chave de idempotência válida para a origem.');
+            }
+            const fields = normalizeLeadTraffic(data.traffic,{canonical:true});
+            if (!fields || Object.keys(data.traffic).some(key => key !== 'landingUrl' && !trafficKeys.includes(key))) {
+              throw new RequestError(400, 'Informe os campos de origem do contato.');
+            }
+            change = { traffic:{ commandId, fields } };
+            capability = 'tracking.manage';
           } else if (['add', 'remove'].includes(data.label?.action)) {
             const value = requiredText(data.label.value, 32);
             if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');
