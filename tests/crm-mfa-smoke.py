@@ -205,6 +205,17 @@ def browser_session(browser, origins):
     return ctx, page, cdp, virtual_device(cdp)
 
 
+def wait_for_browser_export(page, name):
+    ready = page.evaluate("""async name => {
+        const deadline = performance.now() + 8000;
+        while (typeof window[name] !== 'function' && performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return typeof window[name] === 'function';
+    }""", name)
+    assert ready, f'O contrato do navegador {name} ficou indisponivel.'
+
+
 def api(context, origin, path, expected=200, *, data=None, method=None, request_origin=None, command_id=None):
     headers = {'Origin': request_origin or origin}
     if command_id:
@@ -897,7 +908,7 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
 
     def open_conversation(lead_id):
         page.goto(origin + '/', wait_until='commit')
-        page.wait_for_function('typeof window.crmOpenLead === "function"')
+        wait_for_browser_export(page, 'crmOpenLead')
         page.evaluate('async id => { await window.crmAccessReady; return window.crmOpenLead(id); }', lead_id)
 
     def create_contact():
@@ -1169,7 +1180,7 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, peer, crm
             assert account['status'] == 'authorized' and account['services'] == ['calendar']
             assert 'OAUTH_SYNTHETIC_CALENDAR_ACCOUNT' not in json.dumps(listing)
             page.goto(origin + '/', wait_until='domcontentloaded')
-            page.wait_for_function('typeof window.openIntegrationConnectCenter === "function"')
+            wait_for_browser_export(page, 'openIntegrationConnectCenter')
             page.evaluate('() => window.openIntegrationConnectCenter()')
             validation_card = page.locator(f'[data-account-id="{account["id"]}"]')
             assert 'Autorização de validação disponível' in validation_card.inner_text()
