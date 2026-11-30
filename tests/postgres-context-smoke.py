@@ -1766,6 +1766,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("A cópia IMAP perdeu registros ou expôs o conteúdo da caixa.")
             run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
             run("run", "-T", "--rm", *command, target, "--restore", env=environment)
+            windows = "crm_imap_windows"
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {windows} TEMPLATE {target}")
+            run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {windows} FROM PUBLIC; GRANT CONNECT ON DATABASE {windows} TO crm_runtime")
+            run("run", "-T", "--rm", *command, windows, "--windows", env=environment)
             damaged = "crm_imap_missing"
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {damaged} TEMPLATE {target}")
             run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {damaged} FROM PUBLIC; GRANT CONNECT ON DATABASE {damaged} TO crm_runtime")

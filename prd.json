@@ -2447,8 +2447,8 @@
         "Mostrar uma informação fiel à última sincronização no leitor."
       ],
       "priority": 190,
-      "passes": false,
-      "notes": "Plano 06-11 em execução. O teste usa três janelas controladas e uma lacuna."
+      "passes": true,
+      "notes": "Plano 06-11. Três janelas TLS, lacuna, reinício, repetição e Chromium confirmados. Ensaio PostgreSQL integrado encerrou com código zero."
     }
   ]
 }

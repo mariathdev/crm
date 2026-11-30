@@ -32,6 +32,7 @@ const firstMessage = Buffer.from('From: fixture@example.test\r\nSubject: IMAP_EN
 const secondMessage = Buffer.from('From: fixture@example.test\r\nSubject: Another message\r\n\r\nTwo\r\n');
 const restoreOnly = process.argv.includes('--restore');
 const damagedOnly = process.argv.includes('--damaged');
+const windowsOnly = process.argv.includes('--windows');
 
 async function database() {
   const client = new pg.Client(settings);
@@ -77,7 +78,28 @@ try {
   const encryption = createRecordEncryption(keyProvider);
   const verify = workspaceId => withWorkspaceTransaction(store.pool, workspaceId,
     tx => verifyEmailImapRestore(tx, encryption, workspaceId));
-  if (damagedOnly) {
+  if (windowsOnly) {
+    fixture = await tlsFixture(directory, [[1, firstMessage], [9, secondMessage]]);
+    fixture.control.uidValidity = 43;
+    assert.deepEqual(await fixture.sampler.sync(repository, 'default', accountId),
+      { status: 'committed', imported: 1, remainingBackfill: true });
+    assert.deepEqual(await repository.readCursor('default', accountId), { uidValidity: 43, lastUid: 4 });
+    await store.client.end();
+    store = await database();
+    const next = store.repository;
+    assert.deepEqual(await fixture.sampler.sync(next, 'default', accountId),
+      { status: 'committed', imported: 0, remainingBackfill: true });
+    assert.deepEqual(await next.readCursor('default', accountId), { uidValidity: 43, lastUid: 8 });
+    assert.deepEqual(await fixture.sampler.sync(next, 'default', accountId),
+      { status: 'committed', imported: 1, remainingBackfill: false });
+    assert.deepEqual(await fixture.sampler.sync(next, 'default', accountId),
+      { status: 'unchanged', imported: 0, remainingBackfill: false });
+    assert.deepEqual(await next.readCursor('default', accountId), { uidValidity: 43, lastUid: 9 });
+    assert.equal(fixture.control.fetches.length, 2);
+    await open(next, 'default', 43, 1, firstMessage);
+    await open(next, 'default', 43, 9, secondMessage);
+    console.log('IMAP PostgreSQL: três janelas, intervalo vazio e reinício continuaram pelo último UID confirmado.');
+  } else if (damagedOnly) {
     await assert.rejects(verify('default'), { code: 'IMAP_RESTORE_INCOMPLETE' });
     assert.deepEqual(await verify(tenant), { verifiedGenerations: 1, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 1 });
     console.log('IMAP PostgreSQL: prova de restauro recusou mensagem ausente somente na empresa afetada.');
@@ -118,13 +140,13 @@ try {
     assert.equal(await repository.withMessage(tenant, accountId, 41, 1, () => assert.fail()), null);
     await store.client.end();
     store = await database();
-    assert.deepEqual(await sampler.sync(store.repository, 'default', accountId), { status: 'unchanged', imported: 0 });
+    assert.deepEqual(await sampler.sync(store.repository, 'default', accountId), { status: 'unchanged', imported: 0, remainingBackfill: false });
     assert.equal(control.fetches.length, 5);
     control.uidValidity = 42;
     control.nextUid = 2;
     control.messages = [[1, secondMessage]];
-    assert.deepEqual(await sampler.sync(store.repository, 'default', accountId), { status: 'committed', imported: 1 });
-    assert.deepEqual(await sampler.sync(store.repository, tenant, accountId), { status: 'committed', imported: 1 });
+    assert.deepEqual(await sampler.sync(store.repository, 'default', accountId), { status: 'committed', imported: 1, remainingBackfill: false });
+    assert.deepEqual(await sampler.sync(store.repository, tenant, accountId), { status: 'committed', imported: 1, remainingBackfill: false });
     await open(store.repository, 'default', 41, 1, firstMessage);
     await open(store.repository, 'default', 42, 1, secondMessage);
     control.uidValidity = 41;

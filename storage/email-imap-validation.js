@@ -27,7 +27,7 @@ export function createSyntheticImapSampler({ port, certificate, password }) {
       const timer = setTimeout(() => client.close(), 10000);
       timer.unref();
       const messages = [];
-      let uidValidity, throughUid;
+      let uidValidity, throughUid, remainingBackfill;
       try {
         await client.connect();
         const lock = await client.getMailboxLock('INBOX', { readOnly: true, acquireTimeout: 4000 });
@@ -38,6 +38,7 @@ export function createSyntheticImapSampler({ port, certificate, password }) {
           if (!Number.isInteger(uidValidity) || uidValidity < 1 || uidValidity > maxImapUid
             || !Number.isInteger(nextUid) || nextUid < 1 || nextUid > maxImapUid || nextUid <= lastUid) throw failed();
           throughUid = Math.min(nextUid - 1, lastUid + 4);
+          remainingBackfill = throughUid < nextUid - 1;
           if (throughUid > lastUid) {
             const span = `${lastUid + 1}:${throughUid}`;
             const found = await client.search({ uid: span }, { uid: true });
@@ -87,7 +88,10 @@ export function createSyntheticImapSampler({ port, certificate, password }) {
         clearTimeout(timer);
         client.close();
       }
-      try { return await repository.commitBatch(workspaceId, accountId, expected, { uidValidity, throughUid, messages }, commitOptions); }
+      try {
+        const result = await repository.commitBatch(workspaceId, accountId, expected, { uidValidity, throughUid, messages }, commitOptions);
+        return { ...result, remainingBackfill };
+      }
       finally { for (const { source } of messages) source.fill(0); }
     }
   };

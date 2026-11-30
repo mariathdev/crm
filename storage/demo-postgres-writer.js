@@ -1605,7 +1605,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               archiveMailEpoch = randomUUID();
               publishUpdate();
             }
-            return { imported: result.imported };
+            return { imported: result.imported, remainingBackfill: result.remainingBackfill ? 1 : 0 };
           }
         }),
         ...(outboundRelay && {

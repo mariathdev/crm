@@ -559,7 +559,13 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     page.locator('#email-account-filter').select_option(mailbox['id'])
                     sync_button = page.get_by_role('button', name='Sincronizar IMAP', exact=True)
                     expect(sync_button).to_be_visible()
+                    page.route(origin + '/api' + route,
+                               lambda sample: sample.fulfill(status=200, json={'imported': 0, 'remainingBackfill': 1}), times=1)
                     sync_button.press('Enter')
+                    expect(page.get_by_text('Ainda há registros a conferir. Use Sincronizar IMAP para continuar.', exact=True)).to_be_visible()
+                    expect(sync_button).to_be_enabled()
+                    sync_button.press('Enter')
+                    expect(page.get_by_text('1 e-mail recebido.', exact=True)).to_be_visible()
                     message = page.get_by_role('button', name=re.compile('Recepcao de validacao 1'))
                     expect(message).to_be_visible()
                     detail_route = re.compile(r'/api/email/messages/[a-f0-9-]{36}(?:[?]|$)')
