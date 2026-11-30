@@ -43,6 +43,7 @@ import { createPipelineCatalogRepository, operationalPipelineCatalog } from './p
 import { readArchivedPipelineRules } from './pipeline-rules.js';
 import { checkedRoutingRules, choosePipeline } from '../pipeline-routing.js';
 import { createOperationPipelineRouting } from './operation-pipeline-routing.js';
+import { createOperationPipelineActivation, pipelineActivationView } from './operation-pipeline-activation.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
 import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
@@ -150,6 +151,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT stage_step FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_pipeline_activation_heads LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_native_handling_sessions LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
@@ -211,6 +213,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarEvents = createOperationCalendarEvents(keyProvider);
   const workflowDrafts = createOperationWorkflowDrafts(keyProvider);
   const pipelineRouting = createOperationPipelineRouting(keyProvider);
+  const pipelineActivation = createOperationPipelineActivation(keyProvider);
   const companyArchive = createCompanyArchive({ pool: writerPool, keyProvider });
   const companyProfiles = createOperationCompanyProfile(keyProvider);
   const companyMaterials = createOperationCompanyMaterials(keyProvider);
@@ -430,6 +433,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && path === '/api/pipeline-routing' || method === 'POST' && path === '/api/pipeline-routing/preview') return;
       if (['GET', 'PUT'].includes(method) && path === '/api/pipeline-routing/draft'
         || method === 'POST' && path === '/api/pipeline-routing/draft/preview') return;
+      if (['GET', 'PUT'].includes(method) && path === '/api/pipeline-routing/activation') return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
@@ -544,12 +548,23 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         return moved;
       }
-      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId } = {}) {
+      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId, route = true } = {}) {
         const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
         const catalog = operationalPipelineCatalog(baseline, history);
-        const ordinal = (catalog?.pipelines.findIndex(item => item.isDefault && item.active) ?? -1) + 1;
+        const activation = route ? await pipelineActivation.readCurrentInTransaction(tx, workspaceId) : null;
+        let selection;
+        if (activation?.draftRevision) {
+          const draft = await pipelineRouting.readRevisionInTransaction(tx, workspaceId, baseline?.batchId, activation.draftRevision);
+          const destinations = routingDestinations(catalog);
+          const rules = checkedRoutingRules(draft.rules, destinations);
+          selection = previewRouting(rules, { channel: input.channel, source: source.slice('postgres:'.length),
+            ...(input.channel === 'demo' && { channelId: 'demo' }) }, destinations);
+        }
+        const ordinal = (catalog?.pipelines.findIndex(item => item.active
+          && (selection ? item.id === selection.pipelineId : item.isDefault)) ?? -1) + 1;
         const pipelineId = catalog?.pipelines[ordinal - 1]?.id;
-        const stage = catalog?.stages.filter(item => item.pipelineId === pipelineId).sort((a, b) => a.position - b.position)[0];
+        const stages = stageDetails(catalog, pipelineId);
+        const stage = selection ? stages.find(item => item.id === selection.stageId) : stages[0];
         if (!pipelineId || !stage) throw new RequestError(409, 'Provisione o funil padrão da empresa para receber contatos.');
         if (!verifiedInboxArchives.has(workspaceId)) {
           const nativeWorkspace = Boolean(auth.getWorkspace(workspaceId)?.catalogBatchId);
@@ -570,7 +585,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         });
         await contactAddresses.insert(tx, workspaceId, contactId, input.channel, input.address, {
           ordinal, catalogRevision: history?.get(pipelineId)?.revision ?? null, pipelineId, stageId: stage.id, actorId: actor.id,
-          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId
+          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId,
+          ...(selection && { activation, routedRuleId: selection.ruleId })
         });
         return contactId;
       }
@@ -853,9 +869,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               if (!stage) throw new RequestError(409, 'O destino do rascunho precisa ser revisado.');
               return { result, version: draft.version, destination: { pipeline: pipeline.name, stage: stage[1] } };
             }
-            if (draft) return { draft, destinations };
+            const activation = pipelineActivationView(await pipelineActivation.readCurrentInTransaction(tx, workspaceId));
+            if (draft) return { draft, destinations, activation };
             const rules = await readArchivedPipelineRules(tx, keyProvider, workspaceId, frozen);
-            return { draft: { version: 0, rules: rules ?? [], updatedAt: null }, destinations };
+            return { draft: { version: 0, rules: rules ?? [], updatedAt: null }, destinations, activation };
           }, { readOnlySnapshot: true });
         },
         savePipelineRoutingDraft(input, commandId, requireEditor) {
@@ -865,6 +882,27 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (!frozen) throw new RequestError(409, 'Provisione o catálogo de funis antes de preparar a distribuição.');
             return pipelineRouting.saveInTransaction(tx, workspaceId, actor, input, commandId,
               { catalogBatchId: frozen.batchId, destinations });
+          });
+        },
+        readPipelineActivation(requireViewer) {
+          return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            await requireViewer(tx);
+            return pipelineActivationView(await pipelineActivation.readCurrentInTransaction(tx, workspaceId));
+          }, { readOnlySnapshot: true });
+        },
+        changePipelineActivation(input, commandId, requireEditor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const actor = await requireEditor(tx);
+            return pipelineActivation.setInTransaction(tx, workspaceId, actor, input, commandId, async revision => {
+              const { frozen, destinations } = await draftRoutingCatalog(tx);
+              const draft = await pipelineRouting.readInTransaction(tx, workspaceId, frozen?.batchId);
+              if (!draft || String(draft.version) !== revision) throw new RequestError(409, 'Salve e confira a revisão mais recente.');
+              const rules = checkedRoutingRules(draft.rules, destinations);
+              if (rules.some(rule => rule.enabled && rule.conditions.some(({ field }) => !['channel', 'channelId', 'source'].includes(field)))) {
+                throw new RequestError(400, 'A ativação aceita canal, identificador do canal e fonte. Desative as regras que usam outros campos.');
+              }
+              previewRouting(rules, {}, destinations);
+            });
           });
         },
         readWorkflowArchive(query,requireViewer) {
@@ -1188,7 +1226,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 const fallback=currentCatalog()?.pipelines.find(item=>item.isDefault&&item.active)?.id;
                 if(pipelineId&&pipelineId!==fallback)throw new RequestError(409,'Escolha o funil padrão para criar o contato arquivado.');
                 const leadId=await createInboxContact(tx,member,{channel:'email',address,email:address,name},'postgres:email',new Date(),
-                  {emailAccountId:message.accountId,emailOriginBatchId:message.archiveBatchId});
+                  {emailAccountId:message.accountId,emailOriginBatchId:message.archiveBatchId,route:false});
                 lead=await loadLeadInTransaction(tx,leadId,{commercial:true,includeDisplay:false});
                 created=true;
               }

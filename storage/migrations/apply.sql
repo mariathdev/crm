@@ -749,3 +749,11 @@ SELECT NOT EXISTS (
   \ir 092-operation-pipeline-routing.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (92, 'operation-pipeline-routing');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 93
+) AS apply_093 \gset
+\if :apply_093
+  \ir 093-operation-pipeline-activation.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (93, 'operation-pipeline-activation');
+\endif

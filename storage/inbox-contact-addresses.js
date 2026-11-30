@@ -6,7 +6,8 @@ import { createRecordEncryption } from './record-encryption.js';
 
 const sealedColumns = `contact_id::text AS id, lookup_key_id AS "lookupKeyId", address_digest AS digest,
   originated_in_postgres AS native, pipeline_ordinal AS ordinal, catalog_revision AS "catalogRevision",
-  email_origin_batch_id AS "emailOriginBatchId", envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
+  email_origin_batch_id AS "emailOriginBatchId", routing_activation_sequence::text AS "routingActivationSequence",
+  routing_draft_revision::text AS "routingDraftRevision", envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
 const invalid = () => Object.assign(new Error('O índice de contatos diverge da origem.'), { code: 'DEMO_CONTACT_INDEX_INVALID' });
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const nativeDemoContactSource = 'postgres:demo';
@@ -15,10 +16,11 @@ export const supportsContactAddress = ({ channel, address } = {}) =>
   ['demo', 'whatsapp', 'email'].includes(channel) && typeof address === 'string' && Boolean(address.trim());
 
 function scope(workspaceId, record) {
-  const { id, lookupKeyId, digest, native, ordinal, catalogRevision, emailOriginBatchId } = record;
+  const { id, lookupKeyId, digest, native, ordinal, catalogRevision, emailOriginBatchId, routingActivationSequence, routingDraftRevision } = record;
   return { workspaceId, purpose: 'inbox-demo-contact-origin', recordId: JSON.stringify([
     id, lookupKeyId, digest.toString('hex'), native, ordinal, catalogRevision === null ? null : String(catalogRevision),
-    ...(emailOriginBatchId ? [emailOriginBatchId] : [])
+    ...(emailOriginBatchId ? [emailOriginBatchId] : []),
+    ...(routingActivationSequence ? [{ routingActivationSequence, routingDraftRevision }] : [])
   ]) };
 }
 
@@ -48,12 +50,16 @@ export function createInboxContactAddresses(keyProvider) {
       if (evidence.source !== 'legacy') throw invalid();
       return null;
     }
-    const { source, actorId, createdAt, pipelineId, stageId, emailAccountId } = evidence;
+    const { source, actorId, createdAt, pipelineId, stageId, emailAccountId, routedRuleId } = evidence;
+    const routed = Boolean(row.routingActivationSequence);
     if (!isNativeContactSource(source) || !actorId || !isLegacyActorId(actorId) || !Number.isSafeInteger(createdAt)
       || typeof pipelineId !== 'string' || typeof stageId !== 'string' || !pipelineId || !stageId
       || (source==='postgres:email' ? !uuid.test(emailAccountId??'') || !uuid.test(row.emailOriginBatchId??'')
-        : emailAccountId!==undefined || row.emailOriginBatchId!==null)) throw invalid();
-    return { pipelineId, stageId, ordinal: row.ordinal, source, actorId, createdAt, emailAccountId };
+        : emailAccountId!==undefined || row.emailOriginBatchId!==null)
+      || (routed ? routedRuleId !== null && (typeof routedRuleId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(routedRuleId))
+        : routedRuleId !== undefined)) throw invalid();
+    return { pipelineId, stageId, ordinal: row.ordinal, source, actorId, createdAt, emailAccountId,
+      routingState: routed ? 'attributed' : 'pending', routedRuleId: routedRuleId ?? null };
   }
 
   return {
@@ -73,26 +79,31 @@ export function createInboxContactAddresses(keyProvider) {
       if (!row) throw invalid();
       const initial = await origin(workspaceId, row);
       if (!initial) return null;
-      const { pipelineId, stageId, ordinal, source, actorId, createdAt, emailAccountId } = initial;
+      const { pipelineId, stageId, ordinal, source, actorId, createdAt, emailAccountId, routingState, routedRuleId } = initial;
       if (catalog?.pipelines[ordinal - 1]?.id !== pipelineId
         || !catalog.stages.some(stage => stage.pipelineId === pipelineId && stage.id === stageId)) throw invalid();
       return { leadId: row.id, pipelineId, stageId, outcome: 'open', lostReason: null, value: null, pinned: false,
         actorId, createdAt,
-        routingState: 'pending', routedRuleId: null, pipelineSource: source.slice('postgres:'.length),
+        routingState, routedRuleId, pipelineSource: source.slice('postgres:'.length),
         pipelineChannelId: source === nativeDemoContactSource ? 'demo' : null, pipelineEmailAccountId: emailAccountId ?? null };
     },
     async insert(tx, workspaceId, contactId, channel, address, creation) {
       const { lookupKeyId, digest } = await indexedAddress(workspaceId, channel, address);
       const record = { id: postgresRecordId(contactId), lookupKeyId, digest, native: Boolean(creation),
         ordinal: creation?.ordinal ?? null, catalogRevision: creation?.catalogRevision ?? null,
-        emailOriginBatchId: creation?.emailOriginBatchId ?? null };
+        emailOriginBatchId: creation?.emailOriginBatchId ?? null,
+        routingActivationSequence: creation?.activation?.sequence ?? null,
+        routingDraftRevision: creation?.activation?.draftRevision ?? null };
       const evidence = creation ? { source: creation.source, actorId: creation.actorId, createdAt: creation.createdAt,
-        pipelineId: creation.pipelineId, stageId: creation.stageId, emailAccountId: creation.emailAccountId } : { source: 'legacy' };
+        pipelineId: creation.pipelineId, stageId: creation.stageId, emailAccountId: creation.emailAccountId,
+        ...(creation.activation && { routedRuleId: creation.routedRuleId }) } : { source: 'legacy' };
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(scope(workspaceId, record), evidence);
       await tx.query(`INSERT INTO crm.inbox_contact_addresses (workspace_id,contact_id,lookup_key_id,address_digest,
-        originated_in_postgres,pipeline_ordinal,catalog_revision,email_origin_batch_id,envelope_version,key_id,nonce,tag,ciphertext)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [workspaceId, record.id, lookupKeyId, digest, record.native,
-        record.ordinal, record.catalogRevision, record.emailOriginBatchId, version, keyId, nonce, tag, ciphertext]);
+        originated_in_postgres,pipeline_ordinal,catalog_revision,email_origin_batch_id,routing_activation_sequence,routing_draft_revision,
+        envelope_version,key_id,nonce,tag,ciphertext)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, [workspaceId, record.id, lookupKeyId, digest, record.native,
+        record.ordinal, record.catalogRevision, record.emailOriginBatchId, record.routingActivationSequence, record.routingDraftRevision,
+        version, keyId, nonce, tag, ciphertext]);
     },
     async assertActiveLookupKey(tx, workspaceId) {
       const active = await activeLookupKey(workspaceId);

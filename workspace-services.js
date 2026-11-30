@@ -109,6 +109,19 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   return respond(result);
  }
 
+ if (runtime.readPipelineActivation && path === '/api/pipeline-routing/activation' && ['GET', 'PUT'].includes(method)) {
+  const authorize = async tx => {
+   const member = await currentMember(request, tx);
+   enforceRoutePermissions({ user: member, path, method, params });
+   return member;
+  };
+  const activation = method === 'PUT'
+   ? await runtime.changePipelineActivation(await read(2048), request.headers['idempotency-key'], authorize)
+   : await runtime.readPipelineActivation(authorize);
+  await currentMember();
+  return respond({ activation });
+ }
+
  if(path==='/api/workspace-context'&&method==='GET'){
   const members=async()=>(await runtime.team()).filter(value=>value.active!==false).map(({id,name})=>({id,name}));
   const leadOption=({id,name,email,address,channel,pipeline_id,stage})=>({id,name,

@@ -1864,6 +1864,32 @@
       "priority": 145,
       "passes": true,
       "notes": "Plano 07-14. Compose sem rede e com tmpfs. Duas execuções em PostgreSQL 18.7, incluindo revisão independente."
+    },
+    {
+      "id": "MIG-81",
+      "title": "Ativar a distribuição nativa de novas entradas",
+      "description": "Fixar uma revisão em uso por empresa e guardar o destino escolhido na transação que insere o contato.",
+      "acceptanceCriteria": [
+        "Ativar e pausar com a revisão confirmada e a autorização atual.",
+        "Isolar o mesmo identificador de comando e a regra entre duas empresas e preservar o funil explícito da caixa.",
+        "Recuperar o recibo e a decisão do contato depois da pausa e do restauro."
+      ],
+      "priority": 146,
+      "passes": true,
+      "notes": "Plano 04-83, migração 093. Corte integrado 15, Chromium 1440/390 com resposta perdida e revisão independente."
+    },
+    {
+      "id": "MIG-82",
+      "title": "Distribuir novos contatos pela primeira origem de campanha",
+      "description": "Registrar a primeira origem da Central na mesma transação PostgreSQL que escolhe o funil.",
+      "acceptanceCriteria": [
+        "Demonstrar duas campanhas e o funil padrão pela Central de leads.",
+        "Preservar a primeira origem e a posição de um contato conhecido.",
+        "Revalidar permissões de gravação e leitura e conferir o restauro."
+      ],
+      "priority": 147,
+      "passes": false,
+      "notes": "Plano 04-84. Efeitos externos seguem na matriz de homologação."
     }
   ]
 }

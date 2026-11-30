@@ -169,6 +169,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         ).stdout
         retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
                     "pipeline_routing_rules", "operation_pipeline_routing_drafts", "operation_pipeline_routing_revisions",
+                    "operation_pipeline_activation_heads", "operation_pipeline_activations",
                     "inbox_contact_label_history", "inbox_contact_handoff_revisions", "inbox_contact_handoff_state",
                     "inbox_contact_attribution_state", "inbox_contact_attribution_entries",
                     "inbox_contact_profile_history", "inbox_confirmed_drafts",
@@ -229,12 +230,12 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         restore = (*psql, "-d", "crm_http_recovered_fixture", "--single-transaction", "-f", "-")
         routing_revisions = {int(match.group(1)): line for line in dump.splitlines(keepends=True)
                              if line.startswith(b"INSERT INTO crm.operation_pipeline_routing_revisions ")
-                             if (match := re.search(rb"\bVALUES \('default', ([12]),", line))}
-        if set(routing_revisions) != {1, 2}:
-            raise RuntimeError("O ensaio precisa registrar duas revisões do rascunho de distribuição.")
+                             if (match := re.search(rb"\bVALUES \('default', (\d+),", line))}
+        if set(routing_revisions) != {1, 2, 3}:
+            raise RuntimeError("O ensaio precisa registrar as três revisões do rascunho de distribuição.")
         restore_routing = (*restore, "--set=VERBOSITY=verbose")
         cases = ((1, (b"pipeline_routing_draft_previous_revision_fk",)),
-                 (2, (b"pipeline_routing_draft_revision_fk", b"pipeline_routing_draft_is_latest")))
+                 (3, (b"pipeline_routing_draft_revision_fk", b"pipeline_routing_draft_is_latest")))
         for revision, constraints in cases:
             torn_routing = dump.replace(routing_revisions[revision], b"", 1)
             try:
@@ -245,8 +246,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             else:
                 raise RuntimeError("O restauro aceitou uma revisão ausente da distribuição.")
         routing_head = next(line for line in dump.splitlines(keepends=True)
-                            if line.startswith(b"INSERT INTO crm.operation_pipeline_routing_drafts "))
-        rewound_head, changes = re.subn(rb", 2\)(?=;\r?\n$)", b", 1)", routing_head)
+                            if line.startswith(b"INSERT INTO crm.operation_pipeline_routing_drafts ")
+                            and b"VALUES ('default', " in line)
+        rewound_head, changes = re.subn(rb", 3\)(?=;\r?\n$)", b", 2)", routing_head)
         if changes != 1:
             raise RuntimeError("O ensaio não identificou o cabeçalho da distribuição.")
         try:
@@ -256,6 +258,16 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro falhou antes de conferir a revisão atual da distribuição.") from failure
         else:
             raise RuntimeError("O restauro aceitou a revisão atual da distribuição recuada.")
+        activation = next(line for line in dump.splitlines(keepends=True)
+                          if line.startswith(b"INSERT INTO crm.operation_pipeline_activations ")
+                          and b"VALUES ('default', 1, " in line)
+        try:
+            run(*restore_routing, input=dump.replace(activation, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_contact_routing_activation_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir a origem da distribuição.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou uma entrada distribuída sem seu comando de ativação.")
         for omitted, constraints in (
             ((b"pipeline_stage_history",), (b"inbox_stage_move_catalog_fk", b"inbox_demo_contact_catalog_fk")),
             ((b"inbox_postgres_inbound",), (b"inbox_native_message_inbound_fk",)),
@@ -302,9 +314,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
         origin_batches = [match[1] for line in dump.splitlines()
                           if line.startswith(b"INSERT INTO crm.inbox_contact_addresses ")
-                          if (match := re.search(rb", ('[0-9a-f-]{36}')\);$", line))]
-        if len(origin_batches) != 1:
-            raise RuntimeError("A cópia deve registrar a mensagem que originou o contato.")
+                          if (match := re.search(rb", ('[0-9a-f-]{36}'), NULL, NULL\);$", line))]
+        if len(origin_batches) != 2:
+            raise RuntimeError("A cópia deve registrar as mensagens que originaram os contatos.")
         batch = origin_batches[0]
         links = [line for line in dump.splitlines(keepends=True)
                  if line.startswith(b"INSERT INTO crm.email_archived_lead_links ") and batch in line]

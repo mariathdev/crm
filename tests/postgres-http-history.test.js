@@ -1829,10 +1829,19 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.equal(blockedDraftReturn.code, 1);
   assert.match(blockedDraftReturn.stderr, /DEMO_WORKFLOW_DRAFT_RETURN_UNAVAILABLE/);
   assert.deepEqual(readFileSync(workflowSource), archiveBeforeReturn);
+  const routingPeer = workspaces[1].id;
+  const peerPipelineIds = new Set(['default', 'postgres-followup']);
+  await catalog.applyCatalogImport(routingPeer, legacyPipelinePlanSha256(frozen[1]), {
+    pipelines: syntheticCatalog.pipelines.filter(pipeline => peerPipelineIds.has(pipeline.id))
+      .map(pipeline => ({ ...pipeline, isDefault: pipeline.active })),
+    stages: syntheticCatalog.stages.filter(stage => peerPipelineIds.has(stage.pipelineId))
+  });
   const routingDraft = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     assert.equal(owner.status, 200, owner.body);
-    return exerciseRoutingDraft(api, owner.cookie, password, routing, provisioned.id);
+    const draft = await exerciseRoutingDraft(api, owner.cookie, password, routing, provisioned.id);
+    const activation = await exerciseRoutingActivation(api, owner.cookie, password, draft, routingPeer, emailArchive.creation);
+    return { ...draft, activation };
   }, { demoWriter: true }));
   const blockedRoutingReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
   assert.equal(blockedRoutingReturn.code, 1);
@@ -1893,13 +1902,16 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const reuseSubject = 'E-mail que reutiliza contato existente';
   const ambiguousSubject = 'E-mail com várias fichas de contato';
   const formerSubject = 'E-mail ao endereço histórico de um contato revisado';
+  const fixedPipelineSubject = 'E-mail arquivado com seleção explícita de funil';
+  creation.fixedPipelineEmail = 'criacao-funil-fixo-093@example.test';
   const messages = new Map([['http-fixture-archive',raw]]);
   for(const [id,to,subject] of [
     ['http-fixture-incomplete','cadastro-postgres@example.test',incompleteSubject],
     ['http-fixture-create',creation.email,createSubject],
     ['http-fixture-reuse',creation.existingAscii,reuseSubject],
     ['http-fixture-ambiguous','cadastro-postgres@example.test',ambiguousSubject],
-    ['http-fixture-former',creation.email,formerSubject]
+    ['http-fixture-former',creation.email,formerSubject],
+    ['http-fixture-fixed-pipeline',creation.fixedPipelineEmail,fixedPipelineSubject]
   ]){
     messages.set(id,await new MailComposer({ from:address,to,subject,text:'Dados sintéticos da prova de e-mail.' }).compile().build());
   }
@@ -1917,6 +1929,7 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     creation.reuseId=outgoing.find(message=>message.subject===reuseSubject).id;
     creation.ambiguousId=outgoing.find(message=>message.subject===ambiguousSubject).id;
     creation.formerId=outgoing.find(message=>message.subject===formerSubject).id;
+    creation.fixedPipelineId=outgoing.find(message=>message.subject===fixedPipelineSubject).id;
     [{ id: attachmentId }] = service.getMessage(id).attachments;
   } finally { service.close(); }
   const emailFixture = new DatabaseSync(join(sourceDirectory,'email.sqlite'));
@@ -3332,6 +3345,8 @@ async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
   const rule = { id: 'distribuicao-nativa-fixture', name: 'Regra de rascunho protegida', enabled: true,
     pipelineId: 'postgres-followup', stageId: 'followup-start',
     conditions: [{ field: 'channel', operator: 'equals', value: 'demo' }] };
+  const emailRule = { ...rule, id: 'roteamento-email-nativo', name: 'Destino de e-mail avulso',
+    conditions: [{ field: 'channel', operator: 'equals', value: 'email' }] };
   const input = { version: 0, rules: [rule] }, commandId = randomUUID();
   const save = (data, key = randomUUID(), active = cookie) =>
     api(path, data, active, { 'Idempotency-Key': key }, 'PUT');
@@ -3346,7 +3361,7 @@ async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
   assert.deepEqual(JSON.parse(same[1].body), original);
   assert.equal(original.draft.version, 1);
   const race = await Promise.all(['Proposta A', 'Proposta B'].map(name =>
-    save({ version: 1, rules: [{ ...rule, name }] })));
+    save({ version: 1, rules: [{ ...rule, name }, emailRule] })));
   assert.deepEqual(race.map(response => response.status).sort(), [200, 409]);
   const current = JSON.parse(race.find(response => response.status === 200).body);
   assert.equal(current.draft.version, 2);
@@ -3368,6 +3383,93 @@ async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
   assert.deepEqual(JSON.parse((await api(path, undefined, switched.cookie)).body).draft, { version: 0, rules: [], updatedAt: null });
   await verifyRoutingArchive(api, cookie, archive);
   return { path, input, commandId, original, current };
+}
+
+async function exerciseRoutingActivation(api, cookie, password, draft, peer, archive) {
+  const path = '/api/pipeline-routing/activation';
+  const importPath = '/api/contact-tools';
+  const commandId = randomUUID();
+  const read = active => api(path, undefined, active);
+  const change = (input, key = randomUUID(), active = cookie) =>
+    api(path, input, active, { 'Idempotency-Key': key }, 'PUT');
+  const incoming = async (suffix, active = cookie) => {
+    const contact = await api('/api/demo/inbound', { name: 'Entrada sintética de distribuição',
+      address: 'roteamento-ativacao-' + suffix, body: 'Entrada sintética.' }, active);
+    assert.equal(contact.status, 201, contact.body);
+    return JSON.parse(contact.body);
+  };
+  const state = await read(cookie);
+  assert.equal(state.status, 200, state.body);
+  assert.deepEqual(JSON.parse(state.body), { activation: { version: 0, draftVersion: null, updatedAt: null } });
+  const started = { version: 0, draftVersion: 2 };
+  const reader = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+  assert.equal((await change(started, randomUUID(), reader.cookie)).status, 403);
+  assert.equal((await change({ ...started, draftVersion: 1 })).status, 409);
+  const same = await Promise.all([change(started, commandId), change(started, commandId)]);
+  for (const reply of same) assert.equal(reply.status, 200, reply.body);
+  const receipt = JSON.parse(same[0].body);
+  assert.deepEqual(JSON.parse(same[1].body), receipt);
+  assert.deepEqual([receipt.activation.version, receipt.activation.draftVersion], [1, 2]);
+  const expectedRule = draft.current.draft.rules[0];
+  const routed = await incoming('principal');
+  assert.deepEqual([routed.pipeline_id, routed.stage, routed.routed_rule_id, routed.pipeline_routing_state],
+    [expectedRule.pipelineId, expectedRule.stageId, expectedRule.id, 'attributed']);
+  const fixed = await api('/api/email/messages/' + archive.fixedPipelineId + '/create-lead', {
+    name: 'Contato de e-mail com funil explícito', email: archive.fixedPipelineEmail, pipelineId: 'postgres-default'
+  }, cookie);
+  assert.equal(fixed.status, 201, fixed.body);
+  assert.equal(JSON.parse(fixed.body).lead.pipeline_id, 'postgres-default');
+  const capture = await api(importPath, { rows: [{ nome: 'Entrada sem regra ativa', telefone: '551155540093' }] }, cookie);
+  assert.equal(capture.status, 200, capture.body);
+  const { id: fallbackId } = JSON.parse(capture.body).results[0];
+  const fallback = await api('/api/leads/' + fallbackId, undefined, cookie);
+  assert.equal(fallback.status, 200, fallback.body);
+  const { lead: unmatched } = JSON.parse(fallback.body);
+  assert.deepEqual([unmatched.pipeline_id, unmatched.routed_rule_id, unmatched.pipeline_routing_state], ['postgres-default', null, 'attributed']);
+
+  const other = await api('/api/auth/login', { email: ownerEmail, password });
+  const switched = await api('/api/accounts/switch', { workspaceId: peer }, other.cookie);
+  assert.equal(switched.status, 200, switched.body);
+  assert.equal(JSON.parse((await read(switched.cookie)).body).activation.version, 0);
+  const initialPeer = await api(draft.path, undefined, switched.cookie);
+  assert.equal(initialPeer.status, 200, initialPeer.body);
+  const peerTarget = JSON.parse(initialPeer.body).destinations.find(item => item.active && item.isDefault);
+  assert.ok(peerTarget, 'a segunda empresa precisa de um destino operacional próprio');
+  const peerRule = { ...expectedRule, name: 'Destino da segunda empresa',
+    pipelineId: peerTarget.id, stageId: peerTarget.stages.at(-1)[0] };
+  const peerDraft = await api(draft.path, { version: 0, rules: [peerRule] }, switched.cookie,
+    { 'Idempotency-Key': draft.commandId }, 'PUT');
+  assert.equal(peerDraft.status, 200, peerDraft.body);
+  const peerActive = await change({ version: 0, draftVersion: 1 }, commandId, switched.cookie);
+  assert.equal(peerActive.status, 200, peerActive.body);
+  const peerLead = await incoming('secundaria', switched.cookie);
+  assert.deepEqual([peerLead.pipeline_id, peerLead.stage, peerLead.routed_rule_id],
+    [peerRule.pipelineId, peerRule.stageId, peerRule.id]);
+
+  const newer = await api(draft.path, { version: 2, rules: [{ ...expectedRule, name: 'Proposta posterior à ativação',
+    pipelineId: 'postgres-default', stageId: 'pgsql-test-stage',
+    conditions: [{ field: 'utm_campaign', operator: 'contains', value: 'campanha-sintetica' }]
+  }] }, cookie, { 'Idempotency-Key': randomUUID() }, 'PUT');
+  assert.equal(newer.status, 200, newer.body);
+  const next = await incoming('depois-da-edicao');
+  assert.deepEqual([next.pipeline_id, next.stage], [expectedRule.pipelineId, expectedRule.stageId]);
+  assert.equal((await change({ version: 1, draftVersion: 2 })).status, 409);
+  assert.equal((await change({ version: 1, draftVersion: 3 })).status, 400);
+  const [during, paused] = await Promise.all([incoming('em-transicao'), change({ version: 1, draftVersion: null })]);
+  assert.equal(paused.status, 200, paused.body);
+  assert.deepEqual([during.pipeline_id, during.routed_rule_id, during.pipeline_routing_state],
+    during.pipeline_routing_state === 'attributed'
+      ? [expectedRule.pipelineId, expectedRule.id, 'attributed'] : ['postgres-default', null, 'pending']);
+  const after = await incoming('depois-da-pausa');
+  assert.deepEqual([after.pipeline_id, after.routed_rule_id, after.pipeline_routing_state], ['postgres-default', null, 'pending']);
+  assert.deepEqual(JSON.parse((await change(started, commandId)).body), receipt);
+  const prior = JSON.parse((await api('/api/leads/' + routed.id, undefined, cookie)).body).lead;
+  assert.equal(prior.routed_rule_id, expectedRule.id);
+  assert.equal(JSON.parse((await read(switched.cookie)).body).activation.draftVersion, 1);
+  // The earlier receipt stays readable, and the restored GET must open the newer draft.
+  draft.current = JSON.parse(newer.body);
+  return { path, commandId, started, receipt, paused: JSON.parse(paused.body), leadId: routed.id,
+    ruleId: expectedRule.id, pipelineId: expectedRule.pipelineId, stageId: expectedRule.stageId };
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
@@ -3427,7 +3529,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       (await tx.query('SELECT 1 FROM crm.inbox_confirmed_drafts')).rowCount), 1);
     assert.deepEqual(await summarize(recovered), expected);
     const staleIndex=await indexContents(recovered);
-    assert.equal(staleIndex.flat().filter(row=>row.key_id==='fixture-stale-key').length,1);
+    assert.equal(staleIndex.flat().filter(row=>row.key_id==='fixture-stale-key').length,2);
     assert.equal(staleIndex.at(-1).length,0);
     assert.equal(expectedIndex.flat().length-staleIndex.flat().length,expectedExtraIndex);
     await withServer(directory, null, async api => {
@@ -3449,6 +3551,19 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
         { ...headers, 'Idempotency-Key': routingDraft.commandId }, 'PUT');
       assert.equal(replayedRouting.status, 200, replayedRouting.body);
       assert.deepEqual(JSON.parse(replayedRouting.body), routingDraft.original);
+      const routingActivation = routingDraft.activation;
+      const activeState = await api(routingActivation.path, undefined, signed.cookie, headers);
+      assert.equal(activeState.status, 200, activeState.body);
+      assert.deepEqual(JSON.parse(activeState.body), routingActivation.paused);
+      const activeReplay = await api(routingActivation.path, routingActivation.started, signed.cookie,
+        { ...headers, 'Idempotency-Key': routingActivation.commandId }, 'PUT');
+      assert.equal(activeReplay.status, 200, activeReplay.body);
+      assert.deepEqual(JSON.parse(activeReplay.body), routingActivation.receipt);
+      const routedContact = await api('/api/leads/' + routingActivation.leadId, undefined, signed.cookie, headers);
+      assert.equal(routedContact.status, 200, routedContact.body);
+      const { lead: routed } = JSON.parse(routedContact.body);
+      assert.deepEqual([routed.pipeline_id, routed.stage, routed.routed_rule_id],
+        [routingActivation.pipelineId, routingActivation.stageId, routingActivation.ruleId]);
       const {id,leadId,name,email}=emailArchive.createdContact;
       const createdMail=await api('/api/email/messages/'+id,undefined,signed.cookie,headers);
       assert.equal(createdMail.status,200,createdMail.body);

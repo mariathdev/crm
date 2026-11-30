@@ -78,6 +78,12 @@ export function createOperationPipelineRouting(keyProvider) {
       const row = await current(tx, workspaceId);
       return row ? revisionView(row, await open(row, catalogBatchId)) : null;
     },
+    async readRevisionInTransaction(tx, workspaceId, catalogBatchId, revision) {
+      const { rows: [row] } = await tx.query(`SELECT ${columns} ${source}
+        WHERE d.workspace_id=$1 AND r.revision=$2`, [workspaceId, revision]);
+      if (!row) throw invalid();
+      return revisionView(row, await open(row, catalogBatchId));
+    },
     async saveInTransaction(tx, workspaceId, actor, input, commandId, { catalogBatchId, destinations }) {
       validateInput(input, commandId);
       const fingerprint = createHash('sha256').update(JSON.stringify([String(input.version), input.rules])).digest('hex');

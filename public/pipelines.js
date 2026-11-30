@@ -10,6 +10,7 @@ const normalizeStages=value=>(Array.isArray(value)?value:[]).map(item=>Array.isA
 let catalog=[],defaultId='default',loading,center,body,feedback,currentTab='pipelines',rules=[],rulesDirty=false,centerEpoch=0;
 let canManageCatalog=true,canManageRouting=true,routingArchive=false,routingAvailable=false,routingDestinations=[];
 let routingDraftVersion=0,pendingRoutingWrite;
+let routingActivation=null,pendingActivation;
 
 async function api(path,method='GET',data,extraHeaders={}){
  const response=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',
@@ -48,6 +49,8 @@ async function refreshCenter(){
   routingAvailable=false;
   routingDraftVersion=0;
   pendingRoutingWrite=undefined;
+  routingActivation=null;
+  pendingActivation=undefined;
  }
  body.setAttribute('aria-busy','true');
  try{
@@ -69,11 +72,12 @@ async function refreshCenter(){
    rulesDirty=false;
   }
   if(currentTab==='routing-draft'){
-   const {draft,destinations}=await api('/pipeline-routing/draft');
+   const {draft,destinations,activation}=await api('/pipeline-routing/draft');
    if(!current())return;
    rules=draft.rules;
    routingDraftVersion=draft.version;
    routingDestinations=destinations;
+   routingActivation=activation;
    rulesDirty=false;
   }
   renderCenter();
@@ -109,6 +113,7 @@ export async function openPipelineCenter(tab='pipelines'){
   if(center.open)return;
   centerEpoch++;rulesDirty=false;rules=[];routingAvailable=false;routingDestinations=[];
   routingDraftVersion=0;pendingRoutingWrite=undefined;
+  routingActivation=null;pendingActivation=undefined;
  });
  center.showModal();
  await refreshCenter();
@@ -168,6 +173,47 @@ function renderArchivedRouting(){
  body.append(list);
  renderRoutingPreview();
 }
+function activationControls(writable){
+ const panel=make('section',undefined,'pc-routing-activation');
+ const active=routingActivation.draftVersion!==null;
+ const summary=active?'Revisão '+routingActivation.draftVersion+' ativa nas novas entradas.':'Distribuição por regras pausada.';
+ panel.append(note(summary));
+ if(!writable)return panel;
+ const actions=rowActions();
+ if(routingDraftVersion!==0&&String(routingDraftVersion)!==String(routingActivation.draftVersion)){
+  actions.append(button('Ativar revisão do rascunho',()=>change(routingDraftVersion),'pc-button pc-primary'));
+ }
+ if(active)actions.append(button('Pausar distribuição',()=>change(null),'pc-button'));
+ if(actions.childElementCount)panel.append(actions);
+ if(actions.childElementCount)panel.append(make('p','A ativação usa canal, identificador do canal e fonte.','pc-muted'));
+ return panel;
+
+ async function change(draftVersion){
+  if(rulesDirty){report('Salve ou descarte as alterações antes de confirmar a distribuição.',true);return;}
+  const prompt=draftVersion===null?'Pausar as regras para as próximas entradas?':'Usar esta revisão nas próximas entradas?';
+  if(!confirm(prompt))return;
+  const epoch=centerEpoch;
+  const current=()=>center?.open&&epoch===centerEpoch&&panel.isConnected;
+  const controls=[...body.querySelectorAll('button,input,select')].filter(control=>!control.disabled);
+  for(const control of controls)control.disabled=true;
+  try{
+   const input={version:routingActivation.version,draftVersion};
+   const signature=JSON.stringify(input);
+   if(pendingActivation?.signature!==signature)pendingActivation={signature,key:crypto.randomUUID()};
+   await api('/pipeline-routing/activation','PUT',input,{'Idempotency-Key':pendingActivation.key});
+   if(!current())return;
+   const latest=await api('/pipeline-routing/draft');
+   if(!current())return;
+   routingActivation=latest.activation;
+   routingDraftVersion=latest.draft.version;
+   rules=latest.draft.rules;
+   routingDestinations=latest.destinations;
+   pendingActivation=undefined;
+   renderCenter();
+  }catch(error){if(current())report(error.message,true);}
+  finally{for(const control of controls)control.disabled=false;}
+ }
+}
 function renderRouting({draft=false}={}){
  if(routingArchive&&!draft){renderArchivedRouting();return;}
  const destinations=draft?routingDestinations:catalog;
@@ -187,10 +233,12 @@ function renderRouting({draft=false}={}){
   heading.append(addRule);
  }
  body.append(heading, draft
-  ? note('O rascunho fica disponível para revisão e simulação. Novas entradas continuam na distribuição atual.')
+  ? note('Teste o rascunho antes de ativar a revisão para novas entradas.')
   : note('O roteamento vale para novas entradas. Leads já trabalhados ou transferidos manualmente mantêm o funil definido pela equipe.'));
  if(draft&&!active)body.append(note('Provisione um funil padrão ativo para preparar a distribuição.'));
  else if(!writable)body.append(note('Alterações exigem as permissões de configurar funis e gerenciar a captura de leads.'));
+ const activePanel=draft&&routingActivation?activationControls(writable):null;
+ if(activePanel)body.append(activePanel);
 
  const form=make('form',undefined,'pc-routing-form'),ruleRows=make('div',undefined,'pc-rule-list');
  ruleRows.id='pipeline-rule-list';
@@ -213,7 +261,8 @@ function renderRouting({draft=false}={}){
   const epoch=centerEpoch;
   const current=()=>center?.open&&epoch===centerEpoch&&form.isConnected;
   const payload=readRuleRows(ruleRows);
-  const controls=draft?[addRule,...form.querySelectorAll('input,select,button')].filter(control=>control&&!control.disabled):[save];
+  const controls=draft?[addRule,...form.querySelectorAll('input,select,button'),...(activePanel?.querySelectorAll('button')??[])]
+   .filter(control=>control&&!control.disabled):[save];
   for(const control of controls)control.disabled=true;
   try{
    if(draft){
@@ -227,6 +276,7 @@ function renderRouting({draft=false}={}){
     routingDraftVersion=latest.draft.version;
     rules=latest.draft.rules;
     routingDestinations=latest.destinations;
+    routingActivation=latest.activation;
     pendingRoutingWrite=undefined;
     rulesDirty=false;
     renderCenter();
