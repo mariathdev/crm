@@ -7,7 +7,7 @@ const routeFields = [['pipeline_id','Funil comercial'],['channel','Canal do lead
 const operators = [['equals','é igual a'],['contains','contém'],['starts_with','começa com'],['exists','está preenchido']];
 const state = { connections: [], rules: [], savedRules: [], settings: {}, deliveries: [], summary: {}, leads: [], pipelines: [], tab: 'activity', status: '', search: '', epoch: 0, rulesDirty: false, archive: null };
 let user, panel, feedback, content, actions, tabbar, title, subtitle, refreshTimer, dataTimer, contextLoaded = false, contextAt = 0, fieldId = 0;
-let lead, leadPanel, leadController, leadEpoch = 0, leadTimer;
+let lead, leadPanel, leadController, leadSignature, leadEpoch = 0, leadTimer;
 const dialogs = new Set();
 
 const el = (tag, text, cls) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (cls) node.className = cls; return node; };
@@ -306,20 +306,59 @@ function retryDialog(delivery) {
   dialog.append(form); const {save,status} = formFooter(dialog,form,uncertain ? 'Confirmar nova tentativa' : 'Tentar novamente'); form.onsubmit = async event => { event.preventDefault(); if (!form.reportValidity()) return; busy(save,true); try { await api('/ads-conversions/deliveries/' + encodeURIComponent(delivery.id) + '/retry','POST',uncertain ? {confirmUncertain:true} : {}); dialog.close(); if (panel && !panel.hidden) await refresh(true); if (lead) await loadLeadPanel(lead); report('Nova tentativa registrada. Acompanhe o resultado no histórico.'); } catch (error) { message(status,error.message,true); } finally { busy(save,false); } }; dialog.showModal();
 }
 
-function clearLeadPanel() { leadEpoch++; leadController?.abort(); clearTimeout(leadTimer); lead = undefined; leadPanel?.remove(); leadPanel = undefined; }
+function clearLeadPanel() { leadEpoch++; leadController?.abort(); clearTimeout(leadTimer); lead = undefined; leadSignature = undefined; leadPanel?.remove(); leadPanel = undefined; }
+function renderLeadSales(rows, open, restoreFocus) {
+  const details = el('details',undefined,'ads-lead-details');
+  details.open = open;
+  const summary = el('summary'), heading = el('span',undefined,'ads-lead-heading');
+  heading.append(icon('trend'),el('strong','Primeiros ganhos por funil'));
+  summary.append(heading,badge('Envios pausados'));
+  const body = el('div',undefined,'ads-lead-body');
+  if (!rows.length) {
+    body.append(el('p','Nenhum primeiro ganho registrado após a migração.','ads-muted'));
+  } else {
+    const entries = el('ol',undefined,'ads-steps');
+    for (const sale of rows) {
+      const item = el('li');
+      const amount = sale.value === null ? 'Valor a informar' : sale.value.toLocaleString('pt-BR',{ minimumFractionDigits:2 });
+      item.append(el('strong',sale.pipelineName),el('p',sale.stageName+' · '+dateTime(sale.occurredAt)),
+        el('p',amount));
+      if (typeof sale.hasAttribution === 'boolean') item.append(el('small',sale.hasAttribution?'Origem registrada antes do ganho':'Sem origem registrada'));
+      entries.append(item);
+    }
+    body.append(entries);
+  }
+  details.append(summary,body);
+  leadPanel.append(details);
+  if (restoreFocus) summary.focus({ preventScroll:true });
+}
 async function loadLeadPanel(currentLead,container) {
   const epoch = ++leadEpoch; await session(); if (epoch !== leadEpoch) return; if (!view()) { clearLeadPanel(); return; } if (!currentLead?.id) return;
   const same = Number(lead?.id) === Number(currentLead.id); leadController?.abort(); leadController = new AbortController(); const signal = leadController.signal; lead = currentLead;
-  if (!same) { leadPanel?.remove(); leadPanel = undefined; }
+  if (!same) { leadPanel?.remove(); leadPanel = undefined; leadSignature = undefined; }
   if (!leadPanel?.isConnected) { leadPanel = el('section',undefined,'ads-lead-panel'); leadPanel.id = 'lead-ads-conversions-panel'; leadPanel.setAttribute('aria-label','Conversões de tráfego deste lead'); const host = container?.nodeType === 1 ? container : document.getElementById('conversation'); if (!host) return; host.append(leadPanel); }
   if (!leadPanel.childElementCount) leadPanel.append(el('p','Consultando conversões de tráfego…','ads-muted'));
   try {
     const value = await api('/ads-conversions/deliveries?leadId=' + encodeURIComponent(currentLead.id),'GET',undefined,signal); if (signal.aborted || epoch !== leadEpoch || !leadPanel?.isConnected) return;
-    const rows = list(value,'deliveries'),signature = JSON.stringify([rows,currentLead.outcome,currentLead.value]); if (leadPanel.dataset.signature === signature) return; const wasOpen = leadPanel.querySelector('details')?.open ?? false; if (same && leadPanel.contains(document.activeElement)) return; leadPanel.dataset.signature = signature; leadPanel.replaceChildren();
+    const archiveOnly = value.archiveOnly === true;
+    const rows = list(value,archiveOnly?'sales':'deliveries'), signature = JSON.stringify([archiveOnly,rows,currentLead.outcome,currentLead.value]);
+    if (leadSignature === signature) return;
+    const wasOpen = leadPanel.querySelector('details')?.open ?? false;
+    const focused = same && leadPanel.contains(document.activeElement);
+    if (focused && !archiveOnly) return;
+    leadSignature = signature;
+    leadPanel.dataset.archiveOnly = String(archiveOnly);
+    leadPanel.replaceChildren();
+    if (archiveOnly) { renderLeadSales(rows,wasOpen,focused); return; }
     const details = el('details',undefined,'ads-lead-details'); details.open = wasOpen || rows.some(row => ['blocked','failed','uncertain'].includes(row.status)); const summary = el('summary'),heading = el('span',undefined,'ads-lead-heading'); heading.append(icon('trend'),el('strong','Conversões de tráfego')); summary.append(heading); if (rows.length) summary.append(statusBadge(rows[0].status)); else summary.append(badge(currentLead.outcome === 'won' ? 'Venda ganha' : 'Aguardando venda','neutral')); details.append(summary);
     const body = el('div',undefined,'ads-lead-body'); if (currentLead.outcome === 'won' && (currentLead.value === null || currentLead.value === undefined || currentLead.value === '')) body.append(note('Informe o valor da venda no lead para preparar a conversão.'));
     const deliveries = el('div',undefined,'ads-lead-deliveries'); renderDeliveryRows(deliveries,rows,{compact:true}); body.append(deliveries); if (manage()) body.append(button('Abrir tráfego e conversões',() => openAdsConversionsCenter(),'ads-text-button')); details.append(body); leadPanel.append(details);
-  } catch (error) { if (error.name !== 'AbortError' && epoch === leadEpoch && leadPanel?.isConnected) leadPanel.replaceChildren(note(error.message)); }
+  } catch (error) {
+    if (error.name !== 'AbortError' && epoch === leadEpoch && leadPanel?.isConnected) {
+      leadSignature = undefined;
+      leadPanel.replaceChildren(note(error.message));
+    }
+  }
 }
 document.addEventListener('crm:lead-open',event => { const current = event.detail?.lead; if (!current?.id) return; clearTimeout(leadTimer); leadTimer = setTimeout(() => void loadLeadPanel(current,event.detail?.container).catch(() => {}),200); });
 document.addEventListener('crm:lead-closed',clearLeadPanel);
@@ -330,7 +369,12 @@ document.addEventListener('crm:permissions-changed',event => {
   for (const dialog of dialogs) dialog.close();
   clearArchive();
   if (!view()) { closeAdsConversionsCenter(); clearLeadPanel(); }
-  else { if (panel && !panel.hidden) void refresh(true); if (lead) void loadLeadPanel(lead).catch(() => {}); }
+  else {
+    if (panel && !panel.hidden) void refresh(true);
+    const current = lead, container = leadPanel?.parentElement;
+    if (leadPanel?.dataset.archiveOnly === 'true') clearLeadPanel();
+    if (current) void loadLeadPanel(current,container).catch(() => {});
+  }
 });
 window.openAdsConversionsCenter = openAdsConversionsCenter;
 window.closeAdsConversionsCenter = closeAdsConversionsCenter;

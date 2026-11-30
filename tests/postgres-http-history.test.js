@@ -1866,7 +1866,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedRoutingReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
   assert.equal(blockedRoutingReturn.code, 1);
   assert.match(blockedRoutingReturn.stderr, /DEMO_PIPELINE_ROUTING_RETURN_UNAVAILABLE/);
-  await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
+  const firstSaleLead = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
     exerciseNativeFirstSales(api, pool, password, keyProvider, routingPeer), { demoWriter:true }));
   const origin = 'https://crm.example.test';
   const activeFactor = await withoutLegacyAuth(() =>
@@ -1880,7 +1880,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
       inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
-      routing, routingDraft });
+      routing, routingDraft, firstSaleLead });
   }
 }
 
@@ -3850,11 +3850,41 @@ async function exerciseNativeFirstSales(api, pool, password, keyProvider, peer) 
     const inaccessible = await tx.query("SELECT 1 FROM crm.inbox_contact_first_sales WHERE workspace_id='default'");
     assert.equal(inaccessible.rowCount, 0);
   });
+  const deliveries = '/api/ads-conversions/deliveries?leadId=' + id;
+  const use = cookie => api(deliveries, undefined, cookie);
+  assert.equal((await use(reader.cookie)).status, 403);
+  const view = await use(owner.cookie);
+  assert.equal(view.status, 200, view.body);
+  const proof = JSON.parse(view.body);
+  assert.equal(proof.archiveOnly, true);
+  assert.equal(proof.dispatchPaused, true);
+  assert.deepEqual(proof.sales.map(row => [row.pipelineId, row.stageId, row.value, row.hasAttribution]),
+    [[pipelineId, 'pgsql-test-stage', 176.52, true], ['postgres-followup','followup-won',340,true]]);
+  for (const value of [first.fbclid, last.gclid, later.gclid, first.utm_campaign]) assert.ok(!view.body.includes(value));
+  const patchMember = (user, permissions) => api('/api/team/'+user.id, { permissions }, owner.cookie, {}, 'PATCH');
+  for (const [email, scoped, expected] of [[leadsOnlyEmail,reader,200],
+    [readerEmail,await api('/api/auth/login',{ email:readerEmail,password }),404]]) {
+    const me = await api('/api/auth/me', undefined, scoped.cookie);
+    const { user } = JSON.parse(me.body);
+    const granted = await patchMember(user, [...new Set([...user.permissions,'ads.view'])]);
+    assert.equal(granted.status, 200, granted.body);
+    try {
+      const operator = await api('/api/auth/login', { email, password });
+      const allowed = await use(operator.cookie);
+      assert.equal(allowed.status, expected, allowed.body);
+      if (expected===200) {
+        const redacted = JSON.parse(allowed.body).sales;
+        assert.deepEqual(redacted.map(row => row.value), [176.52,340]);
+        assert.ok(redacted.every(row => !Object.hasOwn(row,'hasAttribution')));
+      }
+    } finally { assert.equal((await patchMember(user,user.permissions)).status,200); }
+  }
+  return { path:deliveries, proof };
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -3923,6 +3953,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(mfa.type, 'authenticate');
       const signed = await api('/api/auth/mfa/finish', { id: mfa.id, credential: device(mfa, { counter: 2 }) }, pending.cookie, headers);
       assert.equal(signed.status, 200, signed.body);
+      const firstSales = await api(firstSaleLead.path, undefined, signed.cookie, headers);
+      assert.equal(firstSales.status, 200, firstSales.body);
+      assert.deepEqual(JSON.parse(firstSales.body), firstSaleLead.proof);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyOfflineWhatsAppChannels((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,emailArchive.whatsapp);
       await verifyRoutingArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, routing);

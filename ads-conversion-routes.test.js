@@ -75,3 +75,27 @@ test('the PostgreSQL archive checks membership before and after reading and acce
  await assert.rejects(invoke('/api/ads-conversions/settings','PUT'),{status:409});
  await assert.rejects(invoke('/api/ads-conversions/deliveries','GET'),{status:409});
 });
+
+test('the PostgreSQL lead summary validates the ID and checks lead access freshness before responding', async () => {
+ const response={setHeader(){},writeHead(){},end(){}};
+ let selected, reports=0, checked=0;
+ const runtime={
+  readAdConversionArchive(){ assert.fail('consulta do arquivo inteiro'); },
+  async readAdConversionLead(id,verify){
+   assert.equal((await verify({})).id,reader.id);
+   selected=id;
+   reports++;
+   return {sales:[]};
+  },
+  leadAccessVersion:()=>17,
+  assertLeadAccessVersion(version){assert.equal(version,17);checked++;if(checked===2)throw new RequestError(403,'A atribuição mudou.');}
+ };
+ const query=leadId=>handleAdsConversionRoutes({runtime,user:reader,path:'/api/ads-conversions/deliveries',method:'GET',
+  params:new URLSearchParams(leadId?{leadId}:{}),request:{},response,currentMember:async()=>reader});
+ for(const invalid of ['', '01', '1e3', '0', '9007199254740992']) await assert.rejects(query(invalid),{status:400});
+ assert.equal(reports,0);
+ assert.equal(await query('7'),true);
+ assert.equal(selected,'7');
+ await assert.rejects(query('7'),{status:403});
+ assert.equal(reports,2);
+});

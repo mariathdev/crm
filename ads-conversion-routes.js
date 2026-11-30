@@ -13,14 +13,25 @@ export async function handleAdsConversionRoutes({runtime,user,path,method,params
  if(!/^\/api\/ads-conversions(?:\/|$)/.test(path))return false;
  const respond=(value,status=200)=>{json(response,status,value);return true;};
  if(runtime.readAdConversionArchive){
-  if(path!=='/api/ads-conversions'||method!=='GET')throw new RequestError(409,'A configuração histórica está disponível para consulta.');
+  const perLead=path==='/api/ads-conversions/deliveries'&&runtime.readAdConversionLead;
+  if((path!=='/api/ads-conversions'&&!perLead)||method!=='GET')throw new RequestError(409,'O histórico está disponível para consulta.');
   const requireViewer=async tx=>{
    const member=await currentMember(request,tx);
    if(!hasPermission(member,'ads.view')&&!hasPermission(member,'ads.manage'))requireCapability(member,'ads.view');
    return member;
   };
-  const archive=await runtime.readAdConversionArchive(requireViewer);
-  await requireViewer();
+  let archive;
+  if(perLead){
+   const rawLead=params.get('leadId')||'';
+   if(!/^[1-9]\d{0,15}$/.test(rawLead)||!Number.isSafeInteger(Number(rawLead)))throw new RequestError(400,'Informe um contato válido.');
+   const version=runtime.leadAccessVersion();
+   archive=await runtime.readAdConversionLead(rawLead,requireViewer);
+   await requireViewer();
+   runtime.assertLeadAccessVersion(version);
+  }else{
+   archive=await runtime.readAdConversionArchive(requireViewer);
+   await requireViewer();
+  }
   response.setHeader('Cache-Control','no-store');
   return respond(archive);
  }

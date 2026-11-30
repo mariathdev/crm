@@ -1994,6 +1994,19 @@
       "priority": 155,
       "passes": true,
       "notes": "Plano 04-88. PostgreSQL 097, corte e restauro, Chromium 1440/390 e revisão independente com 57 testes."
+    },
+    {
+      "id": "QA-18",
+      "title": "Conferir o primeiro ganho na ficha do contato",
+      "description": "Consultar os comprovantes de ganho PostgreSQL do contato com autorização atual.",
+      "acceptanceCriteria": [
+        "Preservar o valor e a etapa originais depois de reabrir a venda e restaurar o banco.",
+        "Exigir acesso de anúncios e ao contato e condicionar o indicador de origem.",
+        "Limpar a ficha ao perder acesso ou trocar de contato e manter os envios pausados."
+      ],
+      "priority": 156,
+      "passes": true,
+      "notes": "Plano 05-18. Corte com 16 testes, cinco provas de rota, Chromium 1440/390 e revisão independente."
     }
   ]
 }

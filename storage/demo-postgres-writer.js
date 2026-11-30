@@ -67,7 +67,7 @@ import { reportCommercialEvents } from './postgres-commercial-dashboard.js';
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions',
   '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools', '/api/workspace-context',
-  '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf', '/api/ads-conversions']);
+  '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf', '/api/ads-conversions', '/api/ads-conversions/deliveries']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 const leadEmail = contact => canonicalEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
@@ -234,7 +234,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const attribution = createInboxContactAttribution({ pool:writerPool, keyProvider });
-  const appendFirstSale = createInboxContactFirstSales(keyProvider, attribution);
+  const firstSales = createInboxContactFirstSales(keyProvider, attribution);
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
@@ -554,7 +554,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const catalog=operationalPipelineCatalog(baseline,history);
         const frozen=await initialLink(tx,id,catalog);
         const changedAt=Date.now();
-        const recordFirstSale=isNativeContactSource(lead.created_source) ? appendFirstSale : undefined;
+        const recordFirstSale=isNativeContactSource(lead.created_source) ? firstSales.record : undefined;
         let moved;
         if(pipeline!==undefined)moved=await stageMoves.transfer(tx,workspaceId,frozen,pipeline,actor.id,catalog,history,changedAt,recordFirstSale);
         else if(outcome!==undefined)moved=await stageMoves.setOutcome(tx,workspaceId,frozen,outcome,actor.id,catalog,history,changedAt,recordFirstSale);
@@ -943,6 +943,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const showRules = hasPermission(viewer, 'ads.manage') && hasPermission(viewer, 'integrations.manage');
             return readArchivedAdConfig(tx, keyProvider, workspaceId, { showRules });
           }, { readOnlySnapshot: true });
+        },
+        readAdConversionLead(leadId, requireViewer) {
+          return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            const viewer = await requireViewer(tx);
+            if (!await canReadArchivedLead(tx, viewer)(leadId)) throw new RequestError(404,'Lead indisponível para este acesso.');
+            const sales = await firstSales.list(tx, workspaceId, leadId, { showAttribution:hasPermission(viewer,'tracking.view') });
+            const catalog = currentCatalog();
+            return { archiveOnly:true, dispatchPaused:true, sales:sales.map(sale => ({
+              ...sale, pipelineName:catalog?.pipelines.find(item => item.id === sale.pipelineId)?.name ?? sale.pipelineId,
+              stageName:catalog?.stages.find(item => item.id === sale.stageId && item.pipelineId === sale.pipelineId)?.name ?? sale.stageId
+            })) };
+          }, { readOnlySnapshot:true });
         },
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
