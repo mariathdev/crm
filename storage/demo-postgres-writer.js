@@ -25,6 +25,8 @@ import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createAdConversionIntents } from './ad-conversion-intents.js';
+import { createAdConversionDispatch } from './ad-conversion-dispatch.js';
+import { isSyntheticConversionClick } from './ad-conversion-relay.js';
 import { readLinkedAdDeliveries } from './ad-conversion-deliveries.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
@@ -95,7 +97,8 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, vpsValidation = false }) {
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay,
+  vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -105,7 +108,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, vpsValidation });
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
   let configuration;
@@ -182,6 +185,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await holder.query('SELECT sale_id FROM crm.inbox_contact_first_sales LIMIT 0');
     await holder.query('SELECT sale_id FROM crm.ad_conversion_intents LIMIT 0');
+    await holder.query('SELECT sale_id FROM crm.ad_conversion_relay_attempts LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
@@ -288,6 +292,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const attribution = createInboxContactAttribution({ pool:writerPool, keyProvider });
   const conversionIntents = createAdConversionIntents(keyProvider, conversionCurrency);
+  const conversionDispatch = createAdConversionDispatch({ pool: writerPool, intents: conversionIntents, relay: conversionRelay });
   const firstSales = createInboxContactFirstSales(keyProvider, attribution, {
     recordConversion: conversionCurrency ? conversionIntents.record : undefined
   });
@@ -309,7 +314,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     // Authorization can run while the writer transaction waits for the current session.
     async openAuth() {
       const identity = await authIdentity.openRuntime();
-      for (const { id } of identity.allWorkspaces()) await outboundEmail.reconcile(id);
+      for (const { id } of identity.allWorkspaces()) {
+        await outboundEmail.reconcile(id);
+        await conversionDispatch.reconcile(id, true);
+      }
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
       const emailRecovery = recoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
         relay: recoveryRelay, canRecover: tx => mfa.canRecoverOwner(tx) });
@@ -459,6 +467,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
           await campaignDispatch.pauseRestored(tx, id);
           outboundHeld += await outboundEmail.prepareRestore(tx, id);
+          await conversionDispatch.prepareRestore(tx, id);
           await tx.query(`INSERT INTO crm.manual_send_restore_holds (workspace_id,intent_id)
             SELECT workspace_id,id FROM crm.send_intents
             WHERE workspace_id=$1 AND kind='manual-message' AND state IN ('pending','reserved')
@@ -649,6 +658,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let pendingLeadAssignments = 0;
       let archiveMailVersion = 0, pendingArchiveLinks = 0;
       let outboundReconciledAt = 0;
+      let conversionReconciledAt = 0;
       let archiveMailEpoch = randomUUID();
       function withCampaignAccess(assertMember, operation, includeDisplay = false) {
         return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
@@ -1144,6 +1154,28 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             })) };
           }, { readOnlySnapshot:true });
         },
+        ...(conversionRelay && {
+          async tickAdConversion() {
+            let recovered = false;
+            if (Date.now() - conversionReconciledAt > 60_000) {
+              const recovery = await conversionDispatch.reconcile(workspaceId, false);
+              recovered = Boolean(recovery.rowCount);
+              conversionReconciledAt = Date.now();
+            }
+            const changed = await conversionDispatch.dispatch(workspaceId, async (tx, candidate, record) => {
+              if (!isSyntheticConversionClick(candidate.provider, record.clicks)) return false;
+              const actorId = await stageMoves.readFirstSaleActor(tx, workspaceId, candidate, record);
+              const actor = await auth.workspaceUser(workspaceId, actorId, tx);
+              if (!hasPermission(actor, 'leads.edit')) return false;
+              const lead = await loadLeadInTransaction(tx, Number(candidate.contactId), {
+                lock: true, commercial: true, canRead: scope => canAccessLead(actor, scope)
+              });
+              return lead?.created_source === nativeDemoContactSource && lead.address.startsWith('conversao-test-')
+                && lead.pipeline_id === record.pipelineId && lead.outcome === 'won' && !lead.optedOut;
+            });
+            if (changed || recovered) publishUpdate();
+          }
+        }),
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             await requireViewer(tx);

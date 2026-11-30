@@ -192,6 +192,8 @@
 !storage/campaign-archive-transit.js
 !storage/email-outbound.js
 !storage/ad-conversion-intents.js
+!storage/ad-conversion-dispatch.js
+!storage/ad-conversion-relay.js
 !storage/legacy-campaign-source.js
 !storage/operation-company-profile.js
 !storage/operation-pipeline-routing.js
@@ -232,6 +234,7 @@
 !tests/postgres-webauthn-browser-seed.mjs
 !tests/team-invitations-smoke.py
 !tests/smtp_fixture.py
+!tests/ad_conversion_relay_fixture.py
 !tests/postgres-context-check.mjs
 !tests/postgres-attachment-check.mjs
 !tests/postgres-transport-check.mjs

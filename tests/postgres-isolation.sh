@@ -206,9 +206,10 @@ BEGIN
                       'crm.saved_reply_archive_attachments'::regclass,'crm.operation_saved_replies'::regclass,
                       'crm.operation_saved_reply_attachments'::regclass,'crm.operation_saved_reply_retirements'::regclass,
                       'crm.operation_saved_reply_retirement_state'::regclass, 'crm.email_outbound_attempts'::regclass,
-                      'crm.workflow_wait_restore_resumes'::regclass, 'crm.ad_conversion_intents'::regclass)
+                      'crm.workflow_wait_restore_resumes'::regclass, 'crm.ad_conversion_intents'::regclass,
+                      'crm.ad_conversion_relay_attempts'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 111 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 112 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

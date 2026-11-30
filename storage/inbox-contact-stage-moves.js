@@ -170,6 +170,16 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
       }
       return events;
     },
+    async readFirstSaleActor(tx, workspaceId, { saleId, contactId, pipelineOrdinal, stageRevision }, { pipelineId, occurredAt, value }) {
+      const { rows: [row] } = await tx.query(`SELECT ${stageColumns},ciphertext FROM crm.inbox_contact_stage_moves
+        WHERE workspace_id=$1 AND contact_id=$2 AND pipeline_ordinal=$3 AND revision=$4 AND first_sale_id=$5`,
+      [workspaceId, contactId, pipelineOrdinal, stageRevision, saleId]);
+      if (!row) throw invalid();
+      const { actorId, at, position: recorded } = await decodeRevision(workspaceId, contactId, row);
+      if (recorded.pipelineId !== pipelineId || recorded.outcome !== 'won' || (recorded.value ?? null) !== value
+        || new Date(at).toISOString() !== occurredAt) throw invalid();
+      return actorId;
+    },
     async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions, at = Date.now(), workflowCommandId, recordFirstSale) {
       if (!stageId(destination)) throw new RequestError(400, 'Informe uma etapa válida.');
       const stage = catalog?.stages.find(item => item.id === destination);

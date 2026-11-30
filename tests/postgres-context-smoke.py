@@ -159,25 +159,33 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
     def verify_conversion_intent_copy():
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
-                   "--table=crm.ad_conversion_intents", stdout=subprocess.PIPE).stdout
+                   "--table=crm.ad_conversion_intents", "--table=crm.ad_conversion_relay_attempts",
+                   stdout=subprocess.PIPE).stdout
         markers = (b"ctwa_prova_intencao_cifrada", b"gclid_prova_intencao_cifrada")
-        if dump.count(b"INSERT INTO crm.ad_conversion_intents ") != 4 or any(
+        if (dump.count(b"INSERT INTO crm.ad_conversion_intents ") != 8 or
+                dump.count(b"INSERT INTO crm.ad_conversion_relay_attempts ") != 5) or any(
                 marker in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers):
             raise RuntimeError("A cópia lógica perdeu intenções de conversão ou expôs identificadores de clique.")
         states = run(*psql, "-d", "crm_auth_before_recovery", "-At", "-c",
                      "SELECT coalesce(provider,''),state,count(*) FROM crm.ad_conversion_intents GROUP BY 1,2 ORDER BY 1,2",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if states != ["|blocked|2", "google|queued|1", "meta|queued|1"]:
+        if states != ["|blocked|2", "google|queued|4", "meta|queued|2"]:
             raise RuntimeError("A cópia PostgreSQL divergiu das intenções de conversão aceitas.")
+        attempts = run(*psql, "-d", "crm_auth_before_recovery", "-At", "-c",
+                       "SELECT state,count(*) FROM crm.ad_conversion_relay_attempts GROUP BY 1 ORDER BY 1",
+                       stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if attempts != ["accepted|2", "blocked|1", "paused|1", "uncertain|2"]:
+            raise RuntimeError("A cópia PostgreSQL divergiu dos recibos de conversão.")
         try:
             run(*psql, "-d", "crm_auth_before_recovery", "--single-transaction", "-c",
-                "DELETE FROM crm.ad_conversion_intents", capture_output=True, encoding="utf-8")
+                "DELETE FROM crm.ad_conversion_relay_attempts; DELETE FROM crm.ad_conversion_intents",
+                capture_output=True, encoding="utf-8")
         except subprocess.CalledProcessError as error:
             if "first_sale_conversion_proof" not in error.stderr:
                 raise RuntimeError("O vínculo da primeira venda falhou por um motivo divergente.") from None
         else:
             raise RuntimeError("A cópia aceitou perder as intenções vinculadas ao primeiro ganho.")
-        print("Conversões PostgreSQL: cópia preservou quatro intenções cifradas e recusou perder seus vínculos.", flush=True)
+        print("Conversões PostgreSQL: cópia preservou oito intenções, seis decisões e pausou a reserva pendente.", flush=True)
 
     def copy_auth_before_recovery():
         target = "crm_auth_before_recovery"

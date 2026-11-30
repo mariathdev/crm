@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+from ad_conversion_relay_fixture import conversion_relay
 from smtp_fixture import SmtpSink
 
 
@@ -121,7 +122,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 
 @contextmanager
-def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None):
+def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None, ads_relay=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -131,6 +132,9 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
         env.update({'CRM_REQUIRE_POSTGRES': '1', 'CRM_DEMO_POSTGRES': '1'})
     if ads_currency:
         env['CRM_DEMO_AD_CONVERSION_CURRENCY'] = ads_currency
+    if ads_relay:
+        ads_port, ads_ca = ads_relay
+        env.update({'CRM_DEMO_AD_CONVERSION_RELAY_PORT': str(ads_port), 'CRM_DEMO_AD_CONVERSION_RELAY_CERT': str(ads_ca)})
     if relay:
         port, certificate = relay
         env.update({'CRM_DEMO_INVITATION_CAPTURE': '1', 'CRM_DEMO_INVITATION_SMTP_PORT': str(port),
@@ -418,24 +422,32 @@ def check_postgres_ad_conversion_intents(origin, directory, backend, owner, page
     meta_click = 'CTWA_PROVA_INTENCAO_CIFRADA'
     google_click = 'GCLID_PROVA_INTENCAO_CIFRADA'
 
+    def register(label, traffic, value):
+        contact = api(owner, origin, '/demo/inbound', 201, data={
+            'address': 'conversao-test-' + label, 'name': 'Conversão de validação ' + label, 'body': 'Entrada sintética'})['id']
+        path = lead_path + str(contact)
+        api(owner, origin, path, data={'traffic': traffic}, method='PATCH', command_id=str(uuid4()))
+        api(owner, origin, path, data={'outcome': {'status': 'won', 'value': value}}, method='PATCH')
+        history = api(owner, origin, delivery_path + str(contact))
+        assert history['dispatchPaused'] is True and len(history['intents']) == 1
+        assert meta_click not in json.dumps(history) and google_click not in json.dumps(history)
+        return contact, history['intents'][0]
+
+    def wait_state(contact, state):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            current = api(owner, origin, delivery_path + str(contact))['intents'][0]
+            if current['state'] == state:
+                return current
+            time.sleep(.1)
+        raise AssertionError(('Estado da conversão divergiu.', current['state'], state))
+
     with crm(directory, backend, origin, postgres=True, ads_currency='BRL'):
         workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de conversões'})['workspace']['id']
         api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
-
-        def register(label, traffic, value):
-            contact = api(owner, origin, '/demo/inbound', 201, data={
-                'address': 'conversao-test-' + label, 'name': 'Conversão de validação ' + label, 'body': 'Entrada sintética'})['id']
-            path = lead_path + str(contact)
-            api(owner, origin, path, data={'traffic': traffic}, method='PATCH', command_id=str(uuid4()))
-            api(owner, origin, path, data={'outcome': {'status': 'won', 'value': value}}, method='PATCH')
-            history = api(owner, origin, delivery_path + str(contact))
-            assert history['dispatchPaused'] is True and len(history['intents']) == 1
-            assert meta_click not in json.dumps(history) and google_click not in json.dumps(history)
-            return contact, history['intents'][0]
-
         meta, intent = register('meta', {'ctwa_clid': meta_click}, 120.25)
         assert (intent['provider'], intent['state'], intent['currency'], intent['value']) == ('meta', 'queued', 'BRL', 120.25)
-        _, google = register('google', {'gclid': google_click}, 85)
+        google_id, google = register('google', {'gclid': google_click}, 85)
         assert google['provider'] == 'google' and google['state'] == 'queued'
         _, blocked = register('confusa', {'ctwa_clid': meta_click, 'gclid': google_click}, 99)
         assert blocked['provider'] is None and blocked['state'] == 'blocked' and blocked['reason'] == 'ambiguous-click'
@@ -454,9 +466,57 @@ def check_postgres_ad_conversion_intents(origin, directory, backend, owner, page
         panel.locator('summary').press('Enter')
         expect(panel.get_by_text('Intenções de conversão', exact=True)).to_be_visible()
         expect(panel.get_by_text('Meta Ads', exact=True)).to_be_visible()
-        api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
-        api(owner, origin, delivery_path + str(meta), 404)
+        changed, _ = register('reaberta', {'gclid': google_click}, 251)
+        api(owner, origin, lead_path + str(changed), data={'outcome': {'status': 'open'}}, method='PATCH')
     print('Conversões PostgreSQL: intenção atômica, Meta CTWA, Google, bloqueio de origem ambígua e escopo da carteira.')
+
+    with TemporaryDirectory(prefix='crm-ads-https-') as temp, invitation_relay(Path(temp)) as (_, certificate):
+        key = Path(temp) / 'smtp-key.pem'
+        with conversion_relay(certificate, key) as (relay_port, messages, wrong_receipt, allow_receipt):
+            settings = dict(postgres=True, ads_currency='BRL', ads_relay=(relay_port, certificate))
+            try:
+                with crm(directory, backend, origin, **settings):
+                    wait_state(meta, 'accepted')
+                    wait_state(google_id, 'accepted')
+                    assert wait_state(changed, 'blocked')['reason'] == 'authorization-changed'
+                    assert len(messages) == 2
+                    by_route = {path: (key, body) for path, key, body in messages}
+                    meta_key, meta_payload = by_route['/validation/meta/purchase']
+                    meta_event = meta_payload['data'][0]
+                    assert meta_event['event_id'] == meta_key and meta_event['event_name'] == 'Purchase'
+                    assert meta_event['action_source'] == 'business_messaging' and meta_event['messaging_channel'] == 'whatsapp'
+                    assert meta_event['user_data'] == {'ctwa_clid': meta_click}
+                    assert meta_event['custom_data'] == {'currency': 'BRL', 'value': 120.25, 'order_id': meta_key}
+                    google_key, google_payload = by_route['/validation/google/conversions']
+                    google_event = google_payload['events'][0]
+                    assert google_event['transactionId'] == google_key and google_event['adIdentifiers'] == {'gclid': google_click}
+                    assert google_event['conversionValue'] == 85 and google_event['currency'] == 'BRL'
+                    wrong_receipt.set()
+                    wrong, _ = register('recibo-incorreto', {'ctwa_clid': meta_click}, 78)
+                    wait_state(wrong, 'uncertain')
+                    wrong_receipt.clear()
+                    allow_receipt.clear()
+                    interrupted, _ = register('recibo-interrompido', {'gclid': google_click}, 45)
+                    deadline = time.monotonic() + 4
+                    while len(messages) < 4 and time.monotonic() < deadline:
+                        time.sleep(.05)
+                    assert len(messages) == 4
+                    wait_state(interrupted, 'started')
+            finally:
+                allow_receipt.set()
+            with crm(directory, backend, origin, **settings):
+                wait_state(interrupted, 'uncertain')
+                wait_state(wrong, 'uncertain')
+                wait_state(meta, 'accepted')
+                assert len(messages) == 4 and len({event_id for _, event_id, _ in messages}) == 4
+                api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+                api(owner, origin, delivery_path + str(meta), 404)
+    with crm(directory, backend, origin, postgres=True, ads_currency='BRL'):
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+        _, pending = register('copia-pendente', {'gclid': google_click}, 51)
+        assert pending['state'] == 'queued'
+        api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+    print('Conversões PostgreSQL: HTTPS, payloads originais, recibo divergente e reinício sem repetição verificados.')
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):

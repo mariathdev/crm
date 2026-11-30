@@ -2317,8 +2317,21 @@
         "Preservar o estado após reinício e manter o transporte desativado na VPS."
       ],
       "priority": 180,
+      "passes": true,
+      "notes": "Plano 06-09. PostgreSQL 113, Chromium, HTTPS fixado e revisão independente. Cópia verificou oito intenções e a pausa de uma reserva pendente."
+    },
+    {
+      "id": "MIG-98",
+      "title": "Receber lotes IMAP diretamente no PostgreSQL",
+      "description": "Preservar a recepção com identidade da caixa, UIDVALIDITY e cursor autenticados.",
+      "acceptanceCriteria": [
+        "Buscar a caixa controlada por TLS somente para leitura e gravar mensagem e cursor no mesmo commit.",
+        "Não duplicar a entrega em concorrência ou reinício e não avançar o cursor em lote incompleto.",
+        "Manter a geração anterior e impedir acesso PostgreSQL de outra empresa."
+      ],
+      "priority": 181,
       "passes": false,
-      "notes": "Plano 06-09 em execução. A homologação usa receptor isolado e registros sintéticos."
+      "notes": "Plano 04-100 em execução. Contas reais e projeção de anexos continuam sujeitas ao aceite próprio."
     }
   ]
 }

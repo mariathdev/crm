@@ -345,14 +345,17 @@ function renderLeadConversionArchive(sales, deliveries, intents, open, restoreFo
     if (intents.length) {
       const queued = el('ol',undefined,'ads-steps');
       const descriptions = { 'missing-click':'Identificador de clique ausente', 'ambiguous-click':'Identificadores de clique conflitantes',
-        'invalid-click':'Identificador de clique inválido',
-        'missing-value':'Valor da venda ausente' };
+        'invalid-click':'Identificador de clique inválido', 'missing-value':'Valor da venda ausente',
+        'authorization-changed':'A carteira, a venda ou a autorização mudou após o ganho' };
+      const states = { recorded:['Intenção registrada','blue'], queued:['Intenção registrada','blue'],
+        started:['Aguardando confirmação','blue'], accepted:['Aceita pelo receptor de validação','green'],
+        blocked:['Requer revisão','amber'], uncertain:['Sem confirmação do receptor','amber'],
+        paused:['Pausada após restauração','amber'], invalid:['Conteúdo indisponível','amber'] };
       for (const intent of intents) {
         const item = el('li');
         const provider = intent.provider === 'meta' ? 'Meta Ads' : intent.provider === 'google' ? 'Google Ads'
           : intent.provider === null ? 'Destino a conferir' : 'Conversão de validação';
-        item.append(el('strong',provider),badge(intent.state === 'blocked' ? 'Requer revisão' : 'Intenção registrada',
-          intent.state === 'blocked' ? 'amber' : 'blue'),
+        item.append(el('strong',provider),badge(...(states[intent.state] ?? states.invalid)),
         el('p',money(intent.value,intent.currency)+' · '+dateTime(intent.occurredAt)));
         if (intent.reason) item.append(el('p',descriptions[intent.reason]));
         queued.append(item);

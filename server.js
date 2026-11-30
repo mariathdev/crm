@@ -25,6 +25,7 @@ import { applySecurityHeaders } from './security-headers.js';
 import { createPublicOriginPolicy } from './public-origin.js';
 import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
 import { createSyntheticAuthRelay } from './mailer.js';
+import { createSyntheticAdConversionRelay } from './storage/ad-conversion-relay.js';
 import { ensureCalendarActions,requireNativeCalendarActionBinding } from './calendar-ai-actions.js';
 import { hasPermission,canAccessLead } from './permissions.js';
 import { visibleAction,requireActionBindingAccess } from './agent-action-access.js';
@@ -50,6 +51,8 @@ const vpsValidation = process.env.CRM_VPS_SYNTHETIC_STAGING ?? '0';
 const invitationRelayPort = process.env.CRM_DEMO_INVITATION_SMTP_PORT;
 const outboundRelayPort = process.env.CRM_DEMO_OUTBOUND_SMTP_PORT;
 const conversionCurrency = process.env.CRM_DEMO_AD_CONVERSION_CURRENCY;
+const conversionRelayPort = process.env.CRM_DEMO_AD_CONVERSION_RELAY_PORT;
+const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT;
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
 if (!['0','1'].includes(vpsValidation) || (vpsValidation === '1' && (postgresSetting !== '1' || postgresRequired !== '1'))) {
@@ -67,6 +70,10 @@ if (outboundRelayPort !== undefined && (postgresSetting !== '1' || vpsValidation
 if (conversionCurrency !== undefined && (postgresSetting !== '1' || vpsValidation === '1' || !/^[A-Z]{3}$/.test(conversionCurrency))) {
   throw new Error('A moeda de conversão sintética exige a validação PostgreSQL local.');
 }
+if ((conversionRelayPort !== undefined || conversionRelayCertificate !== undefined)
+  && (!conversionRelayPort || !conversionRelayCertificate || !conversionCurrency || mfaSetting !== '1' || !originPolicy.origin)) {
+  throw new Error('O receptor de conversões exige porta, certificado dedicado, moeda sintética e WebAuthn.');
+}
 if ((postgresRequired === '1' || postgresTlsRequired === '1') && postgresSetting !== '1') {
   throw new Error('O perfil exige um escritor PostgreSQL configurado.');
 }
@@ -80,10 +87,12 @@ const authRelay=invitationRelayPort === undefined ? undefined
   : createSyntheticAuthRelay({port:Number(invitationRelayPort),origin:originPolicy.origin});
 const outboundRelay=outboundRelayPort === undefined ? undefined
   : createSyntheticAuthRelay({port:Number(outboundRelayPort),origin:originPolicy.origin}).outbound;
+const conversionRelay=conversionRelayPort === undefined ? undefined
+  : createSyntheticAdConversionRelay(Number(conversionRelayPort), await readFile(conversionRelayCertificate));
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,vpsValidation:vpsValidation==='1'});
+  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -1458,32 +1467,34 @@ const server=createServer(async(request,response)=>{
  }catch(error){if(response.destroyed)return;if(!error.status)console.error('Erro interno ao processar a requisição.',error.code||'');return json(response,error.status||500,{error:error.status?error.message:'Não foi possível concluir a operação.',...(error.code&&{code:error.code})});}
 });
 server.once('close',releaseRuntimeWriter);
+function startValidationWorkerLoop(processWorkspace, failureMessage) {
+  const running = new Set();
+  const lastFailure = new WeakMap();
+  let offset = 0;
+  setInterval(() => {
+    const workspaces = [...runtimes.values()];
+    for (let considered = 0; considered < workspaces.length && running.size < 4; considered += 1) {
+      const runtime = workspaces[offset % workspaces.length];
+      offset = (offset + 1) % workspaces.length;
+      if (running.has(runtime)) continue;
+      running.add(runtime);
+      void processWorkspace(runtime).catch(() => {
+        if (Date.now() - (lastFailure.get(runtime) ?? 0) >= 60_000) {
+          lastFailure.set(runtime, Date.now());
+          console.error(failureMessage);
+        }
+      }).finally(() => running.delete(runtime));
+    }
+  },1000).unref();
+}
 server.listen(port,bindAddress,()=>{
  if(demoWriter) {
    for (const { id } of auth.allWorkspaces()) getRuntime(id);
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickTaskAlerts().catch(()=>console.error('Falha ao conciliar alertas de tarefas.'));},1500).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickWorkflowWaits();},1000).unref();
-   if (outboundRelay) {
-     const outboundRunning = new Set();
-     const outboundFailures = new WeakMap();
-     let nextOutbound = 0;
-     setInterval(() => {
-       const tenants = [...runtimes.values()];
-       for (let considered = 0; considered < tenants.length && outboundRunning.size < 4; considered += 1) {
-         const runtime = tenants[nextOutbound % tenants.length];
-         nextOutbound = (nextOutbound + 1) % tenants.length;
-         if (outboundRunning.has(runtime)) continue;
-         outboundRunning.add(runtime);
-         void runtime.tickOutbound().catch(() => {
-           if (Date.now() - (outboundFailures.get(runtime) ?? 0) >= 60_000) {
-             outboundFailures.set(runtime, Date.now());
-             console.error('Falha ao conciliar uma tentativa de e-mail.');
-           }
-         }).finally(() => outboundRunning.delete(runtime));
-       }
-     }, 1000).unref();
-   }
+   if (outboundRelay) startValidationWorkerLoop(runtime=>runtime.tickOutbound(),'Falha ao conciliar uma tentativa de e-mail.');
+   if (conversionRelay) startValidationWorkerLoop(runtime=>runtime.tickAdConversion(),'Falha ao conciliar uma tentativa de conversão.');
    if(auth.tickRecovery)setInterval(()=>{void auth.tickRecovery().catch(()=>console.error('Falha ao processar o aviso de recuperação.'));},1000).unref();
    setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {
