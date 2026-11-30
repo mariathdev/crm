@@ -174,7 +174,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "inbox_contact_label_history", "inbox_contact_handoff_revisions", "inbox_contact_handoff_state",
                     "inbox_contact_attribution_state", "inbox_contact_attribution_entries",
                     "inbox_contact_profile_history", "inbox_confirmed_drafts",
-                    "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses", "inbox_canonical_contact_emails",
+                    "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_first_sales",
+                    "inbox_contact_addresses", "inbox_canonical_contact_emails",
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages", "email_archived_lead_links",
                     "whatsapp_channels", "whatsapp_channel_selections",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
@@ -223,7 +224,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Material da resposta.csv", "Bytes privados de uma mensagem salva sintética.",
                             "Mensagem salva nativa cifrada", "Texto nativo privado da biblioteca.",
                             "Anexo nativo da biblioteca.csv", "CSV privado da escrita PostgreSQL.",
-                            "Regra de rascunho protegida", "Campanha sintética prioritária", "distribuicao-nativa-fixture")
+                            "Regra de rascunho protegida", "Campanha sintética prioritária", "distribuicao-nativa-fixture",
+                            "primeira-origem-venda-097", "ultimo-clique-venda-097", "clique-depois-da-venda-097")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -235,6 +237,24 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         if set(routing_revisions) != {1, 2, 3}:
             raise RuntimeError("O ensaio precisa registrar as três revisões do rascunho de distribuição.")
         restore_routing = (*restore, "--set=VERBOSITY=verbose")
+        stage = next((line for line in dump.splitlines(keepends=True)
+                      if line.startswith(b"INSERT INTO crm.inbox_contact_stage_moves ")
+                      and b"VALUES ('default', " in line and re.search(rb", NULL, '[0-9a-f-]{36}'\);\r?\n$", line)), None)
+        if not stage:
+            raise RuntimeError("O ensaio precisa registrar o ganho fora de uma automação.")
+        sale_id = stage.rsplit(b", ", 1)[1].split(b")", 1)[0]
+        sale = next((line for line in dump.splitlines(keepends=True)
+                     if line.startswith(b"INSERT INTO crm.inbox_contact_first_sales ") and sale_id in line), None)
+        if not sale:
+            raise RuntimeError("O ensaio precisa registrar a primeira venda vinculada ao ganho.")
+        for removed, constraint in ((sale, b"inbox_stage_first_sale_fk"), (stage, b"inbox_first_sale_stage_fk")):
+            try:
+                run(*restore_routing, input=dump.replace(removed, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as failure:
+                if constraint not in failure.stderr:
+                    raise RuntimeError("O restauro falhou antes de verificar os vínculos da venda.") from failure
+            else:
+                raise RuntimeError("O restauro aceitou a falta de um vínculo da venda nativa.")
         cases = ((1, (b"pipeline_routing_draft_previous_revision_fk",)),
                  (3, (b"pipeline_routing_draft_revision_fk", b"pipeline_routing_draft_is_latest")))
         for revision, constraints in cases:
@@ -338,17 +358,20 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("O restauro aceitou um contato com origem removida.")
         stage_effects = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_contact_stage_moves ")
-                         and re.search(rb", '[0-9a-f-]{36}'\);\r?\n$", line)]
+                         and re.search(rb", '[0-9a-f-]{36}', (?:NULL|'[0-9a-f-]{36}')\);\r?\n$", line)]
         if len(stage_effects) < 2:
             raise RuntimeError("A cópia precisa conter as movimentações comerciais produzidas por automação.")
+        workflow_stage = next((line for line in stage_effects if line.rstrip().endswith(b", NULL);")), None)
+        if not workflow_stage:
+            raise RuntimeError("O ensaio precisa de uma etapa de automação sem uma nova venda.")
         try:
-            run(*restore, input=dump.replace(stage_effects[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            run(*restore, input=dump.replace(workflow_stage, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as failure:
             if b"operation_workflow_local_run_stage_fk" not in failure.stderr:
                 raise RuntimeError("O restauro falhou antes de conferir a movimentação ausente da automação.") from failure
         else:
             raise RuntimeError("O restauro aceitou um recibo de automação sem sua etapa aplicada.")
-        stage_commands = [effect.rsplit(b", ", 1)[1].split(b")", 1)[0] for effect in stage_effects]
+        stage_commands = [effect.rsplit(b", ", 2)[1] for effect in stage_effects]
         stage_only_receipt = [line for line in dump.splitlines(keepends=True)
                               if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                               and line.split(b", ", 6)[1] in stage_commands
@@ -500,9 +523,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         for entry in attribution_entries:
             company, contact, revision, _ = entry.split(b" VALUES (", 1)[1].split(b", ", 3)
             attribution_histories.setdefault((company, contact), {})[revision] = entry
-        if sorted(sorted(history) for history in attribution_histories.values()) != [[b"1"], [b"1", b"2"], [b"1", b"2"]]:
-            raise RuntimeError("A cópia deve conter as três origens sintéticas e as duas revisões tardias.")
-        original_history = next(history for history in attribution_histories.values() if b"2" in history)
+        histories = sorted(sorted(history) for history in attribution_histories.values())
+        if histories != [[b"1"], [b"1", b"2"], [b"1", b"2"], [b"1", b"2", b"3"]]:
+            raise RuntimeError("A cópia deve conter os históricos de origem da entrada e da venda.")
+        original_history = next(history for history in attribution_histories.values() if len(history) == 2)
         for revision, constraint in ((b"1", b"inbox_attribution_previous_fk"), (b"2", b"inbox_attribution_current_fk")):
             try:
                 run(*restore, input=dump.replace(original_history[revision], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)

@@ -8,10 +8,12 @@ const invalid = () => Object.assign(new Error('O histórico de movimentação do
   { code: 'INBOX_STAGE_MOVE_INVALID' });
 const stageId = value => typeof value === 'string' && value.length > 0 && value.length <= 100 && value.isWellFormed() && !value.includes('\0');
 const operatorId = value => Boolean(value) && isLegacyActorId(value);
-const context = (workspaceId, id, revision, ordinal, catalogRevision, workflowCommandId) => ({
+const stageColumns = `revision,pipeline_ordinal,catalog_revision,workflow_run_command_id,first_sale_id,
+  envelope_version AS version,key_id AS "keyId",nonce,tag`;
+const context = (workspaceId, id, revision, ordinal, catalogRevision, workflowCommandId, firstSaleId) => ({
   workspaceId, purpose: 'inbox-contact-stage-move',
   recordId: JSON.stringify([postgresRecordId(id), String(revision), ordinal, catalogRevision === null ? null : String(catalogRevision),
-    ...(workflowCommandId ? [workflowCommandId] : [])])
+    ...(workflowCommandId ? [workflowCommandId] : []), ...(firstSaleId ? [{ firstSaleId }] : [])])
 });
 
 const validValue = value => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12);
@@ -38,10 +40,11 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
   async function decodeRevision(workspaceId, id, row) {
     const { pipelineId, before, after, actorId, at, change } = await encryption.open(
-      context(workspaceId, id, row.revision, row.pipeline_ordinal, row.catalog_revision, row.workflow_run_command_id), row);
+      context(workspaceId, id, row.revision, row.pipeline_ordinal, row.catalog_revision, row.workflow_run_command_id, row.first_sale_id), row);
     const previous = placement(before, pipelineId);
     const current = placement(after, pipelineId);
     if (pipelineId !== current.pipelineId || !operatorId(actorId) || !Number.isSafeInteger(at) || isDeepStrictEqual(previous, current)) throw invalid();
+    if (row.first_sale_id && (current.outcome !== 'won' || (previous.pipelineId === pipelineId && previous.outcome === 'won'))) throw invalid();
     if (change === 'pipeline') {
       if (!current.manualPin || current.hasPipelineTransfers !== (previous.hasPipelineTransfers || previous.pipelineId !== current.pipelineId)) {
         throw invalid();
@@ -56,11 +59,41 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
   }
 
   async function latest(tx, workspaceId, id) {
-    const { rows: [row] } = await tx.query(`SELECT revision,pipeline_ordinal,catalog_revision,workflow_run_command_id,
-      envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+    const { rows: [row] } = await tx.query(`SELECT ${stageColumns},ciphertext
       FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision DESC LIMIT 1`,
     [workspaceId, postgresRecordId(id)]);
     return row ? decodeRevision(workspaceId, id, row) : null;
+  }
+
+  async function previouslyWon(tx, workspaceId, id, ordinal, currentRevision) {
+    if (!currentRevision) return false;
+    const { rows:[anchor] } = await tx.query(`SELECT ${stageColumns},ciphertext
+      FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 AND pipeline_ordinal=$3 AND revision=(
+        SELECT stage_revision FROM crm.inbox_contact_first_sales WHERE workspace_id=$1 AND contact_id=$2 AND pipeline_ordinal=$3
+      )`, [workspaceId,id,ordinal]);
+    if (anchor) {
+      const known = await decodeRevision(workspaceId,id,anchor);
+      if (!anchor.first_sale_id || known.position.outcome !== 'won') throw invalid();
+      return true;
+    }
+    const { rows:[history] } = await tx.query(`SELECT count(*) AS count FROM crm.inbox_contact_stage_moves
+      WHERE workspace_id=$1 AND contact_id=$2`, [workspaceId,id]);
+    if (Number(history.count) !== currentRevision) throw invalid();
+    const pageSize = 50;
+    let after = 0;
+    while (after < currentRevision) {
+      const { rows } = await tx.query(`SELECT ${stageColumns},ciphertext FROM crm.inbox_contact_stage_moves
+        WHERE workspace_id=$1 AND contact_id=$2 AND pipeline_ordinal=$3 AND revision>$4 ORDER BY revision LIMIT $5`,
+      [workspaceId, id, ordinal, after, pageSize]);
+      for (const row of rows) {
+        const step = await decodeRevision(workspaceId,id,row);
+        if (step.position.outcome === 'won' || (step.previous.pipelineId === step.position.pipelineId
+          && step.previous.outcome === 'won')) return true;
+      }
+      if (rows.length < pageSize) return false;
+      after = Number(rows.at(-1).revision);
+    }
+    return false;
   }
 
   function reconcilePlacement(current, frozen, catalog) {
@@ -77,7 +110,8 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     return current ? currentPlacement(frozen, reconcilePlacement(current, frozen, catalog)) : frozen;
   }
 
-  async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, next, change, workflowCommandId = null) {
+  async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, next,
+    { change, workflowCommandId = null, recordFirstSale } = {}) {
     const id = postgresRecordId(frozen.leadId);
     await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, id]);
     const current = await latest(tx, workspaceId, id);
@@ -89,13 +123,19 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     const revision = (current?.revision ?? 0) + 1;
     const ordinal = catalog.pipelines.findIndex(item => item.id === after.pipelineId) + 1;
     const catalogRevision = revisions?.get(after.pipelineId)?.revision ?? null;
+    let firstSaleId = null;
+    const wonNow = after.outcome === 'won' && (before.outcome !== 'won' || before.pipelineId !== after.pipelineId);
+    const startedWon = frozen.outcome === 'won' && frozen.pipelineId === after.pipelineId;
+    if (recordFirstSale && wonNow && !startedWon && !await previouslyWon(tx, workspaceId, id, ordinal, current?.revision ?? 0)) {
+      firstSaleId = await recordFirstSale(tx, workspaceId, id, { ...after, ordinal, revision, at });
+    }
     const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(
-      context(workspaceId, id, revision, ordinal, catalogRevision, workflowCommandId),
+      context(workspaceId, id, revision, ordinal, catalogRevision, workflowCommandId, firstSaleId),
       { pipelineId:after.pipelineId, actorId, at, before, after, ...(change && { change }) });
     await tx.query(`INSERT INTO crm.inbox_contact_stage_moves
-      (workspace_id,contact_id,revision,pipeline_ordinal,catalog_revision,envelope_version,key_id,nonce,tag,ciphertext,workflow_run_command_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-    [workspaceId, id, revision, ordinal, catalogRevision, version, keyId, nonce, tag, ciphertext, workflowCommandId]);
+      (workspace_id,contact_id,revision,pipeline_ordinal,catalog_revision,envelope_version,key_id,nonce,tag,ciphertext,workflow_run_command_id,first_sale_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [workspaceId, id, revision, ordinal, catalogRevision, version, keyId, nonce, tag, ciphertext, workflowCommandId, firstSaleId]);
     return result(after, String(revision));
   }
 
@@ -108,7 +148,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
           SELECT revision,pg_catalog.octet_length(ciphertext) AS bytes
           FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision LIMIT $3+1
         ), room AS (SELECT count(*)<=$3 AND sum(bytes)<=$4 AS allowed FROM sample)
-        SELECT entry.revision,entry.pipeline_ordinal,entry.catalog_revision,entry.workflow_run_command_id,entry.envelope_version AS version,
+        SELECT entry.revision,entry.pipeline_ordinal,entry.catalog_revision,entry.workflow_run_command_id,entry.first_sale_id,entry.envelope_version AS version,
           entry.key_id AS "keyId",entry.nonce,entry.tag,room.allowed,sample.bytes,
           CASE WHEN room.allowed THEN entry.ciphertext END AS ciphertext
         FROM sample CROSS JOIN room JOIN crm.inbox_contact_stage_moves entry
@@ -130,7 +170,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
       }
       return events;
     },
-    async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions, at = Date.now(), workflowCommandId) {
+    async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions, at = Date.now(), workflowCommandId, recordFirstSale) {
       if (!stageId(destination)) throw new RequestError(400, 'Informe uma etapa válida.');
       const stage = catalog?.stages.find(item => item.id === destination);
       if (!frozen || !stage) {
@@ -142,9 +182,9 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
         const outcome = stage.outcome ?? (before.outcome === 'won' ? 'open' : before.outcome);
         const lostReason = stage.outcome === null && outcome === 'lost' ? before.lostReason : null;
         return { ...before, stageId:destination, outcome, lostReason };
-      }, undefined, workflowCommandId);
+      }, { workflowCommandId, recordFirstSale });
     },
-    async setOutcome(tx, workspaceId, frozen, input, actorId, catalog, revisions, at = Date.now()) {
+    async setOutcome(tx, workspaceId, frozen, input, actorId, catalog, revisions, at = Date.now(), recordFirstSale) {
       if (!frozen || !catalog) throw new RequestError(409, 'O contato precisa de um funil antes de registrar o resultado.');
       const { status, reason, value } = input;
       return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, before => {
@@ -155,9 +195,9 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
           : current.outcome === 'won' || current.outcome === 'lost' ? stages.find(stage => stage.outcome === null) : null;
         return { ...before, stageId:target && current.outcome !== status ? target.id : before.stageId, outcome:status,
           lostReason:status === 'lost' ? reason : null, value:value === undefined ? before.value ?? null : value };
-      }, 'outcome');
+      }, { change:'outcome', recordFirstSale });
     },
-    async transfer(tx, workspaceId, frozen, { pipelineId, stageId:destination }, actorId, catalog, revisions, at = Date.now()) {
+    async transfer(tx, workspaceId, frozen, { pipelineId, stageId:destination }, actorId, catalog, revisions, at = Date.now(), recordFirstSale) {
       if (!frozen || !catalog) throw new RequestError(409, 'Concilie o vínculo comercial do contato antes de transferir.');
       const target = catalog.pipelines.find(pipeline => pipeline.id === pipelineId && pipeline.active);
       if (!target) throw new RequestError(400, 'Escolha um funil ativo.');
@@ -169,7 +209,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
         return { ...before, pipelineId, stageId:stage.id, manualPin:true,
           hasPipelineTransfers:before.hasPipelineTransfers || changed,
           outcome:changed ? stage.outcome ?? 'open' : before.outcome, lostReason:changed ? null : before.lostReason };
-      }, 'pipeline');
+      }, { change:'pipeline', recordFirstSale });
     },
     hasMoves(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx =>

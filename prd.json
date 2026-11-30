@@ -1981,6 +1981,19 @@
       "priority": 154,
       "passes": true,
       "notes": "Plano 05-17. Seis verificações PostgreSQL com restauro, quatro da rota, Chromium 1440/390 e revisão independente."
+    },
+    {
+      "id": "MIG-86",
+      "title": "Vincular a primeira venda nativa ao ganho PostgreSQL",
+      "description": "Gravar o primeiro ganho por contato e funil com o valor e a origem confirmada na mesma transação.",
+      "acceptanceCriteria": [
+        "Preservar primeiro e último toque, valor inicial e identidade do ganho no PostgreSQL.",
+        "Evitar duplicata após reabertura, transferência, repetição e ganho histórico.",
+        "Recusar restauro sem a venda ou sem a revisão causadora e manter a entrega pausada."
+      ],
+      "priority": 155,
+      "passes": true,
+      "notes": "Plano 04-88. PostgreSQL 097, corte e restauro, Chromium 1440/390 e revisão independente com 57 testes."
     }
   ]
 }

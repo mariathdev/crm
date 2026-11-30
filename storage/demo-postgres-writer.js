@@ -39,6 +39,7 @@ import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxContactAttribution } from './inbox-contact-attribution.js';
+import { createInboxContactFirstSales } from './inbox-contact-first-sales.js';
 import { createInboxMediaRefs, readLegacyMediaReservationIds } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
 import { legacyDemoScheduleHistory } from './demo-legacy-schedules.js';
@@ -154,6 +155,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
+    await holder.query('SELECT sale_id FROM crm.inbox_contact_first_sales LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     const waitMessages = await holder.query(`SELECT 1 FROM pg_catalog.pg_constraint
@@ -232,6 +234,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const verifiedInboxArchives = new Set();
   const display = createInboxContactDisplay({ pool: writerPool, keyProvider });
   const attribution = createInboxContactAttribution({ pool:writerPool, keyProvider });
+  const appendFirstSale = createInboxContactFirstSales(keyProvider, attribution);
   const mediaRefs = createInboxMediaRefs({ pool: writerPool, keyProvider });
   const scheduleHistory = createInboxScheduleHistory({ pool: writerPool, keyProvider });
   const pipelineLinks = createLeadPipelineLinkRepository({ pool: writerPool, keyProvider });
@@ -551,10 +554,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const catalog=operationalPipelineCatalog(baseline,history);
         const frozen=await initialLink(tx,id,catalog);
         const changedAt=Date.now();
+        const recordFirstSale=isNativeContactSource(lead.created_source) ? appendFirstSale : undefined;
         let moved;
-        if(pipeline!==undefined)moved=await stageMoves.transfer(tx,workspaceId,frozen,pipeline,actor.id,catalog,history,changedAt);
-        else if(outcome!==undefined)moved=await stageMoves.setOutcome(tx,workspaceId,frozen,outcome,actor.id,catalog,history,changedAt);
-        else moved=await stageMoves.move(tx,workspaceId,frozen,stage,actor.id,catalog,history,changedAt,workflowCommandId);
+        if(pipeline!==undefined)moved=await stageMoves.transfer(tx,workspaceId,frozen,pipeline,actor.id,catalog,history,changedAt,recordFirstSale);
+        else if(outcome!==undefined)moved=await stageMoves.setOutcome(tx,workspaceId,frozen,outcome,actor.id,catalog,history,changedAt,recordFirstSale);
+        else moved=await stageMoves.move(tx,workspaceId,frozen,stage,actor.id,catalog,history,changedAt,workflowCommandId,recordFirstSale);
         if(lead.created_source===nativeDemoContactSource && (!workflowCommandId || moved.stageRevision!==null)) {
           const at=new Date(changedAt).toISOString();
           if(moved.outcome!=='open')await handling.stop(tx,workspaceId,id,at);

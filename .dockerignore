@@ -176,6 +176,7 @@
 !storage/inbox-contact-addresses.js
 !storage/inbox-contact-export.js
 !storage/inbox-contact-stage-moves.js
+!storage/inbox-contact-first-sales.js
 !storage/legacy-inbox-authority.js
 !storage/legacy-saved-replies.js
 !storage/operation-calendar-events.js

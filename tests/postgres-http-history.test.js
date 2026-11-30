@@ -49,6 +49,7 @@ import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
 import { createInboxContactDisplay } from '../storage/inbox-contact-display.js';
+import { firstSaleScope } from '../storage/inbox-contact-first-sales.js';
 import { createDurableManualSend } from '../storage/durable-manual-send.js';
 import { createManualSendAuthorization } from '../storage/manual-send-worker.js';
 import { createSendIntentRepository } from '../storage/send-intents.js';
@@ -1865,6 +1866,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedRoutingReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
   assert.equal(blockedRoutingReturn.code, 1);
   assert.match(blockedRoutingReturn.stderr, /DEMO_PIPELINE_ROUTING_RETURN_UNAVAILABLE/);
+  await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
+    exerciseNativeFirstSales(api, pool, password, keyProvider, routingPeer), { demoWriter:true }));
   const origin = 'https://crm.example.test';
   const activeFactor = await withoutLegacyAuth(() =>
     exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
@@ -2623,6 +2626,12 @@ async function exerciseLocalStageRun(api,cookie,password,pool) {
     assert.equal(terminalNoop.status,200,terminalNoop.body);
     assert.equal(JSON.parse(terminalNoop.body).stageChanged,false);
     assert.deepEqual(await handling(),before);
+    const reopened=await api(stageOnlyPath,{outcome:{status:'open'}},cookie,{},'PATCH');
+    assert.equal(reopened.status,200,reopened.body);
+    assert.notEqual(JSON.parse(reopened.body).stage,terminalStage);
+    const repeatedGain=await execute({...terminalDraft,input:{...terminalDraft.input,leadId:stageOnlyId}},randomUUID(),stagesOnly.cookie);
+    assert.equal(repeatedGain.status,200,repeatedGain.body);
+    assert.equal(JSON.parse(repeatedGain.body).stageChanged,true);
     assert.equal((await grant(permissions)).status,200);
     const revoked=await api('/api/auth/login',{email:readerEmail,password});
     assert.equal((await execute(stageOnly,noChangeKey,revoked.cookie)).status,403);
@@ -3790,6 +3799,59 @@ async function exerciseCaptureRouting(api, cookie, password, restrictedCookie) {
   return { id: first.id, rule: retained.routed_rule_id, attribution: retained.attribution };
 }
 
+async function exerciseNativeFirstSales(api, pool, password, keyProvider, peer) {
+  const owner = await api('/api/auth/login', { email:ownerEmail, password });
+  const reader = await api('/api/auth/login', { email:leadsOnlyEmail, password });
+  const created = await api('/api/demo/inbound', { name:'Primeiro ganho sintético', address:'primeiro-ganho-cifrado-097',
+    body:'Entrada sintética da conversão.' }, owner.cookie);
+  assert.equal(created.status, 201, created.body);
+  const { id, pipeline_id:pipelineId } = JSON.parse(created.body);
+  const path = '/api/leads/' + id;
+  const patch = (input, cookie = owner.cookie) => api(path, input, cookie, { 'Idempotency-Key':randomUUID() }, 'PATCH');
+  const change = async input => {
+    const result = await patch(input);
+    assert.equal(result.status, 200, result.body);
+    return JSON.parse(result.body);
+  };
+  const first = { utm_campaign:'primeira-origem-venda-097', fbclid:'primeiro-clique-venda-097' };
+  const last = { utm_campaign:'ultima-origem-venda-097', gclid:'ultimo-clique-venda-097' };
+  const later = { utm_campaign:'origem-depois-da-venda-097', gclid:'clique-depois-da-venda-097' };
+  await change({ traffic:first });
+  await change({ traffic:last });
+  const sale = { outcome:{ status:'won', value:176.52 } };
+  assert.equal((await patch(sale, reader.cookie)).status, 403);
+  for (const result of await Promise.all([change(sale), change(sale)])) assert.equal(result.value, 176.52);
+  await change({ traffic:later });
+  await change({ outcome:{ status:'open' } });
+  await change({ outcome:{ status:'won', value:340 } });
+  await change({ pipeline:{ id:'postgres-followup', stageId:'followup-won' } });
+  await change({ pipeline:{ id:pipelineId, stageId:'pgsql-test-stage' } });
+  const encryption = createRecordEncryption(keyProvider);
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    const { rows } = await tx.query(`SELECT sale_id,pipeline_ordinal,stage_revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+      FROM crm.inbox_contact_first_sales WHERE contact_id=$1 ORDER BY stage_revision`, [id]);
+    assert.equal(rows.length, 2);
+    const snapshots = [];
+    for (const row of rows) {
+      assert.ok(!row.ciphertext.includes(first.utm_campaign) && !row.ciphertext.includes(last.gclid));
+      const scope = firstSaleScope('default', id, row.pipeline_ordinal, row.stage_revision, row.sale_id);
+      snapshots.push(await encryption.open(scope, row));
+      await assert.rejects(encryption.open({ ...scope, workspaceId:peer }, row), { code:'RECORD_ENVELOPE_INVALID' });
+    }
+    const [original, followup] = snapshots;
+    assert.deepEqual([original.pipelineId, original.stageId, original.value], [pipelineId, 'pgsql-test-stage', 176.52]);
+    assert.deepEqual([original.firstTouch.utm_campaign, original.firstTouch.fbclid], [first.utm_campaign, first.fbclid]);
+    assert.deepEqual([original.lastTouch.utm_campaign, original.lastTouch.gclid], [last.utm_campaign, last.gclid]);
+    assert.deepEqual([followup.pipelineId, followup.stageId, followup.value], ['postgres-followup','followup-won',340]);
+    assert.equal(followup.lastTouch.gclid, later.gclid);
+    assert.ok(Date.parse(original.occurredAt) >= Date.parse(original.lastTouch.occurred_at));
+  });
+  await withWorkspaceTransaction(pool, peer, async tx => {
+    const inaccessible = await tx.query("SELECT 1 FROM crm.inbox_contact_first_sales WHERE workspace_id='default'");
+    assert.equal(inaccessible.rowCount, 0);
+  });
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
   eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft }) {
@@ -3813,8 +3875,10 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const touches = (await tx.query(`SELECT e.contact_id,e.revision,e.ciphertext,s.current_revision
       FROM crm.inbox_contact_attribution_entries e JOIN crm.inbox_contact_attribution_state s USING (workspace_id,contact_id)
       ORDER BY e.contact_id,e.revision`)).rows;
-    const stageMoves = (await tx.query(`SELECT contact_id,revision,workflow_run_command_id,ciphertext
+    const stageMoves = (await tx.query(`SELECT contact_id,revision,workflow_run_command_id,first_sale_id,ciphertext
       FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision`)).rows;
+    const firstSales = (await tx.query(`SELECT contact_id,pipeline_ordinal,stage_revision,sale_id,key_id,nonce,tag,ciphertext
+      FROM crm.inbox_contact_first_sales ORDER BY contact_id,pipeline_ordinal`)).rows;
     const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
     const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,stage_step,stage_revision,message_id,ciphertext
@@ -3825,7 +3889,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       FROM crm.email_archived_lead_links ORDER BY message_batch_id`)).rows;
     const sessions = (await tx.query(`SELECT contact_id,sequence,opened_ciphertext,closed_ciphertext
       FROM crm.inbox_native_handling_sessions ORDER BY contact_id,sequence`)).rows;
-    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns,localWaits, emailLinks, sessions };
+    return { jobs, assignments, handoffs, touches, stageMoves, firstSales, addresses, inbound, localRuns,localWaits, emailLinks, sessions };
   })));
   const expected = await summarize(pool);
   const indexContents=db=>Promise.all([...workspaces, provisioned].map(({id})=>withWorkspaceTransaction(db,id,async tx=>
