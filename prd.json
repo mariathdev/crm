@@ -3294,6 +3294,19 @@
       "priority": 255,
       "passes": true,
       "notes": "Plano 05-34. Chromium verificou a prévia PostgreSQL 137 em quatro larguras."
+    },
+    {
+      "id": "QA-35",
+      "title": "Recuperar envio com confirmação perdida",
+      "description": "Preservar o rascunho e provar o envio único no PostgreSQL.",
+      "acceptanceCriteria": [
+        "Distinguir recusa de confirmação perdida.",
+        "Preservar o rascunho offline e com a resposta perdida.",
+        "Reaproveitar a chave e confirmar uma única mensagem na mesma ficha."
+      ],
+      "priority": 256,
+      "passes": true,
+      "notes": "Plano 05-35. Chromium a 1440 e 390 px com Compose PostgreSQL descartável."
     }
   ]
 }

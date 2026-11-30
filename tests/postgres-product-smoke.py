@@ -165,13 +165,88 @@ def workflow_preview(page, title, expected_text):
     expect(dialog).to_have_count(0)
 
 
-def send_library_attachment(page, context, origin, expected):
+def open_demo_conversation(page, context, origin):
     lead = next(lead for lead in api(context, origin, "/board")["leads"] if lead["channel"] == "demo")
     path = f"/leads/{lead['id']}"
     page.locator("#nav-inbox").press("Enter")
     page.locator("#channel-filter").select_option("demo")
     page.locator("#chat-list").get_by_role("button", name=re.compile(re.escape(lead["name"]))).press("Enter")
     expect(page.locator("#lead-name")).to_have_text(lead["name"])
+    return path
+
+
+def retry_unconfirmed_send(page, context, origin):
+    path = open_demo_conversation(page, context, origin)
+    endpoint = origin + "/api" + path
+    body = "Validação sintética de reconexão " + uuid4().hex[:8]
+    reply = page.locator("#reply")
+    send = page.locator("#send")
+    replies = page.locator("#history")
+    alert = page.locator("#conversation .error")
+    post_keys = []
+    accepted = []
+
+    def lose_response(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        post_keys.append(route.request.headers.get("idempotency-key"))
+        # Hold the original request while checking pending UI state.
+        expect(send).to_be_disabled()
+        expect(reply).to_have_value(body)
+        response = route.fetch()
+        accepted.append(response.status)
+        route.abort("connectionreset")
+
+    def refuse(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        route.fulfill(status=403, content_type="text/plain", body="Forbidden")
+
+    reply.fill(body)
+    page.route(endpoint, refuse)
+    send.press("Enter")
+    expect(alert).to_have_text("A solicitação foi recusada (HTTP 403).")
+    expect(reply).to_have_value(body)
+    expect(send).to_be_enabled()
+    page.unroute(endpoint, refuse)
+
+    context.set_offline(True)
+    try:
+        with page.expect_event("requestfailed", lambda request: request.url == endpoint and request.method == "POST") as failed:
+            send.press("Enter")
+        expect(alert).to_contain_text("A operação ficou sem confirmação.")
+        expect(reply).to_have_value(body)
+    finally:
+        context.set_offline(False)
+
+    messages = api(context, origin, path)["messages"]
+    assert all(message["body"] != body for message in messages)
+    page.route(endpoint, lose_response)
+    send.press("Enter")
+    expect(alert).to_contain_text("A operação ficou sem confirmação.")
+    expect(reply).to_have_value(body)
+    expect(send).to_be_enabled()
+    assert accepted == [201]
+    assert post_keys == [failed.value.headers["idempotency-key"]]
+    expect(replies.get_by_text(body, exact=True)).to_have_count(1)
+
+    page.unroute(endpoint, lose_response)
+    with page.expect_response(lambda response: response.url == endpoint and response.request.method == "POST") as pending:
+        send.press("Enter")
+    response = pending.value
+    assert response.status == 201
+    assert response.request.headers["idempotency-key"] == post_keys[0]
+    expect(reply).to_have_value("")
+    expect(alert).to_be_hidden()
+    expect(replies.get_by_text(body, exact=True)).to_have_count(1)
+    messages = api(context, origin, path)["messages"]
+    assert sum(message["body"] == body for message in messages) == 1
+
+
+def send_library_attachment(page, context, origin, expected):
+    path = open_demo_conversation(page, context, origin)
     caption = "Validação sintética de anexo " + uuid4().hex[:8]
     page.locator("#reply").fill(caption)
 
@@ -255,8 +330,13 @@ def main():
     parser.add_argument("--roles-file", type=Path)
     parser.add_argument("--brand-only", action="store_true", help="verifica marca e foco sem alterar dados")
     parser.add_argument("--send-synthetic-attachment", action="store_true")
+    parser.add_argument("--simulate-connection-loss", action="store_true")
     args = parser.parse_args()
     origin, email, password = credentials(args.login_file)
+    if args.simulate_connection_loss and (
+        args.brand_only or urlsplit(origin).port in (None, 4211) or email != "demonstracao@crm.example.test"
+    ):
+        parser.error("A prova de reconexão exige uma prévia Compose sintética descartável e o modo de produto.")
     if args.send_synthetic_attachment and email != "demonstracao@crm.example.test":
         raise ValueError("O envio simulado exige a prévia sintética provisionada pelo Compose.")
     expected = {
@@ -293,6 +373,8 @@ def main():
                     if args.send_synthetic_attachment:
                         inbox_page = open_page(context, origin)
                         send_library_attachment(inbox_page, context, origin, expected)
+                    if args.simulate_connection_loss:
+                        retry_unconfirmed_send(open_page(context, origin), context, origin)
                 finally:
                     api(context, origin, f"/workflows/{draft['id']}?drafts=1", "DELETE", {"version": 1})
         for width in (640, 320):
@@ -305,6 +387,8 @@ def main():
             role_journeys(browser, origin, args.roles_file, expected)
             print("Atendimento, comercial e gerência passaram pelas permissões em desktop e celular.")
     print("Chromium 1440 px e 390 px. Biblioteca, teclado, download e prévia da automação passaram.")
+    if args.simulate_connection_loss:
+        print("Chromium desktop e celular. Modo offline, resposta perdida, rascunho preservado e repetição com um só efeito no PostgreSQL.")
     if args.send_synthetic_attachment:
         print("Anexo enviado pela conversa no transporte PostgreSQL simulado, com legenda preservada e bytes equivalentes.")
 

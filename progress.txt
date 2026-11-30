@@ -1354,3 +1354,6 @@ O GSD apontou a Fase 5 como a proxima fase aberta. A caixa e o pipeline preserva
 
 2026-11-30 | Fase 5, MAR-01 e FUN-01 | QA-34 aceito
 O Chromium mostrou 5 px de excedente no pipeline a 320 px CSS e o atalho inicial nao focalizava o main. Ajustei o cabecalho compacto para quebrar o titulo e adicionei foco programatico ao destino do atalho. O produto passou em 320 e 640 px, com Tab para o conteudo e tres controles do cabecalho dentro da largura. A prova de marca e contraste voltou a passar em 390 e 1440 px. Proxima acao. Exercitar perda de resposta de envio, preservacao do rascunho e recuperacao.
+
+2026-11-30 | Fase 5, INB-01 | QA-35 aceito
+Chromium a 1440 e 390 px no PostgreSQL 137 descartável. A recusa 403 sem JSON, o modo offline, a confirmação atrasada e a perda do 201 foram exercitados. A mesma chave confirmou uma mensagem e preservou o rascunho até o 201. Corrigi um seletor de evento do Playwright durante o ensaio. A revisão separou a recusa não JSON da incerteza. Próxima ação. Conferir a assinatura vetorial no relatório PDF e fechar as lacunas da matriz do PRD.

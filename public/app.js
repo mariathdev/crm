@@ -77,7 +77,12 @@ async function api(path, method = 'GET', data, headers = {}) {
     headers: { ...(data && { 'Content-Type': 'application/json' }), ...headers },
     ...(data && { body: JSON.stringify(data) })
   });
-  const result = await response.json();
+  const result = await response.json().catch(error => {
+    if (error instanceof SyntaxError && response.status >= 400 && response.status < 500) {
+      throw new Error(`A solicitação foi recusada (HTTP ${response.status}).`, { cause: error });
+    }
+    throw error;
+  });
   if (!response.ok) throw new Error(result.error);
   return result;
 }
@@ -96,7 +101,15 @@ function sendCommand(type, content, attachment, usedDraft) {
 async function postSend(type, path, data, content, attachment) {
   const { key, usedDraft } = sendCommand(type, content, attachment, data.usedDraft);
   const payload = usedDraft === undefined ? data : { ...data, usedDraft };
-  const result = await api(path, 'POST', payload, key ? { 'Idempotency-Key': key } : {});
+  let result;
+  try {
+    result = await api(path, 'POST', payload, key ? { 'Idempotency-Key': key } : {});
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof SyntaxError) {
+      throw new Error('A operação ficou sem confirmação. Confira a conexão e o histórico antes de tentar novamente.', { cause: error });
+    }
+    throw error;
+  }
   if (sendCommands.get(type)?.key === key) sendCommands.delete(type);
   return result;
 }
