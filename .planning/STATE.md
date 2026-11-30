@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 130
-  completed_plans: 129
+  total_plans: 131
+  completed_plans: 130
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-15, 06-01 a 06-03, 07-01 a 07-12 e 08-01 a 08-04 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-15, 06-01 a 06-03, 07-01 a 07-13 e 08-01 a 08-04 têm verificação local.
 
-Last activity: 2026-11-30 — a automação manual selecionou o caminho pelo estado da conversa no PostgreSQL.
+Last activity: 2026-11-30 — a recuperação seletiva preservou histórico importado, entrada nativa e descadastro.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência. A automação manual aplica etiquetas, movimenta a etapa, retoma espera inicial e escolhe caminhos com base no estado do contato. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados e recuperou o núcleo histórico de uma empresa em separado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. A próxima história recupera em separado as entradas recebidas pelo PostgreSQL. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência. A automação manual aplica etiquetas, movimenta a etapa, retoma espera inicial e escolhe caminhos com base no estado do contato. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados e recuperou histórico, mídia e descadastro de uma empresa em separado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. A próxima história confirma quais serviços o Compose seleciona para abrir a prévia e a caracterização. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

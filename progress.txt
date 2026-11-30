@@ -979,3 +979,6 @@ O dump PostgreSQL com papel sujeito a RLS restaurou quatro tabelas da empresa se
 
 2026-11-30 | Fase 4 e MIG-73 | MIG-77 aceito
 Uma condição inicial sobre etiqueta, etapa ou funil escolhe o caminho com a conversa bloqueada no PostgreSQL. A API exige as permissões dos efeitos daquele caminho. O corte confirmou concorrência, recusa de ramo incompleto, replay depois de mudar a condição e recibo no restauro. Chromium em duas larguras repetiu a chave após perder a resposta e confirmou efeitos diferentes. A revisão independente passou 54 testes e sondagens do repositório. Próxima ação. Restaurar o histórico misto e validar a condição ao vencer a espera.
+
+2026-11-30 | Fase 7 em paralelo | OPS-16 aceito
+O primeiro checkpoint restaurou e repetiu a importação congelada. O segundo recuperou seis tabelas da caixa com o comprovante PostgreSQL e a política de descadastro. O mesmo ID na outra empresa tinha uma entrada comum. O SQL recusou a cópia que continha a mensagem sem comprovante. A leitura histórica, o anexo e a auditoria de isolamento passaram no PostgreSQL. A revisão independente passou 12 sondagens da orquestração. Próxima ação. Confirmar a seleção explícita da caracterização legada e a condição PostgreSQL depois da espera.

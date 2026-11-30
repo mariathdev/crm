@@ -84,18 +84,21 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         print("PostgreSQL: cópia lógica pelo papel de backup incluiu cinco pares e quatro referências sem expor conteúdo.")
         run(*psql, "-d", "crm_restore_fixture", "-c", "NOTIFY crm_test_restore_complete")
 
-    def run_restore_check(arguments, ready, restore, *, env=None):
+    def run_restore_check(arguments, ready, restore, *, env=None, after=None):
         command = [*compose, *arguments]
+        pending = {ready: restore}
+        if after is not None:
+            marker, action = after
+            pending[marker] = action
         with subprocess.Popen(command, cwd=ROOT, env=environment if env is None else env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as check:
-            restored = False
             try:
                 for line in check.stdout:
                     print(line, end="", flush=True)
-                    if line.strip() == ready:
-                        restore()
-                        restored = True
-                if check.wait() or not restored:
+                    action = pending.pop(line.strip(), None)
+                    if action is not None:
+                        action()
+                if check.wait() or pending:
                     raise RuntimeError("A verificação PostgreSQL descartável não confirmou a restauração.")
             finally:
                 if check.poll() is None:
@@ -105,6 +108,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     except subprocess.TimeoutExpired:
                         check.kill()
                         check.wait()
+
+    cutover_markers = (b"CUTOVER_REHEARSAL_PRIVATE", b"MIG59_AUTOMACAO_PRIVADA", b"MIG71_CONTEUDO_PRIVADO", b"rehearsal.pdf")
 
     def restore_cutover():
         tables = ("contacts", "contact_identifiers", "messages", "message_attachments", "import_batches", "imported_memberships",
@@ -118,14 +123,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_cutover_fixture",
             "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE,
         ).stdout
-        markers = (b"CUTOVER_REHEARSAL_PRIVATE", b"MIG59_AUTOMACAO_PRIVADA", b"MIG71_CONTEUDO_PRIVADO", b"rehearsal.pdf")
         lower_dump = dump.lower()
         if (dump.count(b"INSERT INTO crm.message_attachments ") != 2 or dump.count(b"INSERT INTO crm.ai_action_definitions ") != 3
                 or dump.count(b"INSERT INTO crm.ai_action_run_history ") != 5 or dump.count(b"'execucoes-acoes-ia'") != 5
-                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in cutover_markers)):
             raise RuntimeError("A cópia conjunta diverge dos registros esperados ou contém conteúdo legível.")
         run(*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
-        selected_tables = ("contacts", "contact_identifiers", "messages", "message_attachments")
+        run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
+
+    def restore_cutover_selective():
+        selected_tables = ("contacts", "contact_identifiers", "messages", "message_attachments",
+                           "inbox_contact_authority", "inbox_postgres_inbound")
+        markers = (*cutover_markers, b"CUTOVER_REHEARSAL_NATIVE_PRIVATE", "CANCELAR INSCRIÇÃO".encode("utf-8"))
         selected = run(
             "exec", "-T", "-e", "PGOPTIONS=-c crm.workspace_id=default", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_runtime", "--dbname=crm_cutover_fixture",
@@ -133,11 +142,22 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             stdout=subprocess.PIPE,
         ).stdout
         lower_selected = selected.lower()
+        native_entries = [line for line in selected.splitlines(keepends=True)
+                          if line.startswith(b"INSERT INTO crm.inbox_postgres_inbound ")]
         if (selected.count(b"INSERT INTO crm.message_attachments ") != 1
+                or len(native_entries) != 1
                 or any(marker.lower() in lower_selected or marker.hex().encode("ascii") in lower_selected for marker in markers)):
             raise RuntimeError("A projeção seletiva contém dados fora do inventário ou conteúdo legível.")
-        run(*psql, "-d", "crm_cutover_selective_fixture", "--single-transaction", "-f", "-", input=selected, stdout=subprocess.PIPE)
-        run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
+        restore = (*psql, "-d", "crm_cutover_selective_fixture", "--single-transaction", "-f", "-")
+        try:
+            run(*restore, input=selected.replace(native_entries[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_native_message_inbound_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de conferir a entrada nativa ausente.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou uma mensagem sem o comprovante nativo.")
+        run(*restore, input=selected, stdout=subprocess.PIPE)
+        run(*psql, "-d", "crm_cutover_selective_fixture", "-c", "NOTIFY crm_test_selective_restore_complete")
 
     def restore_runtime_writer():
         excluded = ("schema_migrations", "auth_sessions", "auth_login_attempts", "auth_webauthn_challenges", "auth_owner_recovery")
@@ -1436,7 +1456,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD",
                            "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-cutover-rehearsal.test.js"],
                           "PostgreSQL: cópia conjunta do ensaio pronta para exportação.", restore_cutover,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password},
+                          after=("PostgreSQL: caixa mista pronta para extração seletiva.", restore_cutover_selective))
         if selective_restore_only:
             return
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture",

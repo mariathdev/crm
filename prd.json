@@ -1773,6 +1773,19 @@
       "priority": 138,
       "passes": true,
       "notes": "Plano 04-79. Corte integrado, Chromium 1440 e 390 px e 54 testes de revisão independente, com sondagens de autorização e replay."
+    },
+    {
+      "id": "OPS-16",
+      "title": "Recuperar o núcleo da caixa com mensagens nativas em uma empresa",
+      "description": "Restaurar mensagens, comprovantes e política de descadastro junto do histórico já importado.",
+      "acceptanceCriteria": [
+        "Preservar a repetição do importador na cópia congelada.",
+        "Comparar as seis tabelas selecionadas, preservar supressão e excluir os registros da segunda empresa.",
+        "Recusar a mensagem cujo comprovante nativo ficou de fora e validar o anexo com a chave histórica."
+      ],
+      "priority": 139,
+      "passes": true,
+      "notes": "Plano 07-13. PostgreSQL real no perfil seletivo e 12 sondagens de orquestração em revisão independente."
     }
   ]
 }

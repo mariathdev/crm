@@ -10,6 +10,8 @@ import { openCrm } from '../crm.js';
 import { importLegacyAiActions } from '../storage/ai-action-archive.js';
 import { importLegacyAiActionRuns, withArchivedAiActionRun } from '../storage/ai-action-run-archive.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
+import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
+import { nativeDemoContactSource } from '../storage/inbox-contact-addresses.js';
 import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from '../storage/lead-pipeline-links.js';
 import { importLegacyCommercial } from '../storage/legacy-commercial-import.js';
@@ -28,6 +30,7 @@ import { channelsFile, inboxFile, legacyWorkflowFixture } from './legacy-workflo
 const password = process.env.CRM_TEST_PG_PASSWORD;
 const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
 const marker = 'CUTOVER_REHEARSAL_PRIVATE';
+const nativeMarker = 'CUTOVER_REHEARSAL_NATIVE_PRIVATE';
 
 test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conjunto', {
   skip: !(password && backupPassword) && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 120_000
@@ -91,6 +94,10 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   await mkdir(join(assetRoot, 'live'), { mode: 0o700 });
   live.store = await createFilesystemAttachmentStore(join(assetRoot, 'live'));
   const remote = t.mock.method(globalThis, 'fetch', () => assert.fail('O ensaio alcançou uma integração externa.'));
+  const nativeId = '9901';
+  const nativeName = nativeMarker + '-CONTATO';
+  const nativeBody = workspaceId => workspaceId === selectedWorkspace ? 'CANCELAR INSCRIÇÃO' : nativeMarker + '-ENTRADA';
+  const nativeMessages = new Map();
 
   async function verifyContent(target, workspaceId, custody = historicalKeys) {
     const ports = { ...target, keyProvider: custody, readLookupKeyIds };
@@ -106,6 +113,20 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
     assert.equal(message.body, history.get(workspaceId).body);
     assert.equal(attachment.bytes.toString(), history.get(workspaceId).body);
     attachment.bytes.fill(0);
+  }
+
+  async function verifyNativeEntry(target, workspaceId, custody = historicalKeys) {
+    const ports = { ...target, keyProvider: custody, readLookupKeyIds };
+    const repository = createContactMessageRepository(ports);
+    const authority = createInboxContactAuthority(ports);
+    const messageId = nativeMessages.get(workspaceId);
+    const pair = await repository.getContactWithMessage(workspaceId, { contactId: nativeId, messageId });
+    assert.equal(pair.contact.name, nativeName);
+    assert.equal(pair.message.body, nativeBody(workspaceId));
+    const access = await withWorkspaceTransaction(target.pool, workspaceId, tx =>
+      authority.getInTransaction(tx, workspaceId, nativeId));
+    assert.deepEqual(access, { assignedUserId: 'owner', assignedUserName: 'Operador sintético',
+      suppressed: workspaceId === selectedWorkspace });
   }
 
   async function reconcile(target, { replay = false } = {}) {
@@ -171,6 +192,35 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   restored.store = await createFilesystemAttachmentStore(join(assetRoot, 'restore'));
   for (const workspaceId of workspaces) await verifyContent(restored, workspaceId);
   assert.deepEqual(await reconcile(restored, { replay: true }), before);
+
+  const nativePorts = { ...live, keyProvider, readLookupKeyIds };
+  const nativeRepository = createContactMessageRepository(nativePorts);
+  const nativeAuthority = createInboxContactAuthority(nativePorts);
+  for (const workspaceId of workspaces) {
+    const messageId = await withWorkspaceTransaction(live.pool, workspaceId, async tx => {
+      await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0))");
+      await nativeRepository.createContactInTransaction(tx, workspaceId,
+        { id: nativeId, channel: 'demo', address: 'recebimento-nativo', name: nativeName });
+      await nativeAuthority.registerInTransaction(tx, workspaceId, nativeId,
+        { assignedUserId: 'owner', assignedUserName: 'Operador sintético', suppressed: false });
+      const body = nativeBody(workspaceId);
+      const message = await nativeRepository.appendMessageInTransaction(tx, workspaceId, nativeId, {
+        createdAt: at(6), body, externalId: 'entrada-nativa', direction: 'in', metadata: { receivedKind: nativeDemoContactSource }
+      }, { nativeInbound: true });
+      await nativeAuthority.recordInboundInTransaction(tx, workspaceId, nativeId, message.messageId, body);
+      return message.messageId;
+    });
+    nativeMessages.set(workspaceId, messageId);
+    await verifyNativeEntry(live, workspaceId);
+  }
+  assert.equal(nativeMessages.get(selectedWorkspace), nativeMessages.get(peer));
+  const selectiveListener = await selective.pool.connect();
+  try {
+    await selectiveListener.query('LISTEN crm_test_selective_restore_complete');
+    const ready = once(selectiveListener, 'notification', { signal: AbortSignal.timeout(60000) });
+    console.log('PostgreSQL: caixa mista pronta para extração seletiva.');
+    await ready;
+  } finally { selectiveListener.release(); }
   await mkdir(join(assetRoot, 'selective'), { mode: 0o700 });
   selective.store = await createFilesystemAttachmentStore(join(assetRoot, 'selective'));
   await assert.rejects(verifyContent(selective, selectedWorkspace, selectiveKeys), { code: 'ATTACHMENT_OBJECT_MISSING' });
@@ -184,10 +234,16 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
     finally { ciphertext.fill(0); }
   }
   await verifyContent(selective, selectedWorkspace, selectiveKeys);
+  await verifyNativeEntry(selective, selectedWorkspace, selectiveKeys);
   const selectiveHistory = createContactMessageRepository({ ...selective, keyProvider: selectiveKeys, readLookupKeyIds });
   assert.equal(await selectiveHistory.getContactWithMessage(peer, { contactId: String(leads.closed), messageId: '71' }), null);
+  assert.equal(await selectiveHistory.getContactWithMessage(peer, { contactId: nativeId, messageId: nativeMessages.get(peer) }), null);
+  const selectiveAuthority = createInboxContactAuthority({ ...selective, keyProvider: selectiveKeys });
+  const excluded = await withWorkspaceTransaction(selective.pool, peer, tx => selectiveAuthority.getInTransaction(tx, peer, nativeId));
+  assert.equal(excluded, null);
   assert.deepEqual(await selective.store.list(peer), []);
-  for (const table of ['contacts', 'contact_identifiers', 'messages', 'message_attachments']) {
+  for (const table of ['contacts', 'contact_identifiers', 'messages', 'message_attachments',
+    'inbox_contact_authority', 'inbox_postgres_inbound']) {
     const digest = target => withWorkspaceTransaction(target.pool, selectedWorkspace, async tx => (await tx.query(`
       SELECT count(*)::int AS count,
         pg_catalog.sha256(pg_catalog.convert_to(string_agg(payload, E'\\n' ORDER BY payload COLLATE "C"), 'UTF8')) AS digest
