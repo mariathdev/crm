@@ -143,7 +143,8 @@ function render() {
  row.append(metric('Conversão da entrada', rate(summary.conversionRate), numeric(summary.cohortWon) ? `${count(summary.cohortWon)} ganhos entre os novos leads` : 'Coorte de leads recebidos no período', 'funnel', 'violet', 'funnel'));
  row.append(metric('Primeira resposta média', duration(summary.firstResponseSeconds), `${count(summary.firstResponseSamples ?? summary.receivedResponseLeads ?? summary.responseSamples)} leads com resposta humana`, 'clock', 'blue', 'response'));
  row.append(metric('Resposta humana média', duration(summary.averageResponseSeconds), `${count(summary.responseSamples)} respostas humanas observadas`, 'messages', 'amber', 'response'));
- row.append(metric('Tempo em atendimento', duration(summary.handleSeconds), 'Duração registrada, inclui pausas', 'users', 'teal', 'handling'));
+ const handlingCaption=numeric(summary.handlingSamples)?`${count(summary.handlingSamples)} sessões registradas`:'Duração registrada, inclui pausas';
+ row.append(metric('Tempo em atendimento', duration(summary.handleSeconds), handlingCaption, 'users', 'teal', 'handling'));
  content.append(row);
  if(numeric(summary.firstResponseMedianSeconds)||numeric(summary.firstResponseP90Seconds)){
   const insight=el('div',undefined,'dash-response-insight');insight.append(pictogram('clock'));

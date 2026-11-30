@@ -940,3 +940,6 @@ O observador registrou perda e recuperação da prontidão PostgreSQL na prévia
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-11 aceito
 A migração 086 vincula e-mail arquivado ao contato por endereço exato e grava autoria cifrada. O PostgreSQL mantém o envelope e o anexo originais e exige a associação na restauração. O corte integrado confirmou 15 verificações, incluindo concorrência, carteira, anexo e confirmação SSE sem identificador de mensagem. Chromium com respostas sintéticas passou 21 verificações, inclusive IDNA e invalidação em duas larguras. A revisão independente passou 58 testes focados. Transporte e criação direta por e-mail continuam na fila. Próxima ação. Persistir sessões nativas de atendimento e medir duração nos relatórios.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-12 aceito
+A migração 087 cifra as sessões nativas e autentica os dias usados no recorte. O ensaio integrado passou 15 verificações, incluindo transferência, troca de responsável, leitura pessoal e recusa de restaurar a cadeia com lacuna ou marcador anterior ao último. O Chromium em duas larguras conferiu amostras, duração, CSV e PDF. A revisão independente passou 51 testes focados. As sessões históricas e de outros canais aguardam conciliação. Próxima ação. Incluir e-mails autorizados no histórico exportável da Central de contatos.

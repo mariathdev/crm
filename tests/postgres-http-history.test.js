@@ -2781,7 +2781,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       FROM crm.operation_workflow_local_runs ORDER BY command_id`)).rows;
     const emailLinks = (await tx.query(`SELECT message_batch_id,link_id,contact_id,ciphertext
       FROM crm.email_archived_lead_links ORDER BY message_batch_id`)).rows;
-    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns, emailLinks };
+    const sessions = (await tx.query(`SELECT contact_id,sequence,opened_ciphertext,closed_ciphertext
+      FROM crm.inbox_native_handling_sessions ORDER BY contact_id,sequence`)).rows;
+    return { jobs, assignments, handoffs, touches, stageMoves, addresses, inbound, localRuns, emailLinks, sessions };
   })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
@@ -3585,15 +3587,21 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     const responseTiming = await api(timing, undefined, owner.cookie);
     assert.equal(responseTiming.status, 200, responseTiming.body);
     const metrics = JSON.parse(responseTiming.body);
-    assert.deepEqual(metrics, { leadId:id, coverage:'native_demo_chat', firstResponseSeconds:responseSeconds,
-      averageResponseSeconds:Math.round(responseSeconds*100)/100, firstResponseSamples:1, responseSamples:1, handlingSeconds:null });
+    const responsesOnly = ({ handlingSeconds, handlingSamples, ...rest }) => rest;
+    assert.deepEqual(responsesOnly(metrics), { leadId:id, coverage:'native_demo_chat', firstResponseSeconds:responseSeconds,
+      averageResponseSeconds:Math.round(responseSeconds*100)/100, firstResponseSamples:1, responseSamples:1 });
+    assert.equal(metrics.handlingSamples, 2);
+    assert.ok(Number.isSafeInteger(metrics.handlingSeconds) && metrics.handlingSeconds >= 0);
     assert.equal(responseTiming.body.includes(answer), false);
-    assert.deepEqual(JSON.parse((await api(timing+'?channelId=demo', undefined, owner.cookie)).body), metrics);
+    assert.deepEqual(responsesOnly(JSON.parse((await api(timing+'?channelId=demo', undefined, owner.cookie)).body)), responsesOnly(metrics));
     assert.equal((await api(timing+'?channelId=primary', undefined, owner.cookie)).status, 404);
     const outsideRange = new URLSearchParams({ to:responseAt });
     assert.equal(JSON.parse((await api(timing+'?'+outsideRange, undefined, owner.cookie)).body).firstResponseSeconds, null);
     const narrow = new URLSearchParams({ from:responseAt, to:new Date(Date.parse(responseAt)+1).toISOString() });
-    assert.deepEqual(JSON.parse((await api(timing+'?'+narrow, undefined, owner.cookie)).body), metrics);
+    const narrowMetrics = JSON.parse((await api(timing+'?'+narrow, undefined, owner.cookie)).body);
+    assert.deepEqual(responsesOnly(narrowMetrics), responsesOnly(metrics));
+    assert.equal(narrowMetrics.handlingSeconds, 0);
+    assert.equal(narrowMetrics.handlingSamples, 1);
     assert.equal((await api(timing+'?timezone=Unknown%2FZone', undefined, owner.cookie)).status, 400);
     assert.equal((await api('/api/leads/2/metrics', undefined, owner.cookie)).status, 409);
     assert.equal((await grantCreator(['leads.view_all','leads.view','dashboard.view'])).status, 200);
@@ -3604,6 +3612,7 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     const personal = await api(timing+'?userId=owner', undefined, viewer.cookie);
     assert.equal(personal.status, 200, personal.body);
     assert.equal(JSON.parse(personal.body).firstResponseSamples, 0);
+    assert.equal(JSON.parse(personal.body).handlingSeconds, null);
     const firstOrigin = { landing_url:'https://origem.example.test/?utm_source=origem-sintetica-inicial&gclid=clique-sintetico-cifrado' };
     const commandId = randomUUID();
     const touch = (cookie, traffic, key = randomUUID()) => api(endpoint,{traffic},cookie,{'Idempotency-Key':key},'PATCH');
@@ -3635,7 +3644,8 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     assert.equal(dashboard.status, 200, dashboard.body);
     const board = JSON.parse(dashboard.body);
     assert.equal(board.quality.coverage, 'native_postgres_demo');
-    assert.equal(board.summary.handleSeconds, null);
+    assert.equal(board.summary.handlingSamples, 2);
+    assert.ok(Number.isSafeInteger(board.summary.handleSeconds));
     assert.equal(board.summary.firstResponseSamples, 1);
     assert.equal(board.leads.find(row => row.id === id).firstResponseSeconds, responseSeconds);
     assert.equal(board.leads.find(row => row.id === id).attribution.firstTouch.utm_source, 'origem-sintetica-inicial');
@@ -3672,7 +3682,7 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     assert.ok(JSON.parse(isolated.body).quality.notes.some(note => note.includes('Contatos transferidos')));
     assert.ok(!JSON.parse(isolated.body).leads.some(row => row.id === id));
     assert.equal((await api(timing+'?pipelineId=postgres-followup', undefined, owner.cookie)).status, 409);
-    assert.deepEqual(JSON.parse((await api(timing+'?pipelineId=all', undefined, owner.cookie)).body), metrics);
+    assert.deepEqual(responsesOnly(JSON.parse((await api(timing+'?pipelineId=all', undefined, owner.cookie)).body)), responsesOnly(metrics));
     const returnTransfer = await api(endpoint, { pipeline:{ id:'postgres-default',stageId:'pgsql-test-stage' } }, owner.cookie, {}, 'PATCH');
     assert.equal(returnTransfer.status, 200, returnTransfer.body);
     assert.equal((await api(timing+'?pipelineId=postgres-default', undefined, owner.cookie)).status, 409);
@@ -3722,6 +3732,39 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
         WHERE inbound.contact_id=$1 ORDER BY inbound.message_id`, [id]);
       assert.equal(inbound.rowCount, 4);
       assert.ok(inbound.rows.every(row => !row.ciphertext.includes(firstBody) && !row.ciphertext.includes(stopText)));
+      const sessions = await tx.query(`SELECT sequence, opened_ciphertext, closed_ciphertext
+        FROM crm.inbox_native_handling_sessions WHERE contact_id=$1 ORDER BY sequence`, [id]);
+      assert.deepEqual(sessions.rows.map(row => [row.sequence, Boolean(row.closed_ciphertext)]), [['1',true],['2',true]]);
+      assert.ok(sessions.rows.every(row => !row.opened_ciphertext.includes('pipelineId') && !row.closed_ciphertext.includes('endedAt')));
+    });
+    const second = await ingest(owner.cookie, { address:'sessao-nativa-transferida', name:'Transferência de atendimento' });
+    assert.equal(second.status, 201, second.body);
+    const secondId = JSON.parse(second.body).id, secondEndpoint = '/api/leads/' + secondId;
+    const change = input => api(secondEndpoint,input,owner.cookie,{},'PATCH');
+    assert.equal((await change({handoff:true})).status, 200);
+    assert.equal((await change({assignment:{userId:scopedUser.id}})).status, 200);
+    assert.equal((await change({pipeline:{id:'postgres-followup'}})).status, 200);
+    assert.equal((await change({outcome:{status:'lost',reason:'Fim da validação'}})).status, 200);
+    const teamTiming = await api(secondEndpoint+'/metrics?pipelineId=all', undefined, owner.cookie);
+    assert.equal(teamTiming.status, 200, teamTiming.body);
+    assert.equal(JSON.parse(teamTiming.body).handlingSamples, 3);
+    try {
+      assert.equal((await grantCreator(['inbox.view','leads.view','dashboard.view'])).status, 200);
+      const assigned = await api('/api/auth/login',{email:readerEmail,password});
+      const own = await api(secondEndpoint+'/metrics?pipelineId=all&userId=owner',undefined,assigned.cookie);
+      assert.equal(own.status, 200, own.body);
+      assert.equal(JSON.parse(own.body).handlingSamples, 2);
+    } finally { assert.equal((await grantCreator(['inbox.view','leads.view'])).status, 200); }
+    const direct = await ingest(owner.cookie, { address:'sessao-resposta-direta' });
+    assert.equal(direct.status, 201, direct.body);
+    const directId = JSON.parse(direct.body).id, directEndpoint = '/api/leads/' + directId;
+    assert.equal((await api(directEndpoint,{body:'Resposta de atendimento sem transferência'},owner.cookie,
+      {'Idempotency-Key':randomUUID()})).status, 201);
+    assert.equal((await api(directEndpoint,{handoff:false},owner.cookie,{},'PATCH')).status, 200);
+    await withWorkspaceTransaction(pool,'default',async tx => {
+      const { rows } = await tx.query(`SELECT sequence,closed_key_id IS NOT NULL AS closed
+        FROM crm.inbox_native_handling_sessions WHERE contact_id=$1 ORDER BY sequence`,[directId]);
+      assert.deepEqual(rows,[{sequence:'1',closed:true}]);
     });
     return { id, name, stopText };
   }, { demoWriter: true });

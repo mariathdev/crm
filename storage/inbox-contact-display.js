@@ -87,7 +87,7 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
       const draft = await activeDraft(tx, workspaceId, id, frozen, handoff);
       return { ...frozen, draft, handoff:handoff.active, labels:current?.labels ?? frozen.labels };
     },
-    async setHandoff(tx, workspaceId, id, actorId, active) {
+    async setHandoff(tx, workspaceId, id, actorId, active, at = Date.now()) {
       const contactId = postgresRecordId(id);
       await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
       const frozen = await readFrozen(tx, workspaceId, contactId);
@@ -97,7 +97,7 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
       if (unchanged && await activeDraft(tx, workspaceId, contactId, frozen, current) === null) return active;
       const revision = current.revision + 1;
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(handoffContext(workspaceId, contactId, revision),
-        { before:current.active, active, actorId, at:Date.now(), ...(unchanged && { change:'discard-draft' }) });
+        { before:current.active, active, actorId, at, ...(unchanged && { change:'discard-draft' }) });
       await tx.query(`INSERT INTO crm.inbox_contact_handoff_revisions
         (workspace_id,contact_id,revision,envelope_version,key_id,nonce,tag,ciphertext)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, contactId, revision, version, keyId, nonce, tag, ciphertext]);

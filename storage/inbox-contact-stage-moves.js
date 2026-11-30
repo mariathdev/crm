@@ -73,7 +73,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     return current ? currentPlacement(frozen, reconcilePlacement(current, frozen, catalog)) : frozen;
   }
 
-  async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, next, change) {
+  async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, next, change) {
     const id = postgresRecordId(frozen.leadId);
     await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, id]);
     const current = await latest(tx, workspaceId, id);
@@ -85,7 +85,7 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     const ordinal = catalog.pipelines.findIndex(item => item.id === after.pipelineId) + 1;
     const catalogRevision = revisions?.get(after.pipelineId)?.revision ?? null;
     const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(workspaceId, id, revision, ordinal, catalogRevision),
-      { pipelineId:after.pipelineId, actorId, at:Date.now(), before, after, ...(change && { change }) });
+      { pipelineId:after.pipelineId, actorId, at, before, after, ...(change && { change }) });
     await tx.query(`INSERT INTO crm.inbox_contact_stage_moves
       (workspace_id,contact_id,revision,pipeline_ordinal,catalog_revision,envelope_version,key_id,nonce,tag,ciphertext)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -124,13 +124,13 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
       }
       return events;
     },
-    async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions) {
+    async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions, at = Date.now()) {
       if (!stageId(destination)) throw new RequestError(400, 'Informe uma etapa válida.');
       const stage = catalog?.stages.find(item => item.id === destination);
       if (!frozen || !stage) {
         throw new RequestError(400, 'A etapa precisa pertencer ao funil deste lead.');
       }
-      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, before => {
+      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, before => {
         if (stage.pipelineId !== before.pipelineId) throw new RequestError(400, 'A etapa precisa pertencer ao funil deste lead.');
         if (before.stageId === destination) return before;
         const outcome = stage.outcome ?? (before.outcome === 'won' ? 'open' : before.outcome);
@@ -138,10 +138,10 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
         return { ...before, stageId:destination, outcome, lostReason };
       });
     },
-    async setOutcome(tx, workspaceId, frozen, input, actorId, catalog, revisions) {
+    async setOutcome(tx, workspaceId, frozen, input, actorId, catalog, revisions, at = Date.now()) {
       if (!frozen || !catalog) throw new RequestError(409, 'O contato precisa de um funil antes de registrar o resultado.');
       const { status, reason, value } = input;
-      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, before => {
+      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, before => {
         const stages = catalog.stages.filter(stage => stage.pipelineId === before.pipelineId).sort((left, right) => left.position - right.position);
         const current = stages.find(stage => stage.id === before.stageId);
         if (!current) throw invalid();
@@ -151,14 +151,14 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
           lostReason:status === 'lost' ? reason : null, value:value === undefined ? before.value ?? null : value };
       }, 'outcome');
     },
-    async transfer(tx, workspaceId, frozen, { pipelineId, stageId:destination }, actorId, catalog, revisions) {
+    async transfer(tx, workspaceId, frozen, { pipelineId, stageId:destination }, actorId, catalog, revisions, at = Date.now()) {
       if (!frozen || !catalog) throw new RequestError(409, 'Concilie o vínculo comercial do contato antes de transferir.');
       const target = catalog.pipelines.find(pipeline => pipeline.id === pipelineId && pipeline.active);
       if (!target) throw new RequestError(400, 'Escolha um funil ativo.');
       const stages = catalog.stages.filter(stage => stage.pipelineId === pipelineId).sort((left, right) => left.position - right.position);
       const stage = destination ? stages.find(item => item.id === destination) : stages[0];
       if (!stage) throw new RequestError(400, 'A etapa de destino precisa pertencer ao funil escolhido.');
-      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, before => {
+      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, at, before => {
         const changed = before.pipelineId !== pipelineId;
         return { ...before, pipelineId, stageId:stage.id, manualPin:true,
           hasPipelineTransfers:before.hasPipelineTransfers || changed,

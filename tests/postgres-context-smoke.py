@@ -150,6 +150,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
                     "workflow_runs", "workflow_run_directory", "operation_workflow_drafts", "operation_workflow_draft_revisions",
                     "operation_workflow_local_runs",
+                    "inbox_native_handling_heads", "inbox_native_handling_sessions",
                     "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments",
                     "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
                     "operation_saved_reply_retirement_state")
@@ -208,6 +209,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"inbox_contact_label_history",), (b"operation_workflow_local_run_label_fk",)),
             ((b"operation_workflow_local_runs",), (b"inbox_contact_label_workflow_receipt_fk",)),
             ((b"email_archived_lead_links",), (b"email_archived_lead_current_fk",)),
+            ((b"inbox_native_handling_heads",), (b"inbox_native_handling_session_head_fk", b"inbox_native_handling_current_head")),
+            ((b"inbox_native_handling_sessions",), (b"inbox_native_handling_head_session_fk", b"inbox_native_handling_current_head")),
             ((b"saved_reply_archive_attachments",), (b"saved_reply_archive_requires_attachment_fk",)),
             ((b"operation_saved_reply_attachments",), (b"operation_saved_reply_requires_attachment_fk",)),
             ((b"operation_saved_reply_retirements",), (b"operation_saved_reply_retirement_receipt_fk",)),
@@ -223,6 +226,34 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise RuntimeError(f"O restauro parcial sem {tables} falhou antes de validar a referência esperada.") from failure
             else:
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
+        handling_rows = [line for line in dump.splitlines(keepends=True)
+                         if line.startswith(b"INSERT INTO crm.inbox_native_handling_sessions ")]
+        third_session = [line for line in handling_rows if line.split(b", ", 3)[2] == b"3"]
+        if len(third_session) != 1:
+            raise RuntimeError("A cópia precisa conter as três sessões da conversa transferida.")
+        session_contact = b", ".join(third_session[0].split(b", ", 3)[:2])
+        middle_session = [line for line in handling_rows if line.startswith(session_contact + b", 2, ")]
+        if len(middle_session) != 1:
+            raise RuntimeError("A segunda sessão da conversa transferida está ausente.")
+        try:
+            run(*restore, input=dump.replace(middle_session[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_native_handling_session_previous_fk" not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de testar o predecessor da sessão.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou uma lacuna entre sessões de atendimento.")
+        head_prefix = session_contact.replace(b"inbox_native_handling_sessions", b"inbox_native_handling_heads", 1)
+        original_head = head_prefix+b", 3);"
+        if dump.count(original_head) != 1:
+            raise RuntimeError("O marcador da sessão transferida diverge do histórico.")
+        try:
+            run(*restore, "--set=VERBOSITY=verbose", input=dump.replace(original_head, head_prefix+b", 2);", 1),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_native_handling_current_head" not in failure.stderr and "marcador de atendimento diverge".encode() not in failure.stderr:
+                raise RuntimeError("O restauro falhou antes de testar o marcador antigo da sessão.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou um marcador anterior à última sessão.")
         calendar_revisions = [line for line in dump.splitlines(keepends=True)
                               if line.startswith(b"INSERT INTO crm.operation_calendar_revisions ")]
         last_calendar_revision = [line for line in calendar_revisions if line.split(b", ", 3)[2] == b"3"]

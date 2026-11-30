@@ -701,3 +701,11 @@ SELECT NOT EXISTS (
   \ir 086-email-archived-lead-links.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (86, 'email-archived-lead-links');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 87
+) AS apply_087 \gset
+\if :apply_087
+  \ir 087-inbox-native-handling.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (87, 'inbox-native-handling');
+\endif

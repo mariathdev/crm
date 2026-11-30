@@ -1671,7 +1671,7 @@ function renderLeadContext(){
   const measures = [
     ['Primeira resposta humana', metrics?.firstResponseSeconds, metrics?.firstResponseSamples],
     ['Média de resposta humana', metrics?.averageResponseSeconds, metrics?.responseSamples],
-    ['Tempo registrado em atendimento', metrics?.handlingSeconds]
+    ['Tempo registrado em atendimento', metrics?.handlingSeconds, metrics?.handlingSamples]
   ];
   for (const [label, seconds, samples] of measures) {
     const item = make('div');

@@ -58,6 +58,7 @@
 !storage/postgres.js
 !storage/postgres-transit-key-catalog.js
 !storage/postgres-commercial-dashboard.js
+!storage/inbox-native-handling.js
 !storage/record-encryption.js
 !storage/transit-key-provider.js
 !storage/contact-messages.js

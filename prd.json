@@ -1604,6 +1604,19 @@
       "priority": 125,
       "passes": true,
       "notes": "Plano 05-11 verificado no corte integrado, em Chromium com fixture e em revisão independente. Transporte segue pendente."
+    },
+    {
+      "id": "QA-12",
+      "title": "Medir sessões nativas de atendimento PostgreSQL",
+      "description": "Preservar horário, autor e funil de sessões observadas e reaproveitar o recorte de indicadores e exportações.",
+      "acceptanceCriteria": [
+        "Demonstrar passagem entre responsáveis, funis e encerramento.",
+        "Validar amostras por período e autor em navegador, CSV e PDF.",
+        "Recusar restauro incompleto, inclusive lacuna intermediária ou marcador atrasado."
+      ],
+      "priority": 126,
+      "passes": true,
+      "notes": "Plano 05-12 verificado no Chromium, no restauro PostgreSQL e em revisão independente. Sessões arquivadas seguem na conciliação."
     }
   ]
 }

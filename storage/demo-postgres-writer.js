@@ -11,6 +11,7 @@ import { canAccessLead, hasPermission } from '../permissions.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
+import { createInboxNativeHandling } from './inbox-native-handling.js';
 import { createInboxContactAddresses, isNativeContactSource, nativeDemoContactSource, supportsContactAddress } from './inbox-contact-addresses.js';
 import { readLegacyInboxAuthority } from './legacy-inbox-authority.js';
 import { createEmailMailboxDirectory } from './email-mailbox-directory.js';
@@ -133,6 +134,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_runs LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_native_handling_sessions LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
     holder?.release(true);
@@ -176,6 +178,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const authority = createInboxContactAuthority({ pool: writerPool, keyProvider });
   const stageMoves = createInboxContactStageMoves({ pool: writerPool, keyProvider });
+  const handling = createInboxNativeHandling(keyProvider);
   const contactAddresses = createInboxContactAddresses(keyProvider);
   const emailDirectory = createEmailMailboxDirectory(keyProvider);
   const archivedEmail = createArchivedEmailReader(keyProvider);
@@ -297,6 +300,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           (await tx.query('SELECT 1 FROM crm.email_archived_lead_links WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasEmailLinks) throw Object.assign(new Error('Os vínculos de e-mail exigem conciliação antes do retorno.'),
           { code: 'DEMO_EMAIL_LINK_RETURN_UNAVAILABLE' });
+        const hasSessions = await withWorkspaceTransaction(writerPool,id,async tx =>
+          (await tx.query('SELECT 1 FROM crm.inbox_native_handling_heads WHERE workspace_id=$1 LIMIT 1',[id])).rowCount===1);
+        if (hasSessions) throw Object.assign(new Error('As sessões de atendimento exigem conciliação antes do retorno.'),
+          { code:'DEMO_HANDLING_RETURN_UNAVAILABLE' });
       }
       const snapshot = readDemoLegacyIdentity(directory, ownerEmail);
       const changes = await authIdentity.planReturnSnapshot(snapshot);
@@ -590,6 +597,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           const { media } = message;
           const save = async bytes => {
             let attachment;
+            const confirmedAt = new Date().toISOString();
             const saved = await repository.appendMessageInTransaction(tx, workspaceId, message.leadId, messageId => {
               const metadata = { account: message.accountId, channelId: message.channelId, senderUserId: message.actorId, senderKind: 'human' };
               if (media) {
@@ -599,10 +607,20 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 Object.assign(metadata, { legacyAttachmentId: mediaId, attachmentId: id, attachmentKind: media.kind,
                   attachmentName: media.name, attachmentMime: media.mime });
               }
-              return { direction: 'out', body: message.body, externalId: message.providerReference, createdAt: new Date().toISOString(), metadata };
+              return { direction: 'out', body: message.body, externalId: message.providerReference, createdAt:confirmedAt, metadata };
             });
             if (!saved) throw new Error('O histórico confirmado não foi gravado.');
             if (message.usedDraft === true) await display.consumeDraft(tx, workspaceId, { ...saved, jobId, body: message.body });
+            const origin = await display.readReportOrigin(tx, workspaceId, message.leadId);
+            if (origin.created_source === nativeDemoContactSource) {
+              const member = await auth.workspaceUser(workspaceId, message.actorId, tx);
+              const lead = member && await loadLeadInTransaction(tx,message.leadId,{ commercial:true,includeDisplay:false,
+                canRead: row => canAccessLead(member,row) });
+              if (lead?.channel === 'demo' && lead.outcome === 'open' && lead.pipeline_id && !lead.optedOut) {
+                await handling.start(tx,workspaceId,message.leadId,{ userId:member.id,userName:member.name||member.email,
+                  pipelineId:lead.pipeline_id },confirmedAt);
+              }
+            }
             if (attachment) {
               if (await mediaRefs.legacyIdReserved(tx, workspaceId, attachment.mediaId)
                 || await mediaRefs.hasInTransaction(tx, workspaceId, attachment.mediaId)) {
@@ -1024,7 +1042,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readLeadAuthority(id, tx) {
           return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });
         },
-        readLeadResponseHistory(id, { pipelineId, channelId, before }, requireViewer) {
+        readLeadResponseHistory(id, { pipelineId, channelId, after, before }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
             const lead = await loadLeadInTransaction(tx, id, { canRead:row => canAccessLead(member, row), commercial:true, forMetrics:true });
@@ -1039,10 +1057,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
             }
             if (channelId && channelId !== 'demo') throw new RequestError(404, 'Lead indisponível para este acesso.');
-            return nativeTiming(tx, id, before);
+            const messages = await nativeTiming(tx, id, before);
+            const sessions = await handling.list(tx,workspaceId,id,{after,before});
+            return { messages, sessions:pipelineId && pipelineId!=='all' ? sessions.filter(row => row.pipeline_id===pipelineId) : sessions };
           });
         },
-        readCommercialDashboard({ pipelineId, before }, member) {
+        readCommercialDashboard({ pipelineId, after, before }, member) {
           return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
             const started = performance.now();
             const baselineCatalog = operationalCatalogs.get(workspaceId);
@@ -1092,6 +1112,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               snapshot.events.push(...reportCommercialEvents(leadId,initial,transitions,placement.created_at));
               const history = await nativeTiming(tx, id, before, budget);
               snapshot.messages.push(...history.map(message => ({ ...message, lead_id:leadId, pipeline_id:last.pipelineId })));
+              snapshot.sessions.push(...await handling.list(tx,workspaceId,id,{after,before},budget));
               if (canReadTraffic) snapshot.touches.push(...await attribution.reportSources(tx, workspaceId, id, budget));
             }
             if (performance.now() - started > 3800) throw tooLarge();
@@ -1161,17 +1182,30 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             }
             if (handoff !== undefined) {
               if (lead.channel === 'email') throw new RequestError(409, 'Use o atendimento da caixa de e-mail para este contato.');
-              const active = await display.setHandoff(tx, workspaceId, id, editor.id, handoff);
+              const changedAt=Date.now();
+              const active = await display.setHandoff(tx, workspaceId, id, editor.id, handoff, changedAt);
+              if (lead.created_source===nativeDemoContactSource) {
+                const at=new Date(changedAt).toISOString();
+                if (!active) await handling.stop(tx,workspaceId,id,at);
+                else if (lead.pipeline_id) await handling.start(tx,workspaceId,id,{ userId:editor.id,userName:editor.name||editor.email,
+                  pipelineId:lead.pipeline_id },at);
+              }
               return { ...lead, handoff:active, draft:null };
             }
             if (stage !== undefined || outcome !== undefined || pipeline !== undefined) {
               const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
               const catalog = operationalPipelineCatalog(baseline, history);
               const frozen = await initialLink(tx, id, catalog);
+              const changedAt=Date.now();
               let moved;
-              if (pipeline !== undefined) moved = await stageMoves.transfer(tx, workspaceId, frozen, pipeline, editor.id, catalog, history);
-              else if (outcome !== undefined) moved = await stageMoves.setOutcome(tx, workspaceId, frozen, outcome, editor.id, catalog, history);
-              else moved = await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history);
+              if (pipeline !== undefined) moved = await stageMoves.transfer(tx, workspaceId, frozen, pipeline, editor.id, catalog, history, changedAt);
+              else if (outcome !== undefined) moved = await stageMoves.setOutcome(tx, workspaceId, frozen, outcome, editor.id, catalog, history, changedAt);
+              else moved = await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history, changedAt);
+              if (lead.created_source===nativeDemoContactSource) {
+                const at=new Date(changedAt).toISOString();
+                if (moved.outcome!=='open') await handling.stop(tx,workspaceId,id,at);
+                else if (moved.pipelineId!==lead.pipeline_id) await handling.transfer(tx,workspaceId,id,moved.pipelineId,at);
+              }
               return { ...lead, pipeline_id:moved.pipelineId, stage:moved.stageId, outcome:moved.outcome,
                 lost_reason:moved.lostReason, value:moved.value, pipeline_pinned:moved.pinned,
                 pipeline_routing_state:moved.routingState, routed_rule_id:moved.routedRuleId };
@@ -1183,10 +1217,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               }
               const member = target && await auth.workspaceUser(workspaceId, target, tx);
               if (target && !member) throw new RequestError(400, 'Escolha um atendente ativo desta empresa.');
-              const { assignedUserId, assignedUserName } = await authority.assignInTransaction(tx, workspaceId, id, editor.id, member);
+              const changedAt=Date.now();
+              const { assignedUserId, assignedUserName } = await authority.assignInTransaction(tx, workspaceId, id, editor.id, member, changedAt);
               if (assignedUserId !== lead.assigned_user_id) {
                 assignmentChanged = true;
                 pendingLeadAssignments += 1;
+                if (lead.created_source===nativeDemoContactSource) {
+                  const at=new Date(changedAt).toISOString();
+                  await handling.stop(tx,workspaceId,id,at);
+                  if (lead.handoff&&assignedUserId&&lead.pipeline_id) await handling.start(tx,workspaceId,id,
+                    { userId:assignedUserId,userName:assignedUserName,pipelineId:lead.pipeline_id },at);
+                }
               }
               return { ...lead, assigned_user_id: assignedUserId, assigned_user_name: assignedUserName };
             }

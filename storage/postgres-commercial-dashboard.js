@@ -40,13 +40,15 @@ export function createPostgresDashboardAnalysis({ member, snapshot, team, userId
     const ids = new Set(snapshot.leads.filter(lead => lead.assigned_user_id === userId).map(lead => lead.id));
     for (const event of snapshot.events) if (event.user_id === userId) ids.add(event.lead_id);
     for (const message of snapshot.messages) if (message.sender_user_id === userId) ids.add(message.lead_id);
+    for (const session of snapshot.sessions) if (session.user_id === userId) ids.add(session.lead_id);
     const visible = row => ids.has(row.lead_id);
     snapshot = { ...snapshot, leads: snapshot.leads.filter(lead => ids.has(lead.id)),
-      events: snapshot.events.filter(visible), messages: snapshot.messages.filter(visible), touches: snapshot.touches.filter(visible) };
+      events: snapshot.events.filter(visible), messages: snapshot.messages.filter(visible), touches: snapshot.touches.filter(visible),
+      sessions:snapshot.sessions.filter(visible) };
   }
   const channel = { id: 'demo', name: 'Demonstração' };
   const analysis = createAnalytics({ crm: { analyticsSnapshot: () => snapshot, getLeadChannels: () => [{ channelId: 'demo' }] },
-    team, channels: [channel] });
+    team, channels: [channel], observeHandling: true });
   const canReadTeam = hasPermission(member, 'dashboard.view_team');
   const canReadTraffic = hasPermission(member, 'tracking.view');
   function dashboard(query) {
@@ -54,10 +56,9 @@ export function createPostgresDashboardAnalysis({ member, snapshot, team, userId
     const notes = ['Este painel usa contatos e mensagens de demonstração criados no PostgreSQL.'];
     if (snapshot.excludedOtherContacts) notes.push('Contatos importados e históricos de outros canais aguardam conciliação para o painel.');
     if (snapshot.excludedTransfers) notes.push('Contatos transferidos ficam no recorte Todos os funis até a conciliação do canal histórico.');
-    notes.push('O tempo em atendimento fica sem dados até as sessões estarem disponíveis neste painel.');
-    return { ...result, summary: { ...result.summary, handleSeconds: null },
-      attendants: result.attendants.filter(row => canReadTeam || row.id === member.id).map(row => ({ ...row, handleSeconds: null })),
-      leads: result.leads.map(lead => ({ ...lead, handlingSeconds: null })),
+    notes.push('O tempo em atendimento soma sessões registradas e pode incluir pausas. Períodos sem sessões disponíveis aparecem como Sem dados.');
+    return { ...result,
+      attendants: result.attendants.filter(row => canReadTeam || row.id === member.id),
       sources: canReadTraffic ? result.sources : [], traffic: canReadTraffic ? result.traffic : null,
       accessScope: canReadTeam ? 'team' : 'personal', quality: { ...result.quality, coverage:'native_postgres_demo', notes } };
   }
@@ -69,7 +70,7 @@ export function createPostgresDashboardAnalysis({ member, snapshot, team, userId
         ['Perdas no período', summary.lost], ['Conversão da coorte (%)', summary.conversionRate],
         ['Primeira resposta média (s)', summary.firstResponseSeconds], ['Amostras da primeira resposta', summary.firstResponseSamples],
         ['Resposta humana média (s)', summary.averageResponseSeconds], ['Amostras de resposta', summary.responseSamples],
-        ['Tempo em atendimento (s)', summary.handleSeconds]];
+        ['Tempo em atendimento (s)', summary.handleSeconds], ['Amostras de atendimento', summary.handlingSamples]];
       const summaryCsv = ['"Indicador","Valor"', ...metrics.map(([label, value]) => `"${label}","${value ?? ''}"`)].join('\r\n');
       return '\uFEFF' + summaryCsv + '\r\n\r\n' + analysis.exportCsv(query).slice(1);
     }

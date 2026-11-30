@@ -99,7 +99,7 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     async hasInbound(tx, workspaceId) {
       return (await tx.query('SELECT 1 FROM crm.inbox_postgres_inbound WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0;
     },
-    async assignInTransaction(tx, workspaceId, id, actorId, assignee) {
+    async assignInTransaction(tx, workspaceId, id, actorId, assignee, at = Date.now()) {
       const contactId = postgresRecordId(id);
       await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
       const frozen = await readFrozen(tx, workspaceId, id);
@@ -112,7 +112,7 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
       validate({ ...after, suppressed: frozen.suppressed });
       const revision = (latest?.revision ?? 0) + 1;
       const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(revisionContext(workspaceId, id, revision),
-        { before, after, actorId, at: Date.now() });
+        { before, after, actorId, at });
       await tx.query(`INSERT INTO crm.inbox_contact_assignments
         (workspace_id,contact_id,revision,envelope_version,key_id,nonce,tag,ciphertext)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, contactId, revision, version, keyId, nonce, tag, ciphertext]);

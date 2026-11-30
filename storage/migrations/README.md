@@ -616,3 +616,7 @@ Restaure `crm.operation_workflow_local_runs`, as revisões da automação e `crm
 ### 086 · Vínculo de e-mail arquivado
 
 O vínculo de `crm.email_archived_lead_links` conserva o envelope original, verifica o endereço da contraparte e cifra a autoria. A transação atualiza somente o ponteiro operacional da mensagem. Restaure a mensagem, o vínculo, o contato e seus anexos dentro da mesma restauração lógica. As referências deferidas recusam mensagem com ponteiro sem vínculo. RLS esconde a mensagem vinculada de leitores PostgreSQL anteriores ao suporte do novo vínculo. O retorno operacional exige conciliação das associações confirmadas.
+
+### 087 · Sessões nativas de atendimento
+
+Restaure `crm.inbox_native_handling_heads` e `crm.inbox_native_handling_sessions` com a apresentação dos contatos. A cadeia exige predecessor e marcador na última sessão. Início, fim, atendente e funil são cifrados. Os dias UTC autenticados limitam a consulta do período. A prévia abre e fecha sessões junto aos efeitos de atendimento já verificados, preservando o mesmo horário das operações relacionadas. Para retornar a uma versão anterior, concilie as sessões dessas tabelas antes de voltar a usar a medição antiga.

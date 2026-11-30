@@ -508,10 +508,10 @@ const server=createServer(async(request,response)=>{
         const member=await currentMember();
         enforceRoutePermissions({user:member,path,method,params});
         query=dashboardQuery(member,filters);
-        const {before}=analytics.prepareResponseTiming(query);
+        const {after,before}=analytics.prepareResponseTiming(query);
         const accessVersion=runtime.leadAccessVersion();
         runtime.assertLeadAccessVersion(accessVersion);
-        const snapshot=await runtime.readCommercialDashboard({pipelineId:query.pipelineId,before},member);
+        const snapshot=await runtime.readCommercialDashboard({pipelineId:query.pipelineId,after,before},member);
         validateAccess=async()=>{
           await currentMember();
           runtime.assertLeadAccessVersion(accessVersion);
@@ -1127,11 +1127,10 @@ const server=createServer(async(request,response)=>{
       };
       const version = runtime.leadAccessVersion();
       const timing = analytics.prepareResponseTiming(query);
-      const messages = await runtime.readLeadResponseHistory(id, { ...query, before:timing.before }, authorize);
+      const {messages, sessions} = await runtime.readLeadResponseHistory(id, { ...query, after:timing.after, before:timing.before }, authorize);
       await authorize();
       runtime.assertLeadAccessVersion(version);
-      return json(response,200,{ leadId:id, ...timing.measure(messages),
-        handlingSeconds:null, coverage:'native_demo_chat' });
+      return json(response,200,{ leadId:id, ...timing.measure(messages,sessions), coverage:'native_demo_chat' });
     }
     if(metricsMatch&&method==='GET'){const result=analytics.leadMetrics(Number(metricsMatch[1]),Object.fromEntries(params));if(!result)throw new RequestError(404,'Lead não encontrado.');return json(response,200,result);}
     const match = path.match(/^\/api\/leads\/(\d+)$/);
