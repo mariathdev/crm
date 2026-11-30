@@ -907,3 +907,6 @@ O PostgreSQL grava ganho, perda, motivo, valor e reabertura na revisão cifrada 
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-05 aceito
 As migrações 081 e 082 cifram o registro de intervenção humana e relacionam a revisão vigente e os predecessores. O descarte de rascunho protege comandos repetidos e preserva confirmações já aceitas. A revisão independente executou 58 testes focados. Passaram 15 verificações integradas, com restauro integral e rejeição de cópias sem estado, revisão inicial ou revisão vigente. O Chromium validou assumir, encerrar e filtrar a caixa em 1440 e 390 px. Próximo passo. Tornar PostgreSQL o caminho padrão dos iniciadores locais.
+
+2026-11-29 | Fase 7 em paralelo | OPS-08 aceito
+npm start e Iniciar_Follow_Leadz.cmd agora iniciam a prévia Compose PostgreSQL. Ambos passaram na porta 4211 com HTTP 204 e o atalho abriu o navegador após a prontidão. O acesso sintético foi preservado. Ajustei README, estado e instruções de caracterização da 1.8.1 para manter caminhos separados. Próxima ação. Verificar primeira resposta e tempos do histórico PostgreSQL por lead e por papel.

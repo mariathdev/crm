@@ -2,7 +2,7 @@
 """Browser and real-backend smoke checks for the CRM upgrade.
 
 Run against a NEW, isolated DATA_DIR with WhatsApp disabled:
-  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 DATA_DIR=/tmp/follow-crm-smoke PORT=3100 npm start
+  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 DATA_DIR=/tmp/follow-crm-smoke PORT=3100 node server.js
   python tests/crm-upgrade-smoke.py --setup-file /tmp/follow-crm-setup-url
 
 The setup file contains only the first-access URL printed by that test server.

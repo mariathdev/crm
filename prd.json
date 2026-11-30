@@ -1458,6 +1458,18 @@
       "priority": 113,
       "passes": true,
       "notes": "Plano 05-05 verificado no Chromium, no restauro PostgreSQL e em revisão independente. Gatilhos e entregas externas seguem no plano de migração."
+    },
+    {
+      "id": "OPS-08",
+      "title": "Iniciar a prévia PostgreSQL pelos comandos padrão",
+      "description": "Direcionar npm start e o atalho Windows ao Compose PostgreSQL, preservando o acesso sintético.",
+      "acceptanceCriteria": [
+        "Confirmar que os dois comandos chegam ao HTTP 204 da sonda PostgreSQL.",
+        "Preservar o arquivo de acesso e manter a origem histórica separada."
+      ],
+      "priority": 114,
+      "passes": true,
+      "notes": "Plano 07-05 verificado por npm start e pelo iniciador Windows na porta local 4211."
     }
   ]
 }

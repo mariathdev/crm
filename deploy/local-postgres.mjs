@@ -1,12 +1,14 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const command = process.argv[2] ?? 'up';
+const [command = 'up', option, ...extra] = process.argv.slice(2);
 if (!['up','down','status','restart-app'].includes(command)) throw new Error('Use up, down, status ou restart-app.');
+const openBrowser = option === '--open' && command === 'up' && process.platform === 'win32';
+if (extra.length || (option !== undefined && !openBrowser)) throw new Error('Use --open somente com up no Windows.');
 const port = Number(process.env.CRM_PREVIEW_PORT ?? 4211);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Informe uma porta de prévia válida.');
 
@@ -82,4 +84,10 @@ else {
   renameSync(temporary,login);
   console.log(address);
   console.log('Acesso sintético em '+login);
+  if (openBrowser) {
+    const explorer = join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
+    const browser = spawn(explorer,[address],{detached:true,stdio:'ignore',windowsHide:true});
+    browser.once('error', () => console.error('Abra o endereço informado no navegador.'));
+    browser.unref();
+  }
 }

@@ -6,9 +6,13 @@ CRM local para WhatsApp Business com acesso por e-mail e senha, caixa de entrada
 
 O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao, as jornadas Chromium e a prova do encaminhador de e-mail a cada push em `main` e em pull requests para essa branch. O fluxo usa contêineres e dados sintéticos. Os comandos de execução local estão em [Estado do projeto](.planning/STATE.md) e no [procedimento de domínio e e-mail](deploy/CRM-DOMINIO-E-EMAIL.md).
 
-## Primeiro acesso e conta administradora
+## Iniciar a prévia PostgreSQL
 
-Antes de iniciar uma instalação nova, defina `CRM_OWNER_EMAIL` com o e-mail do proprietário no ambiente do servidor ou no arquivo `.env` na raiz do aplicativo. Por exemplo, use `CRM_OWNER_EMAIL=proprietario@example.test` para uma instalação de teste. Inicie com `npm start` ou, no Windows, com `Iniciar_Follow_Leadz.cmd`. Na instalação local por HTTP, o terminal exibe o link temporário. Use o e-mail configurado para definir uma senha de pelo menos 12 caracteres. O iniciador do Windows abre o navegador automaticamente. O link expira em 30 minutos. Se expirar, reinicie o servidor para gerar outro.
+Com Node.js 24 e Docker Compose disponíveis, execute `npm start`. No Windows, `Iniciar_Follow_Leadz.cmd` também abre o navegador. A [prévia local](http://127.0.0.1:4211/login) usa uma conta sintética, um PostgreSQL privado e volumes próprios. O iniciador imprime o caminho do arquivo de acesso. [Configuração e reinício](#verificar-o-banco-de-destino-em-isolamento)
+
+## Identidade da instalação 1.8.1
+
+Na instalação histórica, `CRM_OWNER_EMAIL` define o e-mail usado para a criação inicial de uma conta. O link temporário desse modo vale 30 minutos e exige uma senha de pelo menos 12 caracteres. O procedimento de implantação e recuperação da hospedagem está na documentação da VPS. [Procedimento da VPS](deploy/VPS.md)
 
 Ao atualizar uma instalação 1.8.1, mantenha o mesmo `DATA_DIR`, incluindo `auth.sqlite` e os demais dados. O proprietário cadastrado, suas empresas e as sessões ainda válidas são preservados. `CRM_OWNER_EMAIL` se aplica somente no cadastro inicial. A prévia do Docker Compose usa `proprietario@example.test` em um volume novo. Com um volume existente, use o e-mail já cadastrado.
 
@@ -406,13 +410,11 @@ O WhatsApp Web não fornece automaticamente as UTMs do anúncio ou da página de
 
 As URLs de captura e de webhooks são próprias de cada empresa e usam tokens revogáveis. A captura pode receber JSON de formulários por CORS e não usa cookies de login; a credencial autoriza apenas o recebimento de leads, não a leitura do CRM. Mantenha o token no backend/integrador sempre que possível. Para chamadas externas, configure um domínio HTTPS/túnel encaminhado para esta instalação local. Preencher a URL pública no painel não cria hospedagem ou túnel automaticamente.
 
-## Atualizar da versão anterior
+## Preservar uma instalação anterior para a migração
 
-1. Feche a janela do servidor anterior. Extraia o ZIP atualizado na pasta que contém o projeto `follow-leadz-inbox` e aceite substituir os arquivos do aplicativo. O ZIP não contém nem substitui a pasta `data`.
-2. Abra **Iniciar_Follow_Leadz.cmd** no Windows. No terminal, use `npm ci` se necessário e depois `npm start`. É necessário ter Node.js 24 ou superior.
-3. Acesse [http://127.0.0.1:3000](http://127.0.0.1:3000). A **Caixa de entrada** abre filtrada para **WhatsApp Business** e tenta retomar a sessão já vinculada.
+Feche a instância anterior conforme a janela de corte e preserve sua pasta `data`, configuração e chaves sob custódia. Prepare o inventário a partir de uma cópia isolada. O roteiro define as verificações de contagem, integridade e continuidade que antecedem a alteração do escritor de uma instalação existente. [Plano de migração integrada](.planning/phases/04-migracao/04-75-PLAN.md)
 
-Se extrair para uma pasta nova, copie a pasta `data` da instalação anterior, com o servidor parado. Se a instalação anterior usava `.env` e um caminho personalizado em `DATA_DIR`, preserve essa configuração e aponte para o diretório existente. Use apenas uma instância do servidor por diretório de dados. Uma única instância agora gerencia várias empresas e vários números.
+O comando `npm start` abre a prévia sintética em um armazenamento separado. A publicação do CRM migrado segue o procedimento da VPS e os aceites do plano de migração. [Hospedagem](deploy/VPS.md)
 
 ### Se a conexão estiver ativa e o histórico ficar vazio
 

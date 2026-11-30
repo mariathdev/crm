@@ -1,2 +1,3 @@
 *.pdf binary
 deploy/local-postgres-init.sh text eol=lf
+Iniciar_Follow_Leadz.cmd text eol=crlf

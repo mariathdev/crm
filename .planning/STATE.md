@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 105
-  completed_plans: 104
+  total_plans: 106
+  completed_plans: 105
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-05, 06-01 a 06-02, 07-01 a 07-04 e 08-01 a 08-02 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-05, 06-01 a 06-02, 07-01 a 07-05 e 08-01 a 08-02 têm verificação local.
 
-Last activity: 2026-11-29 — verificou intervenção humana, descarte de rascunho e restauro do estado da caixa no PostgreSQL.
+Last activity: 2026-11-29 — confirmou PostgreSQL nos dois iniciadores locais da prévia.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Automações têm catálogo arquivado, histórico auditado, escrita cifrada de rascunhos e simulação de caminhos. A biblioteca usa anexos, o funil grava o resultado comercial e a caixa persiste intervenções humanas. A execução durável de efeitos de automação, relatórios, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. O próximo recorte ajusta os iniciadores locais para abrir a prévia PostgreSQL por padrão. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Automações têm catálogo arquivado, histórico auditado, escrita cifrada de rascunhos e simulação de caminhos. A biblioteca usa anexos, o funil grava o resultado comercial e a caixa persiste intervenções humanas. A execução durável de efeitos de automação, relatórios, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. O próximo recorte verifica os tempos de resposta humana a partir das mensagens PostgreSQL de origem comprovada. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
@@ -35,8 +35,8 @@ A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volum
 | O que consultar | Na raiz da pasta do CRM |
 |---|---|
 | Plano e diário no navegador | `uv run doc/acompanhar.py` e abrir [o roteiro local](http://localhost:4182/roteiro). |
-| Prévia da aplicação em Linux | `docker compose up -d --build preview` e abrir [o CRM local](http://127.0.0.1:4183/login). A prévia tem seu próprio volume. |
-| Prévia local do escritor PostgreSQL | `node deploy/local-postgres.mjs up`. Abra o [CRM local na porta 4211](http://127.0.0.1:4211/login). O acesso sintético no Windows fica em `%LOCALAPPDATA%/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt`. |
+| Prévia local do escritor PostgreSQL | `npm start` ou `Iniciar_Follow_Leadz.cmd` no Windows. Abra o [CRM local na porta 4211](http://127.0.0.1:4211/login). O acesso sintético no Windows fica em `%LOCALAPPDATA%/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt`. |
+| Instalação sintética 1.8.1 para caracterização | `docker compose up -d --build preview` e abrir [a porta 4183](http://127.0.0.1:4183/login). Use o volume de teste separado. |
 | Suíte Node isolada | `docker compose --profile test run --rm --build test`. A imagem de testes não usa o volume da prévia. |
 | Teste integrado de Chromium em Linux | `docker compose --profile test run --rm --build test-browser`. O navegador e o servidor usam o loopback do contêiner, com a rede externa desativada. |
 | Teste integrado de Chromium em Windows | `python tests/crm-16-integration-smoke.py`, com Playwright e Chromium instalados. Para selecionar um binário, use `--chromium CAMINHO`. |
