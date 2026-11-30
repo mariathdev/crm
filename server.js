@@ -21,6 +21,7 @@ import { createPostgresDashboardAnalysis, dashboardQuery } from './storage/postg
 import { applySecurityHeaders } from './security-headers.js';
 import { createPublicOriginPolicy } from './public-origin.js';
 import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
+import { createSyntheticInvitationRelay } from './mailer.js';
 import { ensureCalendarActions,requireNativeCalendarActionBinding } from './calendar-ai-actions.js';
 import { hasPermission,canAccessLead } from './permissions.js';
 import { visibleAction,requireActionBindingAccess } from './agent-action-access.js';
@@ -42,10 +43,14 @@ const postgresRequired = process.env.CRM_REQUIRE_POSTGRES ?? '0';
 const postgresSetting = process.env.CRM_DEMO_POSTGRES;
 const postgresTlsRequired = process.env.CRM_REQUIRE_POSTGRES_TLS ?? '0';
 const syntheticInvites = process.env.CRM_DEMO_INVITATION_CAPTURE ?? '0';
+const invitationRelayPort = process.env.CRM_DEMO_INVITATION_SMTP_PORT;
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
 if (!['0','1'].includes(syntheticInvites) || (syntheticInvites === '1' && postgresSetting !== '1')) {
   throw new Error('A captura de convites exige o modo PostgreSQL de demonstração.');
+}
+if (invitationRelayPort !== undefined && (syntheticInvites !== '1' || mfaSetting !== '1')) {
+  throw new Error('O relay SMTP sintético exige convite PostgreSQL e WebAuthn ativos.');
 }
 if ((postgresRequired === '1' || postgresTlsRequired === '1') && postgresSetting !== '1') {
   throw new Error('O perfil exige um escritor PostgreSQL configurado.');
@@ -56,9 +61,11 @@ if (postgresSetting === '1' && process.platform !== 'linux') {
 const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoMfaOrigin=postgresSetting==='1' ? configureMfaOrigin(mfaSetting==='1',originPolicy.origin) : null;
+const invitationRelay=invitationRelayPort === undefined ? undefined
+  : createSyntheticInvitationRelay({port:Number(invitationRelayPort),origin:originPolicy.origin});
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
-  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1'});
+  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');

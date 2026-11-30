@@ -4,16 +4,18 @@ import { hashAuthToken } from '../auth-session.js';
 import { canDelegate, hasPermission, permissionCatalog, roles } from '../permissions.js';
 import { isPostgresWorkspaceId, withPostgresTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
+import { closeInvitationDelivery, reconcileInterruptedInvitationDelivery, reserveInvitationDelivery } from './auth-invitation-delivery.js';
 
 const invitationLifetime = 48 * 60 * 60 * 1000;
 const activeLimit = 500;
 const historyLimit = 50;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
-const columns = 'workspace_id,id,token_hash,status,created_at,expires_at,accepted_by,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
+const columns = 'workspace_id,id,token_hash,status,created_at,expires_at,accepted_by,delivery_attempt_id,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
 const envelopeValues = ({ version, keyId, nonce, tag, ciphertext }) => [version, keyId, nonce, tag, ciphertext];
 const context = row => ({ workspaceId: row.workspace_id, purpose: 'auth-invitation', recordId: JSON.stringify([
-  row.id, row.token_hash, row.status, String(row.created_at), String(row.expires_at), row.accepted_by
+  row.id, row.token_hash, row.status, String(row.created_at), String(row.expires_at), row.accepted_by,
+  ...(row.delivery_attempt_id ? [row.delivery_attempt_id] : [])
 ]) });
 const scope = (tx, workspaceId) => tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [workspaceId]);
 const unavailable = () => new AuthError(410, 'Este convite expirou, foi cancelado ou já foi utilizado. Solicite um novo convite.', 'invitation_unavailable');
@@ -22,6 +24,12 @@ const manager = actor => {
   if (!hasPermission(actor, 'team.manage')) throw new AuthError(403, 'Seu acesso não permite gerenciar os convites desta empresa.', 'permission_denied');
   return actor;
 };
+const deliveryStates = { started: 'sending', declined: 'failed', uncertain: 'uncertain' };
+const deliveryErrors = {
+  declined: 'O relay recusou o convite. Verifique o destinatário antes de reenviar.',
+  uncertain: 'O relay não confirmou o envio. Confira a entrega antes de gerar um novo link.'
+};
+const declinedCodes = new Set(['smtp_not_accepted', 'smtp_authentication', 'smtp_tls', 'invalid_mail_address', 'invalid_invitation_url', 'invitation_expired']);
 
 function metadata(row, value, workspace, now, publicView) {
   const { email, name, jobRole, permissions, inviterId, inviterName, acceptedAt, deliveredAt } = value;
@@ -30,8 +38,9 @@ function metadata(row, value, workspace, now, publicView) {
     roleLabel: roles.find(role => role.id === jobRole)?.label,
     permissionLabels: permissionCatalog.filter(item => permissions.includes(item.id)).map(item => item.label) };
   return publicView ? result : { ...result, status: row.status === 'pending' && Number(row.expires_at) <= now ? 'expired' : row.status,
-    createdAt: Number(row.created_at), acceptedAt, invitedBy: inviterId, deliveryStatus: deliveredAt ? 'sent' : 'not_sent',
-    lastSentAt: deliveredAt, deliveryError: null };
+    createdAt: Number(row.created_at), acceptedAt, invitedBy: inviterId,
+    deliveryStatus: deliveredAt ? 'sent' : deliveryStates[row.delivery_state] ?? 'not_sent',
+    lastSentAt: deliveredAt, deliveryError: deliveryErrors[row.delivery_state] ?? null };
 }
 
 export function createPostgresInvitations({ writePool, keyProvider, identity, clock = Date.now }) {
@@ -40,7 +49,7 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
   async function open(row) {
     const value = await encryption.open(context(row), row);
     const tokenMatches = typeof value.token === 'string' && tokenPattern.test(value.token) && hashAuthToken(value.token) === row.token_hash;
-    const shouldHoldToken = row.status === 'pending' && value.deliveredAt === null;
+    const shouldHoldToken = row.status === 'pending' && value.deliveredAt === null && !row.delivery_attempt_id;
     if (shouldHoldToken ? !tokenMatches : value.token !== null) {
       throw new Error('O segredo cifrado diverge do convite PostgreSQL.');
     }
@@ -63,9 +72,9 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
       return;
     }
     const changed = await tx.query(`UPDATE crm.auth_invitations SET token_hash=$3,status=$4,expires_at=$5,accepted_by=$6,
-      envelope_version=$7,key_id=$8,nonce=$9,tag=$10,ciphertext=$11
-      WHERE workspace_id=$1 AND id=$2 AND token_hash=$12 AND status='pending'`,
-    [row.workspace_id,row.id,row.token_hash,row.status,row.expires_at,row.accepted_by,...fields,previous.token_hash]);
+      envelope_version=$7,key_id=$8,nonce=$9,tag=$10,ciphertext=$11,delivery_attempt_id=$12
+      WHERE workspace_id=$1 AND id=$2 AND token_hash=$13 AND status='pending'`,
+    [row.workspace_id,row.id,row.token_hash,row.status,row.expires_at,row.accepted_by,...fields,row.delivery_attempt_id ?? null,previous.token_hash]);
     if (changed.rowCount !== 1) throw unavailable();
   }
 
@@ -108,6 +117,13 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
     return hasPermission(inviter, 'team.manage') && canDelegate(inviter, value.permissions);
   }
 
+  async function deliveryState(tx, row) {
+    const { rows: [record] } = await tx.query(`SELECT state FROM crm.auth_invitation_delivery_attempts
+      WHERE workspace_id=$1 AND invitation_id=$2 AND token_hash=$3 AND attempt_id=$4`,
+    [row.workspace_id, row.id, row.token_hash, row.delivery_attempt_id]);
+    return record?.state;
+  }
+
   async function publicAction(data, request, action) {
     const { workspaceId, token } = data ?? {};
     const checked = isPostgresWorkspaceId(workspaceId) && typeof token === 'string' && tokenPattern.test(token);
@@ -126,6 +142,7 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
       if (!row) return reject();
       const value = await open(row);
       if (value.deliveredAt === null || !await checkInviter(tx, row, value)) return reject();
+      if (row.delivery_attempt_id && await deliveryState(tx, row) !== 'accepted') return reject();
       const profile = await identity.invitationProfile(tx, value.email);
       return action(tx, row, value, profile, workspace, attempt, reject);
     });
@@ -136,7 +153,9 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
   return {
     list: requireActor => withManager(requireActor, async (tx, actor) => {
       const now = clock();
-      const { rows } = await tx.query(`SELECT ${columns} FROM crm.auth_invitations WHERE workspace_id=$1
+      const { rows } = await tx.query(`SELECT ${columns},(SELECT state FROM crm.auth_invitation_delivery_attempts a
+        WHERE a.workspace_id=i.workspace_id AND a.invitation_id=i.id AND a.token_hash=i.token_hash AND a.attempt_id=i.delivery_attempt_id) AS delivery_state
+        FROM crm.auth_invitations i WHERE workspace_id=$1
         ORDER BY (status='pending' AND expires_at>$2) DESC,created_at DESC,id LIMIT $3`, [actor.workspaceId, now, activeLimit + historyLimit]);
       const invitations = [];
       for (const row of rows) invitations.push(metadata(row, await open(row), actor.workspace, now));
@@ -146,6 +165,9 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
     resend: (id, requireActor) => withManager(requireActor, async (tx, actor) => {
       const row = await readById(tx, actor.workspaceId, id);
       if (row.status !== 'pending') throw new AuthError(409, 'Este convite já foi aceito ou revogado.');
+      if (row.delivery_attempt_id && await deliveryState(tx, row) === 'started') {
+        throw new AuthError(409, 'Aguarde a confirmação do relay ou revogue o convite.', 'invitation_sending');
+      }
       return issue(tx, actor, await open(row), row);
     }),
     revoke: (id, requireActor) => withManager(requireActor, async (tx, actor) => {
@@ -187,6 +209,52 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
         }
         return { invitation: metadata(row, value, actor.workspace, clock()) };
       });
+    },
+    async deliverWithRelay(workspaceId, id, version, requireActor, relay) {
+      const reserved = await withManager(requireActor, async (tx, actor) => {
+        if (actor.workspaceId !== workspaceId) throw notFound();
+        const row = await readById(tx, workspaceId, id);
+        const value = await open(row);
+        const now = clock();
+        if (value.inviterId !== actor.id || row.status !== 'pending' || row.token_hash !== version || value.deliveredAt !== null
+          || row.delivery_attempt_id || Number(row.expires_at) <= now || !await checkInviter(tx, row, value)) throw unavailable();
+        const attemptId = await reserveInvitationDelivery(tx, row, now);
+        if (!attemptId) throw unavailable();
+        await save(tx, { ...row, delivery_attempt_id: attemptId }, { ...value, token: null }, row);
+        return { attemptId, message: { ...metadata(row, value, actor.workspace, now, true), token: value.token } };
+      });
+      let outcome;
+      try {
+        const receipt = await relay(reserved.message);
+        outcome = receipt?.accepted === true ? 'accepted' : 'uncertain';
+      } catch (error) {
+        outcome = error?.smtpRejected === true || declinedCodes.has(error?.code) ? 'declined' : 'uncertain';
+      }
+      return withPostgresTransaction(writePool, async tx => {
+        await scope(tx, workspaceId);
+        const row = await readById(tx, workspaceId, id);
+        const value = await open(row);
+        const current = row.status === 'pending' && row.token_hash === version && row.delivery_attempt_id === reserved.attemptId
+          && Number(row.expires_at) > clock() && await checkInviter(tx, row, value);
+        const now = clock();
+        const disposition = current ? outcome : 'obsolete';
+        const closed = await closeInvitationDelivery(tx, { workspaceId, id, attemptId: reserved.attemptId, version }, disposition, now);
+        if (!current || !closed) return { stale: true };
+        if (disposition === 'accepted') {
+          value.deliveredAt = now;
+          value.token = null;
+          await save(tx, row, value, row);
+        }
+        return { invitation: metadata({ ...row, delivery_state: disposition }, value, identity.getWorkspace(workspaceId), now) };
+      });
+    },
+    async reconcileRelay() {
+      for (const { id } of identity.allWorkspaces()) {
+        await withPostgresTransaction(writePool, async tx => {
+          await scope(tx, id);
+          await reconcileInterruptedInvitationDelivery(tx, id, clock());
+        });
+      }
     }
   };
 }

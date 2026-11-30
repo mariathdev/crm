@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection
@@ -24,6 +25,7 @@ from traceback import extract_tb
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+from smtp_fixture import SmtpSink
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +79,9 @@ def tls_fixture(directory, backend, hostname='localhost'):
         def do_PATCH(self):
             self.forward()
 
+        def do_DELETE(self):
+            self.forward()
+
         def forward(self):
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
             allowed = ('Host', 'Cookie', 'Origin', 'Content-Type', 'X-User-Id', 'X-Workspace-Id')
@@ -97,7 +102,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
                         self.wfile.flush()
                 else:
                     self.wfile.write(response.read())
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError):
+            except (ConnectionError, TimeoutError):
                 pass
             finally:
                 conn.close()
@@ -115,7 +120,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 
 @contextmanager
-def crm(directory, backend, origin, *, setup=False, postgres=False):
+def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -123,6 +128,10 @@ def crm(directory, backend, origin, *, setup=False, postgres=False):
            'WHATSAPP_ENABLED': '0'})
     if postgres:
         env.update({'CRM_REQUIRE_POSTGRES': '1', 'CRM_DEMO_POSTGRES': '1'})
+    if relay:
+        port, certificate = relay
+        env.update({'CRM_DEMO_INVITATION_CAPTURE': '1', 'CRM_DEMO_INVITATION_SMTP_PORT': str(port),
+                    'NODE_EXTRA_CA_CERTS': str(certificate)})
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
         log = Path(temp) / 'startup.log'
         with log.open('wb') as output:
@@ -197,6 +206,164 @@ def native_assertion(page, challenge, *, user_verification='required'):
 
 def cookie_names(ctx, origin):
     return {cookie['name'] for cookie in ctx.cookies(origin)}
+
+
+@contextmanager
+def invitation_relay(directory):
+    certificate = directory / 'smtp-certificate.pem'
+    key = directory / 'smtp-key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-keyout', str(key), '-out', str(certificate), '-subj', '/CN=localhost',
+                    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    key.chmod(0o600)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(certificate, key)
+    with SmtpSink(tls) as sink:
+        worker = threading.Thread(target=sink.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield sink, certificate
+        finally:
+            sink.shutdown()
+            worker.join()
+
+
+def smtp_invitation_payload(sink, origin, address):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with sink.lock:
+            message = next((item for item in reversed(sink.messages) if str(item['To']) == address), None)
+        if message is not None:
+            assert str(message['Subject']).startswith('[CRM] Seu convite')
+            assert 'noreply@crm.example.test' in str(message['From'])
+            assert len(message.get_all('To')) == 1 and message['Bcc'] is None
+            link = re.search(re.escape(origin) + r'/invite/(default|[a-f0-9-]{36})#token=([a-zA-Z0-9_-]{43})',
+                             message.get_body(preferencelist=('plain',)).get_content())
+            assert link is not None, 'O MIME sintético deve conter a origem e o token limitado ao fragmento.'
+            return link.group(), {'workspaceId': link.group(1), 'token': link.group(2)}
+        time.sleep(.025)
+    raise AssertionError('O relay privado não capturou o e-mail esperado.')
+
+
+def check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page):
+    invite_path = '/team/invitations'
+    endpoint = urlsplit(origin)
+    trusted = ssl.create_default_context(cadata=certificate)
+
+    def invite(address):
+        return {'email': address, 'name': 'Convidado SMTP sintético', 'jobRole': 'atendente', 'permissions': ['inbox.view']}
+
+    def status(address):
+        listing = api(owner, origin, invite_path)
+        assert listing['mail']['relay'] is True
+        return next(item for item in listing['invitations'] if item['email'] == address)
+
+    cookie = '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
+
+    def issue_delayed(address):
+        with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=trusted, timeout=10)) as connection:
+            try:
+                connection.request('POST', '/api' + invite_path, json.dumps(invite(address)),
+                                   {'Content-Type': 'application/json', 'Origin': origin, 'Cookie': cookie})
+                response = connection.getresponse()
+                response.read()
+                return response.status
+            except (ConnectionError, TimeoutError):
+                return 0
+
+    with TemporaryDirectory(prefix='crm-smtp-fixture-') as temp, invitation_relay(Path(temp)) as (sink, ca):
+        settings = dict(postgres=True, relay=(sink.server_address[1], ca))
+        accepted = 'convite-aceito@example.test'
+        declined = 'convite-recusado@example.test'
+        disconnected = 'convite-sem-confirmacao@example.test'
+        revoked = 'convite-revogado-em-entrega@example.test'
+        interrupted = 'convite-com-reinicio@example.test'
+        recipient, invite_page, _, _ = browser_session(browser, [origin])
+        try:
+            with crm(directory, backend, origin, **settings):
+                page.goto(origin + '/')
+                page.evaluate('async () => { await window.crmAccessReady; return window.openTeamCenter(); }')
+                team = page.locator('#team-workspace')
+                team.get_by_role('button', name='Convidar pessoa', exact=True).press('Enter')
+                dialog = page.get_by_role('dialog', name='Convide alguém para o seu time')
+                dialog.get_by_placeholder('Nome e sobrenome').fill(invite(accepted)['name'])
+                dialog.get_by_placeholder('nome@empresa.com.br').fill(accepted)
+                expect(dialog.get_by_text('O relay desta homologação', exact=False)).to_be_visible()
+                dialog.get_by_role('button', name='Enviar convite', exact=True).press('Enter')
+                expect(team.get_by_text('enviado ao servidor de e-mail', exact=False)).to_be_visible()
+                assert status(accepted)['deliveryStatus'] == 'sent'
+                link, first_payload = smtp_invitation_payload(sink, origin, accepted)
+                invite_page.goto(link, wait_until='domcontentloaded')
+                expect(invite_page.locator('#invite-email')).to_have_value(accepted)
+                assert not urlsplit(invite_page.url).fragment
+                new_password = secrets.token_urlsafe(24)
+                invite_page.locator('#invite-password').fill(new_password)
+                invite_page.locator('#invite-password-confirm').fill(new_password)
+                invite_page.locator('#invite-submit').press('Enter')
+                invite_page.wait_for_url(origin + '/')
+                assert api(recipient, origin, '/auth/me')['user']['workspaceId'] == 'default'
+                api(recipient, origin, '/invitations/inspect', 410, data=first_payload)
+
+                sink.reject = True
+                failed = api(owner, origin, invite_path, 201, data=invite(declined))['invitation']
+                assert failed['deliveryStatus'] == 'failed' and 'isolated QA sink' not in failed['deliveryError']
+                sink.reject = False
+                sink.drop_ack = True
+                uncertain = api(owner, origin, invite_path, 201, data=invite(disconnected))['invitation']
+                assert uncertain['deliveryStatus'] == 'uncertain'
+                _, old_payload = smtp_invitation_payload(sink, origin, disconnected)
+                api(recipient, origin, '/invitations/inspect', 410, data=old_payload)
+                sink.drop_ack = False
+                print('SMTP PostgreSQL: STARTTLS, MIME [CRM], aceite por teclado, recusa do relay e queda sem confirmação.')
+
+                gate = threading.Event()
+                sink.ack_gate = gate
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    try:
+                        sending = executor.submit(issue_delayed, revoked)
+                        _, revoked_payload = smtp_invitation_payload(sink, origin, revoked)
+                        revocation = invite_path + '/' + status(revoked)['id']
+                        assert api(owner, origin, revocation, method='DELETE')['invitation']['status'] == 'revoked'
+                    finally:
+                        sink.ack_gate = None
+                        gate.set()
+                    assert sending.result(timeout=12) == 409
+                api(recipient, origin, '/invitations/inspect', 410, data=revoked_payload)
+                print('SMTP PostgreSQL: confirmação positiva depois de revogar preservou o link desativado.')
+
+            gate = threading.Event()
+            sink.ack_gate = gate
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                try:
+                    with crm(directory, backend, origin, **settings):
+                        request = executor.submit(issue_delayed, interrupted)
+                        _, interrupted_payload = smtp_invitation_payload(sink, origin, interrupted)
+                        in_flight = status(interrupted)
+                        assert in_flight['deliveryStatus'] == 'sending'
+                        api(owner, origin, invite_path + '/' + in_flight['id'] + '/resend', 409, data={})
+                        assert api(owner, origin, '/accounts', 201, data={'name': 'Empresa durante SMTP'})['workspace']['id']
+                    assert request.result(timeout=12) not in (200, 201)
+                finally:
+                    sink.ack_gate = None
+                    gate.set()
+
+            with crm(directory, backend, origin, **settings):
+                assert status(interrupted)['deliveryStatus'] == 'uncertain'
+                assert len([item for item in sink.messages if str(item['To']) == interrupted]) == 1
+                api(recipient, origin, '/invitations/inspect', 410, data=interrupted_payload)
+                invitation_id = status(interrupted)['id']
+                renewed = api(owner, origin, invite_path + '/' + invitation_id + '/resend', data={})['invitation']
+                assert renewed['deliveryStatus'] == 'sent'
+                _, fresh_payload = smtp_invitation_payload(sink, origin, interrupted)
+                assert fresh_payload['token'] != interrupted_payload['token']
+                api(recipient, origin, '/invitations/inspect', data=fresh_payload)
+                api(recipient, origin, '/invitations/inspect', 410, data=interrupted_payload)
+                assert not (directory / 'synthetic-invitations').exists()
+                assert not any(directory.rglob('*.sqlite*'))
+                print('SMTP PostgreSQL: escrita paralela, reinício com entrega em curso, nenhum reenvio automático e rotação manual.')
+        finally:
+            recipient.close()
 
 
 def invitation_link(ctx, origin, env, permissions):
@@ -561,6 +728,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
                 former.close()
             assert not any(directory.rglob('*.sqlite*'))
             print('HTTPS PostgreSQL: origem diferente recusada, chave preservada e sessão anterior revogada.')
+        check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
     finally:
         owner.close()
 

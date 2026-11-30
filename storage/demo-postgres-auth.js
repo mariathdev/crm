@@ -10,7 +10,8 @@ const tokenHashFor = request => {
 const sessionRequired = () => new AuthError(401, 'Entre na sua conta para continuar.', 'authentication_required');
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
-export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, invitations, captureInvitation, seedWorkspace, publishWorkspace, clock = Date.now }) {
+export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, invitations, captureInvitation, invitationRelay,
+  seedWorkspace, publishWorkspace, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
@@ -123,7 +124,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     response.setHeader('Cache-Control', 'no-store');
     if (path === '/api/team/invitations' && method === 'GET') {
       const result = await invitations.list(requireActor);
-      json(response, 200, { ...result, mail: { configured: true, verified: true, localOnly: true, synthetic: true } });
+      json(response, 200, { ...result, mail: { configured: true, verified: !invitationRelay, localOnly: true, synthetic: true, relay: Boolean(invitationRelay) } });
     } else if (actions && !actions[2] && method === 'DELETE') {
       const result = await invitations.revoke(actions[1], requireActor);
       captureInvitation.clear(result.invitation);
@@ -132,9 +133,12 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
       mfa?.requireHttps(request, true);
       const { invitation, issuedVersion } = actions ? await invitations.resend(actions[1], requireActor)
         : await invitations.create(await readJson(request, 16 * 1024), requireActor);
-      const result = await invitations.deliver(invitation.workspaceId, invitation.id, issuedVersion, requireActor, captureInvitation.write);
+      const result = invitationRelay
+        ? await invitations.deliverWithRelay(invitation.workspaceId, invitation.id, issuedVersion, requireActor, invitationRelay)
+        : await invitations.deliver(invitation.workspaceId, invitation.id, issuedVersion, requireActor, captureInvitation.write);
       const current = await requireActor();
       if (!hasPermission(current, 'team.manage')) throw new AuthError(403, 'Seu acesso mudou durante a emissão.', 'permission_denied');
+      if (result.stale) throw new AuthError(409, 'O convite mudou durante a entrega. Confira o estado na lista.', 'invitation_changed');
       json(response, actions ? 200 : 201, result);
     } else return false;
     return true;

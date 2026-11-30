@@ -2072,6 +2072,19 @@
       "priority": 161,
       "passes": true,
       "notes": "Plano 04-90. PostgreSQL 099, corte e restauro, Chromium 1440/390 e revisão independente com 38 regressões e sondagens. A entrega SMTP externa tem aceite próprio."
+    },
+    {
+      "id": "PROV-07",
+      "title": "Confirmar a entrega SMTP de convites com estado durável no PostgreSQL",
+      "description": "Transportar convites para um relay isolado por STARTTLS e reter cada tentativa por empresa e versão.",
+      "acceptanceCriteria": [
+        "Reservar a tentativa com autorização atual e liberar a conexão de escrita antes do transporte.",
+        "Distinguir envio confirmado, recusa, confirmação inconclusiva e revogação concorrente.",
+        "Restaurar as tentativas e recusar vínculo sem seu comprovante. O reinício não repete uma entrega pendente."
+      ],
+      "priority": 162,
+      "passes": true,
+      "notes": "Plano 06-07. Chromium, STARTTLS local, seis tentativas no restauro PostgreSQL 100, recusa de referência ausente, 50 verificações históricas e 34 regressões independentes. Entrega externa pendente."
     }
   ]
 }

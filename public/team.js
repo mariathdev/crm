@@ -97,15 +97,23 @@ function renderInvitations(){
     const meta=el('div',undefined,'tc-invitation-meta');meta.append(el('strong',roleLabel(invitation.jobRole)),el('small',`${(invitation.permissions||[]).length} permissões • Criado em ${date(invitation.createdAt)}`));
     const status=el('div',undefined,'tc-invitation-status');const [label,tone]=statuses[invitation.status]||['Pendente','amber'];status.append(badge(label,tone));
     if(invitation.status==='pending'){
-      const sentLabel=state.mailReadiness?.synthetic?'Capturado em':'Enviado em';
-      const pendingLabel=state.mailReadiness?.synthetic?'Captura pendente':'E-mail ainda não enviado';
-      status.append(el('small',invitation.deliveryStatus==='sent'?`${sentLabel} ${date(invitation.lastSentAt)}`:invitation.deliveryStatus==='failed'?'Falha no envio de e-mail':pendingLabel));
+      const capture=state.mailReadiness?.synthetic&&!state.mailReadiness.relay;
+      const pendingLabel=capture?'Captura pendente':'E-mail ainda não enviado';
+      const deliveryLabels={sent:`${capture?'Capturado em':'Enviado em'} ${date(invitation.lastSentAt)}`,
+        failed:'Falha no envio de e-mail',uncertain:'Envio sem confirmação',sending:'Aguardando resposta do relay'};
+      status.append(el('small',deliveryLabels[invitation.deliveryStatus]||pendingLabel));
       status.append(el('small',`Expira em ${date(invitation.expiresAt)}`));
     }
     const actions=el('div',undefined,'tc-invitation-actions');
-    if(state.canManage&&['pending','expired'].includes(invitation.status)){actions.append(button('Reenviar',()=>invitationAction(invitation,'resend'),'tc-button tc-ghost'),button('Revogar',()=>confirmRevoke(invitation),'tc-button tc-danger'));}
+    if(state.canManage&&['pending','expired'].includes(invitation.status)){
+      const resend=button('Reenviar',()=>invitationAction(invitation,'resend'),'tc-button tc-ghost');
+      resend.disabled=invitation.deliveryStatus==='sending';
+      actions.append(resend,button('Revogar',()=>confirmRevoke(invitation),'tc-button tc-danger'));
+    }
     row.append(identity,meta,status,actions);
-    if(invitation.deliveryStatus==='failed'&&invitation.deliveryError){const error=el('p',`O servidor de e-mail recusou o envio: ${invitation.deliveryError}`,'tc-delivery-error');row.append(error);}
+    if(['failed','uncertain'].includes(invitation.deliveryStatus)&&invitation.deliveryError){
+      row.append(el('p',invitation.deliveryError,'tc-delivery-error'));
+    }
     listNode.append(row);
   }content.append(listNode);
 }
@@ -127,7 +135,7 @@ function modal(title,subtitle,cls=''){
 function confirmRevoke(invitation){const panel=modal('Revogar este convite?',`${invitation.name} não poderá usar o link recebido para entrar nesta conta. Até lá, o acesso ainda não foi concedido.`,'tc-confirm-dialog');const actions=el('div',undefined,'tc-dialog-actions');actions.append(button('Manter convite',()=>panel.close(),'tc-button tc-secondary'),button('Revogar convite',async event=>{const control=event.currentTarget;control.disabled=true;try{if(await invitationAction(invitation,'revoke'))panel.close();}finally{if(panel.open)control.disabled=false;}},'tc-button tc-danger'));panel.append(actions);panel.showModal();}
 async function invitationAction(invitation,action){
   if(invitationBusy.has(invitation.id))return false;invitationBusy.add(invitation.id);
-  report();try{const result=await api('/team/invitations/'+encodeURIComponent(invitation.id)+(action==='resend'?'/resend':''),action==='resend'?'POST':'DELETE',action==='resend'?{}:undefined);await load({silent:true});const updated=result.invitation||result;if(action==='revoke'){report('Convite revogado. O link anterior não permite mais entrar.');return true;}const sent=updated.deliveryStatus==='sent';const confirmation=state.mailReadiness?.synthetic?'Novo link capturado para homologação.':'Convite reenviado ao servidor de e-mail. A entrega na caixa de entrada depende do provedor.';report(sent?confirmation:updated.deliveryError||'O convite foi atualizado, mas o e-mail não foi enviado. Verifique o envio de convites.',!sent);return true;}catch(error){report(error.message,true);return false;}finally{invitationBusy.delete(invitation.id);}
+  report();try{const result=await api('/team/invitations/'+encodeURIComponent(invitation.id)+(action==='resend'?'/resend':''),action==='resend'?'POST':'DELETE',action==='resend'?{}:undefined);await load({silent:true});const updated=result.invitation||result;if(action==='revoke'){report('Convite revogado. O link anterior não permite mais entrar.');return true;}const sent=updated.deliveryStatus==='sent';const capture=state.mailReadiness?.synthetic&&!state.mailReadiness.relay;const confirmation=capture?'Novo link capturado para homologação.':'Convite reenviado ao servidor de e-mail. A entrega na caixa de entrada depende do provedor.';report(sent?confirmation:updated.deliveryError||'O convite foi atualizado, mas o e-mail não foi enviado. Verifique o envio de convites.',!sent);return true;}catch(error){report(error.message,true);return false;}finally{invitationBusy.delete(invitation.id);}
 }
 
 function permissionEditor(person,{readOnly=false,protectedMember=false}={}){
@@ -165,7 +173,7 @@ async function openMemberEditor(person){
       const data=await api('/team/invitations');if(!panel.open)return;
       const readiness=state.mailReadiness=data.mail||null;
       mailReady=Boolean(readiness?.configured&&(readiness.synthetic||readiness.localOnly===false));
-      if(readiness?.synthetic){text.textContent='Use um endereço .test. O link fica na captura privada da homologação local.';return;}
+      if(readiness?.synthetic){text.textContent=readiness.relay?'Use um endereço .test. O relay desta homologação aceita e-mails localmente.':'Use um endereço .test. O link fica na captura privada da homologação local.';return;}
       text.textContent=mailReady?'O link de acesso será enviado por e-mail. O convite tem validade e pode ser revogado.':canEditMail()?'Configure o servidor de e-mail e o domínio HTTPS para enviar convites.':'O envio de convites precisa ser configurado por alguém com a permissão “Gerenciar configurações”.';
       if(!mailReady&&canEditMail())notices.append(button('Configurar envio',()=>openMailSettings(),'tc-button tc-ghost'));else if(!mailReady)notices.append(button('Atualizar status',refreshMailNotice,'tc-button tc-ghost'));
     }catch{mailReady=false;text.textContent=canEditMail()?'Não foi possível consultar o envio de e-mail. Verifique a configuração antes de convidar.':'Não foi possível verificar o envio de e-mail. Tente atualizar o status ou peça ao administrador para conferir a configuração.';notices.append(button('Atualizar status',refreshMailNotice,'tc-button tc-ghost'));}finally{if(panel.open)save.disabled=!mailReady;}}
@@ -184,7 +192,8 @@ async function openMemberEditor(person){
     try{const result=await api(isEdit?'/team/'+encodeURIComponent(person.id):'/team/invitations',isEdit?'PATCH':'POST',payload);const invitation=result.invitation||result;
       if(!isEdit&&invitation.deliveryStatus!=='sent'){await load({silent:true});message(status,invitation.deliveryError||'O convite foi registrado, mas o e-mail não foi enviado. Verifique a configuração e reenvie na aba Convites.',true);save.textContent='Convite registrado';save.disabled=true;const existing=actions.querySelector('[data-view-invites]');if(!existing){const view=button('Ver convites',()=>{panel.close();tab='invitations';render();},'tc-button tc-secondary');view.dataset.viewInvites='true';actions.prepend(view);}return;}
       panel.close();if(!isEdit)tab='invitations';await load({silent:true});
-      const inviteConfirmation=state.mailReadiness?.synthetic?`Convite de ${payload.name} capturado para homologação.`:`Convite de ${payload.name} enviado ao servidor de e-mail. A entrega na caixa de entrada depende do provedor.`;
+      const capture=state.mailReadiness?.synthetic&&!state.mailReadiness.relay;
+      const inviteConfirmation=capture?`Convite de ${payload.name} capturado para homologação.`:`Convite de ${payload.name} enviado ao servidor de e-mail. A entrega na caixa de entrada depende do provedor.`;
       report(isEdit?'Dados e permissões atualizados.':inviteConfirmation);window.dispatchEvent(new CustomEvent('crm:team-changed'));
     }catch(error){message(status,error.message,true);save.disabled=false;save.textContent=isEdit?'Salvar alterações':'Enviar convite';}
     finally{busy=false;}

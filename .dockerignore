@@ -220,6 +220,7 @@
 !tests/crm-mfa-smoke.py
 !tests/postgres-webauthn-browser-seed.mjs
 !tests/team-invitations-smoke.py
+!tests/smtp_fixture.py
 !tests/postgres-context-check.mjs
 !tests/postgres-attachment-check.mjs
 !tests/postgres-transport-check.mjs

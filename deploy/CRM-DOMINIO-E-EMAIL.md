@@ -42,7 +42,7 @@ if ($crmInviteId -cmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$') {
 }
 ```
 
-O adaptador de captura pertence à prévia isolada. A passagem para SMTP precisa validar entrega e confirmação inconclusiva com TLS, além do provisionamento da credencial `noreply` no ambiente da VPS.
+O adaptador de captura pertence à prévia isolada. O ensaio `python tests/postgres-context-smoke.py --webauthn-browser-only` usa o mesmo fluxo nativo com um relay STARTTLS local e uma CA descartável. Cada tentativa SMTP é registrada no PostgreSQL. Se o processo parar antes da confirmação, o painel mostra **Envio sem confirmação**. A operação pode conferir o relay antes de emitir outro link. A credencial `noreply` e a entrega a uma caixa real dependem da homologação da VPS.
 
 ## Encaminhamento
 

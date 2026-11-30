@@ -84,7 +84,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false }) {
+  requireTls = false, captureInvitations = false, invitationRelay }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -155,7 +155,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.auth_invitations LIMIT 0');
+    await holder.query('SELECT delivery_attempt_id FROM crm.auth_invitations LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
@@ -262,6 +262,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
         identity, sessions, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
       const invitations = captureInvitations && createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
+      if (invitations) await invitations.reconcileRelay();
       const privateDelivery = ({ id }) => createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' });
       const captureInvitation = invitations && {
         write(invite) {
@@ -272,7 +273,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           catch { console.error('Não foi possível limpar a captura privada de um convite sintético.'); }
         }
       };
-      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation,
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay,
         seedWorkspace: catalogs.seedWorkspaceInTransaction,
         publishWorkspace(workspaceId, catalog) { operationalCatalogs.set(workspaceId, catalog); } });
     },

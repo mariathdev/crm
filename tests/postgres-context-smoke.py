@@ -68,6 +68,39 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
     def run(*arguments, **options):
         return subprocess.run([*compose, *arguments], cwd=ROOT, check=True, **options)
 
+    def restore_invitation_delivery():
+        tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership",
+                  "auth_invitations", "auth_invitation_delivery_attempts")
+        dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
+                   "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
+                   *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
+        markers = (b"convite-aceito@example.test", b"convite-com-reinicio@example.test", b"[CRM] Seu convite", b"#token=")
+        if any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
+            raise RuntimeError("A cópia lógica do convite expôs dados protegidos da operação.")
+        inserts = {table: [row for row in dump.splitlines() if row.startswith(f"INSERT INTO crm.{table} ".encode())]
+                   for table in tables}
+        if len(inserts["auth_invitations"]) != 5 or len(inserts["auth_invitation_delivery_attempts"]) != 6:
+            raise RuntimeError("A cópia lógica do convite não preservou todos os estados.")
+        restore = b"SET CONSTRAINTS ALL DEFERRED;\n" + b"\n".join(row for table in tables for row in inserts[table])
+        target = "crm_invitation_smtp_restored"
+        run(*psql, "-d", target, "--single-transaction", "-f", "-", input=restore, stdout=subprocess.PIPE)
+        states = run(*psql, "-d", target, "-At", "-c",
+                     "SELECT state,count(*) FROM crm.auth_invitation_delivery_attempts GROUP BY state ORDER BY state",
+                     stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if states != ["accepted|2", "declined|1", "obsolete|1", "uncertain|2"]:
+            raise RuntimeError("O restauro alterou os estados de entrega dos convites.")
+        try:
+            run(*psql, "-d", target, "--single-transaction", "-f", "-",
+                input=("DELETE FROM crm.auth_invitation_delivery_attempts WHERE attempt_id=("
+                       "SELECT delivery_attempt_id FROM crm.auth_invitations WHERE status='accepted');\n"),
+                encoding="utf-8", capture_output=True)
+        except subprocess.CalledProcessError as error:
+            if "auth_invitation_delivery_fk" not in error.stderr:
+                raise RuntimeError("A falta da tentativa restaurada deve violar a referência do convite.") from None
+        else:
+            raise RuntimeError("O convite restaurado perdeu sua tentativa SMTP.")
+        print("SMTP PostgreSQL: cópia cifrada, seis tentativas restauradas e dependência do comprovante verificada.", flush=True)
+
     def restore_tables():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -1521,7 +1554,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         except subprocess.CalledProcessError:
             raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
         if webauthn_browser_only:
+            run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_invitation_smtp_restored TEMPLATE crm_fixture")
             run("run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser", env=environment)
+            restore_invitation_delivery()
             return
         if transport_only:
             fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")

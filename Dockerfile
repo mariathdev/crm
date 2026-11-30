@@ -43,7 +43,7 @@ FROM browser-tools AS test-browser
 WORKDIR /app
 COPY --from=dependencies /app/node_modules/ ./node_modules/
 COPY --from=source /app/ ./
-COPY tests/crm-16-integration-smoke.py tests/crm-mfa-smoke.py tests/team-invitations-smoke.py ./tests/
+COPY tests/crm-16-integration-smoke.py tests/crm-mfa-smoke.py tests/team-invitations-smoke.py tests/smtp_fixture.py ./tests/
 COPY tests/postgres-webauthn-browser-seed.mjs ./tests/
 USER node
 CMD ["/opt/crm-browser/bin/python", "/app/tests/crm-16-integration-smoke.py"]
