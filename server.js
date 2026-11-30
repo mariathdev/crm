@@ -723,12 +723,13 @@ const server=createServer(async(request,response)=>{
         return json(response,200,preview);
       }
       if(action==='run'){
-        if(!['GET','POST'].includes(method)||!runtime.runLocalWorkflow)throw new RequestError(405,'Método indisponível para automações.');
+        if(!['GET','POST','PATCH'].includes(method)||!runtime.runLocalWorkflow)throw new RequestError(405,'Método indisponível para automações.');
         const input=method==='GET' ? Object.fromEntries(params) : await readWorkspaceJson(request,4096);
         const commandId=request.headers['idempotency-key'];
         const leadId=method==='GET' && /^[1-9][0-9]{0,15}$/.test(input.leadId??'') ? Number(input.leadId) : input.leadId;
         const revision=typeof input.version==='string'||Number.isSafeInteger(input.version)?String(input.version):'';
-        if(Object.keys(input).some(key=>!['leadId','version'].includes(key))||!Number.isSafeInteger(leadId)||leadId<1
+        const allowedFields=method==='PATCH'?['leadId','version','commandId','restoreGeneration']:['leadId','version'];
+        if(Object.keys(input).some(key=>!allowedFields.includes(key))||!Number.isSafeInteger(leadId)||leadId<1
           ||!(/^[1-9][0-9]{0,18}$/).test(revision)||BigInt(revision)>9223372036854775807n){
           throw new RequestError(400,'Informe o contato e a versão da automação.');
         }
@@ -736,6 +737,17 @@ const server=createServer(async(request,response)=>{
           const receipt=await runtime.readLocalWorkflowWait({id,leadId,version:revision},requireViewer);
           await requireCurrentLead(leadId);
           return json(response,200,{receipt});
+        }
+        if(method==='PATCH'){
+          const {commandId:waitId,restoreGeneration}=input;
+          if(typeof waitId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(waitId)
+            ||typeof restoreGeneration!=='string'||!(/^[1-9][0-9]{0,18}$/).test(restoreGeneration)
+            ||BigInt(restoreGeneration)>9223372036854775807n){
+            throw new RequestError(400,'Informe o comando e a geração da pausa para confirmar a retomada.');
+          }
+          const receipt=await runtime.resumeRestoredWorkflowWait({id,leadId,version:revision,commandId:waitId,restoreGeneration},requireViewer);
+          await requireCurrentLead(leadId);
+          return json(response,200,receipt);
         }
         if(typeof commandId!=='string'||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(commandId)){
           throw new RequestError(400,'Informe a chave da execução.');

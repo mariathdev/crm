@@ -800,6 +800,30 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
  const endpoint='/workflows/'+runFlow.id+'/run';
  const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({leadId,version:runFlow.version}))).receipt;
  let checking=false;
+ let pausedReceipt=null;
+ const resume=button('Retomar espera',async()=>{
+  if(!pausedReceipt||!lead.value||dirty)return;
+  const selected=lead.value;
+  const {commandId,restoreGeneration}=pausedReceipt;
+  resume.disabled=true;
+  lead.disabled=true;
+  try {
+   await api(endpoint,'PATCH',{leadId:Number(selected),version:runFlow.version,commandId,restoreGeneration});
+   if(flow!==runFlow||lead.value!==selected)return;
+   setPausedReceipt(null);
+   notify('Retomada confirmada. Consulte a execução para acompanhar o resultado.');
+  } catch(error) {
+   if(flow===runFlow&&lead.value===selected)notify(error.message,true);
+  } finally {
+   lead.disabled=false;
+   resume.disabled=false;
+  }
+ },'wf-outline-button');
+ function setPausedReceipt(receipt){
+  pausedReceipt=receipt?.paused&&receipt.restoreGeneration?receipt:null;
+  resume.hidden=!pausedReceipt||dirty;
+ }
+ setPausedReceipt(null);
  const run = button(startLabel, async () => {
   if (!lead.value) return notify('Selecione uma conversa.', true);
   if (dirty&&!checking&&!receiptOnly) return notify('Salve as alterações antes de executar o fluxo.', true);
@@ -808,12 +832,13 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
   try {
    const result=checking||receiptOnly ? await readReceipt(lead.value)
      : await writeDraft(endpoint,'POST',{leadId:Number(lead.value),version:runFlow.version});
+   setPausedReceipt(result);
    const {tagSteps,stageChanged,messageId,waiting,blocked,paused,dueAt}=result??{};
    if(waiting){
     checking=true;
     const date=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(dueAt));
     run.textContent='Conferir execução';
-    if(flow===runFlow)notify(paused?'A espera foi pausada no restauro. Confira os efeitos no histórico.':'A automação está agendada para '+date+'.',paused);
+    if(flow===runFlow)notify(paused?'A espera foi pausada no restauro. Confira a execução antes de retomar.':'A automação está agendada para '+date+'.',paused);
     return;
    }
    checking=false;
@@ -839,6 +864,7 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
  }, 'wf-outline-button');
  lead.onchange=async()=>{
   checking=false;
+  setPausedReceipt(null);
   run.textContent=startLabel;
   const selected=lead.value;
   if(!hasWait||!selected){run.disabled=false;return;}
@@ -846,6 +872,7 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
   try {
    const receipt=await readReceipt(selected);
    if(flow!==runFlow||lead.value!==selected)return;
+   setPausedReceipt(receipt);
    checking=Boolean(receipt);
    if(checking)run.textContent='Conferir execução';
   } catch(error) {
@@ -854,7 +881,7 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
    if(lead.value===selected)run.disabled=false;
   }
  };
- inspector.append(field('Conversa de demonstração', lead), run);
+ inspector.append(field('Conversa de demonstração', lead), run, resume);
 }
 function removeNode() {
  if(!canEditFlow())return;closeBlockPicker();

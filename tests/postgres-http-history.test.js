@@ -2421,18 +2421,19 @@ async function exerciseWorkflowDrafts(api, cookie) {
   return { saved, removedId };
 }
 
-async function verifyWorkflowDrafts(api, cookie, { saved, removedId }) {
+async function verifyWorkflowDrafts(api, cookie, { saved, removedId }, additionallyVisible = []) {
   const listing = await api('/api/workflows?drafts=1', undefined, cookie);
   assert.equal(listing.status, 200, listing.body);
   const {flows, draftOnly} = JSON.parse(listing.body);
   assert.equal(draftOnly,true);
-  assert.deepEqual(flows.map(flow=>flow.id),[saved.id]);
-  assert.equal(flows[0].version, 2);
-  assert.equal(flows[0].nodeCount, 2);
+  assert.deepEqual(flows.map(flow=>flow.id),[saved.id, ...additionallyVisible].sort());
+  const summary = flows.find(flow => flow.id === saved.id);
+  assert.equal(summary.version, 2);
+  assert.equal(summary.nodeCount, 2);
   assert.doesNotMatch(listing.body,/Authorization|synthetic-native-draft-only|drafts\.example/);
   const after = await api('/api/workflows?drafts=1&after='+saved.id, undefined, cookie);
   assert.equal(after.status, 200, after.body);
-  assert.deepEqual(JSON.parse(after.body).flows, []);
+  assert.deepEqual(JSON.parse(after.body).flows.map(flow => flow.id), additionallyVisible.filter(id => id > saved.id).sort());
   const opened = await api('/api/workflows/'+saved.id+'?drafts=1', undefined, cookie);
   assert.equal(opened.status, 200, opened.body);
   assert.deepEqual(JSON.parse(opened.body).flow, saved);
@@ -3022,7 +3023,7 @@ async function verifyWorkflowWaitRestart({dataDirectory,pool,password,
     assert.equal(restrictedHistory.filter(message=>message.direction==='out').length,0);
     assert.equal((await api('/api/team/'+reader.id,{permissions:reader.permissions},cookie,{},'PATCH')).status,200);
     for(const [key,{id,input:{version}}] of Object.entries(entries)){
-      if(key==='obsolete')continue;
+      if(key==='obsolete'||(key==='accepted'&&process.env.CRM_TEST_RUNTIME_RESTORE==='1'))continue;
       const retired=await api('/api/workflows/'+id+'?drafts=1',{version},cookie,{'Idempotency-Key':randomUUID()},'DELETE');
       assert.equal(retired.status,200,retired.body);
     }
@@ -4410,6 +4411,19 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     const again = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
     assert.equal(again.code, 0, again.stderr);
     assert.deepEqual(JSON.parse(again.stdout), JSON.parse(prepared.stdout));
+    await withWorkspaceTransaction(recovered, 'default', async tx => {
+      const { rows: [lock] } = await tx.query(
+        "SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0)) AS acquired");
+      assert.equal(lock.acquired, true);
+      const waits = createOperationWorkflowLocalWaits(keyProvider);
+      const wait = await waits.read(tx, 'default', heldWait.commandId);
+      assert.equal(wait.generation, '1');
+      await waits.confirmResume(tx, 'default', wait, '1');
+    });
+    const pausedAgain = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
+    assert.equal(pausedAgain.code, 0, pausedAgain.stderr);
+    const pausedReplayed = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
+    assert.equal(pausedReplayed.code, 0, pausedReplayed.stderr);
     const wrongEvidence = join(directory, 'empty-campaign-proof.json');
     writeFileSync(wrongEvidence, JSON.stringify({ proof: [] }), { mode: 0o600, flag: 'wx' });
     const missingEvidence = await runConfiguredRollback(directory,
@@ -4453,6 +4467,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const { receipt } = JSON.parse(waitResponse.body);
       assert.equal(receipt.commandId, heldWait.commandId);
       assert.equal(receipt.paused, true);
+      assert.equal(receipt.restoreGeneration, '2');
       assert.equal(await withWorkspaceTransaction(recovered, 'default', async tx =>
         (await tx.query('SELECT 1 FROM crm.operation_workflow_local_runs WHERE command_id=$1', [heldWait.commandId])).rowCount), 0);
       const restoredInvitations = await api('/api/team/invitations', undefined, signed.cookie, headers);
@@ -4513,7 +4528,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       await verifyHttpCompanyArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie,
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
       await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
-      await verifyWorkflowDrafts((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, workflowDraftWrites);
+      await verifyWorkflowDrafts((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, workflowDraftWrites, [heldWait.id]);
       const { localRun } = workflowDraftWrites;
       const replay = await api(localRun.path, localRun.input, signed.cookie, { ...headers, 'Idempotency-Key': localRun.commandId });
       assert.equal(replay.status, 200, replay.body);
@@ -4648,6 +4663,37 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(peer.status, 200, peer.body);
       assert.notEqual(JSON.parse(peer.body).lead.name, contact.name);
       assert.deepEqual(await summarize(recovered), expected);
+      const returned = await api('/api/accounts/switch', { workspaceId: 'default' }, switched.cookie, headers);
+      assert.equal(returned.status, 200, returned.body);
+      assert.equal(JSON.parse(returned.body).user.workspaceId, 'default');
+      const currentWait = await api(waitStatusPath, undefined, returned.cookie, headers);
+      assert.equal(currentWait.status, 200, currentWait.body);
+      assert.deepEqual(JSON.parse(currentWait.body).receipt, receipt);
+      const resumePath = waitStatusPath.split('?')[0];
+      const resumeInput = { leadId: Number(heldWait.leadId), version: heldWait.revision,
+        commandId: heldWait.commandId, restoreGeneration: receipt.restoreGeneration };
+      const stale = await api(resumePath, { ...resumeInput, restoreGeneration: '1' }, returned.cookie, headers, 'PATCH');
+      assert.equal(stale.status, 409, stale.body);
+      assert.equal((await api(resumePath, { ...resumeInput, commandId: randomUUID() }, returned.cookie, headers, 'PATCH')).status, 404);
+      const resumed = await Promise.all([resumeInput, resumeInput].map(input => api(resumePath, input, returned.cookie, headers, 'PATCH')));
+      assert.deepEqual(resumed.map(result => result.status), [200, 200], resumed.map(result => result.body));
+      assert.deepEqual(resumed.map(result => JSON.parse(result.body).replayed).sort(), [false, true]);
+      let completed;
+      for (let step = 0; step < 40; step += 1) {
+        const response = await api(waitStatusPath, undefined, returned.cookie, headers);
+        assert.equal(response.status, 200, response.body);
+        completed = JSON.parse(response.body).receipt;
+        if (completed.completedAt) break;
+        await new Promise(resolve => setTimeout(resolve, 125));
+      }
+      assert.equal(completed?.commandId, heldWait.commandId);
+      assert.equal(completed?.tagSteps, 1);
+      const generations = await withWorkspaceTransaction(recovered, 'default', async tx =>
+        (await tx.query('SELECT generation FROM crm.workflow_wait_restore_resumes WHERE command_id=$1 ORDER BY generation', [heldWait.commandId])).rows
+          .map(row => row.generation));
+      assert.deepEqual(generations, ['1','2']);
+      assert.equal(await withWorkspaceTransaction(recovered, 'default', async tx =>
+        (await tx.query('SELECT 1 FROM crm.operation_workflow_local_runs WHERE command_id=$1', [heldWait.commandId])).rowCount), 1);
     }, { demoWriter: true, mfaOrigin: origin, captureInvitations: true, showStartupError: true });
   } finally { await recovered.end(); }
 }

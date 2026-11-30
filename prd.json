@@ -2278,8 +2278,34 @@
         "Pausar novamente a espera pendente ao restaurar outra cópia."
       ],
       "priority": 177,
+      "passes": true,
+      "notes": "Plano 04-98. PostgreSQL 111, dupla recuperação, geração antiga recusada, confirmação concorrente e retomada por teclado verificadas."
+    },
+    {
+      "id": "REL-09",
+      "title": "Atualizar a homologação PostgreSQL da VPS",
+      "description": "Publicar a revisão aprovada com as migrações aditivas e conferir a mesma base operacional.",
+      "acceptanceCriteria": [
+        "Confirmar o TAR, o CI, a imagem executada e a cópia anterior à migração.",
+        "Aplicar as migrações em uma transação e preservar o retorno para a imagem anterior.",
+        "Conferir TLS, saúde interna, portas privadas e login HTTPS."
+      ],
+      "priority": 178,
+      "passes": true,
+      "notes": "Plano 08-08. Revisão 19a48b8 publicada. PostgreSQL 18.7 no esquema 110. CI 46406029179 e retorno temporário no mesmo banco verificados."
+    },
+    {
+      "id": "MIG-97",
+      "title": "Registrar a intenção cifrada no primeiro ganho PostgreSQL",
+      "description": "Vincular a venda, a moeda e o último clique disponível à intenção de conversão no mesmo commit.",
+      "acceptanceCriteria": [
+        "Conservar a intenção na reabertura do mesmo negócio.",
+        "Recusar clique inválido ou conflitante e preservar o escopo da carteira.",
+        "Recuperar a intenção cifrada com a venda e a referência autenticada."
+      ],
+      "priority": 179,
       "passes": false,
-      "notes": "Plano 04-98 em execução. A confirmação mantém o comando original e o executor revalida os efeitos."
+      "notes": "Plano 04-99 em verificação. O próximo recorte exercita o transporte HTTPS sintético."
     }
   ]
 }

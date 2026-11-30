@@ -182,7 +182,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT sale_id FROM crm.inbox_contact_first_sales LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.workflow_wait_restore_holds LIMIT 0');
+    await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.workflow_wait_restore_resumes LIMIT 0');
     const waitMessages = await holder.query(`SELECT 1 FROM pg_catalog.pg_constraint
       WHERE conrelid='crm.operation_workflow_local_runs'::regclass
         AND conname='operation_workflow_local_run_wait_messages_check' AND convalidated`);
@@ -457,10 +458,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             SELECT workspace_id,id FROM crm.send_intents
             WHERE workspace_id=$1 AND kind='manual-message' AND state IN ('pending','reserved')
             ON CONFLICT (workspace_id,intent_id) DO NOTHING`, [id]);
-          await tx.query(`INSERT INTO crm.workflow_wait_restore_holds (workspace_id,command_id)
+          const laterResume = await tx.query(`SELECT 1 FROM crm.workflow_wait_restore_holds AS held
+            JOIN crm.workflow_wait_restore_resumes AS resumed USING (workspace_id,command_id)
+            WHERE held.workspace_id=$1 AND resumed.generation>held.generation LIMIT 1`, [id]);
+          if (laterResume.rowCount) throw Object.assign(new Error('Os comprovantes da espera não correspondem à geração restaurada.'),
+            { code:'WORKFLOW_WAIT_RESTORE_GENERATION_MISMATCH' });
+          await tx.query(`INSERT INTO crm.workflow_wait_restore_holds AS held (workspace_id,command_id)
             SELECT workspace_id,command_id FROM crm.operation_workflow_local_waits
             WHERE workspace_id=$1 AND state='pending'
-            ON CONFLICT (workspace_id,command_id) DO NOTHING`, [id]);
+            ON CONFLICT (workspace_id,command_id) DO UPDATE SET generation=held.generation+1,
+              recorded_at=GREATEST(held.recorded_at,pg_catalog.clock_timestamp())
+            WHERE EXISTS (SELECT 1 FROM crm.workflow_wait_restore_resumes AS resumed
+              WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
         return { cancelled, revoked, outboundHeld };
@@ -615,6 +624,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const [, id, action] = workflowRoute;
         if (method === 'GET' && (!action || ['logs','run'].includes(action))) return;
         if (method === 'POST' && (!id || ['test', 'run'].includes(action))) return;
+        if (method === 'PATCH' && id && action === 'run') return;
         if (['PUT','DELETE'].includes(method) && id && !action) return;
       }
       if (['POST', 'PATCH'].includes(method) && /^\/api\/task-alerts\/[a-f0-9-]{36}$/.test(path)) return;
@@ -1169,6 +1179,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if(!await canReadArchivedLead(tx,actor)(command.leadId))throw new RequestError(404,'Lead indisponível para este acesso.');
             const commandId=await workflowDrafts.latestLocalWaitCommand(tx,workspaceId,actor,command);
             return commandId ? executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true}) : null;
+          });
+        },
+        resumeRestoredWorkflowWait(command, requireActor) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const actor = await requireActor(tx);
+            if (!await canReadArchivedLead(tx, actor)(command.leadId)) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            return workflowDrafts.resumeRestoredWaitInTransaction(tx, workspaceId, actor, command);
           });
         },
         async tickWorkflowWaits() {

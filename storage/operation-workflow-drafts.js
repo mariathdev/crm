@@ -108,7 +108,7 @@ function requireLocalEffects(member, { tags, stage, message }) {
   }
 }
 const waitResult=wait=>({commandId:wait.commandId,waiting:true,dueAt:new Date(Number(wait.dueAt)).toISOString(),
-  ...(wait.restoredHold && {paused:true})});
+  ...(wait.restoredHold && {paused:true, restoreGeneration:wait.generation})});
 
 function waitCoversEffects(wait, { tags, stage, message }) {
   if (wait.branching) return (!tags || wait.tags) && (!stage || wait.stage) && (!message || wait.message);
@@ -146,6 +146,20 @@ export function createOperationWorkflowDrafts(keyProvider) {
     },
     latestLocalWaitCommand(tx,workspaceId,actor,{id,version,leadId}) {
       return waits.latestCommand(tx,workspaceId,{id,revision:String(version),leadId:postgresRecordId(leadId),actorId:actor.id});
+    },
+    async resumeRestoredWaitInTransaction(tx, workspaceId, member, { id, leadId, version, commandId, restoreGeneration }) {
+      if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite executar automações.');
+      await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
+        [JSON.stringify(['operation-workflow-local-run', workspaceId, commandId])]);
+      const wait = await waits.read(tx, workspaceId, commandId);
+      if (!wait || wait.id !== id || wait.leadId !== postgresRecordId(leadId) || wait.actorId !== member.id) throw unavailable();
+      if (wait.revision !== version) throw new RequestError(409, 'A revisão desta espera mudou. Confira o histórico.');
+      requireLocalEffects(member, wait);
+      await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId,id]);
+      const row = await read(tx, workspaceId, id);
+      if (!row || row.retired) throw unavailable();
+      if (row.revision !== wait.revision) throw new RequestError(409, 'A automação mudou. Revise o rascunho antes de iniciar outra execução.');
+      return waits.confirmResume(tx, workspaceId, wait, restoreGeneration);
     },
     async runLocalInTransaction(tx, workspaceId, member, { id, leadId, version, commandId }, { lead, editLabels, moveStage, recordMessage },
       {pending=null,replayOnly=false}={}) {
@@ -244,6 +258,7 @@ export function createOperationWorkflowDrafts(keyProvider) {
       await tx.query('SAVEPOINT workflow_wait_effects');
       try {
         pending=await waits.open(workspaceId,reserved);
+        await waits.assertResume(tx,workspaceId,pending);
         await run({id:pending.id,leadId:Number(pending.leadId),version:pending.revision,commandId:pending.commandId},
           pending.actorId,{pending});
         await waits.resolve(tx,workspaceId,pending,'applied',Math.max(now,Date.now()));

@@ -1,11 +1,16 @@
 import { createRecordEncryption } from './record-encryption.js';
 import { RequestError } from '../server-utils.js';
+import { isDeepStrictEqual } from 'node:util';
 
 const fields = `command_id AS "commandId",workflow_id AS id,workflow_revision::text AS revision,
   contact_id::text AS "leadId",actor_user_id AS "actorId",queued_at::text AS "queuedAt",due_at::text AS "dueAt",
   state,closed_at::text AS "closedAt",attempt_count AS "attemptCount",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
-const restoredHold = `EXISTS (SELECT 1 FROM crm.workflow_wait_restore_holds held
+const restoreGeneration = `(SELECT held.generation::text FROM crm.workflow_wait_restore_holds held
   WHERE held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id)`;
+const restoredHold = `EXISTS (SELECT 1 FROM crm.workflow_wait_restore_holds held
+  WHERE held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id
+    AND NOT EXISTS (SELECT 1 FROM crm.workflow_wait_restore_resumes resumed
+      WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation))`;
 const invalid = () => Object.assign(new Error('A espera da automação diverge dos dados autenticados.'), {
   code:'WORKFLOW_LOCAL_WAIT_INVALID'
 });
@@ -16,6 +21,10 @@ const scope = (workspaceId,{commandId,id,revision,leadId,actorId,queuedAt,dueAt,
 const waitDetails = ({ tags, stage, branching, message }) => message
   ? { version: 3, tags, stage, branching, message: true }
   : { version: branching ? 2 : 1, tags, stage };
+const resumeScope = (workspaceId, commandId, generation) => ({ workspaceId, purpose:'operation-workflow-wait-resume',
+  recordId:JSON.stringify([commandId,generation]) });
+const resumeDetails = ({ id, revision, leadId, actorId }) => ({ id, revision, leadId, actorId });
+const resumeUnavailable = () => new RequestError(409,'A pausa mudou. Confira a espera antes de retomar.');
 
 export function createOperationWorkflowLocalWaits(keyProvider) {
   const encryption = createRecordEncryption(keyProvider);
@@ -32,12 +41,44 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
     return { ...row,tags:value.tags,stage:value.stage,branching,message };
   }
 
+  async function readResume(tx, workspaceId, { commandId, generation }) {
+    const { rows: [record] } = await tx.query(`SELECT generation::text AS generation,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+      FROM crm.workflow_wait_restore_resumes WHERE workspace_id=$1 AND command_id=$2 AND generation>=$3
+      ORDER BY generation DESC LIMIT 1`,
+    [workspaceId, commandId, generation]);
+    return record;
+  }
+  async function verifyResume(workspaceId, wait, confirmed) {
+    const evidence = confirmed?.generation === wait.generation
+      && await encryption.open(resumeScope(workspaceId, wait.commandId, wait.generation), confirmed);
+    if (!isDeepStrictEqual(evidence, resumeDetails(wait))) throw invalid();
+  }
+
   return {
     open,
     async read(tx,workspaceId,commandId) {
-      const {rows:[row]}=await tx.query(`SELECT ${fields}, ${restoredHold} AS "restoredHold" FROM crm.operation_workflow_local_waits wait
+      const {rows:[row]}=await tx.query(`SELECT ${fields}, ${restoredHold} AS "restoredHold", ${restoreGeneration} AS generation
+        FROM crm.operation_workflow_local_waits wait
         WHERE workspace_id=$1 AND command_id=$2`,[workspaceId,commandId]);
       return open(workspaceId,row);
+    },
+    async confirmResume(tx, workspaceId, wait, generation) {
+      if (wait.generation !== generation) throw resumeUnavailable();
+      const confirmed = await readResume(tx, workspaceId, wait);
+      if (confirmed) {
+        await verifyResume(workspaceId, wait, confirmed);
+        return { commandId: wait.commandId, resumed: true, replayed: true };
+      }
+      if (wait.state !== 'pending' || !wait.restoredHold) throw resumeUnavailable();
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(resumeScope(workspaceId, wait.commandId, generation),
+        resumeDetails(wait));
+      await tx.query(`INSERT INTO crm.workflow_wait_restore_resumes
+        (workspace_id,command_id,generation,envelope_version,key_id,nonce,tag,ciphertext) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [workspaceId,wait.commandId,generation,version,keyId,nonce,tag,ciphertext]);
+      return { commandId: wait.commandId, resumed: true, replayed: false };
+    },
+    async assertResume(tx, workspaceId, wait) {
+      if (wait.generation !== null) await verifyResume(workspaceId, wait, await readResume(tx, workspaceId, wait));
     },
     async latestCommand(tx,workspaceId,{id,revision,leadId,actorId}) {
       const {rows:[row]}=await tx.query(`SELECT command_id FROM crm.operation_workflow_local_waits
@@ -69,7 +110,7 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
       return row;
     },
     async claim(tx,workspaceId,now) {
-      const {rows:[row]}=await tx.query(`SELECT ${fields} FROM crm.operation_workflow_local_waits wait
+      const {rows:[row]}=await tx.query(`SELECT ${fields}, ${restoreGeneration} AS generation FROM crm.operation_workflow_local_waits wait
         WHERE workspace_id=$1 AND state='pending' AND COALESCE(next_attempt_at,due_at)<=$2 AND NOT ${restoredHold}
         ORDER BY COALESCE(next_attempt_at,due_at),command_id LIMIT 1 FOR UPDATE SKIP LOCKED`,[workspaceId,now]);
       return row;

@@ -102,7 +102,7 @@ export function enforceRoutePermissions({ user, path, method, params = new URLSe
       requireAny('integrations.manage'); return readableAutomations();
     }
     if (action === 'logs' && method === 'GET') { requireAny('audit.view'); return readableAutomations(); }
-    if (action === 'run' && method === 'GET') return requireAny('automations.manage');
+    if (action === 'run' && ['GET','PATCH'].includes(method)) return requireAny('automations.manage');
     if (!action && method === 'GET') return readableAutomations();
     if ((!action && ['PUT', 'PATCH', 'DELETE'].includes(method)) || (['test', 'run'].includes(action) && method === 'POST')) return requireAny('automations.manage');
   }

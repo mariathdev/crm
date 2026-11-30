@@ -893,3 +893,11 @@ SELECT NOT EXISTS (
   \ir 110-email-outbound-worker.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (110, 'email-outbound-worker');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 111
+) AS apply_111 \gset
+\if :apply_111
+  \ir 111-workflow-wait-restore-resumes.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (111, 'workflow-wait-restore-resumes');
+\endif

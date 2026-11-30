@@ -1,10 +1,10 @@
 # Homologação do CRM na VPS
 
-A homologação publicada usa a revisão `551cd6493d6ac12e926f0383af195f1d6877dbc0`, PostgreSQL 18.7 e esquema 107. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A homologação publicada usa a revisão `19a48b883b255fd3edaaca1f8293745787d96829`, PostgreSQL 18.7 e esquema 110. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:77f66344b9712d7f10d7b799018f42fddd025006370c0a15a643144fdd5917db`. O CI aprovou as 12 verificações da revisão e o SHA-256 da distribuição foi conferido nas duas máquinas. A publicação confirmou HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, inscrição WebAuthn no domínio e prontidão privada 204. A origem anterior tinha apenas o titular sintético sem senha ou chave e zero registros de CRM. Seu volume foi preservado. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46396102405/attempts/1) · [Promoção](../.planning/phases/08-lancamento/08-06-SUMMARY.md)
+A imagem executada é `sha256:d16fd4ef9df34ef222b771001b6dc48bbfdc10e7a478b26978e7fc4be5dcf8a9`. O CI aprovou as 12 verificações da revisão. As sondas confirmaram HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46406029179/attempts/1) · [Atualização](../.planning/phases/08-lancamento/08-08-SUMMARY.md)
 
 ## Primeiro acesso
 
@@ -30,7 +30,7 @@ O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chav
 
 ## Atualização e reversão
 
-A configuração privada da publicação atual está em `/opt/followleadz-crm/pg-validation/release-551cd64.env`. Use os dois arquivos Compose da aplicação para operar essa distribuição. O banco e a custódia continuam na composição própria.
+A configuração privada da publicação atual está em `/opt/followleadz-crm/pg-validation/release-19a48b8.env`. Use os dois arquivos Compose da aplicação para operar essa distribuição. O banco e a custódia continuam na composição própria.
 
 Envie uma revisão específica do repositório privado. Gere o pacote com `git --no-replace-objects -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. Na estação do operador, use o verificador revisado e o GitHub CLI com leitura de Actions no repositório privado. Execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar --verify-ci-run <id-da-execução> --trusted-ci-sha256 <hash-do-workflow-aprovado>` e preserve o manifesto. Obtenha o hash de `.github/workflows/ci.yml` do registro de revisão de lançamento independente. Calcule-o sobre o blob Git aprovado para evitar diferenças de quebra de linha do checkout. O campo `ci` identifica o workflow, a tentativa concluída e as etapas obrigatórias da execução na branch `main`.
 
@@ -129,7 +129,11 @@ O perfil opcional `campaignArchiveTransit` do arquivo privado do escritor usa o 
 
 Mantenha as versões históricas disponíveis para abrir envelopes e conferir o manifesto. Quando o perfil está ativo, as novas gravações do arquivo exigem a chave ativa do Transit. Para ler arquivos anteriores, conserve o `keyId` e o `secret` originais do escritor. Monte o diretório privado do token se a rotação usar substituição atômica do arquivo. A homologação publicada usa a configuração sintética vigente. O ensaio da opção de custódia usa OpenBao e PostgreSQL isolados.
 
-A caixa de validação do plano 04-96 funciona no perfil PostgreSQL local com WebAuthn, origem HTTPS `.test` e a variável `CRM_DEMO_OUTBOUND_SMTP_PORT` apontando para um relay STARTTLS no loopback. O relay só aceita remetente e destino sintéticos. A homologação da VPS mantém essa opção desativada. As tentativas pendentes ficam sem confirmação após reinício, e a fila nunca repete o mesmo comando. O backup PostgreSQL inclui os envelopes e o estado de entrega.
+A caixa de validação funciona no perfil PostgreSQL local com WebAuthn, origem HTTPS `.test` e a variável `CRM_DEMO_OUTBOUND_SMTP_PORT` apontando para um relay STARTTLS no loopback. O relay só aceita remetente e destino sintéticos. A homologação da VPS mantém essa opção desativada. O backup PostgreSQL inclui os envelopes e o estado de entrega.
+
+Com a migração 110, o reinício de um mesmo banco retoma intenções sem reserva. A preparação offline de uma cópia pausa essas intenções e concilia como inconclusivas as reservas em curso. Consulte `outboundHeld` no resultado de `--prepare-restored-auth` e verifique o histórico antes de emitir um novo comando. O primeiro retorno do relay confirma a aceitação SMTP.
+
+Com a migração 111, a preparação da cópia cria uma nova geração de pausa para esperas pendentes que já tiveram uma retomada confirmada. Restaure `crm.operation_workflow_local_waits`, `crm.workflow_wait_restore_holds` e `crm.workflow_wait_restore_resumes` do mesmo snapshot. No editor, o ator original consulta a espera da revisão vigente e usa **Retomar espera**. A confirmação vincula ator, contato, revisão e geração. Uma divergência impede o preparo até conferir a origem da cópia.
 
 ### Transporte TLS do banco
 
