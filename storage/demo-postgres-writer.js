@@ -51,10 +51,12 @@ import { createDemoPostgresAuth } from './demo-postgres-auth.js';
 import { createDemoAuthIdentity } from './demo-auth-identity.js';
 import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './demo-legacy-identity.js';
 import { createDemoWebAuthn, importDemoWebAuthnCredentials, prepareDemoWebAuthnPolicy } from './demo-webauthn.js';
+import { reportCommercialEvents } from './postgres-commercial-dashboard.js';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const reads = new Set(['/api/auth/status', '/api/auth/me', '/api/auth/connected', '/api/accounts', '/api/permissions',
-  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools', '/api/workspace-context']);
+  '/api/team', '/api/team/directory', '/api/events', '/api/channels', '/api/channel', '/api/contact-tools', '/api/workspace-context',
+  '/api/dashboard', '/api/dashboard/export', '/api/dashboard/export.pdf']);
 const writes = new Set(['/api/auth/login', '/api/auth/logout', '/api/accounts', '/api/accounts/switch']);
 const unavailable = () => new RequestError(409, 'Operação fora do ensaio de escrita no PostgreSQL.');
 
@@ -143,6 +145,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   holder.once('end', lost);
   const authPool = new pg.Pool({ ...connection, max: 3, application_name: 'follow-leadz-demo-auth' });
   authPool.on('error', error => console.error('Falha em uma conexão de autenticação ociosa.', error.code || ''));
+  const reportPool = new pg.Pool({ ...connection, max: 2, connectionTimeoutMillis: 1200, statement_timeout: 2500,
+    query_timeout: 3500, application_name: 'follow-leadz-demo-reports' });
+  reportPool.on('error', error => console.error('Falha em uma conexão de relatórios ociosa.', error.code || ''));
   // Every transaction uses the same PostgreSQL session that owns the writer lock.
   let previous = Promise.resolve();
   const writerPool = { async connect() {
@@ -369,7 +374,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       holder.removeListener('error', lost);
       holder.removeListener('end', lost);
       holder.release(true);
-      try { await Promise.all([pool.end(), authPool.end()]); }
+      try { await Promise.all([pool.end(), authPool.end(), reportPool.end()]); }
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
@@ -418,9 +423,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     },
     attach({ workspaceId, auth }) {
       let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0, savedReplyVersion = 0;
+      let pendingLeadAssignments = 0;
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
+      }
+      async function nativeTiming(tx, id, before, budget) {
+        const history = await repository.timingHistoryInTransaction(tx, workspaceId, id, before, budget);
+        return history.map(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId }) => {
+          const knownIncoming = direction === 'in' && receivedKind === nativeDemoContactSource;
+          const knownOutgoing = direction === 'out' && senderKind === 'human' && typeof senderUserId === 'string' && senderUserId;
+          if (account !== 'demo' || channelId !== 'demo' || (!knownIncoming && !knownOutgoing)) {
+            throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
+          }
+          return { direction, created_at:createdAt, received_kind:'live', channel_id:channelId,
+            sender_kind:senderKind, sender_user_id:senderUserId };
+        });
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
         includeTracking = false, forExport = false, forMetrics = false, maximumBytes } = {}) {
@@ -970,20 +988,70 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
             }
             if (channelId && channelId !== 'demo') throw new RequestError(404, 'Lead indisponível para este acesso.');
-            const history = await repository.timingHistoryInTransaction(tx, workspaceId, id, before);
-            return history.map(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId }) => {
-              const knownIncoming = direction === 'in' && receivedKind === nativeDemoContactSource;
-              const knownOutgoing = direction === 'out' && senderKind === 'human' && typeof senderUserId === 'string' && senderUserId;
-              if (account !== 'demo' || channelId !== 'demo' || (!knownIncoming && !knownOutgoing)) {
-                throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
-              }
-              return { direction, created_at:createdAt, received_kind:'live', sender_kind:senderKind, sender_user_id:senderUserId };
-            });
+            return nativeTiming(tx, id, before);
           });
+        },
+        readCommercialDashboard({ pipelineId, before }, member) {
+          return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            const started = performance.now();
+            const baselineCatalog = operationalCatalogs.get(workspaceId);
+            const changes = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baselineCatalog);
+            const catalog = operationalPipelineCatalog(baselineCatalog, changes);
+            const pipelines = catalog.pipelines.filter(row => row.active).map(row => ({ ...row, stages: stagePairs(stageDetails(catalog,row.id)) }));
+            const defaultPipelineId = pipelines.find(row => row.isDefault).id;
+            const selected = pipelineId || defaultPipelineId;
+            if (selected !== 'all' && !pipelines.some(row => row.id === selected)) throw new RequestError(400, 'Funil não encontrado.');
+            const snapshot = { pipelines, defaultPipelineId, stages:stagePairs(stageDetails(catalog,selected)),
+              stageRows:stageDetails(catalog,selected), leads:[], messages:[], events:[], sessions:[], touches:[] };
+            const budget = { rows: 10_000, bytes: 24 * 1024 * 1024 };
+            const tooLarge = () => new RequestError(422, 'O volume excede o limite de cálculo deste relatório da prévia.');
+            const canReadTraffic = hasPermission(member, 'tracking.view');
+            const { rows: candidates } = await tx.query(`SELECT contact_id::text AS id FROM crm.inbox_contact_authority
+              WHERE workspace_id=$1 ORDER BY contact_id LIMIT 501`, [workspaceId]);
+            if (candidates.length > 500) throw tooLarge();
+            for (const { id } of candidates) {
+              if (performance.now() - started > 3800) throw tooLarge();
+              const access = await authority.getInTransaction(tx, workspaceId, id);
+              if (!canAccessLead(member, { assignedUserId:access?.assignedUserId })) continue;
+              const placement = await display.readReportOrigin(tx, workspaceId, id);
+              if (placement.created_source !== nativeDemoContactSource) {
+                snapshot.excludedOtherContacts = true;
+                continue;
+              }
+              const initial = await contactAddresses.link(tx, workspaceId, id, catalog);
+              if (!initial || initial.pipelineChannelId !== 'demo' || Date.parse(placement.created_at) !== initial.createdAt) {
+                throw new RequestError(409, 'A criação de um contato do relatório precisa ser conciliada.');
+              }
+              const transitions = await stageMoves.reportTransitions(tx, workspaceId, initial, catalog, budget);
+              if (selected !== 'all' && transitions.some(({ from, to }) => from.pipelineId !== to.pipelineId)) {
+                snapshot.excludedTransfers = true;
+                continue;
+              }
+              const last = transitions.at(-1)?.to ?? initial;
+              if (selected !== 'all' && selected !== last.pipelineId) continue;
+              if (snapshot.leads.length >= 100) throw tooLarge();
+              const contact = await repository.readContactInTransaction(tx, workspaceId, id, { maximumBytes: 65536 });
+              const leadId = Number(id);
+              if (!contact || contact.channel !== 'demo' || !Number.isSafeInteger(leadId)) {
+                throw new RequestError(409, 'Um contato do relatório precisa ser conciliado.');
+              }
+              snapshot.leads.push({ id:leadId, name:contact.name, channel:contact.channel, ...placement,
+                assigned_user_id:access.assignedUserId, assigned_user_name:access.assignedUserName,
+                pipeline_id:last.pipelineId, stage:last.stageId, outcome:last.outcome, value:last.value });
+              snapshot.events.push(...reportCommercialEvents(leadId,initial,transitions,placement.created_at));
+              const history = await nativeTiming(tx, id, before, budget);
+              snapshot.messages.push(...history.map(message => ({ ...message, lead_id:leadId, pipeline_id:last.pipelineId })));
+              if (canReadTraffic) snapshot.touches.push(...await attribution.reportSources(tx, workspaceId, id, budget));
+            }
+            if (performance.now() - started > 3800) throw tooLarge();
+            return snapshot;
+          }, { readOnlySnapshot:true });
         },
         leadAccessVersion: () => leadAccessVersion,
         assertLeadAccessVersion(version) {
-          if (version !== leadAccessVersion) throw new RequestError(409, 'Os responsáveis foram alterados. Atualize o painel.');
+          if (pendingLeadAssignments || version !== leadAccessVersion) {
+            throw new RequestError(409, 'Os responsáveis foram alterados. Atualize o painel.');
+          }
         },
         async captureContact(input, source, authorizeActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
@@ -1027,6 +1095,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           });
         },
         async editContact(id, { profile, label, assignment, stage, outcome, handoff, pipeline, traffic }, requireEditor, canRead) {
+          let assignmentChanged = false;
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
@@ -1064,7 +1133,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const member = target && await auth.workspaceUser(workspaceId, target, tx);
               if (target && !member) throw new RequestError(400, 'Escolha um atendente ativo desta empresa.');
               const { assignedUserId, assignedUserName } = await authority.assignInTransaction(tx, workspaceId, id, editor.id, member);
-              if (assignedUserId !== lead.assigned_user_id) leadAccessVersion += 1;
+              if (assignedUserId !== lead.assigned_user_id) {
+                assignmentChanged = true;
+                pendingLeadAssignments += 1;
+              }
               return { ...lead, assigned_user_id: assignedUserId, assigned_user_name: assignedUserName };
             }
             if (label) {
@@ -1078,6 +1150,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             } catch (error) {
               if (error instanceof InvalidContactIdentifier) throw new RequestError(400, error.message);
               throw error;
+            }
+          }).finally(() => {
+            if (assignmentChanged) {
+              pendingLeadAssignments -= 1;
+              leadAccessVersion += 1;
             }
           });
         },

@@ -44,6 +44,31 @@ export function createInboxContactAttribution({ pool, keyProvider }) {
 
   return {
     read,
+    async reportSources(tx, workspaceId, id, budget) {
+      const contactId = postgresRecordId(id);
+      const maximumRevisions = 32;
+      const { rows } = await tx.query(`WITH sample AS MATERIALIZED (
+          SELECT revision,pg_catalog.octet_length(ciphertext) AS bytes FROM crm.inbox_contact_attribution_entries
+          WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision LIMIT $3+1
+        ), room AS (SELECT count(*)<=$3 AND sum(bytes)<=$4 AS allowed FROM sample)
+        SELECT e.contact_id,e.revision,e.command_id,e.envelope_version AS version,e.key_id AS "keyId",e.nonce,e.tag,
+          CASE WHEN room.allowed THEN e.ciphertext END AS ciphertext,s.current_revision,room.allowed,sample.bytes
+        FROM sample CROSS JOIN room JOIN crm.inbox_contact_attribution_entries e
+          ON e.workspace_id=$1 AND e.contact_id=$2 AND e.revision=sample.revision
+        JOIN crm.inbox_contact_attribution_state s ON e.workspace_id=s.workspace_id AND e.contact_id=s.contact_id
+        ORDER BY sample.revision`, [workspaceId,contactId,maximumRevisions,Math.min(budget.bytes,1024*1024)]);
+      if (rows[0] && !rows[0].allowed) throw new RequestError(422, 'O histórico de origem excede o limite deste relatório.');
+      budget.bytes -= rows.reduce((total, row) => total + row.bytes, 0);
+      if (rows.length && rows.at(-1).revision !== rows[0].current_revision) throw invalid();
+      const touches = [];
+      for (const row of rows) {
+        if (Number(row.revision) !== touches.length + 1) throw invalid();
+        const { fields, occurredAt } = await open(workspaceId,row);
+        const { utm_source, utm_medium, utm_campaign } = fields;
+        touches.push({ lead_id:Number(contactId), occurred_at:occurredAt, utm_source, utm_medium, utm_campaign });
+      }
+      return touches;
+    },
     async append(tx, workspaceId, id, actorId, commandId, fields) {
       const contactId = postgresRecordId(id);
       await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId,contactId]);

@@ -118,14 +118,16 @@ export function createAnalytics({ crm, team = () => [], channels = () => [], now
     return prior?.outcome??(history.length?'open':lead._scopeOutcomeFallback??lead.outcome);
   }
   function valueAtEnd(lead,data){
-    const history=data.snapshot.events.filter(event=>event.lead_id===lead.id&&event.type==='outcome'&&data.range.beforeEnd(event.created_at));
+    const history=data.snapshot.events.filter(event=>event.lead_id===lead.id&&['outcome','value'].includes(event.type)&&data.range.beforeEnd(event.created_at));
     if(history.length){try{return JSON.parse(history.at(-1).details).value??null;}catch{return null;}}
-    return data.snapshot.events.some(event=>event.lead_id===lead.id&&event.type==='outcome')?null:lead._scopeValueFallback===undefined?lead.value:lead._scopeValueFallback;
+    return data.snapshot.events.some(event=>event.lead_id===lead.id&&['outcome','value'].includes(event.type))?null:lead._scopeValueFallback===undefined?lead.value:lead._scopeValueFallback;
   }
   function leadMetricRow(lead, data) {
     const response=data.responseMap.get(lead.id)??{first:null,turns:[]};
     const messages=data.byLead.get(lead.id)||[];
-    const stages=new Map(data.snapshot.stageRows?.map(row=>[row.id,row.name])||data.snapshot.pipelines?.flatMap(pipeline=>pipeline.stages)||data.snapshot.stages);
+    const stagePairs=data.snapshot.pipelineId==='all' ? data.snapshot.pipelines.find(pipeline=>pipeline.id===(lead.pipeline_id||'default'))?.stages
+      : data.snapshot.stageRows?.map(row=>[row.id,row.name]);
+    const stages=new Map(stagePairs||data.snapshot.stages);
     const channelsForLead=crm.getLeadChannels(lead.id).map(channel=>({...channel,name:data.channelNames.get(channel.channelId)||channel.channelId}));
     return {id:lead.id,leadId:lead.id,pipelineId:data.snapshot.pipelineId==='all'?(lead.pipeline_id||'default'):data.snapshot.pipelineId,currentPipelineId:lead.pipeline_id||'default',pipelineName:data.snapshot.pipelines.find(pipeline=>pipeline.id===(data.snapshot.pipelineId==='all'?(lead.pipeline_id||'default'):data.snapshot.pipelineId))?.name||'',name:lead.name,createdAt:(lead._pipelineReceivedAt===undefined?lead.created_at:lead._pipelineReceivedAt),createdSource:lead.created_source,assignedUserId:lead.assigned_user_id,assignedUserName:lead.assigned_user_name||null,stageId:lead.stage,stageName:stages.get(lead.stage)||lead.stage,outcome:lead.outcome,won:lead.outcome==='won',lost:lead.outcome==='lost',lostReason:lead.lost_reason,value:lead.value,channelName:channelsForLead.map(channel=>channel.name).join(', ')||'Sem canal vinculado',channels:channelsForLead,...responseMeasures(response),handlingSeconds:Math.round(data.sessions.filter(session=>session.lead_id===lead.id).reduce((sum,session)=>sum+elapsedSession(session,data.range),0)),humanMessages:messages.filter(message=>message.sender_kind==='human'&&data.range.includes(message.created_at)&&(!data.userId||message.sender_user_id===data.userId)).length,inboundMessages:messages.filter(message=>message.direction==='in'&&data.range.includes(message.created_at)).length,stageHistory:data.snapshot.events.filter(event=>event.lead_id===lead.id&&(event.type==='stage'||event.type==='created')),attribution:(()=>{const rows=data.touches.filter(touch=>touch.lead_id===lead.id);return {firstTouch:rows[0]??null,lastTouch:rows.at(-1)??null,touches:rows};})()};
   }
@@ -138,7 +140,18 @@ export function createAnalytics({ crm, team = () => [], channels = () => [], now
     const cohortWon=cohort.filter(lead=>outcomeAtEnd(lead,data)==='won'&&events.some(event=>event.lead_id===lead.id&&event.type==='outcome'&&event.outcome==='won'&&range.beforeEnd(event.created_at))).length;
     const firstSamples=[...responseMap.values()].flatMap(response=>response.first?[response.first.seconds]:[]),replySamples=[...responseMap.values()].flatMap(response=>response.turns.map(sample=>sample.seconds));
     const pendingIds=new Set(leads.filter(lead=>!lead._scopeLeft&&outcomeAtEnd(lead,data)==='open').map(lead=>lead.id));
-    const series=[];for(let date=new Date(range.fromDay+'T12:00:00Z');date.toISOString().slice(0,10)<=range.toDay;date.setUTCDate(date.getUTCDate()+1)){const key=date.toISOString().slice(0,10);series.push({date:key,leads:cohort.filter(lead=>range.dateKey((lead._pipelineReceivedAt===undefined?lead.created_at:lead._pipelineReceivedAt))===key).length,won:wonEvents.filter(event=>range.dateKey(event.created_at)===key).length,lost:lostEvents.filter(event=>range.dateKey(event.created_at)===key).length});}
+    const byDay=new Map();
+    function daily(date) {
+      if (!byDay.has(date)) byDay.set(date,{date,leads:0,won:0,lost:0});
+      return byDay.get(date);
+    }
+    for (const lead of cohort) daily(range.dateKey(lead._pipelineReceivedAt===undefined?lead.created_at:lead._pipelineReceivedAt)).leads++;
+    for (const event of wonEvents) daily(range.dateKey(event.created_at)).won++;
+    for (const event of lostEvents) daily(range.dateKey(event.created_at)).lost++;
+    const series=[];
+    for(let date=new Date(range.fromDay+'T12:00:00Z');date.toISOString().slice(0,10)<=range.toDay;date.setUTCDate(date.getUTCDate()+1)){
+      series.push(daily(date.toISOString().slice(0,10)));
+    }
     const stagePositions=new Map(data.snapshot.stages.map(([id],index)=>[id,index]));
     const stageOutcomes=new Map((data.snapshot.stageRows||[]).map(stage=>[stage.id,stage.outcome]));
     const funnel=data.snapshot.stages.map(([id,name],index)=>{

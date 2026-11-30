@@ -76,6 +76,10 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
   }
 
   return {
+    async readReportOrigin(tx, workspaceId, id) {
+      const { created_at, created_source } = await readFrozen(tx, workspaceId, id);
+      return { created_at, created_source };
+    },
     async readInTransaction(tx, workspaceId, id) {
       const frozen = await readFrozen(tx, workspaceId, id);
       const current = await latestLabels(tx, workspaceId, id);

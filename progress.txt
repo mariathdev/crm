@@ -931,3 +931,6 @@ A migração 084 guarda 16 envelopes de duas versões e oito ponteiros no ensaio
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-09 aceito
 A migração 085 amarrou etiquetas e recibo cifrado de execução manual a uma revisão de fluxo. A repetição é estável mesmo após retirar o rascunho, inclusive em operação sem alteração de etiqueta. O restauro PostgreSQL recusou as cópias sem recibo e sem revisão final. O Chromium confirmou teclado em 1440 e 390 px e usou a mesma chave após perder a resposta HTTP. A revisão independente passou 35 testes e confirmou compatibilidade criptográfica com revisões anteriores. Os demais efeitos e os gatilhos permanecem na fila. Próxima ação. Ligar o dashboard comercial aos indicadores e eventos nativos PostgreSQL.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-10 aceito
+O dashboard PostgreSQL usa uma fotografia autorizada para calcular e exportar indicadores. Chromium confirmou duas larguras, ganho, origem, resposta, CSV seguro e PDF. O corte integrado confirmou carteira pessoal, filtros, amostras e recuperação. A revisão independente passou 27 testes focados e corrigiu a janela de revogação e o custo por dia. A sonda de 10.100 eventos levou 228 a 262 ms. Sessões e outros canais continuam fora da cobertura. Próxima ação. Demonstrar um evento correlacionado de pane e recuperação PostgreSQL para operação.

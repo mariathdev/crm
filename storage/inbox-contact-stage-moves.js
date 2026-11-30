@@ -33,11 +33,7 @@ function currentPlacement(frozen, { manualPin, ...state }) {
 
 export function createInboxContactStageMoves({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
-  async function latest(tx, workspaceId, id) {
-    const { rows: [row] } = await tx.query(`SELECT revision,pipeline_ordinal,catalog_revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
-      FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision DESC LIMIT 1`,
-    [workspaceId, postgresRecordId(id)]);
-    if (!row) return null;
+  async function decodeRevision(workspaceId, id, row) {
     const { pipelineId, before, after, actorId, at, change } = await encryption.open(
       context(workspaceId, id, row.revision, row.pipeline_ordinal, row.catalog_revision), row);
     const previous = placement(before, pipelineId);
@@ -53,7 +49,14 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
       if ((!stageChanged && !outcomeChanged) || previous.pipelineId !== current.pipelineId
         || previous.manualPin !== current.manualPin || previous.hasPipelineTransfers !== current.hasPipelineTransfers) throw invalid();
     }
-    return { position:current, revision:Number(row.revision), ordinal:row.pipeline_ordinal };
+    return { previous, position:current, revision:Number(row.revision), ordinal:row.pipeline_ordinal, actorId, at };
+  }
+
+  async function latest(tx, workspaceId, id) {
+    const { rows: [row] } = await tx.query(`SELECT revision,pipeline_ordinal,catalog_revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
+      FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision DESC LIMIT 1`,
+    [workspaceId, postgresRecordId(id)]);
+    return row ? decodeRevision(workspaceId, id, row) : null;
   }
 
   function reconcilePlacement(current, frozen, catalog) {
@@ -92,6 +95,35 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
 
   return {
     read,
+    async reportTransitions(tx, workspaceId, frozen, catalog, budget) {
+      const id = postgresRecordId(frozen.leadId);
+      const maximumRevisions = 100;
+      const { rows } = await tx.query(`WITH sample AS MATERIALIZED (
+          SELECT revision,pg_catalog.octet_length(ciphertext) AS bytes
+          FROM crm.inbox_contact_stage_moves WHERE workspace_id=$1 AND contact_id=$2 ORDER BY revision LIMIT $3+1
+        ), room AS (SELECT count(*)<=$3 AND sum(bytes)<=$4 AS allowed FROM sample)
+        SELECT entry.revision,entry.pipeline_ordinal,entry.catalog_revision,entry.envelope_version AS version,
+          entry.key_id AS "keyId",entry.nonce,entry.tag,room.allowed,sample.bytes,
+          CASE WHEN room.allowed THEN entry.ciphertext END AS ciphertext
+        FROM sample CROSS JOIN room JOIN crm.inbox_contact_stage_moves entry
+          ON entry.workspace_id=$1 AND entry.contact_id=$2 AND entry.revision=sample.revision ORDER BY sample.revision`,
+      [workspaceId, id, maximumRevisions, Math.min(budget.bytes, 1024 * 1024)]);
+      if (rows[0] && !rows[0].allowed) throw new RequestError(422, 'O histórico comercial excede o limite deste relatório.');
+      budget.bytes -= rows.reduce((total, row) => total + row.bytes, 0);
+      let state = placement(frozen);
+      const events = [];
+      for (const row of rows) {
+        const step = await decodeRevision(workspaceId, id, row);
+        if (step.revision !== events.length + 1 || !isDeepStrictEqual({ ...state, value:state.value ?? null },
+          { ...step.previous, value:step.previous.value ?? null })) throw invalid();
+        const current = reconcilePlacement(step, frozen, catalog);
+        const from = { pipelineId:state.pipelineId, stageId:state.stageId, outcome:state.outcome, value:state.value ?? null };
+        const to = { pipelineId:current.pipelineId, stageId:current.stageId, outcome:current.outcome, value:current.value ?? null };
+        events.push({ from, to, actorId:step.actorId, at:new Date(step.at).toISOString() });
+        state = current;
+      }
+      return events;
+    },
     async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions) {
       if (!stageId(destination)) throw new RequestError(400, 'Informe uma etapa válida.');
       const stage = catalog?.stages.find(item => item.id === destination);

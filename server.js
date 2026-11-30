@@ -17,6 +17,7 @@ import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes } from './integration-oauth-routes.js';
 import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
 import { renderDashboardPdf } from './dashboard-pdf.js';
+import { createPostgresDashboardAnalysis, dashboardQuery } from './storage/postgres-commercial-dashboard.js';
 import { applySecurityHeaders } from './security-headers.js';
 import { createPublicOriginPolicy } from './public-origin.js';
 import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
@@ -500,15 +501,41 @@ const server=createServer(async(request,response)=>{
    const delivered=auth.markInvitationDelivery(invite.id,{deliveryVersion:created.deliveryVersion,...(deliveryError?{status:'failed',error:deliveryError}:{status:'sent',sentAt:Date.parse(delivery.sentAt),messageId:delivery.messageId})});
    return json(response,invitationAction?200:201,delivered);
   }
-    if(path==='/api/dashboard'&&method==='GET')return json(response,200,analytics.dashboard(Object.fromEntries(params)));
-    if(path==='/api/dashboard/export'&&method==='GET'){response.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="follow-leadz-dashboard.csv"'});return response.end(analytics.exportCsv(Object.fromEntries(params)));}
-    if(path==='/api/dashboard/export.pdf'&&method==='GET'){
-      const filters=Object.fromEntries(params),snapshot=analytics.dashboard(filters);
+    if(method==='GET'&&['/api/dashboard','/api/dashboard/export','/api/dashboard/export.pdf'].includes(path)){
+      const filters=Object.fromEntries(params);
+      let analysis=analytics,query=filters,validateAccess,dashboardTeam;
+      if(runtime.readCommercialDashboard){
+        const member=await currentMember();
+        enforceRoutePermissions({user:member,path,method,params});
+        query=dashboardQuery(member,filters);
+        const {before}=analytics.prepareResponseTiming(query);
+        const accessVersion=runtime.leadAccessVersion();
+        runtime.assertLeadAccessVersion(accessVersion);
+        const snapshot=await runtime.readCommercialDashboard({pipelineId:query.pipelineId,before},member);
+        validateAccess=async()=>{
+          await currentMember();
+          runtime.assertLeadAccessVersion(accessVersion);
+        };
+        dashboardTeam=hasPermission(member,'dashboard.view_team')?await runtime.team():[member];
+        analysis=createPostgresDashboardAnalysis({member,snapshot,team:dashboardTeam,userId:query.userId});
+      }
+      if(path==='/api/dashboard/export'){
+        const csv=analysis.exportCsv(query);
+        await validateAccess?.();
+        response.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="follow-leadz-dashboard.csv"','Cache-Control':'no-store'});
+        return response.end(csv);
+      }
+      const snapshot=analysis.dashboard(query);
+      if(path==='/api/dashboard'){
+        await validateAccess?.();
+        return json(response,200,snapshot);
+      }
       const readableChannel=['channels.view','channels.manage','inbox.view','inbox.reply'].some(cap=>hasPermission(user,cap));
       const channel=readableChannel?pool.listChannels({includeArchived:true}).find(item=>item.id===filters.channelId):null;
-      const member=hasPermission(user,'dashboard.view_team')?runtime.team().find(item=>item.id===filters.userId):{name:user.name||user.email};
+      const member=hasPermission(user,'dashboard.view_team')?(dashboardTeam??await runtime.team()).find(item=>item.id===filters.userId):{name:user.name||user.email};
       const bytes=await renderDashboardPdf(snapshot,{workspaceName:auth.getWorkspace(user.workspaceId)?.name||user.workspace?.name||'Follow Leadz CRM',filters:{...filters,channelName:channel?.name,userName:member?.name}});
-      response.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Content-Disposition':'attachment; filename="follow-leadz-dashboard.pdf"'});return response.end(bytes);
+      await validateAccess?.();
+      response.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Content-Disposition':'attachment; filename="follow-leadz-dashboard.pdf"','Cache-Control':'no-store'});return response.end(bytes);
     }
     if(path==='/api/tracking'&&method==='GET'){const details=runtime.trackingDetails();if(!hasPermission(user,'tracking.manage')){delete details.url;delete details.token;}return json(response,200,details);}
     if(path==='/api/tracking/rotate'&&method==='POST')return json(response,200,runtime.rotateCapture());

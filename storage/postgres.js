@@ -59,11 +59,12 @@ export async function withPostgresTransaction(pool, operation) {
 }
 
 /** Callers obtain the workspace from authorization or a persisted job. */
-export async function withWorkspaceTransaction(pool, workspaceId, operation) {
+export async function withWorkspaceTransaction(pool, workspaceId, operation, { readOnlySnapshot = false } = {}) {
   if (!isPostgresWorkspaceId(workspaceId)) {
     throw new TypeError('Informe um identificador de empresa válido para a transação.');
   }
   return withPostgresTransaction(pool, async tx => {
+    if (readOnlySnapshot) await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await tx.query("SELECT pg_catalog.set_config('crm.workspace_id', $1, true)", [workspaceId]);
     return operation(tx);
   });

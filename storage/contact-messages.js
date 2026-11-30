@@ -592,8 +592,10 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       return openHistoryPage(workspaceId, contactId, rows);
     },
 
-    async timingHistoryInTransaction(tx, workspaceId, id, before) {
+    async timingHistoryInTransaction(tx, workspaceId, id, before, budget) {
       const contactId = postgresRecordId(id);
+      const maxRows = budget ? Math.min(budget.rows, responseMetricRows) : responseMetricRows;
+      const maxBytes = budget ? Math.min(budget.bytes, responseMetricBytes) : responseMetricBytes;
       const { rows } = await tx.query(`WITH sample AS MATERIALIZED (
         SELECT id,created_at,pg_catalog.octet_length(ciphertext) AS bytes FROM crm.messages
         WHERE workspace_id=$1 AND contact_id=$2 AND created_at<$5::timestamptz
@@ -603,11 +605,15 @@ export function createContactMessageRepository({ pool, keyProvider, readLookupKe
       )
       SELECT message.id,message.created_at,message.direction,budget.allowed,
         message.envelope_version AS message_version,message.key_id AS message_key_id,message.nonce AS message_nonce,
-        message.tag AS message_tag,CASE WHEN budget.allowed THEN message.ciphertext END AS message_ciphertext
+        message.tag AS message_tag,CASE WHEN budget.allowed THEN message.ciphertext END AS message_ciphertext,sample.bytes
       FROM sample CROSS JOIN budget JOIN crm.messages message ON message.workspace_id=$1 AND message.id=sample.id
-      ORDER BY sample.created_at,sample.id`, [workspaceId,contactId,responseMetricRows,responseMetricBytes,before]);
+      ORDER BY sample.created_at,sample.id`, [workspaceId,contactId,maxRows,maxBytes,before]);
       if (rows[0] && !rows[0].allowed) {
         throw Object.assign(new Error('O histórico excede o limite de cálculo deste indicador.'), { status:422 });
+      }
+      if (budget) {
+        budget.rows -= rows.length;
+        budget.bytes -= rows.reduce((total, row) => total + row.bytes, 0);
       }
       return withBatchRecordEncryption(keyProvider, async timingEncryption => {
         const projected = [];

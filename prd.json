@@ -1567,6 +1567,18 @@
       "priority": 122,
       "passes": true,
       "notes": "Plano 05-09 verificado em Chromium, no restauro PostgreSQL e em revisão independente. Gatilhos e demais efeitos continuam pendentes."
+    },
+    {
+      "id": "QA-10",
+      "title": "Exibir indicadores comerciais na prévia PostgreSQL",
+      "description": "Calcular funil, origens e primeira resposta a partir do recorte autorizado de contatos de demonstração.",
+      "acceptanceCriteria": [
+        "Confirmar ganho, origem, resposta, filtros e autorização pessoal no PostgreSQL.",
+        "Conferir tela, CSV e PDF em Chromium, revalidando a carteira antes da entrega."
+      ],
+      "priority": 123,
+      "passes": true,
+      "notes": "Plano 05-10 verificado em Chromium, no corte integrado e em revisão independente. Sessões e dados de outros canais ainda precisam entrar no relatório."
     }
   ]
 }

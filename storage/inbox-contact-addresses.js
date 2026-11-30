@@ -49,7 +49,7 @@ export function createInboxContactAddresses(keyProvider) {
     const { source, actorId, createdAt, pipelineId, stageId } = evidence;
     if (!isNativeContactSource(source) || !actorId || !isLegacyActorId(actorId) || !Number.isSafeInteger(createdAt)
       || typeof pipelineId !== 'string' || typeof stageId !== 'string' || !pipelineId || !stageId) throw invalid();
-    return { pipelineId, stageId, ordinal: row.ordinal, source };
+    return { pipelineId, stageId, ordinal: row.ordinal, source, actorId, createdAt };
   }
 
   return {
@@ -69,10 +69,11 @@ export function createInboxContactAddresses(keyProvider) {
       if (!row) throw invalid();
       const initial = await origin(workspaceId, row);
       if (!initial) return null;
-      const { pipelineId, stageId, ordinal, source } = initial;
+      const { pipelineId, stageId, ordinal, source, actorId, createdAt } = initial;
       if (catalog?.pipelines[ordinal - 1]?.id !== pipelineId
         || !catalog.stages.some(stage => stage.pipelineId === pipelineId && stage.id === stageId)) throw invalid();
       return { leadId: row.id, pipelineId, stageId, outcome: 'open', lostReason: null, value: null, pinned: false,
+        actorId, createdAt,
         routingState: 'pending', routedRuleId: null, pipelineSource: source.slice('postgres:'.length),
         pipelineChannelId: source === nativeDemoContactSource ? 'demo' : null, pipelineEmailAccountId: null };
     },
