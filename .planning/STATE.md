@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 243
-  completed_plans: 242
+  total_plans: 244
+  completed_plans: 243
   percent: 99
 ---
 
@@ -20,7 +20,7 @@ progress:
 Phase: 8 of 8 (Avaliação independente e lançamento)
 Plan: 08-15 · publicação do esquema 137
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-31, 06-01 a 06-27, 07-01 a 07-36 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-32, 06-01 a 06-27, 07-01 a 07-36 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
 Last activity: 2026-11-29 — A VPS roda 368af9b com PostgreSQL 18.7 no esquema 136. O 137 passou no corte integrado, na carga de duas empresas e nas três provas do PITR em isolamento. O CI 46509245235 recusou iniciar por cobrança ou limite. A guarda da próxima publicação foi revisada e ensaiada.
 

@@ -3242,6 +3242,19 @@
       "priority": 251,
       "passes": true,
       "notes": "Plano 07-36. PITR passou três vezes na VPS. Corte e restauro HTTP locais passaram com anexos, WebAuthn, isolamento e 14 verificações de fila."
+    },
+    {
+      "id": "QA-32",
+      "title": "Provar a resposta tardia do formulário da caixa com prazo",
+      "description": "Aguardar a resposta e a execução do manipulador com o formulário fechado.",
+      "acceptanceCriteria": [
+        "Entregar a resposta 201 após Escape retirar o formulário.",
+        "Exigir resolução do manipulador original em cinco segundos.",
+        "Confirmar que a ficha permaneceu fechada."
+      ],
+      "priority": 252,
+      "passes": true,
+      "notes": "Plano 05-32. O ensaio focado PostgreSQL e Chromium terminou com código zero, incluindo SMTP e guarda de restauro."
     }
   ]
 }

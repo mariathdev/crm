@@ -1107,6 +1107,19 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     pending_url = origin + pending_path
                     routed = []
                     page.route(pending_url, lambda route: routed.append(route))
+                    page.locator('#email-create-lead-form').evaluate('''form => {
+                        const submit = form.onsubmit;
+                        window.crmClosedSubmitState = 'pending';
+                        form.onsubmit = async function (event) {
+                            try {
+                                await submit.call(this, event);
+                                window.crmClosedSubmitState = 'fulfilled';
+                            } catch (error) {
+                                window.crmClosedSubmitState = 'rejected';
+                                throw error;
+                            }
+                        };
+                    }''')
                     with page.expect_request(pending_url):
                         page.locator('#email-create-lead-submit').press('Enter')
                     assert len(routed) == 1
@@ -1115,8 +1128,9 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     assert not page.evaluate('window.crmOpenedLate')
                     with page.expect_response(pending_url) as late_result:
                         routed[0].fulfill(status=201, json={'created': True, 'lead': {'id': created_id}, 'message': {'id': oversized['id']}})
-                    late_result.value.finished()
-                    page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                    assert late_result.value.status == 201
+                    page.wait_for_function("window.crmClosedSubmitState !== 'pending'", polling=50, timeout=5000)
+                    assert page.evaluate('window.crmClosedSubmitState') == 'fulfilled'
                     assert page.evaluate('window.crmOpenedLate !== true')
                     page.unroute(pending_url)
                 sent_path,with_sent,opposed=check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)

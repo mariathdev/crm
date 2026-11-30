@@ -1339,3 +1339,6 @@ A VPS preparou 33bcc3c em imagem amd64 e conservou o 136 ativo. O CI 46509245235
 
 2026-11-29 | Fase 7, OPS-01 e CRY-01 | OPS-39 aceito
 A prova negativa requer o FATAL do PostgreSQL para alvo inalcançavel, com uma sonda SQL limitada, em vez de interpretar partida de pg_ctl como prontidao. A revisao confirmou a preservacao dos criterios positivos. Tres retestes finais na VPS passaram. No Windows, o corte com restauro HTTP, historico e anexos cifrados, importacao WebAuthn e 14 verificacoes de fila saiu com codigo zero. A jornada HTTP principal levou 220210 ms. Proxima acao. Testar a revisao final na etapa de navegacao com o guard de retorno e conferir a admissibilidade do CI do repositorio privado.
+
+2026-11-29 | Fase 5, INB-01 e IDT-02 | QA-32 aceito
+O ensaio Chromium aguardou a resolucao do manipulador de envio original depois de Escape e do HTTP 201 atrasado. A revisao fez a prova distinguir resolucao de rejeicao. Confirmou que a ficha ficou fechada e terminou com codigo zero incluindo SMTP, oposicao e guarda de retorno no destino PostgreSQL. O CI 46512478582 tambem nao iniciou por cobranca ou limite. A jornada ampla independente usa diagnostico separado de espera. Proxima acao. Conferir as regressoes amplas e a revisao publicada.
