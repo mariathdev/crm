@@ -3111,7 +3111,7 @@
       ],
       "priority": 241,
       "passes": false,
-      "notes": "Plano 08-14. Distribuição 8adf23f preparada. CI 46494525626 em andamento."
+      "notes": "Plano 08-14. O CI 46494525626 atingiu 20 minutos no teste final. Candidato novo executará todas as etapas com orçamento de 30 minutos."
     },
     {
       "id": "OPS-32",

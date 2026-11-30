@@ -22,7 +22,7 @@ Plan: 07-29 · tarefas na portabilidade individual
 
 Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-30, 06-01 a 06-27, 07-01 a 07-28 e 08-01 a 08-13 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. A prévia local 8adf23f roda o PostgreSQL 136. O Chromium confirmou o download da ficha e descartou as respostas após recolher, fechar ou iniciar outra empresa. O CI 46494525626 acompanha a revisão publicada.
+Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. A prévia local 910744b roda o PostgreSQL 136. O Chromium confirmou o download da ficha e descartou as respostas após recolher, fechar ou iniciar outra empresa. O CI 46494525626 confirmou PostgreSQL, WebAuthn e a jornada integrada, e atingiu o limite de tempo no teste final de convites.
 
 ## Próxima sessão
 
