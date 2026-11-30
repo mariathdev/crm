@@ -1460,14 +1460,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readWorkflowDrafts({ id, after }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
-            return id ? workflowDrafts.readInTransaction(tx, workspaceId, member, id)
+            return id ? workflowDrafts.readInTransaction(tx, workspaceId, member, id, workflowValidationTarget)
               : workflowDrafts.listInTransaction(tx, workspaceId, after);
           });
         },
         mutateWorkflowDraft(command, requireEditor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireEditor(tx);
-            return workflowDrafts.mutateInTransaction(tx, workspaceId, member, command);
+            return workflowDrafts.mutateInTransaction(tx, workspaceId, member, command, workflowValidationTarget);
           });
         },
         simulateWorkflowDraft(id, input, requireEditor) {
@@ -1477,10 +1477,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         runLocalWorkflow(command, requireActor) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>executeLocalWorkflow(tx,command,await requireActor(tx),undefined,requireActor));
         },
-        readLocalWorkflowWait(command,requireActor) {
+        readLocalWorkflowRun(command,requireActor) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
             const actor=await requireActor(tx);
             if(!await canReadArchivedLead(tx,actor)(command.leadId))throw new RequestError(404,'Lead indisponível para este acesso.');
+            if(command.publication){
+              const receipt=await workflowDrafts.readHttpStatusInTransaction(tx,workspaceId,actor,command);
+              const refreshed=await requireActor(tx);
+              if(refreshed.id!==actor.id || !hasPermission(refreshed,'integrations.manage') ||
+                !await canReadArchivedLead(tx,refreshed)(command.leadId)) {
+                throw new RequestError(404,'A execução está indisponível para este acesso.');
+              }
+              return receipt;
+            }
             const commandId=await workflowDrafts.latestLocalWaitCommand(tx,workspaceId,actor,command);
             return commandId ? executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true}) : null;
           });

@@ -131,8 +131,23 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
   const read = async (tx, workspaceId, id) => (await tx.query(`SELECT ${contents} ${current}
     WHERE d.workspace_id=$1 AND d.id=$2`, [workspaceId, id])).rows[0];
 
-  async function decode(workspaceId, member, row) {
-    return visibleWorkflow(member, draftView(row, decodeDetails(await open(workspaceId, row))));
+  function selectedValidationTarget(workspaceId,member,row,draft,selectPublication) {
+    if (!selectPublication || !hasPermission(member,'automations.manage') || !hasPermission(member,'integrations.manage') ||
+      row.retired || draft.trigger.type!=='manual') return null;
+    const step=admittedWorkflowHttpNode(draft.graph);
+    if (!step) return null;
+    const selected=selectPublication(Object.freeze({ workspaceId,workflowId:row.id,revision:row.revision,
+      actorId:member.id,url:step.url,signal:step.signal }));
+    return selected ? checkedWorkflowHttpDestination(selected) : null;
+  }
+
+  function present(workspaceId, member, row, draft, selectPublication) {
+    const validationHttp=selectedValidationTarget(workspaceId,member,row,draft,selectPublication);
+    return visibleWorkflow(member, draftView(row, { ...draft, ...(validationHttp && {validationHttp:true}) }));
+  }
+
+  async function decode(workspaceId, member, row, selectPublication) {
+    return present(workspaceId,member,row,decodeDetails(await open(workspaceId,row)),selectPublication);
   }
 
   async function recordHttpRun(tx,workspaceId,member,requested,step,selectPublication,reauthorizePublication) {
@@ -162,12 +177,11 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         !hasPermission(member,'integrations.manage')) return null;
       const row=await read(tx,workspaceId,intent.workflowId);
       if (!row || row.retired || row.revision!==intent.revision) return null;
-      const draft=decodeDetails(await open(workspaceId,row));
-      const step=draft.trigger.type==='manual' && admittedWorkflowHttpNode(draft.graph);
-      if (!step) return null;
-      const selected=selectPublication(Object.freeze({workspaceId,workflowId:intent.workflowId,revision:intent.revision,
-        actorId:intent.actorId,url:step.url,signal:step.signal}));
-      return selected ? checkedWorkflowHttpDestination(selected) : null;
+      return selectedValidationTarget(workspaceId,member,row,decodeDetails(await open(workspaceId,row)),selectPublication);
+    },
+    readHttpStatusInTransaction(tx,workspaceId,member,{id,leadId,version}) {
+      requireWorkflowHttp(member);
+      return httpOutbox.readLatest(tx,workspaceId,{id,leadId:postgresRecordId(leadId),revision:String(version),actorId:member.id});
     },
     async verifyRestoredRuns(tx,workspaceId) {
       return withBatchRecordEncryption(keyProvider,async records=>{
@@ -188,9 +202,9 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         }
       });
     },
-    async readInTransaction(tx, workspaceId, member, id) {
+    async readInTransaction(tx, workspaceId, member, id, selectPublication) {
       const row = await read(tx, workspaceId, id);
-      return row && !row.retired ? decode(workspaceId, member, row) : null;
+      return row && !row.retired ? decode(workspaceId, member, row, selectPublication) : null;
     },
     async simulateInTransaction(tx, workspaceId, member, id, input) {
       if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite simular automações.');
@@ -367,7 +381,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       }
       return { flows, nextAfter: rows.length > size ? page.at(-1).id : null };
     },
-    async mutateInTransaction(tx, workspaceId, member, { id = null, input, commandId, retire = false }) {
+    async mutateInTransaction(tx, workspaceId, member, { id = null, input, commandId, retire = false }, selectPublication) {
       if (!hasPermission(member, 'automations.manage')) throw new RequestError(403, 'Seu acesso não permite editar automações.');
       validateCommand({ id, input, commandId, retire });
       const fingerprint = createHash('sha256').update(JSON.stringify([id, member.id, retire,
@@ -380,7 +394,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         if (receipt.actorId !== member.id || (await open(workspaceId, receipt)).fingerprint !== fingerprint) throw conflict();
         const head = await read(tx, workspaceId, receipt.id);
         if (!head || (head.retired && !retire)) throw unavailable();
-        return decode(workspaceId, member, receipt);
+        return decode(workspaceId, member, receipt, selectPublication);
       }
       if (id) await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, id]);
       const row = id ? await read(tx, workspaceId, id) : null;
@@ -405,7 +419,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         card.keyId, card.nonce, card.tag, card.ciphertext]);
       if (row) await tx.query('UPDATE crm.operation_workflow_drafts SET current_revision=$3 WHERE workspace_id=$1 AND id=$2',
         [workspaceId, saved.id, revision]);
-      return visibleWorkflow(member, draftView(saved, decodeDetails(data)));
+      return present(workspaceId,member,saved,decodeDetails(data),selectPublication);
     }
   };
 }

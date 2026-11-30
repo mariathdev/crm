@@ -2759,8 +2759,8 @@
         "Conservar a incerteza depois de reiniciar."
       ],
       "priority": 214,
-      "passes": false,
-      "notes": "Plano 06-18 em verificação com HTTPS local."
+      "passes": true,
+      "notes": "Plano 06-18. Chromium e receptor pinado confirmaram sinal, rejeição durante o TLS e reinício."
     },
     {
       "id": "QA-24",
@@ -2772,8 +2772,21 @@
         "Descartar respostas de outra revisão, sessão ou contato."
       ],
       "priority": 215,
+      "passes": true,
+      "notes": "Plano 05-24. Chromium a 390 px confirmou foco, chave de escopo, consulta e reabertura."
+    },
+    {
+      "id": "MIG-115",
+      "title": "Vincular SMTP à caixa provisionada no PostgreSQL",
+      "description": "Preservar o vínculo da caixa, o remetente e a revisão do relay em envio e restauro.",
+      "acceptanceCriteria": [
+        "Restringir escolha da caixa e do contato pela empresa e pelo ator.",
+        "Conferir a mesma revisão do relay antes da tentativa.",
+        "Restaurar a fila com o vínculo exigido e a incerteza preservada."
+      ],
+      "priority": 216,
       "passes": false,
-      "notes": "Plano 05-24 em verificação junto ao receptor controlado."
+      "notes": "Plano 04-117 em execução para o esquema 130."
     }
   ]
 }

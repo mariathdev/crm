@@ -18,6 +18,7 @@ import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes, requireIntegrationServices } from './integration-oauth-routes.js';
+import { readWorkflowHttpValidationProfile } from './storage/workflow-http-validation-profile.js';
 import { readCalendarValidationProfile } from './storage/calendar-validation-profile.js';
 import { createSyntheticOAuthProvider, syntheticOAuthCalendarsPath } from './storage/oauth-validation-provider.js';
 import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
@@ -58,6 +59,7 @@ const conversionRelayPort = process.env.CRM_DEMO_AD_CONVERSION_RELAY_PORT;
 const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT;
 const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
 const calendarValidationFile = process.env.CRM_DEMO_CALENDAR_VALIDATION_FILE;
+const workflowValidationFile = process.env.CRM_DEMO_WORKFLOW_VALIDATION_FILE;
 const oauthValidationPort = process.env.CRM_DEMO_OAUTH_VALIDATION_PORT;
 const oauthValidationCertificate = process.env.CRM_DEMO_OAUTH_VALIDATION_CERT;
 const usesOAuthValidation = oauthValidationPort !== undefined || oauthValidationCertificate !== undefined;
@@ -93,6 +95,10 @@ if (calendarValidationFile !== undefined && (postgresSetting !== '1' || vpsValid
   || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
   throw new Error('A publicação de agenda de validação exige PostgreSQL local, WebAuthn e um domínio de teste.');
 }
+if (workflowValidationFile !== undefined && (!workflowValidationFile || postgresSetting !== '1' || vpsValidation === '1'
+  || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
+  throw new Error('A automação HTTPS de validação exige PostgreSQL local, WebAuthn e um domínio de teste.');
+}
 if (usesOAuthValidation && (!oauthValidationPort || !oauthValidationCertificate || postgresSetting !== '1'
   || vpsValidation === '1' || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
   throw new Error('A validação OAuth exige PostgreSQL local, WebAuthn e um domínio de teste.');
@@ -114,6 +120,7 @@ const conversionRelay=conversionRelayPort === undefined ? undefined
   : createSyntheticAdConversionRelay(Number(conversionRelayPort), await readFile(conversionRelayCertificate));
 const imapValidation = imapValidationFile === undefined ? undefined : await readEmailImapValidationProfile(imapValidationFile);
 const calendarValidation = calendarValidationFile === undefined ? undefined : await readCalendarValidationProfile(calendarValidationFile);
+const workflowValidation = workflowValidationFile === undefined ? undefined : await readWorkflowHttpValidationProfile(workflowValidationFile);
 const oauthValidation = usesOAuthValidation ? createSyntheticOAuthProvider({
   port: Number(oauthValidationPort), certificate: await readFile(oauthValidationCertificate), origin: originPolicy.origin
 }) : undefined;
@@ -121,7 +128,8 @@ const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
   recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
-  calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,vpsValidation:vpsValidation==='1'});
+  calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,
+  workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -817,13 +825,15 @@ const server=createServer(async(request,response)=>{
         const commandId=request.headers['idempotency-key'];
         const leadId=method==='GET' && /^[1-9][0-9]{0,15}$/.test(input.leadId??'') ? Number(input.leadId) : input.leadId;
         const revision=typeof input.version==='string'||Number.isSafeInteger(input.version)?String(input.version):'';
-        const allowedFields=method==='PATCH'?['leadId','version','commandId','restoreGeneration']:['leadId','version'];
+        const publication=method==='GET' && input.publication==='1';
+        const allowedFields=method==='PATCH'?['leadId','version','commandId','restoreGeneration']:
+          publication?['leadId','version','publication']:['leadId','version'];
         if(Object.keys(input).some(key=>!allowedFields.includes(key))||!Number.isSafeInteger(leadId)||leadId<1
           ||!(/^[1-9][0-9]{0,18}$/).test(revision)||BigInt(revision)>9223372036854775807n){
           throw new RequestError(400,'Informe o contato e a versão da automação.');
         }
         if(method==='GET'){
-          const receipt=await runtime.readLocalWorkflowWait({id,leadId,version:revision},requireViewer);
+          const receipt=await runtime.readLocalWorkflowRun({id,leadId,version:revision,publication},requireViewer);
           await requireCurrentLead(leadId);
           return json(response,200,{receipt});
         }

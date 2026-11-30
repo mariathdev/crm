@@ -23,12 +23,12 @@ import threading
 import time
 from traceback import extract_tb
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 from ad_conversion_relay_fixture import conversion_relay
 from smtp_fixture import SmtpSink
-from calendar_validation_fixture import calendar_validation_receiver
+from publication_validation_fixture import calendar_validation_receiver, workflow_validation_receiver
 from oauth_validation_fixture import oauth_validation_provider
 
 
@@ -80,6 +80,9 @@ def tls_fixture(directory, backend, hostname='localhost'):
         def do_POST(self):
             self.forward()
 
+        def do_PUT(self):
+            self.forward()
+
         def do_PATCH(self):
             self.forward()
 
@@ -125,7 +128,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -153,6 +156,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
             env['CRM_DEMO_OUTBOUND_SMTP_PORT'] = str(port)
     if calendar_profile:
         env['CRM_DEMO_CALENDAR_VALIDATION_FILE'] = str(calendar_profile)
+    if workflow_profile:
+        env['CRM_DEMO_WORKFLOW_VALIDATION_FILE'] = str(workflow_profile)
     if whatsapp_fixture:
         env['CRM_TEST_WHATSAPP_WORKSPACE'] = whatsapp_fixture
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
@@ -223,7 +228,7 @@ def api(context, origin, path, expected=200, *, data=None, method=None, request_
     response = context.request.fetch(origin + '/api' + path, method=method or ('POST' if data is not None else 'GET'),
                                      data=data, headers=headers, max_redirects=0,
                                      ignore_https_errors=True, timeout=15000)
-    assert response.status == expected, (path, response.status, expected, response.json().get('error', ''))
+    assert response.status == expected, (path, response.status, expected)
     return response.json()
 
 
@@ -1330,6 +1335,125 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, peer, crm
         print('OAuth PostgreSQL: a concessao cifrada reapareceu depois de reiniciar.')
 
 
+def check_postgres_workflow_https(origin, directory, backend, owner, peer):
+    name = 'Sinal HTTPS de validação'
+    with crm(directory, backend, origin, postgres=True):
+        workspace = api(owner, origin, '/accounts', 201, data={'name': 'Publicação HTTPS de automação'})['workspace']['id']
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+        lead_ids = [api(owner, origin, '/demo/inbound', 201, data={'address': 'validation-workflow-'+str(index),
+            'name': 'Contato sintético '+str(index), 'body': 'SYNTHETIC_WORKFLOW_REQUEST_PRIVATE'})['id'] for index in range(3)]
+        graph = {'start': 'send', 'nodes': [{'id': 'send', 'type': 'http', 'method': 'POST',
+            'url': 'https://workflow-validation.example.org/event', 'headers': {},
+            'body': '{"signal":"qualification.validation"}', 'next': 'finish'}, {'id': 'finish', 'type': 'stop'}]}
+        workflow = api(owner, origin, '/workflows', 201, command_id=str(uuid4()), data={'name': name,
+            'trigger': {'type': 'manual'}, 'graph': graph})['flow']
+        assert 'validationHttp' not in workflow
+    draft_path = '/workflows/' + workflow['id']
+    route = draft_path + '/run'
+
+    def body(lead):
+        return {'leadId': lead, 'version': workflow['version']}
+
+    def read_state(lead, expected, command):
+        query = urlencode(body(lead) | {'publication': '1'})
+        deadline = time.monotonic() + 5
+        while True:
+            receipt = api(owner, origin, route + '?' + query)['receipt']
+            if receipt == {'commandId': command, 'publicationState': expected}:
+                return
+            assert receipt and receipt['publicationState'] in ('queued', 'started') and time.monotonic() < deadline, receipt
+            time.sleep(0.05)
+
+    def open_studio(page):
+        page.set_viewport_size({'width': 390, 'height': 844})
+        page.goto(origin+'/', wait_until='commit')
+        wait_for_browser_export(page, 'openWorkflowStudio')
+        page.evaluate('async () => { await window.crmAccessReady; return window.openWorkflowStudio(); }')
+        page.get_by_role('button', name='Rascunhos', exact=True).click()
+        page.get_by_role('button', name=name, exact=True).press('Enter')
+        page.locator('.wf-trigger-title').press('Enter')
+
+    with workflow_validation_receiver(directory, workspace) as (port, certificate, records, drop_reply, wait_count, controls):
+        pause_tls, tls_started, resume_tls, tls_ready, calls = controls
+        profile = directory / 'workflow-validation.json'
+        profile.write_text(json.dumps({'actorId': 'owner', 'certificateFile': str(certificate), 'port': port,
+                                      'workflowId': workflow['id'], 'workspaceId': workspace}), encoding='utf-8')
+        profile.chmod(0o600)
+        with crm(directory, backend, origin, postgres=True, workflow_profile=profile), closing(owner.new_page()) as page:
+            assert api(owner, origin, draft_path + '?drafts=1')['flow']['validationHttp'] is True
+            open_studio(page)
+            choose = page.get_by_label('Conversa de demonstração')
+            choose.select_option(str(lead_ids[0]))
+            publish = page.get_by_role('button', name='Publicar sinal de validação', exact=True)
+            expect(publish).to_have_attribute('aria-disabled', 'false')
+            with page.expect_response(lambda r: r.url.endswith('/api' + route) and r.request.method == 'POST') as admitted:
+                publish.press('Enter')
+            assert admitted.value.status == 202
+            receipt = admitted.value.json()
+            assert receipt['publicationPending'] is True
+            command = receipt['commandId']
+            scope = json.dumps(['workflow-validation',workspace,'owner',workflow['id'],workflow['version'],str(lead_ids[0])],
+                               separators=(',',':'))
+            assert command == str(UUID(hex=sha256(scope.encode()).hexdigest()[:32]))
+            assert api(owner, origin, route, 202, data=body(lead_ids[0]), command_id=command) == receipt
+            assert wait_count(1)
+            read_state(lead_ids[0], 'confirmed', command)
+            refresh = page.get_by_role('button', name='Atualizar publicação', exact=True)
+            refresh.press('Enter')
+            state = page.locator('.wf-inspector').get_by_role('status')
+            expect(state).to_have_text('O receptor confirmou a publicação.')
+            expect(refresh).to_be_focused()
+
+            drop_reply.set()
+            choose.select_option(str(lead_ids[1]))
+            expect(publish).to_have_attribute('aria-disabled', 'false')
+            with page.expect_response(lambda r: r.url.endswith('/api' + route) and r.request.method == 'POST') as second:
+                publish.press('Enter')
+            lost = second.value.json()['commandId']
+            assert second.value.status == 202 and wait_count(2)
+            read_state(lead_ids[1], 'uncertain', lost)
+            refresh.press('Enter')
+            expect(state).to_have_text('O receptor pode ter recebido o sinal. A confirmação está pendente.')
+            expect(refresh).to_be_focused()
+
+            reopened_posts = []
+            with closing(owner.new_page()) as reopened:
+                reopened.on('request',lambda r: reopened_posts.append(r.method) if r.url.endswith('/api'+route) and r.method=='POST' else None)
+                open_studio(reopened)
+                reopened.get_by_label('Conversa de demonstração').select_option(str(lead_ids[1]))
+                expect(reopened.locator('.wf-inspector').get_by_role('status')).to_have_text(
+                    'O receptor pode ter recebido o sinal. A confirmação está pendente.')
+                expect(reopened.get_by_role('button',name='Atualizar publicação')).to_be_visible()
+            assert not reopened_posts and not wait_count(3,timeout=0.5)
+
+            api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+            peer_lead = api(owner, origin, '/demo/inbound', 201, data={'address': 'peer-workflow-verification',
+                'name': 'Contato de outra empresa', 'body': 'Entrada sintética'})['id']
+            assert api(owner, origin, route+'?'+urlencode(body(peer_lead)|{'publication':'1'})) == {'receipt':None}
+            api(owner, origin, route, 404, data=body(peer_lead), command_id=command)
+            api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+
+            revoked = str(uuid4())
+            pause_tls.set()
+            api(owner, origin, route, 202, data=body(lead_ids[2]), command_id=revoked)
+            try:
+                assert tls_started.wait(5)
+                api(owner, origin, draft_path, data={'name': name+' revisado', 'version': workflow['version']},
+                    command_id=str(uuid4()), method='PUT')
+            finally:
+                resume_tls.set()
+            assert tls_ready.wait(5)
+            read_state(lead_ids[2], 'cancelled', revoked)
+
+        with crm(directory, backend, origin, postgres=True, workflow_profile=profile):
+            read_state(lead_ids[1], 'uncertain', lost)
+            assert api(owner, origin, route, 202, data=body(lead_ids[1]), command_id=lost)['commandId'] == lost
+            assert not wait_count(3, timeout=2)
+            assert calls == [command,lost] and [row['id'] for row,_ in records] == [command,lost]
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+    print('Automação HTTPS PostgreSQL: sinal mínimo, recibo, incerteza, revogação e teclado verificados.')
+
+
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
     name = 'Espera recuperada em validação'
     label = 'Retomada confirmada'
@@ -2045,6 +2169,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, imap_link[0])
         check_postgres_oauth_validation(origin, directory, backend, owner, imap_link[0], certificate)
         check_postgres_calendar_validation(origin, directory, backend, owner, imap_link[0], certificate)
+        check_postgres_workflow_https(origin, directory, backend, owner, imap_link[0])
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:

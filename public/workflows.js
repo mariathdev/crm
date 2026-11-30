@@ -765,6 +765,8 @@ function renderTrigger() {
   if (canEditFlow() && flow.trigger.type==='manual' && plan?.connected && plan.fieldsComplete
     && plan.paths.some(canRunPath)) {
    renderLocalRun(plan,plan.paths.every(canRunPath));
+  } else if (canEditFlow() && canEffect('integrations.manage') && flow.validationHttp) {
+   renderHttpValidationRun();
   } else {
    inspector.append(make('p', 'O gatilho fica salvo no rascunho. A execução automática está pausada.', 'wf-inspector-help'));
   }
@@ -785,6 +787,82 @@ function renderTrigger() {
  }
  if (flow.trigger.type === 'manual') { const lead = selectInput([['', 'Escolha uma conversa'], ...leads.map(item => [String(item.id), item.name + (item.channel === 'demo' ? ' · teste' : '')])], ''); const run = button('Iniciar nesta conversa', async () => { if (!lead.value) return notify('Selecione uma conversa.', true); if (dirty) return notify('Salve suas alterações antes de iniciar uma execução real.', true); if (!window.confirm('Iniciar este fluxo na conversa selecionada? Os blocos poderão enviar mensagens e executar integrações.')) return; run.disabled = true; try { await api('/workflows/' + flow.id + '/run', 'POST', { leadId: Number(lead.value) }); notify('Execução iniciada. Acompanhe em Histórico.'); } catch (error) { notify(error.message, true); } finally { run.disabled = false; } }, 'wf-outline-button'); inspector.append(field('Execução manual', lead), run); }
  inspector.append(make('p', 'Fluxos novos começam como rascunho. Ative e salve quando todos os caminhos estiverem revisados.', 'wf-inspector-help'));
+}
+function renderHttpValidationRun() {
+ const runFlow=flow,revision=flow.version;
+ const owner=window.crmSessionUser?.();
+ const eligible=leads.filter(item=>item.channel==='demo' && item.created_source==='postgres:demo');
+ if(!eligible.length){
+  inspector.append(make('p','Crie uma conversa de demonstração para publicar um sinal.','wf-inspector-help'));
+  return;
+ }
+ const lead=selectInput([['','Escolha uma conversa'],...eligible.map(item=>[String(item.id),item.name])],'');
+ const status=make('p','','wf-status');
+ status.setAttribute('role','status');
+ const endpoint='/workflows/'+runFlow.id+'/run';
+ const messages={
+  queued:'Publicação na fila.',
+  started:'Publicação em andamento.',
+  confirmed:'O receptor confirmou a publicação.',
+  uncertain:'O receptor pode ter recebido o sinal. A confirmação está pendente.',
+  paused:'A publicação está pausada após a restauração.',
+  cancelled:'O envio foi cancelado antes da transmissão.'
+ };
+ let request=0,checking=false,admitted=false;
+ const run=button('Publicar sinal de validação',()=>{if(!checking&&lead.value&&flow.version===revision)void update(true);},'wf-outline-button');
+ const setBusy=value=>{
+  checking=value;
+  run.setAttribute('aria-disabled',String(checking||!lead.value||flow?.version!==revision));
+ };
+ async function update(allowPublication=false){
+  const selected=lead.value,ticket=++request;
+  const belongs=()=>{
+   const session=window.crmSessionUser?.();
+   return run.isConnected && flow===runFlow && lead.value===selected && request===ticket &&
+     session?.id===owner?.id && session?.workspaceId===owner?.workspaceId;
+  };
+  const current=()=>belongs()&&flow.version===revision;
+  if(!selected){setBusy(false);return;}
+  setBusy(true);
+  const query=new URLSearchParams({leadId:selected,version:revision,publication:'1'});
+  try{
+   const {receipt}=await api(endpoint+'?'+query);
+   if(!current())return;
+   if(receipt){
+    admitted=true;
+    status.textContent=messages[receipt.publicationState]||'Estado da publicação indisponível.';
+   }else if(allowPublication&&!admitted){
+    if(dirty){status.textContent='Salve as alterações antes de publicar.';return;}
+    if(!owner?.id||!owner.workspaceId){status.textContent='Atualize a sessão para publicar.';return;}
+    const address=JSON.stringify(['workflow-validation',owner.workspaceId,owner.id,runFlow.id,revision,selected]);
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(address));
+    const key=Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('')
+      .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/,'$1-$2-$3-$4-$5');
+    if(!current())return;
+    if(dirty){status.textContent='Salve as alterações antes de publicar.';return;}
+    await api(endpoint,'POST',{leadId:Number(selected),version:revision},{'Idempotency-Key':key});
+    if(!current())return;
+    admitted=true;
+    status.textContent=messages.queued;
+   }
+   run.textContent=admitted?'Atualizar publicação':'Publicar sinal de validação';
+  }catch(error){
+   if(current())status.textContent=error.message;
+  }finally{
+   if(belongs()){
+    if(flow.version!==revision)status.textContent='A revisão mudou. Reabra o rascunho para conferir a publicação.';
+    setBusy(false);
+   }
+  }
+ }
+ lead.onchange=()=>{
+  admitted=false;
+  status.textContent='';
+  run.textContent='Publicar sinal de validação';
+  void update();
+ };
+ setBusy(false);
+ inspector.append(field('Conversa de demonstração',lead),run,status);
 }
 function renderLocalRun({paths, condition, delay},canSchedule) {
  const runFlow = flow;

@@ -122,6 +122,15 @@ export function createWorkflowHttpOutbox(keyProvider) {
     await withBatchRecordEncryption(keyProvider,encryption=>open(encryption,workspaceId,row));
   }
 
+  async function readLatest(tx,workspaceId,{ id,revision,leadId,actorId }) {
+    const {rows:[row]}=await tx.query(`${select} AND workflow_id=$2 AND workflow_revision=$3 AND contact_id=$4 AND actor_id=$5
+      ORDER BY created_at DESC,id DESC LIMIT 1`,[workspaceId,id,revision,leadId,actorId]);
+    if(!row)return null;
+    if(!row.runPresent)throw invalid();
+    await withBatchRecordEncryption(keyProvider,encryption=>open(encryption,workspaceId,row));
+    return { commandId:row.id,publicationState:row.state };
+  }
+
   async function reconcile(tx,workspaceId,{restored=false,leaseSeconds=30}={}) {
     return withBatchRecordEncryption(keyProvider,async encryption=>{
       let after=null,paused=0,uncertain=0;
@@ -148,5 +157,5 @@ export function createWorkflowHttpOutbox(keyProvider) {
     });
   }
 
-  return {enqueue,verify,claim,maySend,finish,reconcile};
+  return {enqueue,verify,claim,maySend,finish,readLatest,reconcile};
 }
