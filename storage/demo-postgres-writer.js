@@ -118,7 +118,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputEnabled=false, workflowInbox,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -129,7 +129,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled, workflowInbox, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled:Boolean(workflowInputScope), workflowInbox, vpsValidation });
   if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
     throw new TypeError('Informe o registro de sockets de validação.');
   }
@@ -216,7 +216,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT publication_id FROM crm.operation_calendar_event_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.calendar_effect_outbox LIMIT 0');
     await holder.query('SELECT 1 FROM crm.calendar_effect_attempts LIMIT 0');
-    await holder.query('SELECT publication_id,inbound_message_id FROM crm.operation_workflow_local_runs LIMIT 0');
+    await holder.query('SELECT publication_id,inbound_message_id,webhook_wait FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT attempt_id FROM crm.workflow_http_outbox LIMIT 0');
     await holder.query('SELECT 1 FROM crm.oauth_validation_grants LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
@@ -244,7 +244,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT sale_id FROM crm.ad_conversion_intents LIMIT 0');
     await holder.query('SELECT sale_id FROM crm.ad_conversion_relay_attempts LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
-    await holder.query('SELECT inbound_message_id FROM crm.operation_workflow_local_waits LIMIT 0');
+    await holder.query('SELECT inbound_message_id,webhook_wait FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_restore_suppressions LIMIT 0');
     await holder.query('SELECT command_id,command_actor_id FROM crm.inbox_postgres_inbound LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
@@ -1235,7 +1235,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if(lead.channel!=='demo'||lead.created_source!==nativeDemoContactSource){
           throw new RequestError(409,'Escolha um contato criado na conversa de demonstração.');
         }
-        if(resume?.inbound && (lead.optedOut || lead.handoff)){
+        if((resume?.inbound || resume?.pending && resume.webhook) && (lead.optedOut || lead.handoff)){
           throw new RequestError(409,'A conversa está indisponível para o efeito da automação.');
         }
         let messageStage = lead.stage;
@@ -1267,6 +1267,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return messageId;
           }
         },resume);
+      }
+      function workflowInputConfigured(actorId, { id, version, leadId }, connectionId) {
+        return workflowInputScope?.workspaceId === workspaceId && workflowInputScope.actorId === actorId
+          && workflowInputScope.workflowId === id && String(workflowInputScope.version) === String(version)
+          && workflowInputScope.leadId === leadId && workflowInputScope.connectionId === connectionId;
       }
       function inboxFlowConfigured(actorId,id,version,type) {
         return workflowInbox?.workspaceId===workspaceId && workflowInbox.actorId===actorId
@@ -1557,12 +1562,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             workflowDrafts.simulateInTransaction(tx, workspaceId, await requireEditor(tx), id, input));
         },
         async runWorkflowInput({ workspaceId: eventWorkspace, actorId, workflowId, leadId, version, connectionId, eventId }) {
-          if (!workflowInputEnabled || eventWorkspace !== workspaceId) throw unavailableWorkflowInput();
+          const command = { id:workflowId, leadId, version };
+          if (eventWorkspace !== workspaceId || !workflowInputConfigured(actorId, command, connectionId)) {
+            throw unavailableWorkflowInput();
+          }
           await withWorkspaceTransaction(writerPool,workspaceId,async tx => {
             const actor = await auth.workspaceUser(workspaceId,actorId,tx);
             if (!hasPermission(actor,'automations.manage') || !hasPermission(actor,'integrations.manage')) throw unavailableWorkflowInput();
             const commandId = workflowInputCommandId(workspaceId,connectionId,eventId);
-            await executeLocalWorkflow(tx,{id:workflowId,leadId,version,commandId},actor,{webhook:{connectionId,eventId}});
+            await executeLocalWorkflow(tx,{...command,commandId},actor,{webhook:{connectionId,eventId}});
           });
           publishUpdate();
         },
@@ -1617,7 +1625,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 if(resume.inbound && !inboxFlowConfigured(actorId,command.id,command.version,resume.inbound.type)) {
                   throw new RequestError(409,'O perfil da automação de caixa está indisponível.');
                 }
-                return executeLocalWorkflow(tx,command,await auth.workspaceUser(workspaceId,actorId,tx),resume);
+                const actor=await auth.workspaceUser(workspaceId,actorId,tx);
+                if (resume.webhook && (!hasPermission(actor,'integrations.manage')
+                  || !workflowInputConfigured(actorId, command, resume.webhook.connectionId))) throw unavailableWorkflowInput();
+                return executeLocalWorkflow(tx,command,actor,resume);
               }));
             if(decision==='applied')publishUpdate();
             if(decision==='retry')reportWaitFailure();

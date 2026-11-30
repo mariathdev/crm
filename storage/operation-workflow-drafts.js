@@ -11,7 +11,7 @@ import { createRecordEncryption, withBatchRecordEncryption } from './record-encr
 import { postgresRecordId } from './postgres.js';
 import { readSavedReplyReferences } from './operation-saved-replies.js';
 import { createOperationWorkflowLocalWaits } from './operation-workflow-local-waits.js';
-import { workflowInputCommandId } from './workflow-input-validation-profile.js';
+import { isWorkflowInputEvidence, workflowInputCommandId } from './workflow-input-validation-profile.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const expectedFields = ['name', 'graph', 'trigger', 'enabled', 'version'];
@@ -23,7 +23,7 @@ const summary = `${common},r.summary_key_id AS "keyId",r.summary_nonce AS nonce,
 const runColumns=`workflow_id AS id,workflow_revision::text AS revision,contact_id::text AS "leadId",
   actor_user_id AS "actorId",command_id AS "commandId",envelope_version AS version,label_revision::text AS "labelRevision",
   stage_step AS "stageStep",stage_revision::text AS "stageRevision",wait_command_id AS "waitCommandId",
-  message_id::text AS "messageId",inbound_message_id::text AS "inboundMessageId",publication_id AS "publicationId",key_id AS "keyId",nonce,tag,ciphertext`;
+  message_id::text AS "messageId",inbound_message_id::text AS "inboundMessageId",webhook_wait AS "webhookWait",publication_id AS "publicationId",key_id AS "keyId",nonce,tag,ciphertext`;
 const joined = `FROM crm.operation_workflow_drafts d JOIN crm.operation_workflow_draft_revisions r
   ON r.workspace_id=d.workspace_id AND r.workflow_id=d.id`;
 const current = `${joined} AND r.revision=d.current_revision`;
@@ -100,10 +100,10 @@ function draftView(row, fields) {
     version: Number.isSafeInteger(revision) ? revision : row.revision };
 }
 
-function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId, labelRevision, stageStep, stageRevision, waitCommandId, messageId, publicationId, inboundMessageId }) {
+function localRunContext(workspaceId, { commandId, id, revision, leadId, actorId, labelRevision, stageStep, stageRevision, waitCommandId, messageId, publicationId, inboundMessageId, webhookWait }) {
   return { workspaceId, purpose: 'operation-workflow-local-run',
     recordId: JSON.stringify([commandId, id, revision, leadId, actorId, labelRevision, ...(stageStep ? [stageRevision] : []),
-      ...(waitCommandId ? [{waitCommandId}] : []), ...(messageId ? [{messageId}] : []), ...(publicationId ? [{publicationId}] : []), ...(inboundMessageId ? [{inboundMessageId}] : [])]) };
+      ...(waitCommandId ? [{waitCommandId}] : []), ...(messageId ? [{messageId}] : []), ...(publicationId ? [{publicationId}] : []), ...(inboundMessageId ? [{inboundMessageId}] : []), ...(webhookWait ? [{webhookWait}] : [])]) };
 }
 
 function requireLocalEffects(member, { tags, stage, message }) {
@@ -131,9 +131,8 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
   const open = (workspaceId, row) => encryption.open(context(workspaceId, row, 'operation-workflow-draft'), row);
   async function openRun(records, workspaceId, row) {
     const { webhook, inbound, ...result } = await records.open(localRunContext(workspaceId, row), row);
-    if (webhook !== undefined && (!webhook || Object.keys(webhook).length !== 2 || !uuid.test(webhook.connectionId ?? '')
-      || !uuid.test(webhook.eventId ?? '') || workflowInputCommandId(workspaceId, webhook.connectionId, webhook.eventId) !== row.commandId
-      || row.waitCommandId || row.publicationId)) throw invalid();
+    if (webhook === undefined ? row.webhookWait : (!isWorkflowInputEvidence(workspaceId,row.commandId,webhook)
+      || Boolean(row.waitCommandId)!==row.webhookWait || row.publicationId)) throw invalid();
     if (row.inboundMessageId ? (!inbound || Object.keys(inbound).length!==2 || !['first','keyword'].includes(inbound.type)
       || inbound.messageId!==row.inboundMessageId || webhook
       || workflowInputCommandId(workspaceId,'inbox:'+row.id,row.inboundMessageId)!==row.commandId) : inbound!==undefined) throw invalid();
@@ -207,10 +206,11 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
             ORDER BY command_id LIMIT 64`,[workspaceId,after]);
           for(const row of rows){
             if(!row.publicationPresent)throw invalid();
-            const {inbound}=await openRun(records,workspaceId,row);
+            const {inbound,webhook}=await openRun(records,workspaceId,row);
             if(row.waitCommandId){
               const wait=await waits.read(tx,workspaceId,row.waitCommandId);
-              if(wait?.state!=='applied' || !isDeepStrictEqual(wait.inbound,inbound))throw invalid();
+              if(wait?.state!=='applied' || !isDeepStrictEqual(wait.inbound,inbound)
+                || !isDeepStrictEqual(wait.webhook,webhook))throw invalid();
             }
           }
           if(rows.length<64)return;
@@ -258,7 +258,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         [JSON.stringify(['operation-workflow-local-run', workspaceId, commandId])]);
       const wait = await waits.read(tx, workspaceId, commandId);
       if (!wait || wait.id !== id || wait.leadId !== postgresRecordId(leadId) || wait.actorId !== member.id
-        || Boolean(wait.inbound)!==Boolean(authorizeInbox)) throw unavailable();
+        || wait.webhook || Boolean(wait.inbound)!==Boolean(authorizeInbox)) throw unavailable();
       if (wait.inbound && !await authorizeInbox(wait)) throw unavailable();
       if (wait.revision !== version) throw new RequestError(409, 'A revisão desta espera mudou. Confira o histórico.');
       requireLocalEffects(member, wait);
@@ -300,7 +300,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         if(saved.waitCommandId){
           const evidence=await waits.read(tx,workspaceId,saved.waitCommandId);
           if(evidence?.state!=='applied'||Object.keys(requested).some(key=>evidence[key]!==requested[key])
-            ||!isDeepStrictEqual(evidence.inbound,receipt.inbound)
+            ||!isDeepStrictEqual(evidence.inbound,receipt.inbound)||!isDeepStrictEqual(evidence.webhook,receipt.webhook)
             ||!waitCoversEffects(evidence,{tags:saved.labelRevision!==null,stage:saved.stageStep,message:saved.messageId!==null}))throw invalid();
         }
         return { commandId, ...receipt.result };
@@ -308,7 +308,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       const waiting=pending??await waits.read(tx,workspaceId,commandId);
       if(waiting){
         if(Object.keys(requested).some(key=>waiting[key]!==requested[key]))throw conflict();
-        if(webhook||!isDeepStrictEqual(waiting.inbound,inbound))throw conflict();
+        if(!isDeepStrictEqual(waiting.webhook,webhook)||!isDeepStrictEqual(waiting.inbound,inbound))throw conflict();
         if(!pending)requireLocalEffects(member,waiting);
         if(waiting.state==='blocked'&&!pending)return {commandId,blocked:true,completedAt:new Date(Number(waiting.closedAt)).toISOString()};
         if(waiting.state!=='pending')throw invalid();
@@ -330,12 +330,14 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       validateGraph(draft.graph);
       if (!plan.fieldsComplete) throw new RequestError(400, 'Confira os campos dos blocos do fluxo.');
       const { condition, delay, paths } = plan;
-      if (webhook && delay !== null) throw new RequestError(409, 'O gatilho de validação usa somente etapas imediatas.');
       const queueRights = { tags: paths.some(path => path.tags), stage: paths.some(path => path.stage),
         message: paths.some(path => path.message) };
       if(delay!==null&&!pending){
+        if (webhook && (lead.optedOut || lead.handoff)) {
+          throw new RequestError(409, 'A conversa está indisponível para o efeito da automação.');
+        }
         requireLocalEffects(member,queueRights);
-        const wait=await waits.enqueue(tx,workspaceId,requested,{...queueRights,branching:Boolean(condition),seconds:delay,inbound},Date.now());
+        const wait=await waits.enqueue(tx,workspaceId,requested,{...queueRights,branching:Boolean(condition),seconds:delay,inbound,webhook},Date.now());
         return waitResult(wait);
       }
       if(pending&&(delay===null||pending.branching!==Boolean(condition)||pending.tags!==queueRights.tags||pending.stage!==queueRights.stage
@@ -368,15 +370,16 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       const result = { tagSteps, completedAt: new Date().toISOString(), ...(stageStep && {stageChanged:stageRevision!==null}),
         ...(messageId && {messageId:Number(messageId)}) };
       const waitCommandId=pending ? commandId : null;
+      const webhookWait=Boolean(pending && webhook);
       const sealed = await encryption.seal(localRunContext(workspaceId,
-        { ...requested, labelRevision, stageStep, stageRevision,waitCommandId,messageId,inboundMessageId:inbound?.messageId }),
+        { ...requested, labelRevision, stageStep, stageRevision,waitCommandId,messageId,inboundMessageId:inbound?.messageId,webhookWait }),
         { ...result, ...(webhook && {webhook}), ...(inbound && {inbound}) });
       await tx.query(`INSERT INTO crm.operation_workflow_local_runs
         (workspace_id,command_id,workflow_id,workflow_revision,contact_id,label_revision,actor_user_id,envelope_version,key_id,nonce,tag,ciphertext,
-          stage_step,stage_revision,wait_command_id,message_id,inbound_message_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, [workspaceId, commandId, id, requested.revision,
+          stage_step,stage_revision,wait_command_id,message_id,inbound_message_id,webhook_wait)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`, [workspaceId, commandId, id, requested.revision,
         requested.leadId, labelRevision, member.id, sealed.version, sealed.keyId, sealed.nonce, sealed.tag, sealed.ciphertext,
-        stageStep,stageRevision,waitCommandId,messageId,inbound?.messageId??null]);
+        stageStep,stageRevision,waitCommandId,messageId,inbound?.messageId??null,webhookWait]);
       return { commandId, ...result };
     },
     async processLocalWaitInTransaction(tx,workspaceId,run) {
@@ -389,7 +392,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         pending=await waits.open(workspaceId,reserved);
         await waits.assertResume(tx,workspaceId,pending);
         await run({id:pending.id,leadId:Number(pending.leadId),version:pending.revision,commandId:pending.commandId},
-          pending.actorId,{pending,inbound:pending.inbound});
+          pending.actorId,{pending,inbound:pending.inbound,webhook:pending.webhook});
         await waits.resolve(tx,workspaceId,pending,'applied',Math.max(now,Date.now()));
         await tx.query('SET CONSTRAINTS ALL IMMEDIATE');
         decision='applied';

@@ -1631,6 +1631,19 @@ def check_postgres_workflow_https(origin, directory, backend, owner, peer):
     print('Automação HTTPS PostgreSQL: sinal mínimo, recibo, incerteza, revogação e teclado verificados.')
 
 
+def submit_workflow_input(endpoint,tls,path,body,key,scope,timestamp=None,signed_body=None):
+    timestamp = str(int(time.time()*1000)) if timestamp is None else timestamp
+    bound = ['crm-workflow-input-v1', scope['connectionId'], scope['workspaceId'], scope['workflowId'],
+             scope['actorId'], scope['version'], scope['leadId'], timestamp]
+    signed = json.dumps(bound,separators=(',', ':')).encode() + b'\n' + (body if signed_body is None else signed_body)
+    credentials = {'Content-Type':'application/json','X-Crm-Event-Timestamp':timestamp,
+                   'X-Crm-Event-Signature':hmac_digest(key, signed, 'sha256').hex()}
+    with closing(HTTPSConnection(endpoint.hostname,endpoint.port,context=tls,timeout=8)) as provider:
+        provider.request('POST',path,body=body,headers=credentials)
+        response = provider.getresponse()
+        return response.status, response.read()
+
+
 def check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, peer):
     marker = 'SYNTHETIC_WORKFLOW_INPUT_PERSISTED'
     secret = secrets.token_bytes(32)
@@ -1669,16 +1682,7 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
             json.dump(config, private_profile)
 
     def deliver(body=payload, *, sent_to=path, timestamp=None, key=secret, scope=config, signed_body=None):
-        timestamp = str(int(time.time()*1000)) if timestamp is None else timestamp
-        bound = ['crm-workflow-input-v1', scope['connectionId'], scope['workspaceId'], scope['workflowId'],
-                 scope['actorId'], scope['version'], scope['leadId'], timestamp]
-        signed = json.dumps(bound,separators=(',', ':')).encode() + b'\n' + (body if signed_body is None else signed_body)
-        credentials = {'Content-Type':'application/json','X-Crm-Event-Timestamp':timestamp,
-                       'X-Crm-Event-Signature':hmac_digest(key, signed, 'sha256').hex()}
-        with closing(HTTPSConnection(endpoint.hostname,endpoint.port,context=tls,timeout=8)) as provider:
-            provider.request('POST',sent_to,body=body,headers=credentials)
-            response = provider.getresponse()
-            return response.status, response.read()
+        return submit_workflow_input(endpoint,tls,sent_to,body,key,scope,timestamp,signed_body)
 
     def matching_messages():
         items = api(owner, origin, '/leads/'+str(lead))['messages']
@@ -1727,6 +1731,95 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
     profile.unlink()
     print('Entrada HTTPS PostgreSQL: assinatura, escopo, concorrência, reinício e revogação verificados.')
     return workspace, delegated, recipient_password
+
+
+def check_postgres_workflow_input_waits(origin,directory,backend,owner,certificate,environment,input_scope):
+    marker='SYNTHETIC_WEBHOOK_WAIT_EFFECT'
+    workspace,delegated,_=input_scope
+    member_path='/team/'+delegated['id']
+    rights=delegated['permissions']+['automations.manage','integrations.manage','inbox.reply','leads.view_all']
+    secret=secrets.token_bytes(32)
+    connection_id=str(uuid4())
+    tls=ssl.create_default_context(cadata=certificate)
+    endpoint=urlsplit(origin)
+    path='/workflow-events/'+connection_id
+    profile=directory/'validation-webhook-waits.json'
+
+    def draft(name,seconds):
+        return api(owner,origin,'/workflows',201,command_id=str(uuid4()),data={
+            'name':name,'trigger':{'type':'webhook'},'graph':{'start':'pause','nodes':[
+                {'id':'pause','type':'delay','seconds':seconds,'next':'reply'},
+                {'id':'reply','type':'message','body':marker}]}})['flow']
+
+    def configure(flow):
+        settings.update(version=flow['version'],workflowId=flow['id'])
+        opened=os.open(profile,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+        with os.fdopen(opened,'w',encoding='utf-8') as file:
+            json.dump(settings,file)
+
+    def deliver(event):
+        body=json.dumps({'eventId':event},separators=(',',':')).encode()
+        return submit_workflow_input(endpoint,tls,path,body,secret,settings)[0]
+
+    def effects():
+        return [item['id'] for item in api(owner,origin,'/leads/'+str(lead))['messages'] if item.get('body')==marker]
+
+    with crm(directory,backend,origin,postgres=True):
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        lead=api(owner,origin,'/demo/inbound',201,command_id=str(uuid4()),data={
+            'address':'webhook-wait-lead','name':'Contato da espera HTTPS','body':'Entrada de validação'})['id']
+        short,held=draft('Espera HTTPS',6),draft('Espera HTTPS para recuperar',3600)
+        api(owner,origin,member_path,method='PATCH',data={'permissions':rights})
+    settings={'actorId':delegated['id'],'connectionId':connection_id,'leadId':lead,'secret':secret.hex(),'workspaceId':workspace}
+    configure(short)
+    options={'postgres':True,'workflow_input_profile':profile}
+    applied,blocked,paused=(str(uuid4()) for _ in range(3))
+    with crm(directory,backend,origin,**options):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assert list(executor.map(deliver,[applied,applied]))==[202,202]
+        assert not effects()
+    with crm(directory,backend,origin,**options):
+        deadline=time.monotonic()+15
+        result=effects()
+        while time.monotonic()<deadline and not (result:=effects()):
+            time.sleep(.15)
+        assert len(result)==1
+        assert deliver(applied)==202 and effects()==result
+        assert deliver(blocked)==202
+        api(owner,origin,member_path,method='PATCH',
+            data={'permissions':[permission for permission in rights if permission!='integrations.manage']})
+        assert deliver(blocked)==404
+    with crm(directory,backend,origin,**options):
+        time.sleep(7)
+        assert effects()==result
+        api(owner,origin,member_path,method='PATCH',data={'permissions':rights})
+        assert deliver(blocked)==202 and effects()==result
+    settings['actorId']='owner'
+    configure(held)
+    with crm(directory,backend,origin,**options):
+        assert deliver(paused)==202
+        assert deliver(paused)==202
+        manual='/workflows/'+held['id']+'/run?'+urlencode({'leadId':lead,'version':held['version']})
+        assert api(owner,origin,manual)['receipt'] is None
+        assert api(owner,origin,manual+'&inboxWait=1')['receipt'] is None
+        api(owner,origin,member_path,method='PATCH',data={'permissions':delegated['permissions']})
+        api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
+
+    with TemporaryDirectory(prefix='crm-webhook-wait-copy-') as copy:
+        config=write_fixture_database_configuration(directory,Path(copy),'crm_webhook_waits_fixture')
+        print('PostgreSQL: espera HTTPS pronta para preparar a cópia.',flush=True)
+        wait_for_fixture_database(config)
+        prepared=subprocess.run(['node','server.js','--prepare-restored-auth'],cwd=ROOT,
+                                env={**environment,'DATA_DIR':copy},capture_output=True,check=True)
+        assert json.loads(prepared.stdout)['authenticationPrepared'] is True
+    with TemporaryDirectory(prefix='crm-webhook-wait-damaged-') as copy:
+        config=write_fixture_database_configuration(directory,Path(copy),'crm_webhook_waits_damaged')
+        wait_for_fixture_database(config)
+        rejected=subprocess.run(['node','server.js','--prepare-restored-auth'],cwd=ROOT,
+                                env={**environment,'DATA_DIR':copy},capture_output=True,check=False)
+        assert rejected.returncode==1 and rejected.stderr.strip()==b'RECORD_ENVELOPE_INVALID'
+    profile.unlink()
+    print('PostgreSQL: entrega HTTPS preservou um efeito, a revogação e a pausa na cópia.',flush=True)
 
 
 def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input_scope):
@@ -2816,6 +2909,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_workflow_https(origin, directory, backend, owner, imap_link[0])
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         input_scope = check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
+        check_postgres_workflow_input_waits(origin,directory,backend,owner,certificate,environment,input_scope)
         check_postgres_workflow_inbox(origin, directory, backend, owner, imap_link[0], input_scope)
         check_postgres_workflow_inbox_waits(origin, directory, backend, owner, input_scope[0])
         check_postgres_inbox_wait_resume(origin, directory, backend, owner, page, environment, new_password, input_scope[0], imap_link[0])

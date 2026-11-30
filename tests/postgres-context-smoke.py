@@ -275,6 +275,37 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run(*psql,"-d","postgres","-c",f"CREATE DATABASE {target} TEMPLATE crm_fixture")
         run(*psql,"-d","postgres","-c",f"REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime")
 
+    def copy_webhook_waits():
+        for target in ('crm_webhook_waits_fixture','crm_webhook_waits_damaged'):
+            run(*psql,'-d','postgres','-c',f'CREATE DATABASE {target} TEMPLATE crm_fixture')
+            run(*psql,'-d','postgres','-c',f'REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime')
+        run(*psql,'-d','crm_webhook_waits_damaged','-c',
+            "UPDATE crm.operation_workflow_local_waits SET webhook_wait=false WHERE webhook_wait AND state='pending'")
+
+    def verify_webhook_wait_copy():
+        target='crm_webhook_waits_fixture'
+        evidence=run(*psql,'-d',target,'-qAt','-c',"""
+          SET ROLE crm_backup;
+          SELECT wait.state,count(*),count(held.command_id),count(result.command_id)
+          FROM crm.operation_workflow_local_waits wait
+          LEFT JOIN crm.workflow_wait_restore_holds held ON held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id
+          LEFT JOIN crm.operation_workflow_local_runs result ON result.workspace_id=wait.workspace_id
+            AND result.wait_command_id=wait.command_id AND result.webhook_wait
+          WHERE wait.webhook_wait
+          GROUP BY wait.state ORDER BY wait.state
+        """,stdout=subprocess.PIPE,text=True).stdout.splitlines()
+        if evidence != ['applied|1|0|1','blocked|1|0|0','pending|1|1|0']:
+            raise RuntimeError('O restauro da espera HTTPS diverge dos efeitos, da revogação e da pausa esperados.')
+        try:
+            run(*psql,'-d',target,'-c',
+                'UPDATE crm.operation_workflow_local_runs SET webhook_wait=false WHERE webhook_wait',capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if b'operation_workflow_run_webhook_fk' not in failure.stderr:
+                raise
+        else:
+            raise RuntimeError('O resultado aceitou perder a origem HTTPS da espera.')
+        print('PostgreSQL: cópia HTTPS conservou a origem do resultado e da espera pendente.',flush=True)
+
     def verify_queue_pulse():
         sql = (ROOT / "deploy" / "postgres-queue-pulse.sql").read_bytes()
         result = run(*psql, "-d", "crm_fixture", "-qAt", stdout=subprocess.PIPE, input=sql).stdout
@@ -2282,7 +2313,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser"],
                               "PostgreSQL: autenticação pronta para cópia antes do aceite.", copy_auth_before_recovery, env=environment,
                               after=("PostgreSQL: fila de saída pronta para cópia antes da confirmação.", copy_outbound_before_ack),
-                              extra=(("PostgreSQL: espera da caixa pronta para confirmação na cópia.",copy_inbox_wait_for_resume),))
+                              extra=(("PostgreSQL: espera da caixa pronta para confirmação na cópia.",copy_inbox_wait_for_resume),
+                                     ("PostgreSQL: espera HTTPS pronta para preparar a cópia.",copy_webhook_waits)))
+            verify_webhook_wait_copy()
             restore_auth_mail()
             restore_outbound_mail()
             verify_conversion_intent_copy()

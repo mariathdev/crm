@@ -14,6 +14,13 @@ export function workflowInputCommandId(workspaceId, connectionId, eventId) {
     ((parseInt(digest[16], 16) & 3) | 8).toString(16) + digest.slice(17, 20), digest.slice(20, 32)].join('-');
 }
 
+export function isWorkflowInputEvidence(workspaceId, commandId, evidence) {
+  return evidence !== null && typeof evidence === 'object' && Object.keys(evidence).length === 2
+    && typeof evidence.connectionId === 'string' && uuid.test(evidence.connectionId)
+    && typeof evidence.eventId === 'string' && uuid.test(evidence.eventId)
+    && workflowInputCommandId(workspaceId, evidence.connectionId, evidence.eventId) === commandId;
+}
+
 export async function readWorkflowInputValidationProfile(path) {
   const { actorId, connectionId, leadId, version, workflowId, workspaceId, secret, ...other } =
     await readPrivateValidationSettings(path) ?? {};
@@ -30,6 +37,7 @@ export async function readWorkflowInputValidationProfile(path) {
   return {
     pathname: '/workflow-events/' + connectionId,
     workspaceId,
+    scope,
     verify(timestamp, signature, body, now = Date.now()) {
       if (!Array.isArray(timestamp) || timestamp.length !== 1 || !/^\d{13}$/.test(timestamp[0])
         || Math.abs(now - Number(timestamp[0])) > maxClockSkewMs || !Array.isArray(signature)

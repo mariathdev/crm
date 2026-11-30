@@ -1,11 +1,11 @@
 import { createRecordEncryption } from './record-encryption.js';
 import { RequestError } from '../server-utils.js';
 import { isDeepStrictEqual } from 'node:util';
-import { workflowInputCommandId } from './workflow-input-validation-profile.js';
+import { isWorkflowInputEvidence, workflowInputCommandId } from './workflow-input-validation-profile.js';
 
 const fields = `command_id AS "commandId",workflow_id AS id,workflow_revision::text AS revision,
   contact_id::text AS "leadId",actor_user_id AS "actorId",queued_at::text AS "queuedAt",due_at::text AS "dueAt",
-  inbound_message_id::text AS "inboundMessageId",state,closed_at::text AS "closedAt",attempt_count AS "attemptCount",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
+  inbound_message_id::text AS "inboundMessageId",webhook_wait AS "webhookWait",state,closed_at::text AS "closedAt",attempt_count AS "attemptCount",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
 const restoreGeneration = `(SELECT held.generation::text FROM crm.workflow_wait_restore_holds held
   WHERE held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id)`;
 const restoredHold = `EXISTS (SELECT 1 FROM crm.workflow_wait_restore_holds held
@@ -15,18 +15,18 @@ const restoredHold = `EXISTS (SELECT 1 FROM crm.workflow_wait_restore_holds held
 const invalid = () => Object.assign(new Error('A espera da automação diverge dos dados autenticados.'), {
   code:'WORKFLOW_LOCAL_WAIT_INVALID'
 });
-const scope = (workspaceId,{commandId,id,revision,leadId,actorId,queuedAt,dueAt,state,closedAt,inboundMessageId}) => ({
+const scope = (workspaceId,{commandId,id,revision,leadId,actorId,queuedAt,dueAt,state,closedAt,inboundMessageId,webhookWait}) => ({
   workspaceId,purpose:'operation-workflow-local-wait',
   recordId:JSON.stringify([commandId,id,revision,leadId,actorId,queuedAt,dueAt,state,closedAt,
-    ...(inboundMessageId ? [{inboundMessageId}] : [])])
+    ...(inboundMessageId ? [{inboundMessageId}] : []), ...(webhookWait ? [{webhookWait}] : [])])
 });
-const waitDetails = ({ tags, stage, branching, message, inbound }) => ({
+const waitDetails = ({ tags, stage, branching, message, inbound, webhook }) => ({
   ...(message ? {version:3,tags,stage,branching,message:true} : {version:branching?2:1,tags,stage}),
-  ...(inbound && {inboundType:inbound.type})
+  ...(inbound && {inboundType:inbound.type}), ...(webhook && {webhook})
 });
 const resumeScope = (workspaceId, commandId, generation) => ({ workspaceId, purpose:'operation-workflow-wait-resume',
   recordId:JSON.stringify([commandId,generation]) });
-const resumeDetails = ({ id, revision, leadId, actorId, inbound }) => ({ id, revision, leadId, actorId, ...(inbound&&{inbound}) });
+const resumeDetails = ({ id, revision, leadId, actorId, inbound, webhook }) => ({ id, revision, leadId, actorId, ...(inbound&&{inbound}), ...(webhook&&{webhook}) });
 const resumeUnavailable = () => new RequestError(409,'A pausa mudou. Confira a espera antes de retomar.');
 
 export function createOperationWorkflowLocalWaits(keyProvider) {
@@ -38,13 +38,15 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
     const message=value.version===3;
     const branching=message?value.branching:value.version===2;
     const inbound=row.inboundMessageId ? {messageId:row.inboundMessageId,type:value.inboundType} : undefined;
+    const webhook=value.webhook;
     if(![1,2,3].includes(value.version)||typeof value.tags!=='boolean'||typeof value.stage!=='boolean'
-      ||Object.keys(value).length!==(message?5:3)+(inbound?1:0)||message&&(value.message!==true||typeof branching!=='boolean')
+      ||Object.keys(value).length!==(message?5:3)+(inbound?1:0)+(row.webhookWait?1:0)||message&&(value.message!==true||typeof branching!=='boolean')
       ||(inbound ? !['first','keyword'].includes(inbound.type)
         || workflowInputCommandId(workspaceId,'inbox:'+row.id,inbound.messageId)!==row.commandId : value.inboundType!==undefined)
+      ||(row.webhookWait ? inbound || !isWorkflowInputEvidence(workspaceId,row.commandId,webhook) : webhook!==undefined)
       ||!(value.tags||value.stage||message)
       ||!Number.isSafeInteger(Number(row.dueAt))||!['pending','applied','blocked'].includes(row.state))throw invalid();
-    return { ...row,tags:value.tags,stage:value.stage,branching,message,...(inbound&&{inbound}) };
+    return { ...row,tags:value.tags,stage:value.stage,branching,message,...(inbound&&{inbound}),...(webhook&&{webhook}) };
   }
 
   async function readResume(tx, workspaceId, { commandId, generation }) {
@@ -98,11 +100,12 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
     },
     async latestCommand(tx,workspaceId,{id,revision,leadId,actorId,inboxWait=false}) {
       const {rows:[row]}=await tx.query(`SELECT command_id FROM crm.operation_workflow_local_waits
-        WHERE workspace_id=$1 AND workflow_id=$2 AND workflow_revision=$3 AND contact_id=$4 AND actor_user_id=$5 AND (inbound_message_id IS NOT NULL)=$6
+        WHERE workspace_id=$1 AND workflow_id=$2 AND workflow_revision=$3 AND contact_id=$4 AND actor_user_id=$5
+          AND (inbound_message_id IS NOT NULL)=$6 AND NOT webhook_wait
         ORDER BY queued_at DESC,command_id DESC LIMIT 1`,[workspaceId,id,revision,leadId,actorId,inboxWait]);
       return row?.command_id??null;
     },
-    async enqueue(tx,workspaceId,requested,{tags,stage,branching=false,message=false,seconds,inbound},now) {
+    async enqueue(tx,workspaceId,requested,{tags,stage,branching=false,message=false,seconds,inbound,webhook},now) {
       if(!Number.isSafeInteger(seconds)||seconds<1||seconds>604800||typeof tags!=='boolean'||typeof stage!=='boolean'
         ||typeof message!=='boolean'||!(tags||stage||message))throw invalid();
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
@@ -116,13 +119,13 @@ export function createOperationWorkflowLocalWaits(keyProvider) {
           ||Number(active.dueAt)-Number(active.queuedAt)!==seconds*1000)throw invalid();
         throw new RequestError(409,'Esta conversa já tem uma espera pendente nesta revisão do fluxo.');
       }
-      const row={...requested,inboundMessageId:inbound?.messageId??null,queuedAt:String(now),dueAt:String(now+seconds*1000),state:'pending',closedAt:null};
-      const {version,keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),waitDetails({tags,stage,branching,message,inbound}));
+      const row={...requested,inboundMessageId:inbound?.messageId??null,webhookWait:Boolean(webhook),queuedAt:String(now),dueAt:String(now+seconds*1000),state:'pending',closedAt:null};
+      const {version,keyId,nonce,tag,ciphertext}=await encryption.seal(scope(workspaceId,row),waitDetails({tags,stage,branching,message,inbound,webhook}));
       await tx.query(`INSERT INTO crm.operation_workflow_local_waits
         (workspace_id,command_id,workflow_id,workflow_revision,contact_id,actor_user_id,queued_at,due_at,state,
-          envelope_version,key_id,nonce,tag,ciphertext,inbound_message_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11,$12,$13,$14)`,
-      [workspaceId,row.commandId,row.id,row.revision,row.leadId,row.actorId,row.queuedAt,row.dueAt,version,keyId,nonce,tag,ciphertext,row.inboundMessageId]);
+          envelope_version,key_id,nonce,tag,ciphertext,inbound_message_id,webhook_wait)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11,$12,$13,$14,$15)`,
+      [workspaceId,row.commandId,row.id,row.revision,row.leadId,row.actorId,row.queuedAt,row.dueAt,version,keyId,nonce,tag,ciphertext,row.inboundMessageId,row.webhookWait]);
       return row;
     },
     async claim(tx,workspaceId,now) {

@@ -152,7 +152,7 @@ const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
   recoveryRelay:authRelay?.recovery,outboundRelay,provisionedOutbound,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
   calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,
-  workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,workflowInputEnabled:Boolean(workflowInput),workflowInbox,vpsValidation:vpsValidation==='1'});
+  workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,workflowInputScope:workflowInput?.scope,workflowInbox,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');

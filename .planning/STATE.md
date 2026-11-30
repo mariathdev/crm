@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 225
-  completed_plans: 224
+  total_plans: 227
+  completed_plans: 225
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-26 · espera pelo webhook assinado
+Plan: 06-27 · confirmação da espera do webhook restaurado
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-27, 06-01 a 06-25, 07-01 a 07-26 e 08-01 a 08-12 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-27, 06-01 a 06-26, 07-01 a 07-26 e 08-01 a 08-12 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — A interface confirmou por teclado a geração restaurada no PostgreSQL 135 e descartou uma leitura antiga. A VPS roda o esquema 132 aprovado.
+Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou espera do webhook assinado, efeito único, revogação e cópia autenticada. A VPS roda o esquema 132 aprovado.
 
 ## Próxima sessão
 

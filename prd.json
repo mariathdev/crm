@@ -3006,8 +3006,34 @@
         "Preservar a pausa e o vínculo na cópia PostgreSQL."
       ],
       "priority": 233,
+      "passes": true,
+      "notes": "Plano 06-26. Entrega assinada, espera PostgreSQL 136, efeito único, revogação e cópia autenticada verificados."
+    },
+    {
+      "id": "REL-14",
+      "title": "Atualizar a VPS com as esperas da caixa no PostgreSQL",
+      "description": "Promover a revisão conferida para a homologação HTTPS no esquema 135.",
+      "acceptanceCriteria": [
+        "Validar a revisão e a imagem do CI antes de mudar a VPS.",
+        "Conservar o backup anterior e verificar as migrações e as sessões PostgreSQL.",
+        "Conferir borda, prontidão e site principal."
+      ],
+      "priority": 234,
       "passes": false,
-      "notes": "Plano 06-26. Ensaio de fila HTTPS e restauro em implementação."
+      "notes": "Plano 08-13. Distribuição preparada, aguarda a conclusão do CI 46489320825."
+    },
+    {
+      "id": "PROV-27",
+      "title": "Retomar espera de webhook mediante confirmação",
+      "description": "Conferir a geração no destino, a conexão e o ator antes de liberar a fila.",
+      "acceptanceCriteria": [
+        "Recusar perfil, modo ou geração divergente.",
+        "Preservar a pausa em reenvio externo.",
+        "Aplicar apenas uma vez com confirmação autorizada."
+      ],
+      "priority": 235,
+      "passes": false,
+      "notes": "Plano 06-27. Comando autorizado em implementação."
     }
   ]
 }
