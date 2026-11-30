@@ -35,6 +35,13 @@ WITH observation AS (
     WHERE attempt.workspace_id=intent.workspace_id AND attempt.sale_id=intent.sale_id)
   UNION ALL
   SELECT 'oauth', status, started_at FROM crm.oauth_exchange_attempts WHERE status IN ('started','uncertain')
+  UNION ALL
+  SELECT 'calendar', state, started_at FROM crm.calendar_effect_attempts WHERE state IN ('started','uncertain')
+  UNION ALL
+  SELECT 'calendar', state, NULL::timestamptz FROM crm.calendar_effect_outbox
+  WHERE attempt_id IS NULL AND state IN ('queued','paused')
+  UNION ALL
+  SELECT 'workflowHttp', state, started_at FROM crm.workflow_http_outbox WHERE state IN ('queued','started','uncertain','paused')
 ), attempt_totals AS (
   SELECT q.name, json_build_object(
     'queued', count(a.state) FILTER (WHERE a.state='queued'),
@@ -44,7 +51,7 @@ WITH observation AS (
     'oldestInFlightSeconds', floor(extract(epoch FROM
       max(o.instant - a.started_at) FILTER (WHERE a.state='started')))::bigint
   ) AS value
-  FROM (VALUES ('email'),('conversion'),('oauth')) AS q(name)
+  FROM (VALUES ('email'),('conversion'),('oauth'),('calendar'),('workflowHttp')) AS q(name)
   CROSS JOIN observation o LEFT JOIN attempts a ON a.queue=q.name
   GROUP BY q.name
 )

@@ -1,16 +1,31 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import pg from 'pg';
 import { openCrm } from '../crm.js';
+import { createCalendarEffectDispatch } from '../storage/calendar-effect-dispatch.js';
+import { createCalendarEffectOutbox } from '../storage/calendar-effect-outbox.js';
+import { createEmailImapInbound } from '../storage/email-imap-inbound.js';
+import { createEmailImapHistory } from '../storage/email-imap-history.js';
+import { createEmailOutbound } from '../storage/email-outbound.js';
+import { validationImapAccountId } from '../storage/email-imap-validation-profile.js';
+import { createOperationCalendarEvents } from '../storage/operation-calendar-events.js';
+import { createOperationCalendarRecords } from '../storage/operation-calendar-records.js';
+import { createOperationWorkflowDrafts } from '../storage/operation-workflow-drafts.js';
+import { createDemoAuthIdentity } from '../storage/demo-auth-identity.js';
+import { openDemoPostgresWriter } from '../storage/demo-postgres-writer.js';
+import { vpsValidationIdentity } from '../storage/postgres-validation-provision.js';
+import { createWorkflowHttpDispatch } from '../storage/workflow-http-dispatch.js';
+import { createWorkflowHttpOutbox } from '../storage/workflow-http-outbox.js';
 import { importLegacyAiActions } from '../storage/ai-action-archive.js';
 import { importLegacyAiActionRuns, withArchivedAiActionRun } from '../storage/ai-action-run-archive.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createInboxContactAuthority } from '../storage/inbox-contact-authority.js';
+import { createInboxContactDisplay } from '../storage/inbox-contact-display.js';
 import { nativeDemoContactSource } from '../storage/inbox-contact-addresses.js';
 import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
 import { createLeadPipelineLinkRepository } from '../storage/lead-pipeline-links.js';
@@ -31,6 +46,201 @@ const password = process.env.CRM_TEST_PG_PASSWORD;
 const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
 const marker = 'CUTOVER_REHEARSAL_PRIVATE';
 const nativeMarker = 'CUTOVER_REHEARSAL_NATIVE_PRIVATE';
+
+const effectsMarker='CUTOVER_REHEARSAL_EFFECT_TEST';
+const ownerEmail='cutover-owner@example.test';
+const writerLock="SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))";
+
+function publicationWriter(pool) {
+  return {async connect(){
+    const client=await pool.connect();
+    return {release:discard=>client.release(discard),async query(sql,args){
+      const result=await client.query(sql,args);
+      if(sql==='BEGIN')await client.query(writerLock);
+      return result;
+    }};
+  }};
+}
+
+function publicationRehearsal(live,restored,keyProvider,workspaces,contactId) {
+  const calendarQueue=createCalendarEffectOutbox(keyProvider);
+  const calendar=createOperationCalendarRecords(keyProvider);
+  const events=createOperationCalendarEvents(keyProvider,calendarQueue);
+  const workflowQueue=createWorkflowHttpOutbox(keyProvider);
+  const workflows=createOperationWorkflowDrafts(keyProvider,workflowQueue);
+  const ids=new Map();
+  const source=publicationWriter(live.pool),copied=publicationWriter(restored.pool);
+  const reception=createEmailImapInbound({pool:source,keyProvider});
+  const mailbox=createEmailImapHistory(keyProvider,reception);
+  const ports={pool:source,keyProvider};
+  const authority=createInboxContactAuthority(ports);
+  const display=createInboxContactDisplay(ports);
+  const calendarWorker=pool=>createCalendarEffectDispatch({pool,keyProvider,outbox:calendarQueue});
+  const workflowWorker=pool=>createWorkflowHttpDispatch({pool,outbox:workflowQueue});
+  const seen=new Map(workspaces.map(workspaceId=>[workspaceId,{calendar:0,workflow:0,email:0}]));
+  const effect=(workspaceId,name)=>{seen.get(workspaceId)[name]++;};
+  const mainId=workspaces[0];
+  const smtp=async(command,beforeSmtp)=>{
+    if(!await beforeSmtp())return null;
+    effect(command.workspaceId,'email');
+    return command.workspaceId===mainId ? {accepted:true,messageId:command.messageId} : null;
+  };
+  const outbound=pool=>createEmailOutbound({pool,keyProvider,relay:smtp});
+  const member={id:'owner',permissions:['calendar.manage','calendar.view','automations.manage','integrations.manage']};
+  const destination={connectionId:randomUUID(),registrationRevision:randomUUID(),resourceId:'cutover-controlled-calendar'};
+  const workflowTarget={connectionId:randomUUID(),registrationRevision:randomUUID(),signal:'qualification.validation'};
+  const selectPublication=()=>workflowTarget;
+  const graph={start:'publish',nodes:[{id:'publish',type:'http',method:'POST',headers:{},
+    url:'https://workflow-validation.example.org/event',body:'{"signal":"qualification.validation"}'}]};
+  const fromAddress='cutover-sender@example.test',to='cutover-recipient@example.test',mailboxRevision='a'.repeat(64);
+  const scope=(pool,id,operation)=>withWorkspaceTransaction(pool,id,operation);
+  const rights=(tx,workspaceId)=>({lockCalendars:()=>{},lockLeads:()=>{},canReadLead:()=>true,
+    canEditEvent:record=>record.writable,readCalendar:id=>calendar.readInTransaction(tx,workspaceId,member,id),
+    selectPublication:()=>destination});
+  const authorizeCalendar=async(tx,workspaceId,proof)=>{
+    const event=await events.readPublicationForDispatch(tx,workspaceId,proof,rights(tx,workspaceId));
+    return event && {event,destination};
+  };
+  const authorizeWorkflow=(workspaceId)=>(tx,intent)=>workflows.selectCurrentHttpTarget(tx,workspaceId,intent,member,selectPublication)
+    .then(current=>Boolean(current));
+  const authorizeMail=async(tx,pending)=>Boolean(pending.accountId===validationImapAccountId &&
+    pending.fromAddress===fromAddress && pending.mailboxRevision===mailboxRevision);
+  return {
+    async prepare(){
+      const createdAt=Date.now();
+      const snapshot=vpsValidationIdentity(ownerEmail,{createdAt,password:randomBytes(32).toString('base64url'),
+        salt:randomBytes(16).toString('hex')});
+      snapshot.workspaces.push({id:workspaces[1],name:'Segunda empresa do ensaio',createdAt});
+      snapshot.memberships.push({...snapshot.memberships[0],workspaceId:workspaces[1],protectedOwner:false});
+      snapshot.workspaces.sort((a,b)=>a.id.localeCompare(b.id,'en'));
+      await createDemoAuthIdentity({pool:live.pool,writePool:live.pool,keyProvider,ownerEmail})
+        .importSnapshot(snapshot,null,{beforeFirstWrite:tx=>tx.query(writerLock)});
+      for(const workspaceId of workspaces){
+        const state={events:[],email:[]};
+        ids.set(workspaceId,state);
+        await scope(source,workspaceId,async tx=>{
+          await authority.registerInTransaction(tx,workspaceId,contactId,{assignedUserId:member.id,assignedUserName:'Owner',suppressed:false});
+          await display.importInTransaction(tx,workspaceId,contactId,{handoff:false,labels:[],draft:null,
+            created_at:new Date().toISOString(),created_source:"legacy:cutover"});
+          const schedule=await calendar.mutateInTransaction(tx,workspaceId,member,{commandId:randomUUID(),
+            input:{name:effectsMarker+'-AGENDA'}},()=>member);
+          const workflow=await workflows.mutateInTransaction(tx,workspaceId,member,{commandId:randomUUID(),
+            input:{name:effectsMarker+'-WORKFLOW',trigger:{type:'manual'},graph}});
+          state.workflow=workflow;
+          for(const day of [10,11]){
+            const {event}=await events.mutateInTransaction(tx,workspaceId,member,{commandId:randomUUID(),input:{calendarId:schedule.id,title:effectsMarker,
+              start:`2031-04-${day}T12:00:00.000Z`,end:`2031-04-${day}T13:00:00.000Z`}},rights(tx,workspaceId));
+            state.events.push(event.id);
+            await workflows.runLocalInTransaction(tx,workspaceId,member,
+              {id:workflow.id,version:workflow.version,leadId:Number(contactId),commandId:randomUUID()},
+              {lead:{id:contactId,channel:'demo'},selectPublication,reauthorizePublication:()=>member});
+          }
+        });
+        const raw=Buffer.from(['From: cutover-recipient@example.test','To: cutover-sender@example.test',
+          'Message-ID: <cutover-reception@example.test>','Subject: '+effectsMarker,'','Test message in the cutover copy',''].join('\r\n'));
+        const received=await reception.commitBatch(workspaceId,validationImapAccountId,null,{
+          uidValidity:41,throughUid:1,messages:[{uid:1,internalDate:new Date(),source:raw}]
+        },{
+          authorize:tx=>mailbox.bindMailbox(tx,workspaceId,{id:validationImapAccountId,ownerUserId:member.id,
+            email:fromAddress,name:effectsMarker+'-EMAIL',shared:false,syntheticInbound:true}),
+          project:(tx,generation,message)=>mailbox.project(tx,workspaceId,validationImapAccountId,generation,message)
+        });
+        assert.deepEqual(received,{status:'committed',imported:1});
+        for(let i=0;i<2;i++){
+          const {message}=await outbound(source).enqueue(workspaceId,{accountId:validationImapAccountId,leadId:Number(contactId),
+            commandId:randomUUID(),to,subject:effectsMarker,text:effectsMarker},()=>({actorId:'owner',fromAddress,mailboxRevision}));
+          state.email.push(message.id);
+        }
+        const expected=workspaceId===mainId?'confirmed':'uncertain';
+        const results=await Promise.all([
+          calendarWorker(source).dispatch(workspaceId,authorizeCalendar,async(request,allow)=>{
+            if(!await allow())return null;
+            effect(workspaceId,'calendar');
+            const {id,eventId,revision,attemptId,target}=request;
+            return workspaceId===mainId ? {accepted:true,publicationId:id,eventId,revision,attemptId,workspaceId,
+              ...target,providerReference:'cutover-confirmed-calendar'} : null;
+          }),
+          workflowWorker(source)(workspaceId,authorizeWorkflow(workspaceId),async(request,allow)=>{
+            if(!await allow())return null;
+            effect(workspaceId,'workflow');
+            return workspaceId===mainId ? {...request,accepted:true,reference:'cutover-confirmed-workflow'} : null;
+          }),
+          outbound(source).dispatch(workspaceId,authorizeMail)
+        ]);
+        assert.deepEqual(results.map(result=>result?.state??result),[expected,expected,true]);
+      }
+    },
+    async openWriter(directory,objectDirectory,secret,keyId){
+      await mkdir(directory,{mode:0o700});
+      await writeFile(join(directory,'postgres-demo-writer.json'),JSON.stringify({
+        host:'postgres-fixture',port:5432,database:'crm_cutover_restore_fixture',password,
+        secret:secret.toString('base64url'),keyId,objectDirectory
+      }),{mode:0o600,flag:'wx'});
+      const runtime=await openDemoPostgresWriter({directory,setting:'1',bindAddress:'127.0.0.1',whatsappEnabled:false,ownerEmail});
+      try{
+        assert.equal(await runtime.readiness(),true);
+        const prepared=await runtime.prepareRestoredAuth();
+        assert.equal(prepared.authenticationPrepared,true);
+        assert.equal(prepared.calendarPublicationsPaused,2);
+        assert.equal(prepared.workflowEffectsPaused,2);
+        assert.equal(prepared.outboundHeld,2);
+        assert.equal(prepared.imap.verifiedGenerations,2);
+        assert.equal(prepared.imap.verifiedMessages,2);
+        const auth=await runtime.openAuth();
+        assert.deepEqual(auth.allWorkspaces().map(workspace=>workspace.id).sort(),[...workspaces].sort());
+        for(const workspaceId of workspaces){
+          const data=runtime.attach({workspaceId,auth});
+          const actor=tx=>auth.workspaceUser(workspaceId,member.id,tx);
+          const {events,workflow,email}=ids.get(workspaceId);
+          const states=[];
+          for(const id of events){
+            const [item]=await data.readCalendarArchive({id},actor);
+            states.push(item.publication.state);
+          }
+          assert.deepEqual(states.sort(),[workspaceId===mainId?'confirmed':'uncertain','paused'].sort());
+          const effect=await data.readLocalWorkflowRun({id:workflow.id,version:workflow.version,leadId:Number(contactId),publication:true},actor);
+          assert.equal(effect.publicationState,'paused');
+          const incoming=await data.readArchivedEmail({accountId:validationImapAccountId,direction:'in'},actor);
+          assert.equal(incoming.messages[0].subject,effectsMarker);
+          const mailStates=[];
+          for(const id of email){
+            const {message}=await data.readArchivedEmail({accountId:validationImapAccountId,id},actor);
+            mailStates.push(message.status);
+          }
+          assert.deepEqual(mailStates.sort(),[workspaceId===mainId?'accepted':'uncertain','paused'].sort());
+          const added = await data.mutateCalendar({commandId:randomUUID(),input:{name:'Agenda do corte'}},actor);
+          assert.equal((await data.readCalendarCatalog(added.id,actor))[0].name,'Agenda do corte');
+        }
+      } finally { await runtime.close(); }
+    },
+    async verifyRestored(){
+      for(const workspaceId of workspaces){
+        const terminal=workspaceId===mainId?'confirmed':'uncertain';
+        const smtpTerminal=workspaceId===mainId?'accepted':'uncertain';
+        await scope(copied,workspaceId,async tx=>{
+          await events.verifyRestoredRevisions(tx,workspaceId);
+          assert.equal(await calendarWorker(copied).reconcile(tx,workspaceId,true),0);
+          assert.equal(await calendarQueue.pauseRestored(tx,workspaceId,events.verifyPublicationRevision),0);
+          await workflows.verifyRestoredRuns(tx,workspaceId);
+          assert.deepEqual(await workflowQueue.reconcile(tx,workspaceId,{restored:true}),{paused:0,uncertain:0});
+          assert.equal(await outbound(copied).prepareRestore(tx,workspaceId,mailbox.readMailbox),0);
+          const {rows:[outcomes]}=await tx.query(`SELECT
+            (SELECT array_agg(state ORDER BY state) FROM crm.calendar_effect_outbox) AS "calendarQueue",
+            (SELECT state FROM crm.calendar_effect_attempts) AS calendar,
+            (SELECT array_agg(state ORDER BY state) FROM crm.workflow_http_outbox) AS workflow,
+            (SELECT array_agg(state ORDER BY state) FROM crm.email_outbound_attempts) AS email`);
+          assert.deepEqual(outcomes,{calendarQueue:['paused','queued'],calendar:terminal,
+            workflow:[terminal,'paused'].sort(),email:[smtpTerminal,'paused'].sort()});
+        });
+        const shouldStayPaused=()=>assert.fail('A cópia restaurada repetiu um efeito.');
+        assert.equal(await calendarWorker(copied).dispatch(workspaceId,authorizeCalendar,shouldStayPaused),null);
+        assert.equal(await workflowWorker(copied)(workspaceId,authorizeWorkflow(workspaceId),shouldStayPaused),null);
+        assert.equal(await outbound(copied).dispatch(workspaceId,authorizeMail),false);
+        assert.deepEqual(seen.get(workspaceId),{calendar:1,workflow:1,email:1});
+      }
+    }
+  };
+}
 
 test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conjunto', {
   skip: !(password && backupPassword) && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 120_000
@@ -72,14 +282,10 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   }));
   t.after(() => Promise.all(databases.flatMap(({ pool, auditPool }) => [pool.end(), auditPool.end()])));
   const [live, restored, selective] = databases;
-  const keyId = 'fixture-cutover-key', keys = new Map();
-  t.after(() => { for (const key of keys.values()) key.fill(0); });
-  const getKey = ({ workspaceId, purpose, keyId: requested }) => {
-    if (requested !== keyId) return null;
-    const scope = JSON.stringify([workspaceId, purpose]);
-    if (!keys.has(scope)) keys.set(scope, randomBytes(32));
-    return keys.get(scope);
-  };
+  const keyId='fixture-cutover-key',master=randomBytes(32);
+  t.after(()=>master.fill(0));
+  const getKey=({workspaceId,purpose,keyId:requested})=>requested===keyId ?
+    createHmac('sha256',master).update(`${workspaceId}/${purpose}`).digest():null;
   const keyProvider = { getKey, getActiveKey: scope => ({ id: keyId, key: getKey({ ...scope, keyId }) }) };
   const legacyCustody = { getLegacyAiActionKey: ({ workspaceId }) => actionKeys.get(workspaceId) };
   const readLookupKeyIds = () => [keyId];
@@ -88,7 +294,7 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   const selectedWorkspace = 'default';
   const selectiveKeys = { ...historicalKeys, getKey({ workspaceId, purpose, keyId: requested }) {
     return workspaceId === selectedWorkspace && requested === keyId
-      ? keys.get(JSON.stringify([workspaceId, purpose])) ?? null : null;
+      ? getKey({workspaceId,purpose,keyId:requested}) : null;
   } };
   const assetRoot = await mkdtemp('/var/lib/crm-attachment-fixture/cutover-');
   await mkdir(join(assetRoot, 'live'), { mode: 0o700 });
@@ -180,6 +386,8 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   }
 
   const before = await reconcile(live);
+  const publications=publicationRehearsal(live,restored,keyProvider,workspaces,leads.closed);
+  await publications.prepare();
   assert.deepEqual(await inventoryLegacyCopy(directory), manifest);
   const listener = await restored.pool.connect();
   try {
@@ -192,13 +400,15 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   restored.store = await createFilesystemAttachmentStore(join(assetRoot, 'restore'));
   for (const workspaceId of workspaces) await verifyContent(restored, workspaceId);
   assert.deepEqual(await reconcile(restored, { replay: true }), before);
+  await publications.openWriter(join(assetRoot,'runtime'),join(assetRoot,'restore'),master,keyId);
+  await publications.verifyRestored();
 
   const nativePorts = { ...live, keyProvider, readLookupKeyIds };
   const nativeRepository = createContactMessageRepository(nativePorts);
   const nativeAuthority = createInboxContactAuthority(nativePorts);
   for (const workspaceId of workspaces) {
     const messageId = await withWorkspaceTransaction(live.pool, workspaceId, async tx => {
-      await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer', 0))");
+      await tx.query(writerLock);
       await nativeRepository.createContactInTransaction(tx, workspaceId,
         { id: nativeId, channel: 'demo', address: 'recebimento-nativo', name: nativeName });
       await nativeAuthority.registerInTransaction(tx, workspaceId, nativeId,

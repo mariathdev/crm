@@ -404,13 +404,29 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
     cutover_markers = (b"CUTOVER_REHEARSAL_PRIVATE", b"MIG59_AUTOMACAO_PRIVADA", b"MIG71_CONTEUDO_PRIVADO", b"rehearsal.pdf")
 
+    def verify_publication_pulse(database, *, paused):
+        pulse = json.loads(run(*psql, "-d", database, "-qAt", "-f", "-",
+                               input=(ROOT / "deploy/postgres-queue-pulse.sql").read_bytes(),
+                               stdout=subprocess.PIPE).stdout)
+        expected = {"queued": 0 if paused else 2, "paused": 2 if paused else 0,
+                    "uncertain": 1, "inFlight": 0, "oldestInFlightSeconds": None}
+        for queue in ("calendar", "workflowHttp", "email"):
+            if pulse["attempts"][queue] != expected:
+                raise RuntimeError(f"O pulso diverge do estado da fila {queue}.")
+        if any(marker in json.dumps(pulse) for marker in ("example.test", "CUTOVER_REHEARSAL_EFFECT_TEST")):
+            raise RuntimeError("O pulso incluiu dados de uma empresa.")
+
     def restore_cutover():
         tables = ("contacts", "contact_identifiers", "messages", "message_attachments", "import_batches", "imported_memberships",
                   "pipeline_catalog", "pipeline_catalog_stages", "pipeline_routing_rules", "lead_pipeline_links", "commercial_touches",
                   "commercial_events", "handling_sessions",
                   "whatsapp_channels", "whatsapp_channel_selections", "workflow_definitions", "workflow_definition_directory",
                   "workflow_runs", "workflow_run_directory", "workflow_event_evidence",
-                  "ai_action_definitions", "ai_action_run_history")
+                  "ai_action_definitions", "ai_action_run_history", "auth_workspace_catalog", "auth_identity",
+                  "auth_workspace_membership", "operation_calendars", "operation_calendar_revisions",
+                  "operation_calendar_events", "operation_calendar_event_revisions", "calendar_effect_outbox",
+                  "calendar_effect_attempts", "operation_workflow_drafts", "operation_workflow_draft_revisions",
+                  "operation_workflow_local_runs", "workflow_http_outbox", "inbox_contact_authority", "inbox_contact_display", "email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_outbound_attempts")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_cutover_fixture",
@@ -419,12 +435,37 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         lower_dump = dump.lower()
         if (dump.count(b"INSERT INTO crm.message_attachments ") != 2 or dump.count(b"INSERT INTO crm.ai_action_definitions ") != 3
                 or dump.count(b"INSERT INTO crm.ai_action_run_history ") != 5 or dump.count(b"'execucoes-acoes-ia'") != 5
-                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in cutover_markers)):
+                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump
+                    for marker in (*cutover_markers, b"CUTOVER_REHEARSAL_EFFECT_TEST", b"cutover-sender@example.test",
+                                   b"cutover-recipient@example.test", b"cutover-confirmed-calendar", b"cutover-confirmed-workflow"))):
             raise RuntimeError("A cópia conjunta diverge dos registros esperados ou contém conteúdo legível.")
-        run(*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        expected = {"calendar_effect_outbox": 4, "calendar_effect_attempts": 2, "workflow_http_outbox": 4,
+                    "operation_workflow_local_runs": 4, "email_imap_mailboxes": 2, "email_imap_cursors": 2, "email_imap_received": 2,
+                    "email_imap_history": 2, "email_outbound_attempts": 4}
+        if any(dump.count(f"INSERT INTO crm.{table} ".encode()) != count for table, count in expected.items()):
+            raise RuntimeError("A copia conjunta precisa dos efeitos de agenda, automacao e SMTP das duas empresas.")
+        restore = (*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-")
+        for removed, constraint in ((("calendar_effect_attempts",), "calendar_publication_required_attempt_fk"),
+                                    (("workflow_http_outbox",), "workflow_run_required_publication_fk"),
+                                    (("email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history"),
+                                     "email_outbound_provisioned_mailbox_fk")):
+            incomplete = b"".join(line for line in dump.splitlines(keepends=True)
+                                  if not line.startswith(tuple(f"INSERT INTO crm.{name} ".encode() for name in removed)))
+            try:
+                run(*restore, input=incomplete, capture_output=True)
+            except subprocess.CalledProcessError as failure:
+                if constraint.encode() not in failure.stderr:
+                    raise
+            else:
+                raise RuntimeError(f"A copia conjunta aceitou omitir {removed}.")
+        verify_publication_pulse("crm_cutover_fixture", paused=False)
+        run(*restore, input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: agenda, automacao e SMTP reabriram com o legado na mesma copia das duas empresas.", flush=True)
         run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
 
     def restore_cutover_selective():
+        verify_publication_pulse("crm_cutover_restore_fixture", paused=True)
+        print("PostgreSQL: pulso distinguiu fila, pausa e incerteza apos o corte.", flush=True)
         selected_tables = ("contacts", "contact_identifiers", "messages", "message_attachments",
                            "inbox_contact_authority", "inbox_postgres_inbound")
         markers = (*cutover_markers, b"CUTOVER_REHEARSAL_NATIVE_PRIVATE", "CANCELAR INSCRIÇÃO".encode("utf-8"))

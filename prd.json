@@ -1300,8 +1300,8 @@
         "Recuperar em PostgreSQL as gravações feitas após o corte e registrar a cobertura dos domínios e das filas."
       ],
       "priority": 100,
-      "passes": false,
-      "notes": "Planos 04-75, 04-95 e 08-06. O escritor PostgreSQL passou com abertura SQLite bloqueada. O retorno em outro banco e o corte sintético na VPS foram verificados. O aceite mantém as demais filas e a homologação dos efeitos reais pendentes."
+      "passes": true,
+      "notes": "04-75 aceito em homologação sintética. PostgreSQL 130 reabriu o legado, objetos e três filas numa mesma cópia. Retorno posterior ao corte em 04-95."
     },
     {
       "id": "QA-01",
@@ -2811,8 +2811,8 @@
         "Devolver somente agregados."
       ],
       "priority": 218,
-      "passes": false,
-      "notes": "Plano 07-23 em verificação no ensaio conjunto."
+      "passes": true,
+      "notes": "07-23 aceito. Pulso PostgreSQL 130 verificou fila, pausa e incerteza em duas empresas com saída agregada."
     },
     {
       "id": "PROV-20",

@@ -199,7 +199,7 @@ No host da prévia, `node deploy/postgres-health-observer.mjs` acompanha a porta
 
 ### Filas pendentes e conciliação
 
-A consulta exige a distribuição com o esquema PostgreSQL 125 ou posterior. No diretório da distribuição, a operação consulta o PostgreSQL pelo socket local do contêiner. O script assume o papel de leitura `crm_backup` durante uma transação somente de leitura com limite de quatro segundos.
+A consulta exige a distribuição com o esquema PostgreSQL 129 ou posterior. No diretório da distribuição, a operação consulta o PostgreSQL pelo socket local do contêiner. O script assume o papel de leitura `crm_backup` durante uma transação somente de leitura com limite de quatro segundos. As categorias `calendar` e `workflowHttp` separam tentativas em andamento, incerteza e pausas. A contagem na fila da agenda inclui revisões que aguardam predecessor.
 
 ```bash
 docker compose -f deploy/vps.postgres.compose.yaml exec -T --user postgres postgres \

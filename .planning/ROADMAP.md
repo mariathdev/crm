@@ -1,6 +1,6 @@
 # Follow Leadz CRM | Plano de produção
 
-**28 de novembro de 2026 · Distribuição de partida 1.8.1 · Fases 1 a 3 verificadas localmente.**
+**29 de novembro de 2026 · Distribuição de partida 1.8.1 · Fases 1 a 4 aceitas em homologação sintética.**
 
 O primeiro cliente deve conseguir receber um contato, responder pelo canal correto, transferir o atendimento, agendar uma reunião e registrar uma venda. A equipe precisa recuperar essa jornada após uma falha e demonstrar exatamente quem teve acesso aos dados. Esse percurso, repetido em duas empresas com permissões diferentes, orienta o aceite das oito fases.
 
@@ -17,7 +17,7 @@ O primeiro cliente deve conseguir receber um contato, responder pelo canal corre
 - [x] **Phase 1: Linha de base reproduzível** — embalagem, Docker Compose, execução Windows/Linux e procedência da versão.
 - [x] **Phase 2: Identidade, isolamento e privacidade** — autorização, fronteiras de confiança e inventário verificados em homologação local.
 - [x] **Phase 3: PostgreSQL e proteção criptográfica** — primeira fatia vertical validada e recuperada com dados sintéticos.
-- [ ] **Phase 4: Migração dos domínios e execução das filas** — ensaio completo com efeitos externos controlados.
+- [x] **Phase 4: Migração dos domínios e execução das filas** — ensaio completo com efeitos externos controlados.
 - [ ] **Phase 5: Qualidade do produto e marca** — jornada comercial, acessibilidade, concorrência e portabilidade.
 - [ ] **Phase 6: Homologação dos provedores** — evidência externa por conta, finalidade e recurso contratado.
 - [ ] **Phase 7: Operação e recuperação** — carga, restauração, direitos dos titulares e resposta a incidentes.
@@ -86,6 +86,8 @@ O [relatório de verificação](phases/03-postgresql/03-VERIFICATION.md) reúne 
 
 O [plano da fila durável](phases/04-migracao/04-01-PLAN.md) descreve a primeira fatia de reserva e reconciliação de envio.
 Os planos de [inventário do legado](phases/04-migracao/04-02-PLAN.md), [pontos de retomada](phases/04-migracao/04-03-PLAN.md) e [reconciliação de identidade](phases/04-migracao/04-04-PLAN.md) preparam a migração e a comparação por empresa.
+
+A [verificação da fase](phases/04-migracao/04-VERIFICATION.md) registra a reabertura e a continuidade da mesma cópia PostgreSQL de duas empresas.
 
 ### Phase 5: Qualidade do produto e marca
 
