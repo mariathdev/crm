@@ -3110,8 +3110,8 @@
         "Medir prontidão, autenticação da borda e site principal."
       ],
       "priority": 241,
-      "passes": false,
-      "notes": "Plano 08-14. CI 46498609573 encontrou contagem antiga de convites na prova de restauro. A fixture passou a conferir as nove tentativas atuais."
+      "passes": true,
+      "notes": "Plano 08-14. CI 46501539365 aprovou 368af9b. A VPS roda PostgreSQL 18.7 no esquema 136, com backup conferido, TLS 1.3 e sondas internas e externas verificadas."
     },
     {
       "id": "OPS-32",

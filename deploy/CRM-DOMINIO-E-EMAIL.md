@@ -1,6 +1,6 @@
 # Domínio e e-mail do Follow Leadz CRM
 
-Estado da publicação registrado no plano 08-06.
+Estado da publicação registrado no [plano 08-14](../.planning/phases/08-lancamento/08-14-SUMMARY.md).
 
 ## Domínio
 
@@ -9,7 +9,7 @@ Estado da publicação registrado no plano 08-06.
 | Endereço | `https://crm.followleadz.com.br` |
 | Registro na zona Cloudflare | CNAME `crm` com proxy e TTL automático |
 | Destino DNS | `65503c78-3560-4b2b-8f1f-510125e04c00.cfargotunnel.com` |
-| Estado verificado | Homologação PostgreSQL na VPS na revisão `551cd6493d6ac12e926f0383af195f1d6877dbc0`. Visitantes sem a credencial da homologação recebem 401. |
+| Estado verificado | Homologação PostgreSQL 18.7 no esquema 136 na VPS. Revisão `368af9be42a88d86fbb5160b9353ffc9dc635521`. Visitantes sem a credencial da homologação recebem 401. |
 
 O túnel da VPS tem uma rota exclusiva para `http://followleadz-crm-gateway:8080` antes da regra padrão de 404. As rotas do site principal e de `www` foram preservadas. Como a API de Cloudflare Access retornou HTTP 403, esta homologação usa um desafio de acesso no Caddy, com verificador bcrypt exclusivo. O aplicativo exige WebAuthn para contas privilegiadas. [Publicação e primeiro acesso na VPS](VPS.md) · [Roteamento Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/routing/)
 

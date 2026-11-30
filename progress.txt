@@ -1312,3 +1312,6 @@ O CI 46498609573 chegou ao restauro lógico de convites e encontrou uma asserç�
 
 2026-11-29 | Fase 7, PRI-01 e REU-01 | OPS-35 aceito
 O arquivo individual leu o texto da transcrição na ordem original e preservou a marca de lacunas. A revisão moveu a paginação para o pool de leitura e exigiu limite cumulativo de envelopes. O arquivo PostgreSQL restaurado confirmou três páginas, revogação durante leitura e os dois limites de bytes. A fixture ganhou dois trechos autenticados e ajustou as contagens do arquivo. O reteste terminou com código zero. Próxima ação. Concluir oposição registrada pelo operador no 07-33, validar a interface em teclado e acompanhar o candidato 136 da VPS.
+
+2026-11-29 | Fase 8, REL-01 e DAT-01 | REL-15 aceito
+O CI 46501539365 aprovou 368af9b em todas as etapas obrigatorias. A imagem Linux amd64 conferida foi instalada na VPS apos verificar o backup privado do 134. O PostgreSQL 18.7 recebeu as migracoes 135 e 136 em uma transacao. Escritor e identidade confirmaram TLS 1.3, prontidao 204, zero SQLite aberto e emissores desativados. A borda confirmou 308, 401 e 200 com HSTS e no-store e o site principal 200. Proxima acao. Concluir o ensaio isolado de restauro e teclado do esquema 137.
