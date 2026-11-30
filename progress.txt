@@ -880,3 +880,6 @@ O teste de produto executou biblioteca, paginação, teclado, download e simulad
 
 2026-11-29 | Fase 6 em paralelo | HML-01 aceito
 O perfil de arquivo e restauro de e-mail passou 32 testes PostgreSQL. Os contratos de SMTP, caixa e OAuth passaram outros 53 testes locais com provedores simulados. A homologação com contas externas, a avaliação independente e as decisões de privacidade permanecem pendentes. A próxima ação em desenvolvimento é gravar e retirar mensagens salvas no PostgreSQL, incluindo anexos, recibos de idempotência e recuperação.
+
+2026-11-29 | Fase 8 em paralelo | REL-02 aceito
+O plano 08-01 gerou duas vezes o mesmo manifesto para a revisão 8964f0f. A prova registrou árvore Git, SHA-256 da distribuição, hashes dos insumos e aplicação sequencial até a migração PostgreSQL 079. A revisão para produção ainda depende de homologação, recuperação, avaliação independente e promoção controlada.

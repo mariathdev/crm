@@ -1338,6 +1338,18 @@
       "priority": 103,
       "passes": true,
       "notes": "Plano 06-01 verificado com 32 testes PostgreSQL e 53 testes de e-mail e OAuth. A homologação externa continua pendente."
+    },
+    {
+      "id": "REL-02",
+      "title": "Identificar o candidato por revisão e integridade",
+      "description": "Gerar hashes reproduzíveis da revisão Git e dos insumos de distribuição.",
+      "acceptanceCriteria": [
+        "Identificar revisão, árvore, SHA-256 do arquivo e insumos do candidato.",
+        "Conferir a sequência de migrações PostgreSQL e obter a mesma saída para a mesma revisão."
+      ],
+      "priority": 104,
+      "passes": true,
+      "notes": "Plano 08-01 verificado na revisão 8964f0f. A promoção e a avaliação independente continuam pendentes."
     }
   ]
 }
