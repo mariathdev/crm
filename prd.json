@@ -1643,6 +1643,19 @@
       "priority": 128,
       "passes": true,
       "notes": "Plano 05-14. Migração 088, 15 verificações integradas, Chromium 24 e revisão independente. Equivalências UTS46 históricas além de ASCII e Unicode NFC/NFD pedem reindexação antes da ativação geral."
+    },
+    {
+      "id": "PROV-03",
+      "title": "Conferir o contrato SMTP do encaminhador em isolamento",
+      "description": "Qualificar a confirmação de envio, MIME e cópia oculta com um destino privado de teste.",
+      "acceptanceCriteria": [
+        "Preservar o prefixo único, os anexos e a cópia oculta temporária.",
+        "Distinguir aceite, recusa explícita e resposta inconclusiva após DATA.",
+        "Demonstrar que códigos inconsistentes ou malformados não confirmam entrega."
+      ],
+      "priority": 129,
+      "passes": true,
+      "notes": "Plano 06-03. Três verificações MIME, onze conversas SMTP e revisão independente. Confirmação externa pendente."
     }
   ]
 }

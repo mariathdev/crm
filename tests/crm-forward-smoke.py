@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the cPanel forwarding format without an SMTP connection."""
+"""Validate the cPanel forwarding format and SMTP exchange without external traffic."""
 
 import argparse
 import os
@@ -7,6 +7,96 @@ import subprocess
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+
+
+SMTP_PEER = r"""
+ob_start();
+require $argv[1];
+ob_end_clean();
+$mode = $argv[2];
+$send = function (string $reply) { fwrite(STDOUT, $reply . "\r\n"); fflush(STDOUT); };
+$expect = function (string $command) {
+    if (fgets(STDIN) !== $command . "\r\n") exit(11);
+};
+
+$send('220 fixture.example.test');
+$expect('EHLO followleadz.com.br');
+if ($mode === 'mixed-reply') {
+    $send('450-temporary');
+    $send('250 success');
+    if (fgets(STDIN) !== false) exit(12);
+    exit(0);
+}
+$send('250-fixture.example.test');
+$send('250 AUTH PLAIN');
+$expect('AUTH PLAIN ' . base64_encode("\0" . CRM_SENDER . "\0smtp-fixture-only"));
+$send('235 accepted');
+$expect('MAIL FROM:<' . CRM_SENDER . '> BODY=8BITMIME');
+$send('250 accepted');
+$expect('RCPT TO:<' . CRM_FORWARD_TO . '>');
+$send('250 accepted');
+if (in_array($mode, ['bcc-accepted', 'bcc-rejected'], true)) {
+    $expect('RCPT TO:<' . CRM_VALIDATION_BCC . '>');
+    $send($mode === 'bcc-accepted' ? '251 accepted' : '550 refused');
+}
+$expect('DATA');
+$send('354 message');
+$expect('Subject: [CRM] Assunto');
+$expect('');
+$expect('..linha de verificação');
+$expect('.');
+if ($mode === 'lost') exit(0);
+if ($mode === 'mixed-data') $send('451-temporary');
+$send(match ($mode) {
+    'deferred' => '451 later',
+    'refused' => '550 rejected',
+    'bare-code' => '250',
+    'control-byte' => "250 invalid\x00reply",
+    'unexpected-data' => '354 continue',
+    default => '250 queued'
+});
+if (fgets(STDIN) !== false) exit(13);
+"""
+
+SMTP_TEST = r"""
+ob_start();
+require $argv[1];
+ob_end_clean();
+$cases = [
+    'accepted' => 'smtp-accepted',
+    'bcc-accepted' => 'smtp-accepted-bcc',
+    'bcc-rejected' => 'smtp-accepted-bcc-rejected',
+    'lost' => 'smtp-uncertain',
+    'deferred' => 'smtp-deferred',
+    'refused' => 'smtp-refused',
+    'mixed-reply' => 'smtp-greeting',
+    'mixed-data' => 'smtp-uncertain',
+    'unexpected-data' => 'smtp-uncertain',
+    'bare-code' => 'smtp-accepted',
+    'control-byte' => 'smtp-uncertain',
+];
+foreach ($cases as $mode => $expected) {
+    [$client, $peer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    stream_set_timeout($client, 2);
+    $process = proc_open([PHP_BINARY, '-r', $argv[2], $argv[1], $mode],
+        [0 => $peer, 1 => $peer, 2 => ['pipe', 'w']], $pipes);
+    fclose($peer);
+    if (!is_resource($process)) exit(20);
+    $message = fopen('php://memory', 'w+b');
+    fwrite($message, "Subject: [CRM] Assunto\r\n\r\n.linha de verificação\r\n");
+    rewind($message);
+    $actual = crmSmtpExchange($client, $message, 'smtp-fixture-only', str_starts_with($mode, 'bcc-'));
+    stream_socket_shutdown($client, STREAM_SHUT_RDWR);
+    fclose($client);
+    fclose($message);
+    stream_get_contents($pipes[2]);
+    fclose($pipes[2]);
+    if (proc_close($process) !== 0 || $actual !== $expected) {
+        fwrite(STDERR, "$mode: $actual != $expected\n");
+        exit(21);
+    }
+}
+"""
 
 
 def verify(php, docker_image):
@@ -66,6 +156,8 @@ def verify(php, docker_image):
         '''
         subprocess.run([*runner, '-r', check_expiry, script_path], check=True, timeout=10)
         print('Cópia oculta: expiração e configuração protegida verificadas.')
+        subprocess.run([*runner, '-r', SMTP_TEST, script_path, SMTP_PEER], check=True, timeout=20)
+        print('Encaminhador SMTP: onze conversas isoladas verificadas.')
 
 
 if __name__ == '__main__':

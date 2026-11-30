@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 119
-  completed_plans: 119
+  total_plans: 120
+  completed_plans: 120
   percent: 100
 ---
 
@@ -20,9 +20,9 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-14, 06-01 a 06-02, 07-01 a 07-09 e 08-01 a 08-03 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-14, 06-01 a 06-03, 07-01 a 07-09 e 08-01 a 08-03 têm verificação local.
 
-Last activity: 2026-11-30 — o corte PostgreSQL restaurou o contato criado pelo e-mail e recusou a cópia sem vínculo de origem.
+Last activity: 2026-11-30 — a prova SMTP isolada confirmou estados de aceite, recusa e resultado inconclusivo do encaminhador.
 
 ## Próxima sessão
 

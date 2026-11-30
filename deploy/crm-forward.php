@@ -99,12 +99,15 @@ function crmSmtpWrite($socket, string $data): void
 
 function crmSmtpResponse($socket): int
 {
+    $code = null;
     for ($index = 0; $index < 64; $index++) {
         $line = @fgets($socket, 1025);
-        if ($line === false || !preg_match('/^([2-5][0-9]{2})([ -]).*\r\n$/D', $line, $fields)) {
+        if ($line === false || !preg_match('/^([2-5][0-9]{2})(?:([ -])[^\x00-\x08\x0a-\x1f\x7f]*)?\r\n$/D', $line, $fields)) {
             throw new RuntimeException('SMTP response unavailable.');
         }
-        if ($fields[2] === ' ') return (int) $fields[1];
+        $code ??= (int) $fields[1];
+        if ((int) $fields[1] !== $code) throw new RuntimeException('SMTP response status changed.');
+        if (($fields[2] ?? '') !== '-') return $code;
     }
     throw new RuntimeException('SMTP response too large.');
 }
@@ -134,6 +137,15 @@ function crmSmtpDeliver($message, string $password, bool $validationBcc): string
     $socket = @stream_socket_client('tls://' . CRM_SMTP_HOST . ':465', $errorCode, $errorText, 10, STREAM_CLIENT_CONNECT, $options);
     if (!$socket) return 'smtp-connect';
     stream_set_timeout($socket, 10);
+    try {
+        return crmSmtpExchange($socket, $message, $password, $validationBcc);
+    } finally {
+        fclose($socket);
+    }
+}
+
+function crmSmtpExchange($socket, $message, string $password, bool $validationBcc): string
+{
     $stage = 'smtp-greeting';
     try {
         if (crmSmtpResponse($socket) !== 220) return $stage;
@@ -165,11 +177,11 @@ function crmSmtpDeliver($message, string $password, bool $validationBcc): string
         crmSmtpWrite($socket, ".\r\n");
         $reply = crmSmtpResponse($socket);
         if ($reply === 250) return $acceptedStage;
-        return $reply >= 500 ? 'smtp-refused' : 'smtp-deferred';
+        if ($reply >= 500) return 'smtp-refused';
+        if ($reply >= 400) return 'smtp-deferred';
+        return 'smtp-uncertain';
     } catch (Throwable $error) {
         return $stage;
-    } finally {
-        fclose($socket);
     }
 }
 

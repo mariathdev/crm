@@ -949,3 +949,6 @@ A Central exporta o histórico autorizado do PostgreSQL com e-mail e metadados d
 
 2026-11-30 | Fase 5 em paralelo e MIG-73 | QA-14 aceito
 A migração 088 confirma o contato e a mensagem no mesmo commit. O fluxo protege a leitura dos candidatos, guarda a contraparte cifrada para repetir após editar o perfil e recusa perda da origem no restauro. O corte exato passou 15 verificações. Chromium passou 24 e a revisão independente passou 48, com 19 repetidos após ajustes. O modo local cobre o funil padrão, e compatibilidade histórica UTS46 mais ampla pede reindexação. Próxima ação. Conferir isolamento de quadros, SSE e recibos com carga assimétrica em duas empresas PostgreSQL.
+
+2026-11-30 | Fase 6 em paralelo | PROV-03 aceito
+O encaminhador preservou MIME e BCC temporário no ensaio PHP Linux sem rede. Onze conversas confirmaram aceite, recusa e resultado incerto em DATA, inclusive código sem texto, perda de resposta e controle inválido. A revisão independente confirmou TLS e comportamento de reenvio. O estado registra a última ocorrência e a confirmação com cPanel e Gmail segue externa. Próxima ação. Consolidar a prova de carga PostgreSQL com duas empresas.
