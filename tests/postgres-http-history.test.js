@@ -283,7 +283,8 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
   });
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
-    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 120000
+    // A prova encadeia importação, corte, dump, restauro e novas consultas no mesmo banco descartável.
+    skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.', timeout: 180_000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();

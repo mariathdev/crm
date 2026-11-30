@@ -892,3 +892,6 @@ Atendimento, comercial e gerência passaram pelas restrições de API e interfac
 
 2026-11-29 | Fase 7 em paralelo | OPS-06 aceito
 O Compose inicia a prévia PostgreSQL na porta local 4211. A tarefa de migração aplica o esquema antes do app, e os volumes preservam dados, credenciais sintéticas e chave após parar a aplicação. A revisão independente verificou o manifesto, a recusa de Docker remoto e o isolamento de rede. Chromium a 1440 e 390 px confirmou biblioteca, teclado, download e simulação. O reinício preservou um rascunho e a senha, manteve o PostgreSQL em execução e retornou 204 com zero descritores SQLite. O teste foi incorporado ao CI. Próxima ação. Exercitar o uso de um anexo da biblioteca na conversa e sua entrega simulada.
+
+2026-11-29 | ENG-01 | Orçamento do ensaio completo no CI
+A execução 46328208256 restaurou o estado PostgreSQL e foi interrompida no limite de 120 s do caso integrado, após o acréscimo das jornadas de biblioteca ao corte. O caso longo passou a ter 180 s para a sequência de importação, corte, cópia, restauro e HTTP. Continuam em vigor os limites individuais de requisição, o prazo dos demais casos e o teto de 20 minutos do workflow. A próxima execução do Actions confirma o orçamento.
