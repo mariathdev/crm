@@ -56,7 +56,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
-           whatsapp_catalog_only=False):
+           whatsapp_catalog_only=False, selective_restore_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -125,6 +125,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
             raise RuntimeError("A cópia conjunta diverge dos registros esperados ou contém conteúdo legível.")
         run(*psql, "-d", "crm_cutover_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        selected_tables = ("contacts", "contact_identifiers", "messages", "message_attachments")
+        selected = run(
+            "exec", "-T", "-e", "PGOPTIONS=-c crm.workspace_id=default", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_runtime", "--dbname=crm_cutover_fixture",
+            "--enable-row-security", "--data-only", "--inserts", *(f"--table=crm.{table}" for table in selected_tables),
+            stdout=subprocess.PIPE,
+        ).stdout
+        lower_selected = selected.lower()
+        if (selected.count(b"INSERT INTO crm.message_attachments ") != 1
+                or any(marker.lower() in lower_selected or marker.hex().encode("ascii") in lower_selected for marker in markers)):
+            raise RuntimeError("A projeção seletiva contém dados fora do inventário ou conteúdo legível.")
+        run(*psql, "-d", "crm_cutover_selective_fixture", "--single-transaction", "-f", "-", input=selected, stdout=subprocess.PIPE)
         run(*psql, "-d", "crm_cutover_restore_fixture", "-c", "NOTIFY crm_test_cutover_restore_complete")
 
     def restore_runtime_writer():
@@ -1416,7 +1428,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             run_email_attachment_archive()
             run_email_lead_archive()
             return
-        for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture"):
+        for database in ("crm_cutover_fixture", "crm_cutover_restore_fixture", "crm_cutover_selective_fixture"):
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture",
                 "-c", f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
                 "-c", f"GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
@@ -1424,6 +1436,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                            "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-cutover-rehearsal.test.js"],
                           "PostgreSQL: cópia conjunta do ensaio pronta para exportação.", restore_cutover,
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+        if selective_restore_only:
+            return
         run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_http_fixture TEMPLATE crm_fixture",
             "-c", "CREATE DATABASE crm_webauthn_import_fixture TEMPLATE crm_fixture",
             "-c", "CREATE DATABASE crm_http_recovered_fixture TEMPLATE crm_fixture")
@@ -1889,9 +1903,10 @@ if __name__ == "__main__":
     profile.add_argument("--company-archive-only", action="store_true", help="executa a carga e o restauro de perfis e materiais")
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
     profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
+    profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
            calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
            company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
-           whatsapp_catalog_only=args.whatsapp_catalog_only)
+           whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only)

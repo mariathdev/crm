@@ -973,3 +973,6 @@ A Central de contas exibe os canais históricos offline e arquivados e registra 
 
 2026-11-30 | Fase 7 em paralelo | OPS-14 aceito
 A massa de 1.027 contatos expôs 95 ausências causadas pela ordenação lexical do identificador projetado. O cursor agora ordena pelo bigint mesmo ao projetar texto no cliente. A atualização de 087 para 091 cobriu as 1.027 fichas em 6,684 s, e o reinício confirmou a cobertura em 6,823 s com zero atualizações no índice. O restauro com mais de um lote confirmou a igualdade de toda a projeção. A auditoria também cobriu identificadores acima de 53 bits e etiquetas Compose por porta. Próxima ação. Confirmar o restauro seletivo do núcleo cifrado da caixa.
+
+2026-11-30 | Fase 7 em paralelo | OPS-15 aceito
+O dump PostgreSQL com papel sujeito a RLS restaurou quatro tabelas da empresa selecionada, com igualdade de contagem e SHA-256 das linhas. A auditoria encontrou zero registros da outra empresa. A leitura recusou o objeto ausente, depois abriu o anexo com a chave histórica da empresa selecionada. A revisão passou três provas da orquestração. A recuperação de entradas recebidas nativamente tem referências adicionais. Próxima ação. Verificar ramificação manual e preparar o ensaio com histórico misto.

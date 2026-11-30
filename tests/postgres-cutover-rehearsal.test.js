@@ -64,11 +64,11 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   const manifest = await inventoryLegacyCopy(directory);
   const connect = (database, user, secret) => new pg.Pool({ host: 'postgres-fixture', database, user, password: secret,
     max: 2, connectionTimeoutMillis: 5000, statement_timeout: 15000 });
-  const databases = ['crm_cutover_fixture', 'crm_cutover_restore_fixture'].map(database => ({
+  const databases = ['crm_cutover_fixture', 'crm_cutover_restore_fixture', 'crm_cutover_selective_fixture'].map(database => ({
     pool: connect(database, 'crm_runtime', password), auditPool: connect(database, 'crm_backup', backupPassword)
   }));
   t.after(() => Promise.all(databases.flatMap(({ pool, auditPool }) => [pool.end(), auditPool.end()])));
-  const [live, restored] = databases;
+  const [live, restored, selective] = databases;
   const keyId = 'fixture-cutover-key', keys = new Map();
   t.after(() => { for (const key of keys.values()) key.fill(0); });
   const getKey = ({ workspaceId, purpose, keyId: requested }) => {
@@ -82,13 +82,18 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   const readLookupKeyIds = () => [keyId];
   // Historical recovery can open restored content before an importer obtains an active key.
   const historicalKeys = { getKey, getActiveKey() { assert.fail('O restauro tentou gravar com uma chave ativa.'); } };
+  const selectedWorkspace = 'default';
+  const selectiveKeys = { ...historicalKeys, getKey({ workspaceId, purpose, keyId: requested }) {
+    return workspaceId === selectedWorkspace && requested === keyId
+      ? keys.get(JSON.stringify([workspaceId, purpose])) ?? null : null;
+  } };
   const assetRoot = await mkdtemp('/var/lib/crm-attachment-fixture/cutover-');
   await mkdir(join(assetRoot, 'live'), { mode: 0o700 });
   live.store = await createFilesystemAttachmentStore(join(assetRoot, 'live'));
   const remote = t.mock.method(globalThis, 'fetch', () => assert.fail('O ensaio alcançou uma integração externa.'));
 
-  async function verifyContent(target, workspaceId) {
-    const ports = { ...target, keyProvider: historicalKeys, readLookupKeyIds };
+  async function verifyContent(target, workspaceId, custody = historicalKeys) {
+    const ports = { ...target, keyProvider: custody, readLookupKeyIds };
     const repository = createContactMessageRepository(ports);
     const media = createMessageAttachmentRepository(ports);
     const { message } = await repository.getContactWithMessage(workspaceId, { contactId: String(leads.closed), messageId: '71' });
@@ -166,6 +171,32 @@ test('reconcilia a mesma cópia de duas empresas antes e depois do restauro conj
   restored.store = await createFilesystemAttachmentStore(join(assetRoot, 'restore'));
   for (const workspaceId of workspaces) await verifyContent(restored, workspaceId);
   assert.deepEqual(await reconcile(restored, { replay: true }), before);
+  await mkdir(join(assetRoot, 'selective'), { mode: 0o700 });
+  selective.store = await createFilesystemAttachmentStore(join(assetRoot, 'selective'));
+  await assert.rejects(verifyContent(selective, selectedWorkspace, selectiveKeys), { code: 'ATTACHMENT_OBJECT_MISSING' });
+  const { rows } = await withWorkspaceTransaction(selective.pool, selectedWorkspace, tx => tx.query(
+    'SELECT object_version AS "objectVersion" FROM crm.message_attachments ORDER BY object_version'));
+  assert.equal(rows.length, 1);
+  for (const { objectVersion } of rows) {
+    const scope = { workspaceId: selectedWorkspace, objectVersion };
+    const ciphertext = await live.store.read(scope);
+    try { await selective.store.publish(scope, ciphertext); }
+    finally { ciphertext.fill(0); }
+  }
+  await verifyContent(selective, selectedWorkspace, selectiveKeys);
+  const selectiveHistory = createContactMessageRepository({ ...selective, keyProvider: selectiveKeys, readLookupKeyIds });
+  assert.equal(await selectiveHistory.getContactWithMessage(peer, { contactId: String(leads.closed), messageId: '71' }), null);
+  assert.deepEqual(await selective.store.list(peer), []);
+  for (const table of ['contacts', 'contact_identifiers', 'messages', 'message_attachments']) {
+    const digest = target => withWorkspaceTransaction(target.pool, selectedWorkspace, async tx => (await tx.query(`
+      SELECT count(*)::int AS count,
+        pg_catalog.sha256(pg_catalog.convert_to(string_agg(payload, E'\\n' ORDER BY payload COLLATE "C"), 'UTF8')) AS digest
+      FROM (SELECT to_jsonb(entry)::text AS payload FROM crm.${table} entry) scoped`)).rows[0]);
+    assert.deepEqual(await digest(selective), await digest(live), table);
+    const { rowCount } = await selective.auditPool.query(
+      `SELECT 1 FROM crm.${table} WHERE workspace_id<>$1 LIMIT 1`, [selectedWorkspace]);
+    assert.equal(rowCount, 0, table);
+  }
   assert.deepEqual(await inventoryLegacyCopy(directory), manifest);
   for (const { body, file } of history.values()) {
     const sqlite = new DatabaseSync(file, { readOnly: true });

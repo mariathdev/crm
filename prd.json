@@ -1747,6 +1747,19 @@
       "priority": 136,
       "passes": true,
       "notes": "Plano 07-11. 1.027 de 1.027 contatos em três empresas, prontidão em 6,684 s e 6,823 s. Revisão independente cobriu chaves bigint e as imagens por porta."
+    },
+    {
+      "id": "OPS-15",
+      "title": "Recuperar o histórico importado de uma empresa em separado",
+      "description": "Extrair o núcleo histórico sob RLS e reabrir a mídia cifrada sob a chave histórica dela.",
+      "acceptanceCriteria": [
+        "Comparar quatro tabelas inteiras e verificar zero linhas da segunda empresa.",
+        "Recusar o anexo com objeto ausente e reabrir somente a versão cifrada referenciada pela empresa.",
+        "Demonstrar as coordenadas coincidentes com dois históricos no original e uma empresa no destino."
+      ],
+      "priority": 137,
+      "passes": true,
+      "notes": "Plano 07-12. Ensaio no PostgreSQL e três provas independentes da orquestração. A recuperação seletiva da entrada nativa exige referências adicionais."
     }
   ]
 }
