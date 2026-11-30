@@ -3215,7 +3215,7 @@
       ],
       "priority": 249,
       "passes": false,
-      "notes": "Plano 08-15. O CI 46509245235 de 33bcc3c terminou antes de qualquer etapa por cobrança ou limite. Imagem 137 preparada, guarda de retorno verificada e VPS no 136 aprovado."
+      "notes": "Plano 08-15. A segunda tentativa do CI 46514936712 para f0664f9 terminou com zero etapas por cobrança ou limite. Imagem 137 conferida na VPS. Corte, TLS, restauro e WebAuthn passaram nos ensaios isolados. A VPS segue no 136 aprovado."
     },
     {
       "id": "OPS-38",
@@ -3255,6 +3255,19 @@
       "priority": 252,
       "passes": true,
       "notes": "Plano 05-32. O ensaio focado PostgreSQL e Chromium terminou com código zero, incluindo SMTP e guarda de restauro."
+    },
+    {
+      "id": "OPS-40",
+      "title": "Arquivar as fontes históricas fora da prévia PostgreSQL",
+      "description": "Conferir o arquivo cifrado antes de retirar os arquivos locais que ficaram da migração.",
+      "acceptanceCriteria": [
+        "Restaurar os oito arquivos em ambiente isolado com os mesmos conteúdos e metadados.",
+        "Retirar somente as fontes conferidas com o aplicativo local parado.",
+        "Confirmar prontidão PostgreSQL e zero arquivos SQLite nos volumes ativos."
+      ],
+      "priority": 253,
+      "passes": true,
+      "notes": "Plano 07-37. DPAPI conferido em tmpfs, prévia 137 respondeu 204 após a retirada, VPS 136 saudável."
     }
   ]
 }
