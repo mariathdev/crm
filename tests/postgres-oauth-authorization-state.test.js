@@ -170,6 +170,18 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   assert.deepEqual(await withWorkspaceTransaction(one, 'default', tx => metadataOnly.list(tx, 'default', actor.id)), ownGrants);
   assert.deepEqual((await visibleGrants(one, peer, actor.id)).map(grant => grant.id), [peerGrant.id]);
   assert.deepEqual(await visibleGrants(one, 'default', another), []);
+  const exactGrant = deliveries[0].grant;
+  const readScoped = (workspaceId, actorId, recordId, current, port = grants, includeToken = true) =>
+    withWorkspaceTransaction(one, workspaceId, tx => port.readAuthorized(tx, workspaceId, {
+      id: recordId, actorId, includeToken, checkRegistration: row => attempts.confirmsGrant(tx, workspaceId, row, current)
+    }));
+  const metadata = await readScoped('default', actor.id, exactGrant, registration, metadataOnly, false);
+  assert.equal(metadata.accountId, grantMaterial.accountId);
+  assert.equal(Object.hasOwn(metadata, 'accessToken'), false);
+  assert.equal((await readScoped('default', actor.id, exactGrant, registration)).accessToken === grantMaterial.accessToken, true);
+  assert.equal(await readScoped('default', another, exactGrant, registration, metadataOnly), null);
+  assert.equal(await readScoped(peer, actor.id, exactGrant, registration, metadataOnly), null);
+  assert.equal(await readScoped('default', actor.id, exactGrant, { ...registration, registrationRevision: randomUUID() }, metadataOnly), null);
   const failed = await claimSynthetic(peer, peerAuthorize);
   assert.equal(await attempts.settle(peer, failed, 'uncertain'), true);
   const old = writer(original, false, true);

@@ -228,8 +228,10 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
                    f"--table={table}", stdout=subprocess.PIPE).stdout
         marker = b"WA_DATABASE_SYNTHETIC"
-        if dump.count(f"INSERT INTO {table} ".encode()) != 2 or marker in dump or marker.hex().encode() in dump.lower():
-            raise RuntimeError("A cópia dos canais não preservou duas configurações cifradas.")
+        validation_marker = "WhatsApp de validação".encode()
+        if (dump.count(f"INSERT INTO {table} ".encode()) != 3
+                or any(value in dump or value.hex().encode() in dump.lower() for value in (marker, validation_marker))):
+            raise RuntimeError("A cópia dos canais não preservou três configurações cifradas.")
         run(*psql, "-d", target, "--single-transaction", "-f", "-",
             input=f"DELETE FROM {table};\n".encode() + dump, stdout=subprocess.PIPE)
         affected = run(*psql, "-d", target, "-qAt", "-c", f"""SET ROLE crm_runtime;
@@ -240,7 +242,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             stdout=subprocess.PIPE).stdout.splitlines()
         if affected[-1] != b"1:0":
             raise RuntimeError("O papel de runtime sem exclusividade obteve acesso indevido ao catálogo.")
-        print("WhatsApp PostgreSQL: cópia preservou duas configurações cifradas e o isolamento.", flush=True)
+        print("WhatsApp PostgreSQL: cópia preservou três configurações cifradas e o isolamento.", flush=True)
 
     def restore_native_imap_history(target):
         tables = ("email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_imap_lead_links")

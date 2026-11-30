@@ -45,6 +45,7 @@ async function verifyMaterial(encryption, workspaceId, row) {
     materialTag: tag, materialCiphertext: ciphertext } = row;
   const data = await encryption.open(secretContext(workspaceId, row), { version, keyId, nonce, tag, ciphertext });
   if (!validSecrets(data)) throw invalid();
+  return data;
 }
 
 async function discardMaterial(tx, encryption, workspaceId, row, payload) {
@@ -82,16 +83,35 @@ export function createOAuthValidationGrants(keyProvider) {
     return listView(row);
   }
 
-  async function list(tx, workspaceId, actorId) {
+  async function list(tx, workspaceId, actorId, checkRegistration) {
     const { rows } = await tx.query(`SELECT ${columns},expires_at<=statement_timestamp() AS elapsed FROM crm.oauth_validation_grants
       WHERE workspace_id=$1 AND actor_id=$2 ORDER BY granted_at DESC,id DESC LIMIT 20`, [workspaceId, actorId]);
     return withBatchRecordEncryption(keyProvider, async encryption => {
       const accounts = [];
       for (const row of rows) {
         await openGrant(encryption, workspaceId, row);
-        accounts.push(listView(row, row.elapsed));
+        const obsolete = row.state === 'authorized' && checkRegistration && !await checkRegistration(row);
+        accounts.push(listView(row, row.elapsed || obsolete));
       }
       return accounts;
+    });
+  }
+
+  async function readAuthorized(tx, workspaceId, { id, actorId, checkRegistration, includeToken = false }) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.oauth_validation_grants
+      WHERE workspace_id=$1 AND id=$2 AND actor_id=$3 AND state='authorized' AND expires_at>clock_timestamp()`,
+    [workspaceId, id, actorId]);
+    if (!row) return null;
+    return withBatchRecordEncryption(keyProvider, async encryption => {
+      const metadata = await openGrant(encryption, workspaceId, row);
+      if (!await checkRegistration(row)) return null;
+      if (!includeToken) return { accountId: metadata.accountId, expiresAt: row.expiresAt };
+      const { rows: [material] } = await tx.query(`SELECT ${materialColumns} FROM crm.oauth_validation_grants
+        WHERE workspace_id=$1 AND id=$2 AND material_digest=$3 AND state='authorized' AND expires_at>clock_timestamp()`,
+      [workspaceId, id, row.materialDigest]);
+      if (!material) return null;
+      const { accessToken } = await verifyMaterial(encryption, workspaceId, { ...row, ...material });
+      return { accountId: metadata.accountId, accessToken, expiresAt: row.expiresAt };
     });
   }
 
@@ -126,5 +146,5 @@ export function createOAuthValidationGrants(keyProvider) {
     });
   }
 
-  return { record, list, expire, pauseRestored };
+  return { record, list, readAuthorized, expire, pauseRestored };
 }

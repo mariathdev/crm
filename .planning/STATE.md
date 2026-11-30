@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 197
-  completed_plans: 195
+  total_plans: 199
+  completed_plans: 197
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 4 of 8 (Migração dos domínios e execução das filas)
-Plan: 04-112 · validar envio de texto no Inbox
+Phase: 7 of 8 (Operação e recuperação)
+Plan: 07-22 · medir filas e conciliação no PostgreSQL
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-15, 07-01 a 07-21 e 08-01 a 08-10 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-16, 07-01 a 07-21 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — A sessão restaurada confirmou o histórico na fila PostgreSQL e preservou a tentativa incerta sem reenvio.
+Last activity: 2026-11-29 — Chromium verificou envio e repetição no Inbox e a consulta de agendas da concessão PostgreSQL.
 
 ## Próxima sessão
 

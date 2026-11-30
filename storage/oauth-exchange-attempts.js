@@ -82,6 +82,15 @@ export function createOAuthExchangeAttempts({ pool, keyProvider }) {
     });
   }
 
+  async function confirmsGrant(tx, workspaceId, grant, registration) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.oauth_exchange_attempts
+      WHERE workspace_id=$1 AND id=$2 AND actor_id=$3 AND grant_id=$4 AND provider=$5 AND status='confirmed'`,
+    [workspaceId, grant.exchangeId, grant.actorId, grant.id, registration.provider]);
+    if (!row) return false;
+    const proof = await withBatchRecordEncryption(keyProvider, encryption => openAttempt(encryption, workspaceId, row));
+    return proof.registrationRevision === registration.registrationRevision;
+  }
+
   async function reconcileExpired(tx, workspaceId) {
     const { rows } = await tx.query(`SELECT ${columns} FROM crm.oauth_exchange_attempts
       WHERE workspace_id=$1 AND status='started' AND started_at<clock_timestamp()-make_interval(secs=>$2)
@@ -111,5 +120,5 @@ export function createOAuthExchangeAttempts({ pool, keyProvider }) {
     });
   }
 
-  return { begin, settle, mayDispatch, reconcileExpired, prepareRestore };
+  return { begin, settle, mayDispatch, confirmsGrant, reconcileExpired, prepareRestore };
 }

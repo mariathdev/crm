@@ -12,7 +12,7 @@ const statusInfo = {
   expired:['Renovar autorização','amber'],reconnect_required:['Renovar autorização','amber'],needs_reauthorization:['Renovar autorização','amber'],reauthorize:['Renovar autorização','amber'],
   revoked:['Acesso removido','red'],error:['Revisar autorização','red'],failed:['Revisar autorização','red'],disconnected:['Desconectada','neutral']
 };
-const state = {providers:[],accounts:[],validation:false,canManageApps:false,epoch:0};
+const state = {providers:[],accounts:[],validation:false,calendarCatalog:false,canManageApps:false,epoch:0};
 let root,content,feedback,actions,user,serial=0,refreshTimer,updateTimer,initialIntent;
 const dialogs = new Set();
 const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;};
@@ -52,7 +52,7 @@ export async function openIntegrationConnectCenter(intent={}){
 export function closeIntegrationConnectCenter(){if(root)root.hidden=true;clearInterval(refreshTimer);}
 async function refresh(silent=false){
   if(!root||!canView())return;const epoch=++state.epoch;if(!silent){content.setAttribute('aria-busy','true');report();}
-  try{const data=await api('');if(epoch!==state.epoch)return;state.providers=list(data,'providers');state.accounts=list(data,'accounts');state.validation=data.validation===true;state.canManageApps=data.canManageApps===true;render();}
+  try{const data=await api('');if(epoch!==state.epoch)return;state.providers=list(data,'providers');state.accounts=list(data,'accounts');state.validation=data.validation===true;state.calendarCatalog=data.calendarCatalog===true;state.canManageApps=data.canManageApps===true;render();}
   catch(error){if(epoch===state.epoch){if(error.status===401||error.status===403){state.accounts=[];state.providers=[];state.canManageApps=false;render();}report(error.message,true);if(!content.childElementCount){const empty=el('section',undefined,'ic-panel ic-empty');empty.append(icon('plug'),el('h2','As conexões ainda não carregaram.'),el('p','Tente novamente para consultar suas contas autorizadas.'),button('Tentar novamente',()=>refresh()));content.append(empty);}}}
   finally{if(epoch===state.epoch)content.removeAttribute('aria-busy');}
 }
@@ -92,9 +92,35 @@ function renderValidationAccounts(){
     card.dataset.accountId=account.id;
     card.append(el('h3',providerName(account.provider)+' · Agenda'),
       badge(active?'Autorização de validação disponível':'Nova autorização necessária',active?'green':'amber'));
+    if(active&&state.calendarCatalog&&canService('calendar')) {
+      card.append(button('Consultar agendas',()=>validationCalendars(account),'ic-button ic-secondary'));
+    }
     section.append(card);
   }
   content.append(section);
+}
+async function validationCalendars(account){
+  const dialog=modal('Agendas autorizadas','Consulta da conta de validação.');
+  const status=el('p','Consultando agendas…','ic-feedback');
+  status.setAttribute('role','status');
+  dialog.append(status);
+  const cancellation=new AbortController();
+  dialog.addEventListener('close',()=>cancellation.abort(),{once:true});
+  dialog.showModal();
+  try{
+    const data=await api('/accounts/'+encodeURIComponent(account.id)+'/resources?service=calendar','GET',undefined,cancellation.signal);
+    if(!dialog.open)return;
+    const resources=list(data,'resources'), results=el('ul',undefined,'ic-linked-resources');
+    for(const resource of resources){
+      const row=el('li');
+      row.append(icon('calendar'),el('span',resource.name),badge(resource.timezone));
+      results.append(row);
+    }
+    if(results.children.length){status.hidden=true;dialog.append(results);}
+    else info(status,'Nenhuma agenda disponível nesta conta.');
+  }catch(error){
+    if(dialog.open)info(status,error.message,true);
+  }
 }
 function renderAccounts(){
   const section=el('section',undefined,'ic-section'),heading=el('div',undefined,'ic-section-heading');heading.append(el('h2','Autorizações e recursos da sua empresa.'),el('p','Autorizar uma conta e ativar um recurso são etapas diferentes. Você escolhe quais caixas e agendas entram no CRM.'));section.append(heading);

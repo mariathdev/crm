@@ -2642,8 +2642,34 @@
         "Conservar a tentativa incerta quando a confirmação falhar e recusar nova chamada pelo mesmo comando."
       ],
       "priority": 205,
+      "passes": true,
+      "notes": "Plano 04-112. Chromium a 390 px, mesmo recibo, tentativa incerta e três catálogos cifrados comprovados."
+    },
+    {
+      "id": "PROV-16",
+      "title": "Consultar agendas OAuth sob TLS e concessão PostgreSQL",
+      "description": "Usar apenas a concessão vigente, vinculada ao titular, à empresa e à revisão exata do emissor.",
+      "acceptanceCriteria": [
+        "Abrir o token somente após autenticar o emissor e rever autoridade e prazo.",
+        "Sanitizar as agendas na resposta, com descarte em troca de contexto.",
+        "Recusar a mesma concessão se o emissor foi substituído."
+      ],
+      "priority": 206,
+      "passes": true,
+      "notes": "Plano 06-16. Calendário de validação, Chromium, PostgreSQL, emissor pinado e permissão vigente verificados."
+    },
+    {
+      "id": "OPS-25",
+      "title": "Consultar a saúde das filas PostgreSQL sem conteúdo de clientes",
+      "description": "Agregar espera, pausa e conciliação em consulta operacional local com permissão de leitura.",
+      "acceptanceCriteria": [
+        "Distinguir atrasos, reservas expiradas, tentativas incertas e pausadas.",
+        "Usar a hora do PostgreSQL e separar a reserva SMTP do momento de entrada.",
+        "Recusar o papel do aplicativo e manter conteúdo e identificadores fora da saída."
+      ],
+      "priority": 207,
       "passes": false,
-      "notes": "Plano 04-112 em execução com Chromium e transporte simulado."
+      "notes": "Plano 07-22 em verificação com prévia e fixture PostgreSQL."
     }
   ]
 }

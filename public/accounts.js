@@ -175,9 +175,9 @@ function renderChannels(){
  for(const channel of channels()){
   const e=make('article',undefined,'ac-channel-card');e.dataset.state=channel.state;e.dataset.channelId=channel.id;
   const top=make('div',undefined,'ac-channel-top'),symbol=make('span',undefined,'ac-channel-symbol');symbol.append(icon('whatsapp'));
-  top.append(symbol,make('span',channel.native&&channel.paused&&!channel.archived?'Pausado':historical&&!channel.native&&channel.state==='offline'?'Pausado para migração':channelStates[channel.state]||channel.state,'ac-channel-status'));
+  top.append(symbol,make('span',channel.native&&channel.paused&&!channel.archived?'Pausado':channel.validation?'Validação':historical&&!channel.native&&channel.state==='offline'?'Pausado para migração':channelStates[channel.state]||channel.state,'ac-channel-status'));
   e.append(top,make('h3',channel.name||'WhatsApp Business'),make('p',channel.number?'+'+String(channel.number).replace(/^\+/,'')
-    :historical&&!channel.native?'Número histórico indisponível':'Número disponível após o pareamento','ac-channel-number'));
+    :channel.validation?'Transporte de validação':historical&&!channel.native?'Número histórico indisponível':'Número disponível após o pareamento','ac-channel-number'));
   const isDefault=channel.isDefault||channel.id===data.defaultChannelId;if(isDefault)e.append(make('span','Saída padrão','ac-badge'));
   if(historical&&channel.id===data.historicalDefaultChannelId)e.append(make('span','Saída padrão anterior','ac-badge'));
   if(manage&&!channel.archived&&(!historical||channel.native)){
@@ -189,7 +189,7 @@ function renderChannels(){
      await refreshChannels({id:channel.id,action:'pause',message:channel.paused?'Canal retomado.':'Canal pausado.'});
     }
    },'ac-text'));
-   if(channel.state==='online'||['connecting','pairing','reconnecting'].includes(channel.state))buttons.append(button('Desconectar',async event=>{if(await mutate(()=>api('/channels/'+channel.id+'/disconnect','POST',{}),'Número desconectado. O histórico foi preservado.',event.currentTarget)){await load();window.dispatchEvent(new Event('crm:channels-changed'));}},'ac-text'));
+   if(!historical&&(channel.state==='online'||['connecting','pairing','reconnecting'].includes(channel.state)))buttons.append(button('Desconectar',async event=>{if(await mutate(()=>api('/channels/'+channel.id+'/disconnect','POST',{}),'Número desconectado. O histórico foi preservado.',event.currentTarget)){await load();window.dispatchEvent(new Event('crm:channels-changed'));}},'ac-text'));
    if(!isDefault&&!channel.paused)buttons.append(channelAction('Usar como padrão','default',async event=>{
     if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{isDefault:true}),'',event.currentTarget)){
      await refreshChannels({id:channel.id,action:'default',message:'Número definido como saída padrão.'});

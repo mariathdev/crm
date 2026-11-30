@@ -18,7 +18,7 @@ import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes, requireIntegrationServices } from './integration-oauth-routes.js';
-import { createSyntheticOAuthProvider } from './storage/oauth-validation-provider.js';
+import { createSyntheticOAuthProvider, syntheticOAuthCalendarsPath } from './storage/oauth-validation-provider.js';
 import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
 import { handleCampaignDraftRoutes } from './campaign-draft-routes.js';
 import { renderDashboardPdf } from './dashboard-pdf.js';
@@ -635,13 +635,20 @@ const server=createServer(async(request,response)=>{
   }
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
   const readSyntheticOAuth=method==='GET'&&path==='/api/integration-oauth';
-  if(runtime.beginSyntheticOAuth&&(readSyntheticOAuth||method==='POST'&&['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path))){
+  const syntheticOAuthResources=method==='GET'&&syntheticOAuthCalendarsPath.exec(path);
+  if(runtime.beginSyntheticOAuth&&(readSyntheticOAuth||syntheticOAuthResources||method==='POST'&&['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path))){
     if(!request.crmTrustedHttps)throw new RequestError(403,'Abra a autorização pelo endereço HTTPS da instalação.');
     const requireAccess=async tx=>{
       const member=await currentMember(request,tx);
       requireIntegrationServices(member,['calendar']);
       return {id:member.id,workspaceId:member.workspaceId,permissionRevision:member.permissionRevision,sessionHash:await auth.sessionBinding(request)};
     };
+    if(syntheticOAuthResources){
+      if(params.get('service')!=='calendar'||params.size!==1)throw new RequestError(400,'Escolha a agenda de validação.');
+      const result=await runtime.readSyntheticOAuthCalendars(syntheticOAuthResources[1],requireAccess);
+      await requireAccess();
+      return json(response,200,result);
+    }
     if(readSyntheticOAuth){
       const result=await runtime.readSyntheticOAuthAccounts(requireAccess);
       await requireAccess();

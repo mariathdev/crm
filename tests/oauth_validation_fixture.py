@@ -25,6 +25,10 @@ def oauth_validation_provider(directory, origin):
     client_id = 'follow-leadz-local-validation'
     redirect = origin + '/oauth/callback/google'
     pending, received = {}, []
+    access_tokens, calendars_received = set(), []
+    delay_calendar, calendar_received, resume_calendar = Event(), Event(), Event()
+    invalid_calendar = Event()
+    account = 'OAUTH_SYNTHETIC_CALENDAR_ACCOUNT'
     lock = Lock()
     pause, handshake, resume, drop_reply = Event(), Event(), Event(), Event()
     pause_reply, reply_waiting, resume_reply = Event(), Event(), Event()
@@ -49,6 +53,9 @@ def oauth_validation_provider(directory, origin):
 
         def do_GET(self):
             url = urlsplit(self.path)
+            if url.path == '/calendars' and not url.query:
+                self.list_calendars()
+                return
             expected = {'response_type': 'code', 'client_id': client_id, 'redirect_uri': redirect,
                         'scope': 'calendar.validation', 'code_challenge_method': 'S256'}
             try:
@@ -72,6 +79,30 @@ def oauth_validation_provider(directory, origin):
                 'code': code, 'state': state[0], 'iss': f'https://127.0.0.1:{self.server.server_address[1]}' }))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
+
+        def list_calendars(self):
+            with lock:
+                accepted = self.headers.get('Authorization') in access_tokens
+                calendars_received.append(accepted)
+            if not accepted:
+                self.send_error(401)
+                return
+            if delay_calendar.is_set():
+                delay_calendar.clear()
+                calendar_received.set()
+                if not resume_calendar.wait(4):
+                    self.close_connection = True
+                    return
+            calendars = [{'id': 'crm-validation-calendar', 'name': 'Agenda de validação', 'timezone': 'America/Sao_Paulo'}]
+            if invalid_calendar.is_set():
+                invalid_calendar.clear()
+                calendars.append(calendars[0])
+            body = json.dumps({'accountId': account, 'calendars': calendars}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_POST(self):
             if self.path != '/token' or self.headers.get('Content-Type') != 'application/x-www-form-urlencoded':
@@ -108,10 +139,13 @@ def oauth_validation_provider(directory, origin):
                 if not resume_reply.wait(4):
                     self.close_connection = True
                     return
+            access_token = secrets.token_urlsafe(32)
+            with lock:
+                access_tokens.add('Bearer ' + access_token)
             body = json.dumps({'accepted': True, 'challenge': computed, 'authorization': {
-                'accountId': 'OAUTH_SYNTHETIC_CALENDAR_ACCOUNT',
+                'accountId': account,
                 'scopes': ['calendar.validation'],
-                'accessToken': secrets.token_urlsafe(32),
+                'accessToken': access_token,
                 'refreshToken': secrets.token_urlsafe(32),
                 'expiresIn': 600
             }}).encode()
@@ -125,9 +159,12 @@ def oauth_validation_provider(directory, origin):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield server.server_address[1], certificate, received, (pause, handshake, resume, drop_reply, pause_reply, reply_waiting, resume_reply)
+            yield (server.server_address[1], certificate, received,
+                   (pause, handshake, resume, drop_reply, pause_reply, reply_waiting, resume_reply),
+                   (calendars_received, delay_calendar, calendar_received, resume_calendar, invalid_calendar))
         finally:
             resume.set()
             resume_reply.set()
+            resume_calendar.set()
             server.shutdown()
             worker.join()

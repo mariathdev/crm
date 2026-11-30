@@ -36,6 +36,7 @@ import { createPostgresWhatsAppAuth } from './whatsapp-postgres-auth.js';
 import { createPostgresOAuthAuthorizationState } from './oauth-authorization-state.js';
 import { createOAuthExchangeAttempts } from './oauth-exchange-attempts.js';
 import { createOAuthValidationGrants } from './oauth-validation-grants.js';
+import { syntheticOAuthCalendarsPath } from './oauth-validation-provider.js';
 import { createWhatsAppInboxProjector, createWhatsAppInboundReceipts } from './whatsapp-inbound-receipts.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createAdConversionIntents } from './ad-conversion-intents.js';
@@ -657,7 +658,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     ...(oauthValidation && { stageSyntheticOAuth: oauthAuthorization.stage }),
     enforce(path, method, publicPage) {
       if (oauthValidation && (method === 'GET' && path === '/oauth/callback/google'
-        || method === 'GET' && path === '/api/integration-oauth'
+        || method === 'GET' && (path === '/api/integration-oauth' || syntheticOAuthCalendarsPath.test(path))
         || method === 'POST' && ['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path))) return;
       if (method === 'GET' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path))
         || method === 'POST' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}\/activate$/.test(path))
@@ -1208,10 +1209,28 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           readSyntheticOAuthAccounts(requireAccess) {
             return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
               const actor=await requireAccess(tx);
-              const accounts=await oauthGrants.list(tx,workspaceId,actor.id);
+              const accounts=await oauthGrants.list(tx,workspaceId,actor.id,
+                row => oauthExchanges.confirmsGrant(tx,workspaceId,row,oauthValidation.registration));
               await requireAccess(tx);
-              return {providers:[],accounts,canManageApps:false,centralized:true,validation:true};
+              return {providers:[],accounts,canManageApps:false,centralized:true,validation:true,calendarCatalog:true};
             });
+          },
+          async readSyntheticOAuthCalendars(id, requireAccess) {
+            const registration = oauthValidation.registration;
+            const read = includeToken => withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
+              const actor=await requireAccess(tx);
+              const grant=await oauthGrants.readAuthorized(tx,workspaceId,{ id, actorId:actor.id, includeToken,
+                checkRegistration: row => oauthExchanges.confirmsGrant(tx,workspaceId,row,registration) });
+              await requireAccess(tx);
+              if(!grant)throw new RequestError(404,'A autorização de agenda está indisponível.');
+              const { rows: [{ eligible }] }=await tx.query('SELECT $1::timestamptz>clock_timestamp() AS eligible',[grant.expiresAt]);
+              if(!eligible)throw new RequestError(404,'A autorização de agenda expirou.');
+              return grant;
+            });
+            await read(false);
+            const resources=await oauthValidation.readCalendars(()=>read(true));
+            await read(false);
+            return {resources,validation:true};
           }
         }),
         readOfflineWhatsAppCatalog(options,requireViewer) {
@@ -1219,8 +1238,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             await requireViewer(tx);
             const historical = await readOfflineWhatsAppCatalog(tx, keyProvider, workspaceId, options);
             const local = await whatsappConfiguration.list(tx, workspaceId, options);
-            return local ? { ...historical, defaultChannelId: local.defaultChannelId,
-              channels: [...local.channels, ...historical.channels] } : historical;
+            if (!local) return historical;
+            const channels = local.channels.map(channel => {
+              const online = !channel.archived && !channel.paused && whatsappValidationAdapter?.(workspaceId, channel.id)?.account();
+              return online ? { ...channel, state: 'online', validation: true } : channel;
+            });
+            return { ...historical, defaultChannelId: local.defaultChannelId, channels: [...channels, ...historical.channels] };
           },{readOnlySnapshot:true});
         },
         async mutateWhatsAppConfiguration(command, requireManager) {

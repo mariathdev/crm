@@ -535,7 +535,8 @@ async function refreshChannel() {
   if (request !== channelRequest) return;
   channelArchiveOnly = result.archiveOnly === true;
   const [short, description] = channelArchiveOnly
-    ? ['Em migração', 'Os números recuperados aguardam a homologação do pareamento.']
+    ? result.validation ? ['Validação', 'Canal de texto disponível para a validação do Inbox.']
+      : ['Em migração', 'Os números recuperados aguardam a homologação do pareamento.']
     : channelLabels[result.state];
   channelState = result.state;
   await refreshReplyChannels();
@@ -550,7 +551,8 @@ async function refreshChannel() {
       ? 'WhatsApp conectado. Novas mensagens aparecem automaticamente.'
       : 'Conectado. Aguardando o histórico do aparelho. Se você atualizou da versão anterior, veja como parear novamente no README.';
   const historyStatus = byId('history-status');
-  const text = channelArchiveOnly ? 'Os números de WhatsApp estão em migração. O histórico recuperado continua disponível.'
+  const text = channelArchiveOnly ? result.validation ? description
+    : 'Os números de WhatsApp estão em migração. O histórico recuperado continua disponível.'
     : (result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} números conectados. Os leads de todos os números ficam neste mesmo painel.`
     : result.state === 'online' ? syncText : short + '. As conversas já sincronizadas continuam disponíveis.';
   if (historyStatus.textContent !== text) historyStatus.textContent = text;
@@ -1601,7 +1603,8 @@ async function refreshReplyChannels(){
   if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
   const request=++channelChoicesRequest;const data=await api('/channels');if(request!==channelChoicesRequest)return;
   const next=Array.isArray(data)?data:data.channels||[];
-  defaultReplyChannel=data.archiveOnly?'':data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
+  const validationChannel=next.find(item=>item.validation&&item.state==='online'&&item.id===data.defaultChannelId);
+  defaultReplyChannel=data.archiveOnly?validationChannel?.id||'':data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
   const changed=JSON.stringify(next)!==JSON.stringify(whatsappChannels);whatsappChannels=next;if(changed){renderReplyChannels();renderNativeLabels();renderBoard();updateSend();if(currentLead){delete byId('history').dataset.marker;renderMessages(currentMessages,oldestHasMore);}}
 }
 function renderReplyChannels(){

@@ -124,7 +124,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -150,10 +150,13 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
                     'NODE_EXTRA_CA_CERTS': str(certificate)})
         if outbound:
             env['CRM_DEMO_OUTBOUND_SMTP_PORT'] = str(port)
+    if whatsapp_fixture:
+        env['CRM_TEST_WHATSAPP_WORKSPACE'] = whatsapp_fixture
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
         log = Path(temp) / 'startup.log'
         with log.open('wb') as output:
-            process = subprocess.Popen(['node', 'server.js'], cwd=ROOT, env=env, stdout=output, stderr=output)
+            preload = ['--import', './tests/postgres-whatsapp-browser-port.mjs'] if whatsapp_fixture else []
+            process = subprocess.Popen(['node', *preload, 'server.js'], cwd=ROOT, env=env, stdout=output, stderr=output)
         try:
             for _ in range(150):
                 lines = log.read_text(encoding='utf-8', errors='replace')
@@ -882,11 +885,83 @@ def check_postgres_whatsapp_configuration(origin, directory, backend, owner, pag
     print('WhatsApp PostgreSQL: cadastro, repetição concorrente, padrão, pausa, arquivo e duas empresas verificados.')
 
 
+def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer):
+    channel_id = '35d9a699-69a4-4542-a222-0d6dc4268c2c'
+    channel = '/channels/' + channel_id
+    body = 'Mensagem de validação pelo Inbox'
+    pending = 'Mensagem de validação sem confirmação'
+    contact = {'nome': 'Contato sintético de WhatsApp', 'telefone': '19995550131'}
+
+    def open_conversation(lead_id):
+        page.goto(origin + '/', wait_until='domcontentloaded')
+        page.evaluate('async id => { await window.crmAccessReady; return window.crmOpenLead(id); }', lead_id)
+
+    def create_contact():
+        result = api(owner, origin, '/contact-tools', data={'rows': [contact]})['results'][0]
+        assert result.get('status') == 'criado', result.get('erro', 'O contato sint?tico n?o foi criado.')
+        return result['id']
+
+    with crm(directory, backend, origin, postgres=True):
+        workspace = api(owner, origin, '/accounts', 201, data={'name': 'Envio de WhatsApp de valida??o'})['workspace']['id']
+    with crm(directory, backend, origin, postgres=True, whatsapp_fixture=workspace):
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+        channel_item = api(owner, origin, '/channels', 201, data={'name': 'WhatsApp de validação'}, command_id=channel_id)
+        assert channel_item['id'] == channel_id
+        api(owner, origin, channel, data={'isDefault': True}, method='PATCH')
+        assert api(owner, origin, channel)['validation'] is True
+        lead = create_contact()
+        route = f'/leads/{lead}'
+        page.set_viewport_size({'width': 390, 'height': 844})
+        open_conversation(lead)
+        expect(page.locator('#reply-channel')).to_have_value(channel_id)
+        send = page.get_by_role('button', name='Enviar pelo WhatsApp')
+        expect(send).to_be_enabled()
+        page.get_by_role('textbox', name='Resposta').fill(body)
+        with page.expect_response(lambda response: response.url.endswith('/api' + route) and response.request.method == 'POST') as sent:
+            send.press('Enter')
+        assert sent.value.status == 201 and sent.value.json()['externalId'].startswith('validation-')
+        replay = api(owner, origin, route, 201, data=sent.value.request.post_data_json,
+                     command_id=sent.value.request.headers['idempotency-key'])
+        assert replay == sent.value.json()
+        history = page.locator('#history')
+        expect(history.get_by_text(body, exact=True)).to_have_count(1)
+        open_conversation(lead)
+        expect(history.get_by_text(body, exact=True)).to_have_count(1)
+        page.evaluate("() => window.openAccountCenter('channels')")
+        card = page.locator(f'#account-center [data-channel-id="{channel_id}"]')
+        expect(card.get_by_text('Validação', exact=True)).to_be_visible()
+        expect(card.get_by_role('button', name=re.compile('Conectar|Desconectar|Ver conex'))).to_have_count(0)
+
+        command_id = str(uuid4())
+        data = {'body': pending, 'channelId': channel_id}
+        api(owner, origin, route, 502, data=data, command_id=command_id)
+        api(owner, origin, route, 502, data=data, command_id=command_id)
+        open_conversation(lead)
+        expect(history.get_by_text(pending, exact=True)).to_have_count(0)
+        api(owner, origin, channel, data={'paused': True}, method='PATCH')
+        open_conversation(lead)
+        expect(page.get_by_role('button', name='Escolha um WhatsApp conectado')).to_be_disabled()
+        api(owner, origin, route, 409, data=data, command_id=str(uuid4()))
+        api(owner, origin, channel, data={'paused': False}, method='PATCH')
+
+        api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+        api(owner, origin, '/channels', 201, data={'name': 'Canal isolado de validação'}, command_id=channel_id)
+        isolated = api(owner, origin, channel)
+        assert isolated['state'] == 'offline' and 'validation' not in isolated
+        peer_lead = create_contact()
+        api(owner, origin, f'/leads/{peer_lead}', 409, data=data, command_id=str(uuid4()))
+        open_conversation(peer_lead)
+        expect(history.get_by_text(body, exact=True)).to_have_count(0)
+        api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+    print('WhatsApp PostgreSQL: o Inbox confirmou texto com teclado, recarga, pausa e isolamento entre empresas.')
+
+
 def check_postgres_oauth_validation(origin, directory, backend, owner, page, peer, crm_certificate):
     authorize = '/integration-oauth/authorize'
     finalize = '/integration-oauth/finalize'
     data = {'provider': 'google', 'service': 'calendar'}
-    with oauth_validation_provider(directory, origin) as (port, certificate, exchanges, handshake_controls):
+    with oauth_validation_provider(directory, origin) as (port, certificate, exchanges, handshake_controls, calendar_controls):
+        calendar_requests, pause_calendar, received_calendar, resume_calendar, invalid_calendar = calendar_controls
         trusted = ssl.create_default_context(cafile=certificate)
         with crm(directory, backend, origin, postgres=True, oauth_provider=(port, certificate)):
             def start():
@@ -915,7 +990,7 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             assert duplicated.status == 400
             malformed = owner.request.get(callback + '?&iss=duplicate', max_redirects=0, ignore_https_errors=True)
             assert malformed.status == 400
-            page.goto(callback)
+            page.goto(callback, wait_until='commit')
             expect(page.locator('#oauth-result')).to_have_text('O emissor de teste confirmou a autorização da agenda.')
             assert page.url == origin + '/oauth-complete' and exchanges == [True]
             listing = api(owner, origin, '/integration-oauth')
@@ -929,7 +1004,27 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             page.evaluate('() => window.openIntegrationConnectCenter()')
             validation_card = page.locator(f'[data-account-id="{account["id"]}"]')
             assert 'Autorização de validação disponível' in validation_card.inner_text()
-            assert validation_card.get_by_role('button').count() == 0
+            catalog_path = '/integration-oauth/accounts/' + account['id'] + '/resources?service=calendar'
+            consult = validation_card.get_by_role('button', name='Consultar agendas', exact=True)
+            expect(consult).to_be_visible()
+            with page.expect_response(lambda response: response.url.endswith(catalog_path)) as calendar_response:
+                consult.press('Enter')
+            assert calendar_response.value.status == 200
+            catalogs = calendar_response.value.json()
+            assert catalogs == {'validation': True, 'resources': [
+                {'id': 'crm-validation-calendar', 'name': 'Agenda de validação', 'timezone': 'America/Sao_Paulo', 'writable': False}]}
+            dialog = page.get_by_role('dialog', name='Agendas autorizadas')
+            expect(dialog.get_by_text('Agenda de validação', exact=True)).to_be_visible()
+            expect(dialog.get_by_role('button', name='Ativar recursos selecionados')).to_have_count(0)
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            assert calendar_requests == [True]
+            api(owner, origin, catalog_path.replace('calendar','email'), 400)
+            unknown = catalog_path.replace(account['id'], str(uuid4()))
+            api(owner, origin, unknown, 404)
+            invalid_calendar.set()
+            api(owner, origin, catalog_path, 502)
+            assert calendar_requests == [True, True]
             replay = owner.request.get(callback, max_redirects=0, ignore_https_errors=True)
             assert replay.status == 410
 
@@ -941,6 +1036,8 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
             api(owner, origin, finalize, 410, data={'ticket': ticket})
             assert api(owner, origin, '/integration-oauth')['accounts'] == []
+            api(owner, origin, catalog_path, 404)
+            assert calendar_requests == [True, True]
             assert exchanges == [True]
             api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
 
@@ -999,9 +1096,55 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
             api(owner, origin, finalize, 410, data={'ticket': accepted})
             assert api(owner, origin, '/integration-oauth')['accounts'] == [account]
+
+            def read_delayed_catalog(cookies):
+                try:
+                    with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=gateway_ca, timeout=10)) as client:
+                        client.request('GET', '/api' + catalog_path, headers={'Cookie': cookies})
+                        response = client.getresponse()
+                        response.read()
+                        return response.status
+                except RemoteDisconnected:
+                    return None
+
+            def capture_cookies():
+                return '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
+
+            handshaking.clear()
+            resume.clear()
+            pause.set()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                request = executor.submit(read_delayed_catalog, capture_cookies())
+                try:
+                    assert handshaking.wait(5)
+                    api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+                finally:
+                    resume.set()
+                assert request.result(timeout=10) in (401, None)
+            assert calendar_requests == [True, True]
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+            pause_calendar.set()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                request = executor.submit(read_delayed_catalog, capture_cookies())
+                try:
+                    assert received_calendar.wait(5)
+                    api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+                finally:
+                    resume_calendar.set()
+                assert request.result(timeout=10) in (401, None)
+            assert calendar_requests == [True, True, True]
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+
         with crm(directory, backend, origin, postgres=True, oauth_provider=(port, certificate)):
             opened = api(owner, origin, '/integration-oauth')
             assert opened['accounts'] == [account]
+            assert api(owner, origin, catalog_path) == catalogs
+        with TemporaryDirectory(prefix='crm-alternate-oauth-') as alternate_directory:
+            with oauth_validation_provider(alternate_directory, origin) as (alternate_port, alternate_ca, _, _, alternate_controls):
+                with crm(directory, backend, origin, postgres=True, oauth_provider=(alternate_port, alternate_ca)):
+                    assert api(owner, origin, '/integration-oauth')['accounts'][0]['status'] == 'reauthorization_required'
+                    api(owner, origin, catalog_path, 404)
+                    assert alternate_controls[0] == []
         with crm(directory, backend, origin, postgres=True):
             api(owner, origin, authorize, 409, data=data)
         print('OAuth PostgreSQL: a concessao cifrada reapareceu depois de reiniciar.')
@@ -1303,10 +1446,10 @@ def check_restored_authentication(browser, origin, directory, backend, environme
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
             assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
-                                                  'authenticationPrepared': True, 'whatsappCatalogs': 2,
+                                                  'authenticationPrepared': True, 'whatsappCatalogs': 3,
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
                                                            'earlierGenerations': 0, 'verifiedMessages': 4},
-                                                  **({'oauthCancelled': 1, 'grantsPaused': 1} if expected else {})}
+                                                  **({'oauthCancelled': 1, 'grantsPaused': 1} if expected else {})}, json.loads(result.stdout)
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
@@ -1719,6 +1862,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
         imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
         check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, imap_link[0], certificate)
+        check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, imap_link[0])
         check_postgres_oauth_validation(origin, directory, backend, owner, page, imap_link[0], certificate)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
@@ -1747,7 +1891,7 @@ if __name__ == '__main__':
             except BrowserError as error:
                 steps = ' → '.join(f'{frame.name}:{frame.lineno}' for frame in extract_tb(error.__traceback__)
                                    if frame.filename == __file__)
-                message = re.sub(r'(#(?:setup|token|recovery)=)[A-Za-z0-9_-]+', r'\1[oculto]', str(error))
+                message = re.sub(r'([?#&](?:setup|token|recovery|code|state|ticket)=)[A-Za-z0-9_.%-]+', r'\1[oculto]', str(error))
                 raise RuntimeError(f'{steps}\n{message}') from None
             finally:
                 browser.close()
