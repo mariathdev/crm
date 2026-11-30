@@ -1350,6 +1350,30 @@
       "priority": 104,
       "passes": true,
       "notes": "Plano 08-01 verificado na revisão 8964f0f. A promoção e a avaliação independente continuam pendentes."
+    },
+    {
+      "id": "QA-02",
+      "title": "Exercitar biblioteca e automações por papel",
+      "description": "Verificar as permissões de atendimento, comercial e gestão em duas larguras de tela.",
+      "acceptanceCriteria": [
+        "Comparar rotas e controles de navegação para os três papéis sintéticos.",
+        "Permitir paginação aos atendentes com leitura e abrir a biblioteca pela navegação da gerência."
+      ],
+      "priority": 105,
+      "passes": true,
+      "notes": "Plano 05-02 verificado em PostgreSQL e Chromium a 1440 e 390 px."
+    },
+    {
+      "id": "OPS-05",
+      "title": "Sondar a prontidão do escritor PostgreSQL por loopback",
+      "description": "Distinguir a dependência de dados pronta de uma instância sem o escritor PostgreSQL.",
+      "acceptanceCriteria": [
+        "Responder 204 quando a dependência está pronta e 503 quando o escritor não está ativo.",
+        "Recusar solicitações por Host público ou encaminhamento e devolver somente o estado do serviço."
+      ],
+      "priority": 106,
+      "passes": true,
+      "notes": "Plano 07-02 verificado no corte integrado, em revisão independente e na prévia PostgreSQL."
     }
   ]
 }

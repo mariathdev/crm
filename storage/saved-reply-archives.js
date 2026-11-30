@@ -15,6 +15,8 @@ const scopeParams = ({ workspaceId, sourceManifestSha256, planSha256 }) =>
   [workspaceId, Buffer.from(sourceManifestSha256, 'hex'), Buffer.from(planSha256, 'hex')];
 const rootColumns = `pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256",
   pg_catalog.encode(plan_sha256,'hex') AS "planSha256",expected_count AS "expectedCount"`;
+const available = `NOT EXISTS (SELECT 1 FROM crm.operation_saved_reply_retirement_state r
+  WHERE r.workspace_id=s.workspace_id AND r.reply_id=s.id)`;
 
 function invalid() {
   return Object.assign(new Error('As mensagens salvas divergem dos dados autenticados.'), { code: 'SAVED_REPLY_ARCHIVE_INVALID' });
@@ -30,6 +32,11 @@ function context(scope, row, attachment) {
 async function readRoot(tx, workspaceId) {
   const { rows: [row] } = await tx.query(`SELECT ${rootColumns} FROM crm.saved_reply_archive_roots WHERE workspace_id=$1`, [workspaceId]);
   return row ? { workspaceId, ...row } : null;
+}
+
+export async function lockSavedReplyLibrary(tx, workspaceId) {
+  await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
+    [JSON.stringify(['saved-reply-library',workspaceId])]);
 }
 
 async function archiveCounts(tx, scope) {
@@ -95,6 +102,11 @@ async function writeReply(tx, encryption, scope, { ordinal, id, attachment, cont
 export async function importLegacySavedReplies({ pool, keyProvider }, directory, inventory, workspaceId) {
   const source = await prepareLegacySavedReplies(directory, inventory, workspaceId);
   await withWorkspaceTransaction(pool, workspaceId, async tx => {
+    await lockSavedReplyLibrary(tx, workspaceId);
+    if (source.count && !(await readRoot(tx, workspaceId))
+      && (await tx.query('SELECT 1 FROM crm.operation_saved_replies WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount) {
+      throw invalid();
+    }
     await tx.query(`INSERT INTO crm.saved_reply_archive_roots
       (workspace_id,source_manifest_sha256,plan_sha256,identity_batch_id,expected_count)
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
@@ -116,7 +128,7 @@ export async function importLegacySavedReplies({ pool, keyProvider }, directory,
   return { workspaceId, archived, replayed, pending };
 }
 
-async function requireCompleteArchive(tx, workspaceId) {
+export async function requireCompleteArchive(tx, workspaceId) {
   const scope = await readRoot(tx, workspaceId);
   if (!scope) return null;
   const { archived, checkpoints, lastOrdinal } = await archiveCounts(tx, scope);
@@ -132,8 +144,8 @@ export async function readArchivedSavedReplyPage(tx, keyProvider, workspaceId, a
   const scope = await requireCompleteArchive(tx, workspaceId);
   if (!scope) return { replies: [], nextAfter: null };
   const size = 50;
-  const { rows } = await tx.query(`SELECT ${columns} FROM crm.saved_reply_archives
-    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND plan_sha256=$3 AND id>$4 ORDER BY id LIMIT $5`,
+  const { rows } = await tx.query(`SELECT ${columns} FROM crm.saved_reply_archives s
+    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND plan_sha256=$3 AND id>$4 AND ${available} ORDER BY s.id LIMIT $5`,
   [...scopeParams(scope), postgresRecordId(after), size + 1]);
   const page = rows.slice(0, size);
   return withBatchRecordEncryption(keyProvider, async encryption => {
@@ -152,8 +164,8 @@ export async function readArchivedSavedReplyPage(tx, keyProvider, workspaceId, a
 export async function readArchivedSavedReplyAttachment(tx, keyProvider, workspaceId, id) {
   const scope = await requireCompleteArchive(tx, workspaceId);
   if (!scope) return null;
-  const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.saved_reply_archives
-    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND plan_sha256=$3 AND id=$4 AND has_attachment`,
+  const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.saved_reply_archives s
+    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND plan_sha256=$3 AND id=$4 AND has_attachment AND ${available}`,
   [...scopeParams(scope), postgresRecordId(id)]);
   if (!row) return null;
   return withBatchRecordEncryption(keyProvider, async encryption => {
@@ -168,8 +180,8 @@ export async function readArchivedSavedReplyReferences(tx, keyProvider, workspac
   if (!ids.length) return result;
   const scope = await requireCompleteArchive(tx, workspaceId);
   if (!scope) return result;
-  const { rows } = await tx.query(`SELECT ${columns} FROM crm.saved_reply_archives
-    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND plan_sha256=$3 AND id=ANY($4::bigint[])`,
+  const { rows } = await tx.query(`SELECT ${columns} FROM crm.saved_reply_archives s
+    WHERE workspace_id=$1 AND source_manifest_sha256=$2 AND plan_sha256=$3 AND id=ANY($4::bigint[]) AND ${available}`,
   [...scopeParams(scope), ids.map(postgresRecordId)]);
   return withBatchRecordEncryption(keyProvider, async encryption => {
     for (const row of rows) {

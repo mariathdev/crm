@@ -44,7 +44,7 @@ function tryDemo(){
 }
 el('try-demo').onclick=tryDemo;
 el('help-demo').onclick=()=>{el('help-dialog').close();tryDemo();};
-el('nav-resources').onclick=()=>el('quick-menu').click();
+el('nav-resources').onclick=()=>window.openSavedReplies?.();
 el('focus-search').onclick=()=>el('lead-search').focus();
 document.querySelector('.search kbd').textContent=/Mac|iPhone|iPad/.test(navigator.userAgent)?'⌘ K':'Ctrl K';
 document.addEventListener('keydown',event=>{

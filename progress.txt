@@ -883,3 +883,9 @@ O perfil de arquivo e restauro de e-mail passou 32 testes PostgreSQL. Os contrat
 
 2026-11-29 | Fase 8 em paralelo | REL-02 aceito
 O plano 08-01 gerou duas vezes o mesmo manifesto para a revisão 8964f0f. A prova registrou árvore Git, SHA-256 da distribuição, hashes dos insumos e aplicação sequencial até a migração PostgreSQL 079. A revisão para produção ainda depende de homologação, recuperação, avaliação independente e promoção controlada.
+
+2026-11-29 | MIG-73 em execução | Escrita e retirada na biblioteca PostgreSQL
+A migração 080 grava mensagens, arquivos e recibos cifrados, com isolamento por empresa e retirada da consulta, download e simulação. O reenvio de áudio recupera o recibo antes da conversão. A paginação usa ordenação numérica e preserva IDs históricos de 64 bits. O restauro recuperou escritas e recusou cópias sem anexo, estado ou recibo obrigatório. Passaram 80 migrações com FORCE RLS, 15 verificações de corte e revisão independente.
+
+2026-11-29 | Fases 5 e 7 em paralelo | QA-02 e OPS-05 aceitos
+Atendimento, comercial e gerência passaram pelas restrições de API e interface no Chromium em 1440 e 390 px. A correção tornou a paginação visível para atendimento e removeu a dependência do compositor para abrir a biblioteca pela navegação. A sonda em loopback devolveu 204 com o PostgreSQL disponível, 503 sem o escritor e 404 para Host indevido ou encaminhamento. Próxima ação. Confirmar a reprodução da prévia PostgreSQL por Docker Compose.

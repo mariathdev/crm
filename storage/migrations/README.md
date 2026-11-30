@@ -584,3 +584,9 @@ Restaure `crm.operation_workflow_drafts` e `crm.operation_workflow_draft_revisio
 A migração 079 preserva os IDs e separa texto, metadados e bytes cifrados. A raiz deriva do inventário aceito e o catálogo exige reconciliação de registros, contagem e checkpoints antes de abrir. O navegador revalida a empresa para baixar um anexo. A simulação de automação pode consultar uma referência da mesma empresa sem carregar seus bytes.
 
 Inclua `crm.saved_reply_archive_roots`, `crm.saved_reply_archives`, `crm.saved_reply_archive_attachments` e os checkpoints no mesmo backup. O importador `importLegacySavedReplies` autentica a cópia offline, preserva anexos de até 24 MiB e reporta posições inválidas para tratamento. [Migração](079-saved-reply-archive.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Escrita e retirada de mensagens salvas
+
+A migração 080 cifra mensagens e anexos nativos, autentica o comando de criação e conserva o recibo de retirada para mensagens nativas e importadas. A lista combina ambas as origens com cursor numérico exato, inclusive para identificadores legados de 64 bits. A repetição de uma gravação confirmada consulta o recibo antes de converter mídia. A retirada encerra leituras, downloads e referências na simulação.
+
+Restaure `crm.operation_saved_replies`, `crm.operation_saved_reply_attachments`, `crm.operation_saved_reply_retirements` e `crm.operation_saved_reply_retirement_state`. O estado e o recibo de retirada exigem um ao outro. A migração de retorno permanece bloqueada enquanto houver gravações a conciliar. [Migração](080-operation-saved-replies.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

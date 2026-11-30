@@ -26,7 +26,7 @@ function mapControls() {
     ['#connect,#fresh-connect', 'channels.manage'], ['#integration-ai,[data-setup="ai"]', 'ai.view'],
     ['[data-setup="automation"]', 'automations.view'], ['#label-form', 'tags.manage'],
     ['#reply-form,#reply-channel-row,#use-draft,#open-schedules,#schedule-dialog', 'inbox.reply'],
-    ['#save-composer,#save-draft-dialog,#quick-form,#quick-list .saved-row > button:last-child', 'quickReplies.manage'],
+    ['#save-composer,#save-draft-dialog,#quick-form', 'quickReplies.manage'],
     ['#open-flows', 'automations.view'], ['#flow-form,#flow-list .saved-row > button:last-child', 'automations.manage'], ['#flow-list .saved-row > button:first-of-type', 'inbox.reply'],
     ['#campaign-form,#campaign-history button', 'campaigns.manage'], ['#auto-form', 'automations.manage'],
     ['#agents-workspace .agents-header-actions > .primary,#agents-workspace .agent-empty-studio > .primary,#agents-workspace .agent-editor-tools,#agent-config-form > .agent-editor-footer,#agent-dropzone,#agent-knowledge-list .agent-file-remove,#agents-workspace .agent-saved-source-row button,#agent-test-send', 'ai.manage'],

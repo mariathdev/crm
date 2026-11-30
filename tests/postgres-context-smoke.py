@@ -147,7 +147,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
                     "workflow_runs", "workflow_run_directory", "operation_workflow_drafts", "operation_workflow_draft_revisions",
-                    "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments")
+                    "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments",
+                    "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
+                    "operation_saved_reply_retirement_state")
         synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
@@ -168,7 +170,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                             "Dados privados da execução sintética arquivada.", "Rascunho PostgreSQL com revisão cifrada",
                             "Dados privados do rascunho nativo", "synthetic-native-draft-only",
                             "Resposta salva sintética da migração", "A resposta foi preservada após o corte.",
-                            "Material da resposta.csv", "Bytes privados de uma mensagem salva sintética.")
+                            "Material da resposta.csv", "Bytes privados de uma mensagem salva sintética.",
+                            "Mensagem salva nativa cifrada", "Texto nativo privado da biblioteca.",
+                            "Anexo nativo da biblioteca.csv", "CSV privado da escrita PostgreSQL.")
         if (any(f"INSERT INTO crm.{table} ".encode() not in dump for table in retained)
                 or any(f"INSERT INTO crm.{table} ".encode() in dump for table in excluded)
                 or any(value.encode() in dump or value.encode().hex().encode() in dump.lower() for value in synthetic_values)):
@@ -194,6 +198,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"workflow_runs",), (b"workflow_run_directory_parent_fk",)),
             ((b"operation_workflow_draft_revisions",), (b"operation_workflow_draft_current_fk",)),
             ((b"saved_reply_archive_attachments",), (b"saved_reply_archive_requires_attachment_fk",)),
+            ((b"operation_saved_reply_attachments",), (b"operation_saved_reply_requires_attachment_fk",)),
+            ((b"operation_saved_reply_retirements",), (b"operation_saved_reply_retirement_receipt_fk",)),
+            ((b"operation_saved_reply_retirement_state",), (b"operation_saved_reply_retirement_state_fk",)),
         ):
             prefixes = tuple(b"INSERT INTO crm." + table + b" " for table in omitted)
             incomplete = b"".join(line for line in dump.splitlines(keepends=True) if not line.startswith(prefixes))

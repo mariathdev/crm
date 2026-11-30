@@ -30,7 +30,7 @@ import { deterministicImportBatchId } from './import-batches.js';
 import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
 import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
-import { readArchivedSavedReplyAttachment, readArchivedSavedReplyPage } from './saved-reply-archives.js';
+import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxMediaRefs, legacyMediaCollisionFloor } from './inbox-media-refs.js';
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
@@ -123,6 +123,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_media_refs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
     holder?.release(true);
@@ -190,6 +191,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const mediaStore = stagingStore && createSendMediaStore({ store: stagingStore, keyProvider });
 
   return {
+    async readiness() {
+      try {
+        await authPool.query({ text:'SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0', query_timeout:1500 });
+        return true;
+      } catch { return false; }
+    },
     // Authorization can run while the writer transaction waits for the current session.
     async openAuth() {
       const identity = await authIdentity.openRuntime();
@@ -211,6 +218,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           (await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasWorkflowDrafts) throw Object.assign(new Error('Os rascunhos de automação gravados no PostgreSQL exigem conciliação antes do retorno.'),
           { code: 'DEMO_WORKFLOW_DRAFT_RETURN_UNAVAILABLE' });
+        const hasLibraryChanges = await withWorkspaceTransaction(writerPool,id,async tx => (await tx.query(`SELECT 1 WHERE
+          EXISTS (SELECT 1 FROM crm.operation_saved_replies WHERE workspace_id=$1)
+          OR EXISTS (SELECT 1 FROM crm.operation_saved_reply_retirements WHERE workspace_id=$1)`,[id])).rowCount===1);
+        if(hasLibraryChanges)throw Object.assign(new Error('As escritas na biblioteca exigem conciliação antes do retorno.'),
+          {code:'DEMO_SAVED_REPLY_RETURN_UNAVAILABLE'});
         const hasTasks = await withWorkspaceTransaction(writerPool, id, async tx =>
           (await tx.query('SELECT 1 FROM crm.operation_task_records WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasTasks) throw Object.assign(new Error('As tarefas gravadas no PostgreSQL exigem conciliação antes de retornar.'),
@@ -375,6 +387,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendar-events\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/transcripts(?:\/[^/]{1,12288})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/quick-replies(?:\/[1-9]\d{0,18}\/attachment)?$/.test(path)) return;
+      if (method === 'POST' && path === '/api/quick-replies') return;
+      if (method === 'DELETE' && /^\/api\/quick-replies\/[1-9]\d{0,18}$/.test(path)) return;
       if (method === 'GET' && (path==='/api/company-profile'||/^\/api\/company-files(?:\/[^/]{1,12288}\/download)?$/.test(path))) return;
       if (method === 'PUT' && path === '/api/company-profile') return;
       if (method === 'POST' && path === '/api/company-files') return;
@@ -399,7 +413,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       throw unavailable();
     },
     attach({ workspaceId, auth }) {
-      let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0;
+      let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0, savedReplyVersion = 0;
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
@@ -668,9 +682,23 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readSavedReplyArchive({ after, id }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             await requireViewer(tx);
-            return id ? readArchivedSavedReplyAttachment(tx,keyProvider,workspaceId,id)
-              : readArchivedSavedReplyPage(tx,keyProvider,workspaceId,after);
+            return id ? readSavedReplyAttachment(tx,keyProvider,workspaceId,id)
+              : readSavedReplyLibrary(tx,keyProvider,workspaceId,after);
           });
+        },
+        savedReplyVersion: () => savedReplyVersion,
+        savedReplyReceipt(commandId, requestFingerprint, requireManager) {
+          return withWorkspaceTransaction(writerPool,workspaceId,async tx =>
+            readSavedReplyReceipt(tx,keyProvider,workspaceId,await requireManager(tx),commandId,requestFingerprint));
+        },
+        async mutateSavedReply(command, requireManager) {
+          const result = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireManager(tx);
+            return command.id ? retireSavedReply(tx,keyProvider,workspaceId,member,command.id,command.commandId)
+              : createSavedReply(tx,keyProvider,workspaceId,member,command);
+          });
+          if (command.id) savedReplyVersion++;
+          return result;
         },
         readCompanyArchive(options,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{

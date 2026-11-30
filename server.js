@@ -2,7 +2,7 @@ import {canReadMailbox} from './workspace-service-access.js';
 import {normalizeContact,adRanking} from './lead-tools.js';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createPlatformOAuthApps } from './platform-oauth-apps.js';
@@ -237,6 +237,18 @@ const server=createServer(async(request,response)=>{
  applySecurityHeaders(response);
  try{
   const [path,query]=request.url.split('?');const method=request.method;
+  if(path==='/health/postgres'){
+    const hosts=request.headersDistinct.host??[];
+    const forwarded=['forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-port','x-forwarded-proto']
+      .some(name=>request.headersDistinct[name]);
+    const internal=request.socket.remoteAddress==='127.0.0.1'&&hosts.length===1&&hosts[0]===`127.0.0.1:${port}`&&!forwarded;
+    if(!internal)throw new RequestError(404,'Recurso não encontrado.');
+    if(method!=='GET')throw new RequestError(405,'Método indisponível.');
+    originPolicy.validate(request);
+    const ready=await demoWriter?.readiness();
+    response.writeHead(ready?204:503);
+    return response.end();
+  }
   demoWriter?.enforce(path,method,path==='/'||Object.hasOwn(assets,path));
   const capture=/^\/capture\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
   request.crmTrustedHttps=originPolicy.validate(request,{allowCrossOrigin:Boolean(capture)});
@@ -560,8 +572,10 @@ const server=createServer(async(request,response)=>{
       if(action==='test'){
         if(method!=='POST'||!runtime.simulateWorkflowDraft)throw new RequestError(405,'Método indisponível para esta prévia.');
         const input=await readWorkspaceJson(request,256*1024);
+        const replyVersion=runtime.savedReplyVersion();
         const preview=await runtime.simulateWorkflowDraft(id,input,requireViewer);
         await currentMember();
+        if(replyVersion!==runtime.savedReplyVersion())throw new RequestError(409,'A biblioteca mudou. Execute a prévia novamente.');
         return json(response,200,preview);
       }
       if(!action&&runtime.mutateWorkflowDraft&&(['PUT','DELETE'].includes(method)&&id||method==='POST'&&!id)){
@@ -814,6 +828,7 @@ const server=createServer(async(request,response)=>{
     }
     const archivedReplyPath = /^\/api\/quick-replies(?:\/([1-9]\d{0,18})\/attachment)?$/.exec(path);
     if (runtime.readSavedReplyArchive && method === 'GET' && archivedReplyPath) {
+      const version = runtime.savedReplyVersion();
       const id = archivedReplyPath[1] ?? null, after = params.get('after') ?? '0';
       const maximum = 9223372036854775807n;
       if (!/^(?:0|[1-9]\d{0,18})$/.test(after) || BigInt(after) > maximum || (id && BigInt(id) > maximum)) {
@@ -824,18 +839,75 @@ const server=createServer(async(request,response)=>{
         enforceRoutePermissions({ user:member,path,method,params });
       });
       if (!id) {
-        await currentMember();
-        return json(response, 200, { ...result, archiveOnly:true });
+        const member = await currentMember();
+        if (version !== runtime.savedReplyVersion()) throw new RequestError(409, 'A biblioteca mudou. Atualize a lista.');
+        return json(response, 200, { ...result, archiveOnly:true, writable:hasPermission(member,'quickReplies.manage') });
       }
       if (!result) throw new RequestError(404, 'Anexo indisponível para este acesso.');
       const clear = () => result.bytes.fill(0);
       try {
         await currentMember();
+        if (version !== runtime.savedReplyVersion()) throw new RequestError(409, 'A biblioteca mudou. Atualize a lista.');
         if (response.destroyed || response.writableEnded) { clear(); return; }
         response.once('finish', clear);
         response.once('close', clear);
         return sendAttachment(response, { ...result, kind:'document' });
       } catch (error) { clear(); throw error; }
+    }
+    const nativeRetirement = /^\/api\/quick-replies\/([1-9]\d{0,18})$/.exec(path);
+    if (runtime.mutateSavedReply && (path==='/api/quick-replies' && method==='POST' || nativeRetirement && method==='DELETE')) {
+      const id = nativeRetirement?.[1], commandId=request.headers['idempotency-key'];
+      if (id && BigInt(id)>9223372036854775807n) throw new RequestError(400,'Informe uma mensagem salva válida.');
+      if (typeof commandId!=='string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(commandId)) {
+        throw new RequestError(400,'Informe uma chave de idempotência válida para a biblioteca.');
+      }
+      const authorize = async tx => {
+        const member=await currentMember(request,tx);
+        enforceRoutePermissions({user:member,path,method,params});
+        return member;
+      };
+      if (id) {
+        const result=await runtime.mutateSavedReply({id,commandId},authorize);
+        await currentMember();
+        return json(response,200,result);
+      }
+      const data=await readWorkspaceJson(request,messageLimit);
+      if (Object.keys(data).some(field=>!['title','body','upload','audio'].includes(field)) || (data.upload && data.audio!==undefined)) {
+        throw new RequestError(400,'Confira o formato da mensagem salva.');
+      }
+      const title=requiredText(data.title,64);
+      if (data.body!==undefined && (typeof data.body!=='string'||data.body.length>16_000)) throw new RequestError(400,'Confira o texto da mensagem.');
+      if (data.upload!==undefined && (!data.upload || typeof data.upload!=='object' || Array.isArray(data.upload)
+        || Object.keys(data.upload).some(field=>!['name','mime','mode','data'].includes(field))
+        || typeof data.upload.name!=='string'||data.upload.name.length>240
+        || (data.upload.mime!==undefined&&(typeof data.upload.mime!=='string'||data.upload.mime.length>120))
+        || !['audio','media','document'].includes(data.upload.mode)||typeof data.upload.data!=='string')) {
+        throw new RequestError(400,'Confira o anexo.');
+      }
+      if (data.audio!==undefined && typeof data.audio!=='string') throw new RequestError(400,'Confira o áudio.');
+      const upload=data.upload;
+      const descriptor=upload?[upload.name,upload.mime,upload.mode]:null;
+      const requestFingerprint=createHash('sha256').update(JSON.stringify([title,data.body??null,descriptor,data.audio!==undefined]))
+        .update('\0').update(upload?.data??data.audio??'').digest('hex');
+      const version=runtime.savedReplyVersion();
+      const replay=await runtime.savedReplyReceipt(commandId,requestFingerprint,authorize);
+      if (replay) {
+        await currentMember();
+        if (version!==runtime.savedReplyVersion()) throw new RequestError(409,'A biblioteca mudou. Repita a operação.');
+        return json(response,201,replay);
+      }
+      let media;
+      try {
+        if (data.upload) {
+          media=await uploadedAttachment(upload);
+        } else if (data.audio!==undefined) {
+          media=await uploadedAttachment({name:'Gravação.ogg',mode:'audio',data:data.audio});
+        }
+        const body=media?attachmentMessageBody(data.body??'',media):requiredText(data.body,4000);
+        const result=await runtime.mutateSavedReply({commandId,input:{title,body},requestFingerprint,media},authorize);
+        await currentMember();
+        return json(response,201,result);
+      } finally { media?.bytes.fill(0); }
     }
     if (path === '/api/quick-replies') {
       if (method === 'GET') return json(response, 200, crm.quickReplies());

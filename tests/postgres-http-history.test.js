@@ -23,7 +23,7 @@ import { createOperations } from '../operations.js';
 import { createWorkflowEngine } from '../workflow.js';
 import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
 import { importLegacyWorkflowRuns } from '../storage/workflow-runs.js';
-import { importLegacySavedReplies } from '../storage/saved-reply-archives.js';
+import { importLegacySavedReplies, readArchivedSavedReplyPage } from '../storage/saved-reply-archives.js';
 import { createCalendarSettingsRepository } from '../storage/calendar-settings.js';
 import { createCalendarEventRepository } from '../storage/calendar-events.js';
 import { legacyCalendarEventsPlanSha256, planLegacyCalendars } from '../storage/legacy-calendars.js';
@@ -386,6 +386,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
 
       const legacy = await withServer(dataDirectory, null, async api => collect(api, password, workspaces));
       await withServer(dataDirectory, configuration, async api => {
+        assert.equal((await api('/health/postgres')).status,503);
         assert.deepEqual(await collect(api, password, workspaces), legacy);
         const restricted = await api('/api/auth/login', { email: readerEmail, password });
         assert.equal((await api('/api/leads/1', undefined, restricted.cookie)).status, 404);
@@ -1305,6 +1306,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
     await withoutLegacyAuth(() => withServer(dataDirectory, null, async api => {
+      const readiness=await api('/health/postgres');
+      assert.equal(readiness.status,204);
+      assert.equal(readiness.body,'');
+      assert.equal((await api('/health/postgres',undefined,undefined,{Host:'app.example.test'})).status,404);
+      assert.equal((await api('/health/postgres',undefined,undefined,{'X-Forwarded-Proto':'https'})).status,404);
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       const reader = await api('/api/auth/login', { email: readerEmail, password });
       assert.equal((await api('/api/leads/2', undefined, reader.cookie)).status, 404);
@@ -1729,6 +1735,29 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const blockedTaskReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedTaskReturn.code, 1);
   assert.match(blockedTaskReturn.stderr, /DEMO_TASK_RETURN_UNAVAILABLE/);
+  const savedReplyWrites = await withoutLegacyAuth(() => withServer(dataDirectory,null,async api => {
+    const owner = await api('/api/auth/login',{email:ownerEmail,password});
+    const reader = await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal((await api('/api/quick-replies',{title:'Acesso negado',body:'Texto'},reader.cookie,
+      {'Idempotency-Key':randomUUID()})).status,403);
+    return exerciseNativeSavedReplies(api,owner.cookie,emailArchive.savedReplies);
+  },{demoWriter:true,ffmpegPath:join(dataDirectory,'ffmpeg-unavailable')}));
+  await withoutLegacyAuth(() => withServer(dataDirectory,null,async api => {
+    const owner=await api('/api/auth/login',{email:ownerEmail,password});
+    const {commandId,input,created}=savedReplyWrites.audio;
+    const retry=await api('/api/quick-replies',input,owner.cookie,{'Idempotency-Key':commandId});
+    assert.equal(retry.status,201,retry.body);
+    assert.deepEqual(JSON.parse(retry.body),created);
+    const changed=await api('/api/quick-replies',{...input,audio:'QUJDRA=='},owner.cookie,{'Idempotency-Key':commandId});
+    assert.equal(changed.status,409,changed.body);
+    const removed=await api('/api/quick-replies/'+created.id,undefined,owner.cookie,{'Idempotency-Key':randomUUID()},'DELETE');
+    assert.equal(removed.status,200,removed.body);
+    savedReplyWrites.removed.push(created.id);
+    await verifyNativeSavedReplies(api,owner.cookie,savedReplyWrites);
+  },{demoWriter:true,ffmpegPath:'/bin/false'}));
+  const blockedLibraryReturn=await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedLibraryReturn.code,1);
+  assert.match(blockedLibraryReturn.stderr,/DEMO_SAVED_REPLY_RETURN_UNAVAILABLE/);
   let workflowDraftWrites;
   renameSync(workflowSource, workflowSource + '.hold');
   try {
@@ -1736,6 +1765,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const owner = await api('/api/auth/login', { email: ownerEmail, password });
       const changes = await exerciseWorkflowDrafts(api, owner.cookie);
       await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, emailArchive.savedReplies.text);
+      await verifySavedReplySimulation(api, owner.cookie, changes.saved.id, savedReplyWrites.text);
       return changes;
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
@@ -1755,7 +1785,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites });
   }
 }
 
@@ -1821,8 +1851,14 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     text:crm.addQuickReply('Resposta salva sintética da migração','A resposta foi preservada após o corte.'),
     file:crm.addQuickReply('Documento da biblioteca sintética','Arquivo preenchido para o ensaio.',
       {bytes:sampleBytes,name:'Material da resposta.csv',kind:'document',mime:'text/csv'}),
-    sampleBytes
+    sampleBytes,medium:{id:10,title:'Mensagem histórica na segunda dezena',body:'Ordem numérica preservada.'},
+    large:{id:'9223372036854775807',title:'Mensagem histórica com ID amplo',body:'Referência inteira preservada.'}
   };
+  const historical = new DatabaseSync(join(sourceDirectory,'inbox.sqlite'));
+  try {
+    const insert=historical.prepare('INSERT INTO quick_replies(id,title,body) VALUES (?,?,?)');
+    for(const {id,title,body} of [savedReplies.medium,savedReplies.large])insert.run(BigInt(id),title,body);
+  } finally { historical.close(); }
   const engine = createWorkflowEngine({ directory: sourceDirectory, getLead: id => crm.get(id),
     send: () => assert.fail(), fetcher: () => assert.fail() });
   let workflow, workflowWithRun, archivedRun;
@@ -1844,9 +1880,12 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   const plan = await planLegacyEmail(sourceDirectory, manifest);
   await importLegacyMemberships(pool, identity, 'default');
   const replies = await importLegacySavedReplies({pool,keyProvider},sourceDirectory,manifest,'default');
-  assert.deepEqual(replies,{workspaceId:'default',archived:2,replayed:0,pending:[]});
+  assert.deepEqual(replies,{workspaceId:'default',archived:4,replayed:0,pending:[]});
   const replayed = await importLegacySavedReplies({pool,keyProvider},sourceDirectory,manifest,'default');
-  assert.deepEqual(replayed,{...replies,replayed:2});
+  assert.deepEqual(replayed,{...replies,replayed:4});
+  const page=await withWorkspaceTransaction(pool,'default',tx=>readArchivedSavedReplyPage(tx,keyProvider,'default'));
+  assert.deepEqual(page.replies.map(reply=>reply.id),
+    [savedReplies.text.id,savedReplies.file.id,savedReplies.medium.id,savedReplies.large.id]);
   const backupPassword = process.env.CRM_TEST_PG_BACKUP_PASSWORD;
   assert.match(backupPassword, /^[0-9a-f]{64}$/);
   const auditPool = new pg.Pool({ host: 'postgres-fixture', database: 'crm_http_fixture', user: 'crm_backup',
@@ -1918,13 +1957,13 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
     task, calendar, company, workflow, workflowWithRun, archivedRun, incomingMarker, savedReplies };
 }
 
-async function verifyHttpSavedReplies(api,cookie,{text,file,sampleBytes}) {
+async function verifyHttpSavedReplies(api,cookie,{text,file,sampleBytes,medium,large}) {
   const response=await api('/api/quick-replies',undefined,cookie);
   assert.equal(response.status,200,response.body);
   const {replies,nextAfter,archiveOnly}=JSON.parse(response.body);
   assert.equal(archiveOnly,true);
   assert.equal(nextAfter,null);
-  assert.deepEqual(replies.map(({id,title,body})=>({id,title,body})),[text,file].map(({id,title,body})=>({id,title,body})));
+  assert.deepEqual(replies.map(({id,title,body})=>({id,title,body})),[text,file,medium,large].map(({id,title,body})=>({id,title,body})));
   assert.equal(replies[0].attachment,null);
   assert.equal(replies[1].attachment.name,file.attachment.name);
   assert.equal(replies[1].attachment.url,'/api/quick-replies/'+file.id+'/attachment');
@@ -1937,7 +1976,7 @@ async function verifyHttpSavedReplies(api,cookie,{text,file,sampleBytes}) {
   assert.equal(downloaded.headers.get('cache-control'),'no-store');
   assert.equal((await api('/api/quick-replies/'+text.id+'/attachment',undefined,cookie)).status,404);
   const after=await api('/api/quick-replies?after='+text.id,undefined,cookie);
-  assert.deepEqual(JSON.parse(after.body).replies.map(reply=>reply.id),[file.id]);
+  assert.deepEqual(JSON.parse(after.body).replies.map(reply=>reply.id),[file.id,medium.id,large.id]);
   assert.equal((await api('/api/quick-replies?after=9223372036854775808',undefined,cookie)).status,400);
 }
 
@@ -1947,6 +1986,56 @@ async function verifySavedReplySimulation(api,cookie,draftId,reply) {
   const response=await api(path,data,cookie);
   assert.equal(response.status,200,response.body);
   assert.equal(JSON.parse(response.body).steps[0].message,reply.body);
+}
+
+async function exerciseNativeSavedReplies(api,cookie, archive) {
+  const input={title:'Mensagem salva nativa cifrada',body:'Texto nativo privado da biblioteca.'};
+  const create=(value, key=randomUUID())=>api('/api/quick-replies',value,cookie,{'Idempotency-Key':key});
+  const key=randomUUID();
+  const [a,b]=await Promise.all([create(input,key),create(input,key)]);
+  assert.equal(a.status,201,a.body);
+  assert.equal(b.status,201,b.body);
+  const text=JSON.parse(a.body);
+  assert.deepEqual(JSON.parse(b.body),text);
+  assert.equal((await create({...input,body:'Outro comando'},key)).status,409);
+  const bytes=Buffer.from('CSV privado da escrita PostgreSQL.');
+  const fileInput={title:'Novo documento nativo da biblioteca',body:'Material novo.',upload:{
+    name:'Anexo nativo da biblioteca.csv',mime:'text/csv',mode:'document',data:bytes.toString('base64')
+  }};
+  const fileKey=randomUUID(), created=await create(fileInput,fileKey);
+  assert.equal(created.status,201,created.body);
+  const file=JSON.parse(created.body);
+  assert.ok(file.id>text.id&&text.id>archive.file.id);
+  const contents=await api(file.attachment.url,undefined,cookie);
+  assert.equal(contents.status,200);
+  assert.deepEqual(contents.bytes,bytes);
+  for (const id of [file.id,archive.file.id]) {
+    const retire=()=>api('/api/quick-replies/'+id,undefined,cookie,headers,'DELETE');
+    const headers={'Idempotency-Key':randomUUID()};
+    for(const result of [await retire(),await retire()])assert.equal(result.status,200,result.body);
+  }
+  assert.equal((await create(fileInput,fileKey)).status,404);
+  const proof={text,removed:[file.id,archive.file.id],archiveText:archive.text,medium:archive.medium,large:archive.large};
+  await verifyNativeSavedReplies(api,cookie,proof);
+  const packet=Buffer.alloc(47);
+  packet.write('OggS');
+  packet[5]=4;packet.writeBigInt64LE(960n,6);
+  packet[26]=1;packet[27]=19;packet.write('OpusHead',28);packet[37]=1;
+  const audio={title:'Áudio sintético para prova de reenvio',audio:packet.toString('base64')}, commandId=randomUUID();
+  const initial=await create(audio,commandId);
+  assert.equal(initial.status,201,initial.body);
+  proof.audio={input:audio,commandId,created:JSON.parse(initial.body)};
+  return proof;
+}
+
+async function verifyNativeSavedReplies(api,cookie,{text,removed,archiveText,medium,large}) {
+  const response=await api('/api/quick-replies',undefined,cookie);
+  assert.equal(response.status,200,response.body);
+  const {replies,writable}=JSON.parse(response.body);
+  assert.equal(writable,true);
+  assert.deepEqual(replies.map(({id,title,body})=>({id,title,body})),
+    [archiveText,medium,text,large].map(({id,title,body})=>({id,title,body})));
+  for(const id of removed)assert.equal((await api('/api/quick-replies/'+id+'/attachment',undefined,cookie)).status,404);
 }
 
 async function verifyHttpWorkflowArchive(api, cookie, { workflow: expected, workflowWithRun, archivedRun, incomingMarker }) {
@@ -2565,7 +2654,7 @@ async function verifyHttpEmailArchive(api, cookie, { id, accountId, address, sub
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -2607,7 +2696,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
         emailArchive.company,materialWrites.profile,{documentRemoved:true});
       await verifyHttpWorkflowArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyWorkflowDrafts((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, workflowDraftWrites);
-      await verifyHttpSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,emailArchive.savedReplies);
+      await verifyNativeSavedReplies((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,savedReplyWrites);
       await verifySavedReplySimulation((path,body,cookie)=>api(path,body,cookie,headers),
         signed.cookie,workflowDraftWrites.saved.id,emailArchive.savedReplies.text);
       const material=await api('/api/company-files/'+materialWrites.document.id+'/download',undefined,signed.cookie,headers);

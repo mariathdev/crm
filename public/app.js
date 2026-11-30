@@ -40,6 +40,8 @@ const sendCommands = new Map();
 const pipelineEditor = byId('pipeline-editor');
 const quickDialog = byId('quick-dialog');
 let quickReplyRequest = 0;
+let quickReplyAudience = 0;
+let pendingQuickReply;
 const flowDialog = byId('flow-dialog');
 let flowTemplates = [];
 let changingNativeLabel = false;
@@ -926,14 +928,18 @@ byId('save-draft-form').onsubmit = async event => {
   if (selectedAttachments.length > 1) return;
   const payload = composerPayload();
   if (!payload) return;
+  const audience = quickReplyAudience;
   const button = event.currentTarget.querySelector('[type=submit]');
   button.disabled = true;
   report(saveDraftDialog);
   try {
-    await api('/quick-replies', 'POST', { title: byId('save-draft-name').value, ...await serializeDraft(payload) });
+    const content = { title: byId('save-draft-name').value, ...await serializeDraft(payload) };
+    if (audience !== quickReplyAudience || !saveDraftDialog.open) return;
+    await saveQuickReply(content,audience);
+    if (audience !== quickReplyAudience || !saveDraftDialog.open) return;
     saveDraftDialog.close();
-    byId('quick-menu').click();
-  } catch (error) { report(saveDraftDialog, error); }
+    openSavedReplies();
+  } catch (error) { if (audience === quickReplyAudience && saveDraftDialog.open) report(saveDraftDialog, error); }
   finally { button.disabled = false; }
 };
 
@@ -959,6 +965,21 @@ async function downloadSavedReply(saved, button, request) {
   }
 }
 
+async function saveQuickReply(payload, audience) {
+  if (!globalThis.crypto?.subtle || typeof crypto.randomUUID !== 'function') return api('/quick-replies','POST',payload);
+  const input = new TextEncoder().encode(JSON.stringify(payload));
+  let digest;
+  try { digest = await crypto.subtle.digest('SHA-256', input); }
+  finally { input.fill(0); }
+  if (audience !== quickReplyAudience) return;
+  const signature = Array.from(new Uint8Array(digest)).join(',');
+  if (pendingQuickReply?.signature !== signature) pendingQuickReply = { signature, commandId:crypto.randomUUID() };
+  const { commandId } = pendingQuickReply;
+  const result = await api('/quick-replies','POST',payload,{'Idempotency-Key':commandId});
+  if (pendingQuickReply?.commandId === commandId) pendingQuickReply = undefined;
+  return result;
+}
+
 async function refreshQuickReplies(cursors = ['0']) {
   const request = ++quickReplyRequest, after = cursors.at(-1);
   const snapshot = await api('/quick-replies' + (after === '0' ? '' : '?after=' + encodeURIComponent(after)));
@@ -966,7 +987,7 @@ async function refreshQuickReplies(cursors = ['0']) {
   const savedMessages = Array.isArray(snapshot) ? snapshot : snapshot.replies;
   const list = byId('quick-list');
   const archived = snapshot.archiveOnly === true;
-  byId('quick-form').hidden = archived;
+  byId('quick-form').hidden = archived && !snapshot.writable;
   list.replaceChildren(...savedMessages.map(saved => {
     const row = make('div', undefined, 'saved-row');
     if (archived) {
@@ -986,6 +1007,25 @@ async function refreshQuickReplies(cursors = ['0']) {
         use.onclick = () => { reply.value = saved.body; quickDialog.close(); reply.focus(); };
         row.append(use);
       }
+      if (snapshot.writable) {
+        const remove = make('button','Excluir');
+        remove.type = 'button';
+        remove.dataset.permission = 'quickReplies.manage';
+        remove.setAttribute('aria-label','Excluir '+saved.title);
+        let commandId;
+        remove.onclick = async () => {
+          if (!window.confirm('Excluir a mensagem salva “'+saved.title+'”?')) return;
+          commandId ??= crypto.randomUUID();
+          remove.disabled = true;
+          try {
+            await api('/quick-replies/'+encodeURIComponent(saved.id),'DELETE',undefined,{'Idempotency-Key':commandId});
+            if (request === quickReplyRequest && quickDialog.open) await refreshQuickReplies(cursors);
+          } catch(error) {
+            if (request === quickReplyRequest && quickDialog.open) report(quickDialog,error);
+          } finally { if(remove.isConnected)remove.disabled=false; }
+        };
+        row.append(remove);
+      }
       return row;
     }
     const choose = make('button', saved.title + ' · ' + (mediaLabels[saved.attachment?.kind] ?? 'Texto'), 'saved-choice');
@@ -1003,6 +1043,7 @@ async function refreshQuickReplies(cursors = ['0']) {
     };
     const remove = make('button', 'Excluir');
     remove.type = 'button';
+    remove.dataset.permission = 'quickReplies.manage';
     remove.setAttribute('aria-label', 'Excluir ' + saved.title);
     remove.onclick = async () => {
       if (!window.confirm('Excluir a mensagem salva “' + saved.title + '”?')) return;
@@ -1031,18 +1072,23 @@ async function refreshQuickReplies(cursors = ['0']) {
   if (typeof snapshot.nextAfter === 'string') addPage('Próxima página', [...cursors, snapshot.nextAfter]);
   if (pagination.childElementCount) list.append(pagination);
 }
-byId('quick-menu').onclick = () => {
+function openSavedReplies() {
   report(quickDialog);
   byId('quick-form').hidden = true;
-  quickDialog.showModal();
+  if (!quickDialog.open) quickDialog.showModal();
   refreshQuickReplies().catch(error => report(quickDialog, error));
-};
+}
+window.openSavedReplies = openSavedReplies;
+byId('quick-menu').onclick = openSavedReplies;
 quickDialog.addEventListener('close', () => {
   quickReplyRequest++;
   byId('quick-list').replaceChildren();
 });
 document.addEventListener('crm:permissions-changed', () => {
+  quickReplyAudience++;
+  pendingQuickReply = undefined;
   if (quickDialog.open) quickDialog.close();
+  if (saveDraftDialog.open) saveDraftDialog.close();
 });
 
 function stopRecording() {
@@ -1173,6 +1219,7 @@ async function fileBase64(file, limit = 8) {
 
 byId('quick-form').onsubmit = async event => {
   event.preventDefault();
+  const audience = quickReplyAudience;
   const form = event.currentTarget;
   const button = form.querySelector('[type=submit]');
   button.disabled = true;
@@ -1185,13 +1232,15 @@ byId('quick-form').onsubmit = async event => {
     const payload = mode === 'text' ? { title, body } : { title, body, upload: {
       data: await fileBase64(file, mode === 'audio' ? 8 : 24), name: file.name || 'Gravação.ogg', mime: file.type, mode
     } };
-    await api('/quick-replies', 'POST', payload);
+    if (audience !== quickReplyAudience || !quickDialog.open) return;
+    await saveQuickReply(payload,audience);
+    if (audience !== quickReplyAudience || !quickDialog.open) return;
     form.reset();
     resetRecording();
     byId('quick-type').onchange();
     await refreshQuickReplies();
   } catch (error) {
-    report(quickDialog, error);
+    if (audience === quickReplyAudience && quickDialog.open) report(quickDialog, error);
   } finally {
     button.disabled = false;
   }
