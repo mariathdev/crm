@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DEFAULT_CONNECTION_CONFIG, DisconnectReason } from 'baileys';
+import { DEFAULT_CONNECTION_CONFIG, DisconnectReason, proto } from 'baileys';
 import { createWhatsApp } from '../whatsapp.js';
 import test from 'node:test';
 import pg from 'pg';
@@ -10,6 +10,7 @@ import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createWhatsAppChannelConfiguration } from '../storage/whatsapp-channel-configuration.js';
 import { createPostgresWhatsAppAuth } from '../storage/whatsapp-postgres-auth.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
+import { createWhatsAppInboundReceipts } from '../storage/whatsapp-inbound-receipts.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 
@@ -46,7 +47,9 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
   const keyProvider = { getActiveKey: scope => ({ id: keyId, key: key(scope) }), getKey: scope => scope.keyId === keyId ? key(scope) : undefined };
   const local = createWhatsAppChannelConfiguration(keyProvider);
   const encryption = createRecordEncryption(keyProvider);
-  const auth = pool => createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel: local.requireAvailable });
+  const inbound = createWhatsAppInboundReceipts(keyProvider);
+  const auth = (pool, withInbound = false) => createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel: local.requireAvailable,
+    ...(withInbound && { receiveInbound: inbound.receive }) });
   const writer = writerWithLock(primary), restoredWriter = writerWithLock(backup);
   const peer = randomUUID(), channelId = randomUUID(), emptyChannel = randomUUID();
   const firstRecord = 'WA_SESSION_SYNTHETIC_CREDS';
@@ -115,11 +118,57 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     assert.deepEqual(rows, [{ workspace_id: 'default' }]);
     return proof;
   });
-  const renew = await live.open('default', emptyChannel);
+  const registeredAccount = '5511000000020@s.whatsapp.net';
+  const activate = async session => {
+    session.state.creds.me = { id: '5511000000020:7@s.whatsapp.net' };
+    session.state.creds.account = proto.ADVSignedDeviceIdentity.create({
+      accountSignatureKey: Buffer.alloc(32, 1), accountSignature: Buffer.alloc(64, 2),
+      deviceSignature: Buffer.alloc(64, 3), details: Buffer.from([1])
+    });
+    session.state.creds.signalIdentities = [{ identifier: { name: '5511000000020', deviceId: 0 }, identifierKey: Buffer.alloc(32, 4) }];
+    await session.saveCreds();
+  };
+  const received = { channel: 'whatsapp', direction: 'in', textOnly: true, address: '5511000000021@s.whatsapp.net',
+    externalId: 'WA_INBOUND_SYNTHETIC_PROVIDER_ID', body: 'WA_INBOUND_SYNTHETIC_TEXT',
+    createdAt: '2025-03-10T00:00:00.000Z', live: true };
+  const incoming = auth(writer, true);
+  const peerIn = await incoming.open(peer, channelId);
+  await assert.rejects(peerIn.captureIncoming([received], registeredAccount), { code: 'WHATSAPP_SESSION_STALE' });
+  await activate(peerIn);
+  assert.deepEqual(await peerIn.captureIncoming([received], registeredAccount), { received: 1, duplicate: 0 });
+
+  const renew = await incoming.open('default', emptyChannel);
+  await activate(renew);
+  await assert.rejects(renew.captureIncoming([received], '5511000000999@s.whatsapp.net'), { code: 'WHATSAPP_SESSION_STALE' });
+  const parallel = await Promise.all([
+    renew.captureIncoming([received], registeredAccount),
+    renew.captureIncoming([received], registeredAccount)
+  ]);
+  assert.deepEqual(parallel.map(result => result.received).sort(), [0, 1]);
+  const asLid = { ...received, address: '5511000000031@lid', alternate: received.address, live: false };
+  const lidOnly = { ...asLid, alternate: undefined };
+  await assert.rejects(renew.captureIncoming([lidOnly], registeredAccount), { code: 'WHATSAPP_INBOUND_ADDRESS_REVIEW' });
+  assert.deepEqual(await renew.captureIncoming([asLid], registeredAccount), { received: 0, duplicate: 1 });
+  assert.deepEqual(await renew.captureIncoming([lidOnly], registeredAccount), { received: 0, duplicate: 1 });
+  assert.deepEqual(await renew.captureIncoming([...Array(65).fill({ channel: 'whatsapp' }), asLid], registeredAccount),
+    { received: 0, duplicate: 1 });
+  assert.deepEqual(await renew.captureIncoming(Array(66).fill(received), registeredAccount), { received: 0, duplicate: 66 });
+  let connectedChecks = 0;
+  assert.deepEqual(await renew.captureIncoming(Array(66).fill(received), registeredAccount, () => ++connectedChecks <= 3),
+    { received: 0, duplicate: 64 });
+  const second = { ...received, externalId: 'WA_INBOUND_SYNTHETIC_ROLLBACK' };
+  await assert.rejects(renew.captureIncoming([second, { ...received, body: 'inconsistent' }], registeredAccount),
+    { code: 'WHATSAPP_INBOUND_CONFLICT' });
+  assert.deepEqual(await renew.captureIncoming([second], registeredAccount), { received: 1, duplicate: 0 });
+  assert.deepEqual(await renew.captureIncoming([{ ...received, direction: 'out' }, { ...received, textOnly: false }], registeredAccount),
+    { received: 0, duplicate: 0 });
   await renew.state.keys.set({ session: { discarded: secondKey } });
-  const fresh = await live.open('default', emptyChannel, { fresh: true });
+  const fresh = await incoming.open('default', emptyChannel, { fresh: true });
   await assert.rejects(renew.state.keys.get('session', ['discarded']), { code: 'WHATSAPP_SESSION_STALE' });
+  await assert.rejects(renew.captureIncoming([received], registeredAccount), { code: 'WHATSAPP_SESSION_STALE' });
   assert.equal((await fresh.state.keys.get('session', ['discarded'])).discarded, null);
+  await activate(fresh);
+  assert.deepEqual(await fresh.captureIncoming([{ ...lidOnly, createdAt: undefined }], registeredAccount), { received: 0, duplicate: 1 });
   await fresh.close();
 
   const listener = await backup.connect();
@@ -135,6 +184,13 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     async tx => (await tx.query(`SELECT owner_id AS "ownerId", generation, restore_paused AS "held"
       FROM crm.whatsapp_session_state WHERE channel_id=$1`, [channelId])).rows[0]);
   assert.deepEqual(await readFence(), snapshot);
+  assert.equal(await withWorkspaceTransaction(restoredWriter, 'default', tx => inbound.verifyRestored(tx, 'default')), 2);
+  assert.equal(await withWorkspaceTransaction(restoredWriter, peer, tx => inbound.verifyRestored(tx, peer)), 1);
+  const missing = connect('crm_whatsapp_inbound_missing');
+  try {
+    await assert.rejects(withWorkspaceTransaction(writerWithLock(missing), 'default',
+      tx => inbound.verifyRestored(tx, 'default')), { code: 'WHATSAPP_INBOUND_INVALID' });
+  } finally { await missing.end(); }
   await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', async tx => {
     await tx.query('DELETE FROM crm.whatsapp_session_keys WHERE channel_id=$1', [channelId]);
     await restored.pauseRestored(tx, 'default');
@@ -157,7 +213,8 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
   const opened = await restored.open('default', channelId, { resumeRestored: true });
   assert.equal(opened.state.creds.platform, firstRecord);
   assert.deepEqual((await opened.state.keys.get('session', [firstKeyId]))[firstKeyId], firstKey);
-  const other = await restored.open(peer, channelId, { resumeRestored: true });
+  const other = await auth(restoredWriter, true).open(peer, channelId, { resumeRestored: true });
+  assert.deepEqual(await other.captureIncoming([received], registeredAccount), { received: 0, duplicate: 1 });
   assert.deepEqual((await other.state.keys.get('session', [firstKeyId]))[firstKeyId], secondKey);
   await withWorkspaceTransaction(restoredWriter, 'default', tx => tx.query(`UPDATE crm.whatsapp_session_keys
     SET tag=pg_catalog.set_byte(tag,0,pg_catalog.get_byte(tag,0)#1) WHERE channel_id=$1`, [channelId]));
@@ -236,4 +293,33 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     await adapter.disconnect();
     assert.deepEqual(deliveries.map(item => item.externalId), ['accepted-before-pause']);
   } finally { await adapter.disconnect(); }
+
+  const committed = Promise.withResolvers();
+  const liveIngress = auth(restoredWriter, true);
+  let connected;
+  const ingestAdapter = createWhatsApp({
+    sessionStore: { async open(options) {
+      const port = await liveIngress.open(peer, channelId, options);
+      return { ...port, async captureIncoming(...args) {
+        const result = await port.captureIncoming(...args);
+        committed.resolve(result);
+        return result;
+      } };
+    } },
+    sync: () => assert.fail('Managed receipts cannot fall back to the ordinary sync path'),
+    load: async () => ({
+      DisconnectReason, DEFAULT_CONNECTION_CONFIG,
+      makeSocket: () => (connected = { ev: new EventEmitter(), user: { id: registeredAccount } })
+    })
+  });
+  try {
+    await ingestAdapter.connect();
+    connected.ev.emit('connection.update', { connection: 'open' });
+    connected.ev.emit('messages.upsert', { type: 'notify', messages: [{
+      key: { id: 'WA_INBOUND_SYNTHETIC_DIRECT', remoteJid: received.address },
+      message: { conversation: 'WA_INBOUND_SYNTHETIC_SOCKET' }
+    }] });
+    assert.deepEqual(await committed.promise, { received: 1, duplicate: 0 });
+    assert.equal(await withWorkspaceTransaction(restoredWriter, peer, tx => inbound.verifyRestored(tx, peer)), 2);
+  } finally { await ingestAdapter.disconnect(); }
 });

@@ -1547,17 +1547,25 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run(*psql, "-d", "crm_whatsapp_catalog_restore_fixture", "-c", "NOTIFY crm_test_whatsapp_catalog_restore_complete")
 
     def restore_whatsapp_sessions():
-        tables = ("auth_workspace_catalog", "whatsapp_channel_configuration", "whatsapp_session_state", "whatsapp_session_keys")
+        tables = ("auth_workspace_catalog", "whatsapp_channel_configuration", "whatsapp_session_state", "whatsapp_session_keys",
+                  "whatsapp_inbound_pins", "whatsapp_inbound_receipts")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_whatsapp_catalog_fixture",
             "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE,
         ).stdout
-        marker = b"WA_SESSION_SYNTHETIC"
+        markers = (b"WA_SESSION_SYNTHETIC", b"WA_INBOUND_SYNTHETIC", b"5511000000020@s.whatsapp.net", b"5511000000021@s.whatsapp.net")
         counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
-        if counts != [2, 2, 3, 4] or marker in dump or marker.hex().encode("ascii") in dump.lower():
+        if counts != [2, 2, 3, 4, 2, 3] or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
             raise RuntimeError("A cópia da sessão do WhatsApp diverge do inventário cifrado.")
         target = "crm_whatsapp_catalog_restore_fixture"
+        missing = "crm_whatsapp_inbound_missing"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {missing} TEMPLATE crm_fixture ALLOW_CONNECTIONS false")
+        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {missing} FROM PUBLIC; ALTER DATABASE {missing} ALLOW_CONNECTIONS true")
+        removed = next(line for line in dump.splitlines(keepends=True)
+                       if line.startswith(b"INSERT INTO crm.whatsapp_inbound_receipts ") and b"VALUES ('default'," in line)
+        run(*psql, "-d", missing, "--single-transaction", "-f", "-", input=dump.replace(removed, b"", 1), stdout=subprocess.PIPE)
+        run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {missing} TO crm_runtime")
         run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: reabertura de três sessões cifradas entre duas empresas.", flush=True)
         run(*psql, "-d", target, "-c", "NOTIFY crm_test_whatsapp_session_restore_complete")

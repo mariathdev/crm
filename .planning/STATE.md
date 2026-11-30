@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 186
-  completed_plans: 184
+  total_plans: 187
+  completed_plans: 185
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 4 of 8 (Migração)
-Plan: 04-107 · recepção de WhatsApp no PostgreSQL
+Phase: 5 of 8 (Qualidade)
+Plan: 05-22 · operação dos canais de WhatsApp pelo teclado
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-11, 07-01 a 07-21 e 08-01 a 08-09 têm verificação registrada.
 
-Last activity: 2026-11-30 — O adaptador retomou a sessão PostgreSQL com transporte simulado e descartou chamadas após perder acesso.
+Last activity: 2026-11-30 — O PostgreSQL restaurou três recibos cifrados de WhatsApp e reconheceu a reentrega pelo endereço alternativo.
 
 ## Próxima sessão
 

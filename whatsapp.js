@@ -266,7 +266,15 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
       if (managedSession) return (async () => {
         await assertCurrentSocket(connection);
         if (socket !== connection || closing) return false;
-        await sync(events, account);
+        if (managedSession.captureIncoming) {
+          await credentialWrites;
+          if (socket !== connection || closing) return false;
+          try { await managedSession.captureIncoming(events, account, () => socket === connection && !closing); }
+          catch (error) {
+            if (error.code === 'WHATSAPP_SESSION_STALE') failSession(connection);
+            throw error;
+          }
+        } else await sync(events, account);
         return socket === connection && !closing;
       })().catch(syncFailed);
       try {
@@ -314,6 +322,7 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
         channel: 'whatsapp', address, alternate, name, externalId: id, body, traffic:fromMe?undefined:adReferral(content),
         createdAt: seconds > 0 && Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : undefined,
         direction: fromMe ? 'out' : 'in', live,
+        ...(managedSession && { textOnly: typeof content?.conversation === 'string' || typeof content?.extendedTextMessage?.text === 'string' }),
         listRowId: content?.listResponseMessage?.singleSelectReply?.selectedRowId
       };
     }

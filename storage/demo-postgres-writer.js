@@ -32,6 +32,7 @@ import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { createWhatsAppChannelConfiguration } from './whatsapp-channel-configuration.js';
 import { createPostgresWhatsAppAuth } from './whatsapp-postgres-auth.js';
+import { createWhatsAppInboundReceipts } from './whatsapp-inbound-receipts.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createAdConversionIntents } from './ad-conversion-intents.js';
 import { createAdConversionDispatch } from './ad-conversion-dispatch.js';
@@ -176,6 +177,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.whatsapp_channel_configuration LIMIT 0');
     await holder.query('SELECT 1 FROM crm.whatsapp_session_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.whatsapp_session_keys LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.whatsapp_inbound_pins LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.whatsapp_inbound_receipts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
@@ -289,8 +292,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const outboundEmail = createEmailOutbound({ pool: writerPool, keyProvider, relay: outboundRelay });
   const inboundEmail = createEmailImapInbound({ pool: writerPool, keyProvider });
   const whatsappConfiguration = createWhatsAppChannelConfiguration(keyProvider);
+  const whatsappInbound = createWhatsAppInboundReceipts(keyProvider);
   const whatsappSessionAuth = createPostgresWhatsAppAuth({ pool: writerPool, keyProvider,
-    requireChannel: whatsappConfiguration.requireAvailable });
+    requireChannel: whatsappConfiguration.requireAvailable, receiveInbound: whatsappInbound.receive });
   const imapHistory = createEmailImapHistory(keyProvider, inboundEmail);
   const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
   const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
@@ -483,9 +487,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async prepareRestoredAuth() {
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions } = await withPostgresTransaction(writerPool, async tx => {
+      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
-        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0;
+        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0, whatsappReceipts = 0;
         const imap = { verifiedGenerations: 0, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 0 };
         const imapEncryption = createRecordEncryption(keyProvider);
         for (const { id } of identity.allWorkspaces()) {
@@ -493,6 +497,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           const imapProof = await verifyEmailImapRestore(tx, imapEncryption, id);
           if (await whatsappConfiguration.list(tx, id, { includeArchived: true })) whatsappCatalogs++;
           whatsappSessions += await whatsappSessionAuth.pauseRestored(tx, id);
+          whatsappReceipts += await whatsappInbound.verifyRestored(tx, id);
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
           outboundHeld += await outboundEmail.prepareRestore(tx, id);
@@ -515,12 +520,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions };
+        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
       return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true,
         ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}),
-        ...(whatsappCatalogs ? { whatsappCatalogs } : {}), ...(whatsappSessions ? { whatsappSessions } : {}) };
+        ...(whatsappCatalogs ? { whatsappCatalogs } : {}), ...(whatsappSessions ? { whatsappSessions } : {}),
+        ...(whatsappReceipts ? { whatsappReceipts } : {}) };
     },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');

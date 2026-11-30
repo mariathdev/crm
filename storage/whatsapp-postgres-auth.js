@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BufferJSON, initAuthCreds, proto } from 'baileys';
 import { withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+import { whatsappInboundBatchSize, whatsappSessionAccount } from './whatsapp-inbound-receipts.js';
 
 const channelKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const keyCategory = /^[a-z][a-z0-9-]{0,63}$/;
@@ -35,6 +36,13 @@ function assertCategory(type) {
 function assertKey(id) {
   if (typeof id !== 'string' || !id.length || id.length > maxLabelLength || !id.isWellFormed() || id.includes('\0')) throw invalid();
 }
+function pairedAccount(creds) {
+  const account = creds.account && proto.ADVSignedDeviceIdentity.fromObject(creds.account);
+  if (account?.accountSignatureKey?.length !== 32 || account.accountSignature?.length !== 64 ||
+    account.deviceSignature?.length !== 64 || !account.details?.length || !creds.signalIdentities?.length) return null;
+  return whatsappSessionAccount(creds.me?.id);
+}
+
 function serialize(value) {
   if (!value || typeof value !== 'object') throw invalid();
   const bytes = Buffer.from(JSON.stringify(value, BufferJSON.replacer));
@@ -78,7 +86,7 @@ function captureChanges(data) {
   }
 }
 
-export function createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel }) {
+export function createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel, receiveInbound }) {
   if (typeof requireChannel !== 'function') throw new TypeError('Informe a autorização dos canais.');
   const pinLookup = (workspaceId, channelId, generation, row, operation) =>
     withPinnedImportKey(keyProvider, { workspaceId, purpose: lookupPurpose },
@@ -204,6 +212,28 @@ export function createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel }
     return {
       state: { creds, keys: { get, set } },
       assertCurrent: () => withCurrent(() => {}),
+      ...(receiveInbound && {
+        async captureIncoming(events, reportedAccount, isCurrent = () => true) {
+          if (!Array.isArray(events)) throw invalid();
+          const candidates = events.filter(event => event?.textOnly === true && event.direction === 'in');
+          const account = whatsappSessionAccount(reportedAccount);
+          const total = { received: 0, duplicate: 0 };
+          for (let start = 0; start < candidates.length && isCurrent(); start += whatsappInboundBatchSize) {
+            const batch = candidates.slice(start, start + whatsappInboundBatchSize);
+            const result = await withCurrent(async (tx, row) => {
+              const saved = await withBatchRecordEncryption(keyProvider, encryption =>
+                openValue(encryption, credentialsContext(...scope, row.keyCount), row));
+              if (!isCurrent() || !account || pairedAccount(saved) !== account) throw stale();
+              const recorded = await receiveInbound(tx, { workspaceId, channelId, generation, account }, batch);
+              if (!isCurrent()) throw stale();
+              return recorded;
+            });
+            total.received += result.received;
+            total.duplicate += result.duplicate;
+          }
+          return total;
+        }
+      }),
       async saveCreds() {
         const bytes = serialize(creds);
         try {

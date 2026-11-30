@@ -2499,8 +2499,21 @@
         "Preservar o recibo cifrado na cópia e verificar o isolamento."
       ],
       "priority": 194,
+      "passes": true,
+      "notes": "Plano 04-107. PostgreSQL 121, conta autenticada, dois espaços, reentrega PN/LID, cópia incompleta recusada e isolamento SQL."
+    },
+    {
+      "id": "QA-22",
+      "title": "Conservar foco e confirmação ao configurar o WhatsApp",
+      "description": "Reabrir o controle do canal certo após atualizar a Central e apresentar a confirmação do PostgreSQL.",
+      "acceptanceCriteria": [
+        "Cadastrar, renomear, pausar e retomar a partir do teclado.",
+        "Manter a confirmação após carregar o catálogo atualizado.",
+        "Recolher diálogo anterior e redirecionar o foco ao arquivar."
+      ],
+      "priority": 195,
       "passes": false,
-      "notes": "Plano 04-107 em execução. O ensaio usa transporte simulado e texto sintético."
+      "notes": "Plano 05-22 em execução no Chromium móvel."
     }
   ]
 }
