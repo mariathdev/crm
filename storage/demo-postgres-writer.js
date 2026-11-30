@@ -969,17 +969,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { actor, contactId: Number(contactId), lead };
           });
         },
-        async editContact(id, { profile, label, assignment, stage }, requireEditor, canRead) {
+        async editContact(id, { profile, label, assignment, stage, outcome }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
-            if (stage !== undefined) {
+            if (stage !== undefined || outcome !== undefined) {
               const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
               const catalog = operationalPipelineCatalog(baseline, history);
               const frozen = await initialLink(tx, id, catalog);
-              const moved = await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history);
-              return { lead: { ...lead, stage: moved.stageId, outcome: moved.outcome, lost_reason: moved.lostReason }, editor };
+              const moved = outcome !== undefined
+                ? await stageMoves.setOutcome(tx, workspaceId, frozen, outcome, editor.id, catalog, history)
+                : await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history);
+              return { ...lead, stage:moved.stageId, outcome:moved.outcome, lost_reason:moved.lostReason, value:moved.value };
             }
             if (assignment !== undefined) {
               const target = assignment.userId;
@@ -990,16 +992,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               if (target && !member) throw new RequestError(400, 'Escolha um atendente ativo desta empresa.');
               const { assignedUserId, assignedUserName } = await authority.assignInTransaction(tx, workspaceId, id, editor.id, member);
               if (assignedUserId !== lead.assigned_user_id) leadAccessVersion += 1;
-              return { lead: { ...lead, assigned_user_id: assignedUserId, assigned_user_name: assignedUserName }, editor };
+              return { ...lead, assigned_user_id: assignedUserId, assigned_user_name: assignedUserName };
             }
             if (label) {
               const labels = await display.editLabels(tx, workspaceId, id, editor.id, label);
-              return { lead: { ...lead, labels }, editor };
+              return { ...lead, labels };
             }
             try {
               const contact = await repository.updateInboxProfileInTransaction(tx, workspaceId, id, profile, editor.id);
               if (!contact) throw new RequestError(404, 'Lead indisponível para este acesso.');
-              return { lead: { ...lead, name: contact.name, email: contact.email }, editor };
+              return { ...lead, name: contact.name, email: contact.email };
             } catch (error) {
               if (error instanceof InvalidContactIdentifier) throw new RequestError(400, error.message);
               throw error;

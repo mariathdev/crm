@@ -901,3 +901,6 @@ O compositor da caixa pode copiar o arquivo da biblioteca e preservar a legenda 
 
 2026-11-29 | Fases 7 e 8 em paralelo | OPS-07 e REL-03 aceitos
 O ensaio de parada do PostgreSQL confirmou perda de prontidão e recusa de escrita em 4,39 s. O app saiu ao perder sua sessão exclusiva e voltou pelo Compose, 3,10 s após a partida do banco. O histórico retornou idêntico e o anexo conservou os bytes. O verificador de distribuição aceitou o TAR canônico, recusou um byte extra e arquivo ausente e vinculou nove insumos versionados ao manifesto. O caso PostgreSQL completo anterior passou no CI após o ajuste de prazo. Próxima ação. Projetar e verificar a leitura de métricas a partir do histórico PostgreSQL.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-04 aceito
+O PostgreSQL grava ganho, perda, motivo, valor e reabertura na revisão cifrada do funil. A operação reaproveita o catálogo existente, revalida sessão e carteira e preserva envelopes anteriores. Revisão independente confirmou concorrência, zero normalizado, escopos e a guarda de reversão. O Chromium validou a jornada em 1440 e 390 px. O formulário bloqueia a atualização para contatos sem vínculo conciliado. O corte integrado confirmou leitura após reinício e proteção por empresa. Próxima ação. Persistir a intervenção humana pela caixa e registrar suas transições para o histórico.

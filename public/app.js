@@ -1600,8 +1600,59 @@ function renderLeadContext(){
   const marker=JSON.stringify([currentLead.id,currentLead.name,currentLead.email,currentLead.pipeline_id,currentLead.stage,getPipelineCatalog().map(item=>[item.id,item.name,item.stages]),currentLead.assigned_user_id,currentLead.outcome,currentLead.lost_reason,currentLead.value,teamMembers,leadMetrics?.leadId===currentLead.id?leadMetrics:null,attribution]);if(body.dataset.marker===marker)return;body.dataset.marker=marker;body.dataset.lead=String(currentLead.id);body.replaceChildren();
   renderLeadContact(body);
   const leadId=currentLead.id;const controls=make('div',undefined,'lead-profile-controls');const assigned=make('select');assigned.id='lead-assignee';assigned.append(option('','Não atribuído'));for(const user of teamMembers.filter(item=>item.active!==false))assigned.append(option(user.id,user.name||user.email));if(currentLead.assigned_user_id&&!teamMembers.some(item=>item.id===currentLead.assigned_user_id))assigned.append(option(currentLead.assigned_user_id,currentLead.assigned_user_name||'Usuário anterior'));assigned.value=currentLead.assigned_user_id||'';assigned.onchange=async()=>{assigned.disabled=true;try{await api('/leads/'+leadId,'PATCH',{assignment:{userId:assigned.value||null}});await Promise.all([refreshLead(leadId),refreshBoard()]);}catch(error){report(conversation,error);assigned.value=currentLead?.assigned_user_id||'';}finally{assigned.disabled=false;}};const assignment=make('label','Responsável pelo atendimento');assignment.dataset.permission='inbox.assign';assignment.append(assigned);controls.append(assignment);
-  const outcome=make('select');outcome.id='lead-outcome';outcome.append(option('open','Em andamento'),option('won','Ganho'),option('lost','Perdido'));outcome.value=currentLead.outcome||'open';const outcomeLabel=make('label','Resultado comercial');outcomeLabel.dataset.permission='leads.edit';outcomeLabel.append(outcome);controls.append(outcomeLabel);body.append(controls);
-  const outcomeActions=make('div',undefined,'lead-outcome-actions');outcomeActions.dataset.permission='leads.edit';const reason=make('input');reason.id='lead-lost-reason';reason.maxLength=200;reason.placeholder='Ex.: prazo, orçamento, concorrente';reason.value=currentLead.lost_reason||'';const reasonLabel=make('label','Motivo da perda');reasonLabel.append(reason);reasonLabel.hidden=outcome.value!=='lost';outcome.onchange=()=>{reasonLabel.hidden=outcome.value!=='lost';};const value=make('input');value.id='lead-value';value.type='number';value.min='0';value.step='0.01';value.placeholder='Opcional';value.value=currentLead.value??'';const valueLabel=make('label','Valor do negócio (R$)');valueLabel.append(value);const save=make('button','Atualizar resultado');save.type='button';save.onclick=async()=>{save.disabled=true;try{await api('/leads/'+leadId,'PATCH',{outcome:{status:outcome.value,reason:reason.value.trim(),...(value.value!==''&&{value:Number(value.value)})}});await Promise.all([refreshLead(leadId),refreshBoard()]);}catch(error){report(conversation,error);}finally{save.disabled=false;}};outcomeActions.append(reasonLabel,valueLabel,save);body.append(outcomeActions);
+  const canRecordOutcome = currentLead.canMoveWithinPipeline !== false;
+  const outcome = make('select');
+  outcome.id = 'lead-outcome';
+  outcome.append(option('open','Em andamento'), option('won','Ganho'), option('lost','Perdido'));
+  outcome.value = currentLead.outcome || 'open';
+  outcome.disabled = !canRecordOutcome;
+  const outcomeLabel = make('label','Resultado comercial');
+  outcomeLabel.dataset.permission = 'leads.edit';
+  outcomeLabel.append(outcome);
+  controls.append(outcomeLabel);
+  body.append(controls);
+  const outcomeActions = make('div', undefined, 'lead-outcome-actions');
+  outcomeActions.dataset.permission = 'leads.edit';
+  const reason = make('input');
+  reason.id = 'lead-lost-reason';
+  reason.maxLength = 200;
+  reason.disabled = !canRecordOutcome;
+  reason.placeholder = 'Ex.: prazo, orçamento, concorrente';
+  reason.value = currentLead.lost_reason || '';
+  const reasonLabel = make('label', 'Motivo da perda');
+  reasonLabel.append(reason);
+  reasonLabel.hidden = outcome.value !== 'lost';
+  outcome.onchange = () => { reasonLabel.hidden = outcome.value !== 'lost'; };
+  const value = make('input');
+  value.id = 'lead-value';
+  value.type = 'number';
+  value.min = '0';
+  value.max = '1000000000000';
+  value.step = 'any';
+  value.disabled = !canRecordOutcome;
+  value.placeholder = 'Opcional';
+  value.value = currentLead.value ?? '';
+  const valueLabel = make('label', 'Valor do negócio (R$)');
+  valueLabel.append(value);
+  const save = make('button', 'Atualizar resultado');
+  save.type = 'button';
+  save.disabled = !canRecordOutcome;
+  save.onclick = async () => {
+    if (!canRecordOutcome || !value.reportValidity()) return;
+    save.disabled = true;
+    report(conversation);
+    try {
+      await api('/leads/'+leadId, 'PATCH', { outcome:{
+        status:outcome.value, reason:reason.value.trim(), value:value.value === '' ? null : value.valueAsNumber
+      } });
+      await Promise.all([refreshLead(leadId), refreshBoard()]);
+    } catch (error) {
+      if (selectedId === leadId) report(conversation, error);
+    } finally { save.disabled = false; }
+  };
+  outcomeActions.append(reasonLabel, valueLabel, save);
+  if (!canRecordOutcome) outcomeActions.append(make('p', 'Vincule o contato a um funil para registrar o resultado.'));
+  body.append(outcomeActions);
   const metrics=leadMetrics?.leadId===leadId?leadMetrics:null;const summary=make('div',undefined,'lead-response-metrics');summary.dataset.permission='dashboard.view';for(const [label,number]of [['Primeira resposta humana',metrics?.firstResponseSeconds],['Média de resposta humana',metrics?.averageResponseSeconds],['Tempo registrado em atendimento',metrics?.handlingSeconds]]){const item=make('div');item.append(make('span',label),make('strong',secondsLabel(number)));summary.append(item);}body.append(summary);
   const tabs=make('div',undefined,'lead-attribution-tabs');tabs.dataset.permission='tracking.view';const table=make('dl',undefined,'lead-attribution-table');table.dataset.permission='tracking.view';const renderTraffic=()=>{table.replaceChildren();const touch=attributionView==='first'?attribution?.firstTouch:attribution?.lastTouch;const labels=[['utm_source','Origem'],['utm_medium','Mídia'],['utm_campaign','Campanha'],['utm_content','Conteúdo'],['utm_term','Termo'],['utm_id','ID da campanha'],['landing_url','Página de entrada'],['referrer','Referência'],['gclid','Google — GCLID'],['gbraid','Google — GBRAID'],['wbraid','Google — WBRAID'],['fbclid','Meta — FBCLID'],['fbc','Meta — identificador de clique (fbc)'],['fbp','Meta — identificador do navegador (fbp)']];if(!touch){table.append(make('p','Origem ainda não registrada. WhatsApp não envia UTMs automaticamente.','ac-muted'));return;}for(const [key,label]of labels){if(!touch[key]&&!['utm_source','utm_medium','utm_campaign'].includes(key))continue;const item=make('div');item.append(make('dt',label),make('dd',touch[key]||'Não informado'));table.append(item);}if(touch.occurred_at){const item=make('div');item.append(make('dt','Registrado em'),make('dd',new Date(touch.occurred_at).toLocaleString('pt-BR')));table.append(item);}};for(const [id,text]of [['first','Primeira origem'],['last','Última origem']]){const button=make('button',text);button.type='button';button.setAttribute('aria-pressed',String(attributionView===id));button.onclick=()=>{attributionView=id;for(const child of tabs.children)child.setAttribute('aria-pressed',String(child===button));renderTraffic();};tabs.append(button);}body.append(tabs,table);renderTraffic();
   const details=make('details',undefined,'lead-traffic-editor');details.dataset.permission='tracking.manage';details.append(make('summary','Registrar origem de uma interação'));const form=make('form',undefined,'lead-traffic-form');const fields={};for(const [key,label]of [['utm_source','Origem (utm_source)'],['utm_medium','Mídia (utm_medium)'],['utm_campaign','Campanha (utm_campaign)'],['utm_content','Conteúdo (utm_content)'],['utm_term','Termo (utm_term)'],['utm_id','ID da campanha (utm_id)'],['landing_url','URL da página de entrada'],['referrer','Página de referência'],['gclid','Google — GCLID'],['gbraid','Google — GBRAID'],['wbraid','Google — WBRAID'],['fbclid','Meta — FBCLID'],['fbc','Meta — identificador de clique (fbc)'],['fbp','Meta — identificador do navegador (fbp)']]){const control=make('input');control.maxLength=['landing_url','referrer'].includes(key)?2000:500;control.name=key;fields[key]=control;const labelElement=make('label',label);labelElement.append(control);form.append(labelElement);}form.append(make('p','Cada registro adiciona uma interação. A primeira origem é preservada e a última é atualizada. A captura pode receber UTMs e identificadores de clique da página. Informe os identificadores reais; UTMs sozinhas não comprovam a atribuição de uma venda.'));const record=make('button','Registrar origem');record.type='submit';form.append(record);form.onsubmit=async event=>{event.preventDefault();const traffic=Object.fromEntries(Object.entries(fields).map(([key,control])=>[key,control.value.trim()]).filter(([,value])=>value));if(!Object.keys(traffic).length){report(conversation,new Error('Preencha a origem ou a URL antes de registrar.'));return;}record.disabled=true;try{await api('/leads/'+leadId,'PATCH',{traffic});await refreshLead(leadId);form.reset();}catch(error){report(conversation,error);}finally{record.disabled=false;}};details.append(form);body.append(details);

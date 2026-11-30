@@ -2856,6 +2856,32 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     assert.equal(JSON.parse(won.body).outcome, 'won');
     assert.equal(JSON.parse((await move(owner.cookie, createdId)).body).outcome, 'open');
     assert.equal(JSON.parse((await move(owner.cookie, 'pgsql-test-stage')).body).outcome, 'won');
+    const setOutcome = (cookie, outcome) => api('/api/leads/2', { outcome }, cookie, {}, 'PATCH');
+    const value = 1045.25;
+    const reason = 'Concorrente sintético escolhido';
+    const newSale = { status:'won', value };
+    assert.equal((await setOutcome(reader.cookie, newSale)).status, 403);
+    assert.equal((await setOutcome(owner.cookie, { status:'open', value:-1 })).status, 400);
+    const sales = await Promise.all([setOutcome(owner.cookie, newSale), setOutcome(owner.cookie, newSale)]);
+    for (const sale of sales) {
+      assert.equal(sale.status, 200, sale.body);
+      assert.equal(JSON.parse(sale.body).value, value);
+    }
+    const lost = JSON.parse((await setOutcome(owner.cookie, { status:'lost', reason })).body);
+    assert.equal(lost.outcome, 'lost');
+    assert.equal(lost.stage, 'pgsql-test-stage');
+    assert.equal(lost.lost_reason, reason);
+    assert.equal(lost.value, value);
+    const cleared = JSON.parse((await setOutcome(owner.cookie, { status:'open', value:null })).body);
+    assert.equal(cleared.stage, createdId);
+    assert.equal(cleared.lost_reason, null);
+    assert.equal(cleared.value, null);
+    assert.equal(JSON.parse((await setOutcome(owner.cookie, { status:'open', value:0 })).body).value, 0);
+    assert.equal((await setOutcome(owner.cookie, { status:'open', value:'-0' })).status, 200);
+    assert.equal(JSON.parse((await api('/api/leads/2', undefined, owner.cookie)).body).lead.value, 0);
+    const completed = JSON.parse((await setOutcome(owner.cookie, newSale)).body);
+    assert.equal(completed.stage, 'pgsql-test-stage');
+    assert.equal(completed.outcome, 'won');
     const peer = await api('/api/accounts/switch', { workspaceId }, owner.cookie);
     assert.equal(peer.status, 200, peer.body);
     assert.equal((await api(endpoint, undefined, peer.cookie)).status, 404);
@@ -2870,6 +2896,8 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     assert.equal(JSON.parse(lead.body).lead.outcome, 'won');
     const board = JSON.parse((await api('/api/board', undefined, owner.cookie)).body);
     assert.equal(board.leads.find(contact => contact.id === 2).outcome, 'won');
+    assert.equal(JSON.parse(lead.body).lead.value, 1045.25);
+    assert.equal(board.leads.find(contact => contact.id === 2).value, 1045.25);
     assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
     assert.equal(existsSync(join(dataDirectory, 'inbox.sqlite')), false);
   }, options);
@@ -2885,8 +2913,8 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     assert.deepEqual(history.rows.map(row => row.revision), ['1', '2', '3', '4']);
     assert.ok(history.rows.every(row => !row.ciphertext.includes(updatedName)));
     const moves = await tx.query('SELECT revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY revision');
-    assert.deepEqual(moves.rows.map(row => row.revision), ['1', '2', '3', '4']);
-    assert.ok(moves.rows.every(row => !row.ciphertext.includes(createdId)));
+    assert.deepEqual(moves.rows.map(row => row.revision), ['1', '2', '3', '4', '5', '6', '7', '8', '9']);
+    assert.ok(moves.rows.every(row => !row.ciphertext.includes(createdId) && !row.ciphertext.includes('Concorrente sintético escolhido')));
   });
 }
 

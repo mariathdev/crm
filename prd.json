@@ -1434,6 +1434,18 @@
       "priority": 111,
       "passes": true,
       "notes": "Plano 08-02 verificado com a revisão 040c2ee e um TAR alterado."
+    },
+    {
+      "id": "QA-04",
+      "title": "Registrar ganho, perda e reabertura no funil PostgreSQL",
+      "description": "Persistir a decisão comercial pelo painel existente com controle de acesso, motivo e valor cifrados.",
+      "acceptanceCriteria": [
+        "Conferir as etapas de destino, perda com motivo e limpeza do valor na reabertura.",
+        "Conferir repetição concorrente, cifragem, reinício e recusa de acesso indevido."
+      ],
+      "priority": 112,
+      "passes": true,
+      "notes": "Plano 05-04 verificado no Chromium e no corte integrado. A leitura agregada dos indicadores permanece pendente."
     }
   ]
 }

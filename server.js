@@ -1096,6 +1096,24 @@ const server=createServer(async(request,response)=>{
           } else if (data.stage !== undefined) {
             change = { stage: data.stage };
             capability = 'leads.edit';
+          } else if (data.outcome !== undefined) {
+            const outcome = data.outcome;
+            if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)
+              || Object.keys(outcome).some(key => !['status','outcome','reason','value'].includes(key))
+              || !['open','won','lost'].includes(outcome.status ?? outcome.outcome)
+              || (outcome.reason !== undefined && (typeof outcome.reason !== 'string' || !outcome.reason.isWellFormed()))) {
+              throw new RequestError(400, 'Confira o resultado e o motivo do negócio.');
+            }
+            if (outcome.value != null && !['number','string'].includes(typeof outcome.value)) {
+              throw new RequestError(400, 'Informe um valor de negócio válido.');
+            }
+            const value = outcome.value === undefined ? undefined : outcome.value === null || outcome.value === ''
+              ? null : Number(outcome.value);
+            if (value != null && (!Number.isFinite(value) || value < 0 || value > 1e12)) {
+              throw new RequestError(400, 'Informe um valor de negócio válido.');
+            }
+            change = { outcome:{ status:outcome.status ?? outcome.outcome, reason:outcome.reason?.trim().slice(0,500).toWellFormed() || null, value } };
+            capability = 'leads.edit';
           } else if (['add', 'remove'].includes(data.label?.action)) {
             const value = requiredText(data.label.value, 32);
             if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');
@@ -1116,8 +1134,12 @@ const server=createServer(async(request,response)=>{
             return editor;
           }, canAccessLead);
           publishUpdate();
-          if (!canAccessLead(result.editor, result.lead)) return json(response, 200, { id: lead.id });
-          return json(response, 200, visibleLead(result.editor, result.lead));
+          const accessVersion = runtime.leadAccessVersion();
+          const access = await runtime.readLeadAuthority(lead.id);
+          const member = await currentMember();
+          runtime.assertLeadAccessVersion(accessVersion);
+          if (!canAccessLead(member, access)) return json(response, 200, { id: lead.id });
+          return json(response, 200, visibleLead(member, result));
         }
         if(data.profile){requireCapability('leads.edit');crm.updateLead(lead.id,data.profile,actor);runtime.emailService.linkKnownMessagesForLead(lead.id);
         }else if(data.pipeline){requireCapability('leads.edit');crm.moveLeadPipeline(lead.id,data.pipeline.id||data.pipeline.pipelineId,data.pipeline.stageId,actor);
