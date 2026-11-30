@@ -123,6 +123,8 @@ Os planos de [inventário do legado](phases/04-migracao/04-02-PLAN.md), [pontos 
 
 **Aceite** — Operações entrega relatórios de carga e restauro, alertas recebidos, reconciliação sem repetição de efeitos e registro do exercício de incidente. Produto e responsável por privacidade aprovam finalidades, avisos, retenção, contratos e o caso de titular demonstrado.
 
+A [prévia PostgreSQL reproduzível](phases/07-operacao/07-03-SUMMARY.md) confirma a retenção de escritas e o retorno da prontidão após reiniciar o processo da aplicação em Compose.
+
 ### Phase 8: Avaliação independente e lançamento
 
 **Goal**: Liberar a revisão efetivamente avaliada para um piloto acompanhado e ampliar com critérios observáveis.  

@@ -889,3 +889,6 @@ A migração 080 grava mensagens, arquivos e recibos cifrados, com isolamento po
 
 2026-11-29 | Fases 5 e 7 em paralelo | QA-02 e OPS-05 aceitos
 Atendimento, comercial e gerência passaram pelas restrições de API e interface no Chromium em 1440 e 390 px. A correção tornou a paginação visível para atendimento e removeu a dependência do compositor para abrir a biblioteca pela navegação. A sonda em loopback devolveu 204 com o PostgreSQL disponível, 503 sem o escritor e 404 para Host indevido ou encaminhamento. Próxima ação. Confirmar a reprodução da prévia PostgreSQL por Docker Compose.
+
+2026-11-29 | Fase 7 em paralelo | OPS-06 aceito
+O Compose inicia a prévia PostgreSQL na porta local 4211. A tarefa de migração aplica o esquema antes do app, e os volumes preservam dados, credenciais sintéticas e chave após parar a aplicação. A revisão independente verificou o manifesto, a recusa de Docker remoto e o isolamento de rede. Chromium a 1440 e 390 px confirmou biblioteca, teclado, download e simulação. O reinício preservou um rascunho e a senha, manteve o PostgreSQL em execução e retornou 204 com zero descritores SQLite. O teste foi incorporado ao CI. Próxima ação. Exercitar o uso de um anexo da biblioteca na conversa e sua entrega simulada.

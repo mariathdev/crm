@@ -52,7 +52,9 @@ Os assuntos de convites e mensagens de teste começam com `[CRM]`. Os endereços
 
 ## Verificar o banco de destino em isolamento
 
-O perfil `test-postgres` sobe PostgreSQL 18.7 em rede privada, com armazenamento temporário. Execute `python tests/postgres-context-smoke.py` para aplicar as migrações e verificar isolamento, restauro de anexos, busca exata e equivalência das rotas de histórico e download. A prova HTTP compara duas empresas sintéticas. `python tests/openbao-key-smoke.py` verifica custódia, rotação e indisponibilidade de chaves no OpenBao. Os [testes SQL diretos](storage/migrations/README.md) conferem papéis e migração repetível. A prévia do CRM mantém SQLite durante a migração.
+Execute `node deploy/local-postgres.mjs up` com Docker Compose e Node.js 24 para abrir a [prévia PostgreSQL local](http://127.0.0.1:4211/login). O iniciador imprime o caminho do arquivo de acesso sintético dentro do perfil do usuário. O banco e a configuração da aplicação ficam em volumes separados e persistem em `down` e `restart-app`. Cada porta selecionada com `CRM_PREVIEW_PORT` tem projeto e volumes próprios. No Windows, mantenha a ACL privada do perfil que contém `%LOCALAPPDATA%`. A prévia publica apenas a porta de loopback e trabalha com dados fictícios.
+
+O perfil `test-postgres` sobe PostgreSQL 18.7 em rede privada, com armazenamento temporário. Execute `python tests/postgres-context-smoke.py` para aplicar as migrações e verificar isolamento, restauro de anexos, busca exata e equivalência das rotas de histórico e download. A prova HTTP compara duas empresas sintéticas. `python tests/openbao-key-smoke.py` verifica custódia, rotação e indisponibilidade de chaves no OpenBao. Os [testes SQL diretos](storage/migrations/README.md) conferem papéis e migração repetível. O arquivo SQLite usado para preparar os exemplos é fechado antes de aceitar requisições.
 
 A rota de detalhes limita as respostas de histórico a 4 MiB. A exportação da Central de Leads limita a resposta a 32 MiB. Ao exceder o limite, a API informa o erro e preserva os dados. A operação com volumes maiores requer exportação em fluxo ou em lotes na fase de migração.
 

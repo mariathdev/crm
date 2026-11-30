@@ -32,6 +32,13 @@ jobs:
         run: docker compose --profile test run --rm --build test
       - name: PostgreSQL e migração
         run: python3 tests/postgres-context-smoke.py
+      - name: Prévia PostgreSQL persistente no Compose
+        env:
+          XDG_STATE_HOME: ${{ runner.temp }}/crm-preview-state
+        run: |
+          trap 'node deploy/local-postgres.mjs down' EXIT
+          node deploy/local-postgres.mjs up
+          python3 tests/local-postgres-compose-smoke.py --login-file "$XDG_STATE_HOME/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt"
       - name: Rotação de chaves OpenBao
         run: python3 tests/openbao-key-smoke.py
       - name: Preparar Chromium

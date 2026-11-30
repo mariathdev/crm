@@ -1374,6 +1374,18 @@
       "priority": 106,
       "passes": true,
       "notes": "Plano 07-02 verificado no corte integrado, em revisão independente e na prévia PostgreSQL."
+    },
+    {
+      "id": "OPS-06",
+      "title": "Reproduzir e retomar a prévia PostgreSQL pelo Compose",
+      "description": "Aplicar as migrações, publicar a prévia sintética por loopback e preservar identidade e escritas após a parada da aplicação.",
+      "acceptanceCriteria": [
+        "Aplicar as migrações antes do app em uma instância local e publicar somente o socket de loopback.",
+        "Parar e retomar somente a aplicação, preservando acesso e rascunho, com a sonda PostgreSQL disponível."
+      ],
+      "priority": 107,
+      "passes": true,
+      "notes": "Plano 07-03 verificado com Docker Compose, Chromium em duas larguras, sondas HTTP e revisão independente. Ensaio de reinício incluído no CI."
     }
   ]
 }

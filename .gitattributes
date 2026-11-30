@@ -1,1 +1,2 @@
 *.pdf binary
+deploy/local-postgres-init.sh text eol=lf
