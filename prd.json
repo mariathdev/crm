@@ -2252,8 +2252,34 @@
         "Distinguir intenção em espera, reserva inconclusiva e pausa de recuperação."
       ],
       "priority": 175,
+      "passes": true,
+      "notes": "Plano 04-97. PostgreSQL 110, STARTTLS, Chromium, reinício, pausa na restauração e quarentena verificadas. A homologação do provedor comercial segue pendente."
+    },
+    {
+      "id": "REL-08",
+      "title": "Preparar o dossiê da homologação PostgreSQL para avaliação",
+      "description": "Vincular a revisão publicada à evidência de isolamento, recuperação e CI.",
+      "acceptanceCriteria": [
+        "Reconferir TAR, revisão e execução aprovada no GitHub privado.",
+        "Registrar as duas empresas sintéticas, o perímetro acordado e a custódia de acessos.",
+        "Identificar as decisões e os retestes que precedem o piloto com dados reais."
+      ],
+      "priority": 176,
+      "passes": true,
+      "notes": "Plano 08-07. Evidências da homologação publicada conferidas. Janela, revisor, acesso nominal, homologações e decisões de dados reais seguem pendentes."
+    },
+    {
+      "id": "MIG-96",
+      "title": "Retomar esperas de automação restauradas no PostgreSQL",
+      "description": "Preservar a revisão e a carteira da espera e registrar confirmação por geração da recuperação.",
+      "acceptanceCriteria": [
+        "Confirmar com o mesmo ator e a mesma revisão, com carteira atual.",
+        "Preservar um recibo por geração e no máximo um conjunto de efeitos.",
+        "Pausar novamente a espera pendente ao restaurar outra cópia."
+      ],
+      "priority": 177,
       "passes": false,
-      "notes": "Plano 04-97 em execução. O transporte permanece sintético até o aceite de provedores."
+      "notes": "Plano 04-98 em execução. A confirmação mantém o comando original e o executor revalida os efeitos."
     }
   ]
 }

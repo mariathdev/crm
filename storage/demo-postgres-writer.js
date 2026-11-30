@@ -155,7 +155,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_canonical_contact_emails LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.email_outbound_attempts LIMIT 0');
+    await holder.query('SELECT reserved_at FROM crm.email_outbound_attempts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
@@ -446,11 +446,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async prepareRestoredAuth() {
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked } = await withPostgresTransaction(writerPool, async tx => {
+      const { cancelled, revoked, outboundHeld } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
+        let outboundHeld = 0;
         for (const { id } of identity.allWorkspaces()) {
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
           await campaignDispatch.pauseRestored(tx, id);
+          outboundHeld += await outboundEmail.prepareRestore(tx, id);
           await tx.query(`INSERT INTO crm.manual_send_restore_holds (workspace_id,intent_id)
             SELECT workspace_id,id FROM crm.send_intents
             WHERE workspace_id=$1 AND kind='manual-message' AND state IN ('pending','reserved')
@@ -461,10 +463,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             ON CONFLICT (workspace_id,command_id) DO NOTHING`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked };
+        return { cancelled, revoked, outboundHeld };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
-      return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, authenticationPrepared: true };
+      return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true };
     },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
@@ -904,6 +906,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           const access = await authority.getInTransaction(tx, workspaceId, id);
           return Boolean(access && canAccessLead(member, { assigned_user_id: access.assignedUserId }));
         };
+      }
+      async function authorizeOutbound(tx, member, { accountId, leadId, to }) {
+        if (!hasPermission(member, 'email.send') || accountId !== syntheticEmailMailbox.id
+          || await emailDirectory.hasMailboxId(tx, workspaceId, accountId)) return null;
+        const lead = await loadLeadInTransaction(tx, leadId, { lock: true, commercial: true, includeDisplay: false,
+          canRead: scope => canAccessLead(member, scope) });
+        return leadEmail(lead) === to ? lead : null;
       }
       function calendarEventRights(tx, member) {
         return {
@@ -1444,19 +1453,31 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         ...(outboundRelay && {
           async sendOutboundEmail(input, commandId, requireSender) {
             const command = validateEmailOutbound(input, commandId);
-            const result = await outboundEmail.send(workspaceId, command, async (tx, { accountId, leadId, to }) => {
+            return outboundEmail.enqueue(workspaceId, command, async tx => {
               const member = await requireSender(tx);
-              const collision = accountId === syntheticEmailMailbox.id
-                && await emailDirectory.hasMailboxId(tx, workspaceId, accountId);
-              const lead = await loadLeadInTransaction(tx, leadId, { lock: true, commercial: true, includeDisplay: false,
-                canRead: scope => canAccessLead(member, scope) });
-              if (accountId !== syntheticEmailMailbox.id || collision || !lead || leadEmail(lead) !== to) {
-                throw new RequestError(404, 'Caixa ou destinatário indisponível para este acesso.');
-              }
+              const lead = await authorizeOutbound(tx, member, command);
+              if (!lead) throw new RequestError(404, 'Caixa ou destinatário indisponível para este acesso.');
               if (lead.optedOut) throw new RequestError(409, 'O contato não autoriza o envio de mensagens.');
               return { actorId: member.id, fromAddress: syntheticEmailMailbox.email };
             });
-            return result;
+          },
+          async tickOutbound() {
+            let reconciled = false;
+            if (Date.now() - outboundReconciledAt > 60_000) {
+              const recovery = await outboundEmail.reconcile(workspaceId, { startup: false });
+              outboundReconciledAt = Date.now();
+              reconciled = Boolean(recovery.rowCount);
+            }
+            const changed = await outboundEmail.dispatch(workspaceId, async (tx, pending) => {
+              if (pending.fromAddress !== syntheticEmailMailbox.email) return false;
+              const member = await auth.workspaceUser(workspaceId, pending.actorId, tx);
+              const lead = await authorizeOutbound(tx, member, pending);
+              return Boolean(lead && !lead.optedOut);
+            });
+            if (changed || reconciled) {
+              archiveMailEpoch = randomUUID();
+              publishUpdate();
+            }
           }
         }),
         archiveMailVersion: () => archiveMailVersion,
@@ -1889,11 +1910,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (await durable.dispatchScheduled()) publishUpdate();
             const campaignJob = await campaignDispatch.next(workspaceId);
             if (campaignJob && await durable.dispatchCampaign(campaignJob)) publishUpdate();
-            if (outboundRelay && Date.now() - outboundReconciledAt > 60_000) {
-              const recovery = await outboundEmail.reconcile(workspaceId, { startup: false });
-              outboundReconciledAt = Date.now();
-              if (recovery.rowCount) publishUpdate();
-            }
           }
           finally { ticking = false; }
         },

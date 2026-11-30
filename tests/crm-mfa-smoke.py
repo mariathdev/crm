@@ -257,23 +257,9 @@ def smtp_invitation_payload(sink, origin, address):
     return link.group(), {'workspaceId': link.group(1), 'token': link.group(2)}
 
 
-def check_postgres_outbound_email(origin, directory, backend, certificate, owner, page):
+def check_postgres_outbound_email(origin, directory, backend, owner, page):
     address = 'lead-saida@example.test'
-    endpoint = urlsplit(origin)
-    trusted = ssl.create_default_context(cadata=certificate)
     send_path = '/email/messages/send'
-
-    def pending_send(payload, command_id):
-        with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=trusted, timeout=10)) as connection:
-            try:
-                connection.request('POST', '/api' + send_path, json.dumps(payload),
-                                   {'Content-Type': 'application/json', 'Origin': origin, 'Cookie': cookie,
-                                    'Idempotency-Key': command_id})
-                result = connection.getresponse()
-                result.read()
-                return result.status
-            except (ConnectionError, TimeoutError):
-                return 0
 
     def wait_for_delivery(sink, subject):
         deadline = time.monotonic() + 5
@@ -285,12 +271,20 @@ def check_postgres_outbound_email(origin, directory, backend, certificate, owner
             time.sleep(.025)
         raise AssertionError('O relay privado não capturou a tentativa de saída.')
 
+    def status(message, expected):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            latest = api(owner, origin, '/email/messages/' + message['id'] + criteria)['message']
+            if latest['status'] == expected:
+                return latest
+            time.sleep(.05)
+        raise AssertionError(('Estado de saída divergente', latest['status'], expected))
+
     with TemporaryDirectory(prefix='crm-outbound-') as temp, invitation_relay(Path(temp)) as (sink, ca):
         settings = dict(postgres=True, relay=(sink.server_address[1], ca), outbound=True)
         with crm(directory, backend, origin, **settings):
             workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de saída SMTP'})['workspace']['id']
             api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
-            cookie = '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
             record = api(owner, origin, '/contact-tools', data={'rows': [{'nome': 'Lead SMTP de saída', 'email': address}]})['results'][0]
             assert record.get('status') == 'criado', record.get('erro')
             lead = next(item for item in api(owner, origin, '/workspace-context')['leads'] if item['email'] == address)
@@ -310,29 +304,32 @@ def check_postgres_outbound_email(origin, directory, backend, certificate, owner
             assert not sink.messages
             gate = threading.Event()
             sink.ack_gate = gate
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                try:
-                    request = executor.submit(pending_send, payload, command_id)
-                    mime = wait_for_delivery(sink, payload['subject'])
-                    replay = api(owner, origin, send_path, data=payload, command_id=command_id)['message']
-                    assert replay['status'] == 'sending' and mime['Message-ID'] == replay['messageId']
-                    assert str(mime['To']) == address and mime['From'].addresses[0].addr_spec == 'crm@crm.example.test'
-                    assert mime['Bcc'] is None
-                    api(owner, origin, send_path, 409, data={**payload, 'text': 'Outro comando'}, command_id=command_id)
-                    assert len(sink.messages) == 1
-                    api(owner, origin, '/leads/' + str(lead['id']), method='PATCH', data={'assignment': {'userId': None}})
-                finally:
-                    sink.ack_gate = None
-                    gate.set()
-                assert request.result(timeout=12) == 409
-            accepted = api(owner, origin, send_path, data=payload, command_id=command_id)['message']
-            assert accepted['status'] == 'accepted' and accepted['id'] == replay['id']
+            try:
+                queued = api(owner, origin, send_path, 202, data=payload, command_id=command_id)['message']
+                assert queued['status'] == 'queued'
+                mime = wait_for_delivery(sink, payload['subject'])
+                replay = api(owner, origin, send_path, data=payload, command_id=command_id)['message']
+                assert replay['status'] == 'sending' and replay['id'] == queued['id'] and mime['Message-ID'] == replay['messageId']
+                assert str(mime['To']) == address and mime['From'].addresses[0].addr_spec == 'crm@crm.example.test'
+                assert mime['Bcc'] is None
+                api(owner, origin, send_path, 409, data={**payload, 'text': 'Outro comando'}, command_id=command_id)
+                changed = {**data, 'subject': 'Saída bloqueada antes da reserva'}
+                stopped = api(owner, origin, send_path, 202, data=changed, command_id=str(uuid4()))['message']
+                assert stopped['status'] == 'queued'
+                api(owner, origin, '/leads/' + str(lead['id']), method='PATCH', data={'profile': {'email': blocked_address}})
+                assert len(sink.messages) == 1
+            finally:
+                sink.ack_gate = None
+                gate.set()
+            accepted = status(queued, 'accepted')
+            status(stopped, 'blocked')
+            api(owner, origin, '/leads/' + str(lead['id']), method='PATCH', data={'profile': {'email': address}})
 
             sink.drop_ack = True
             lost = {**data, 'subject': 'Saída com confirmação perdida'}
             lost_command = str(uuid4())
-            result = api(owner, origin, send_path, 201, data=lost, command_id=lost_command)['message']
-            assert result['status'] == 'uncertain'
+            result = api(owner, origin, send_path, 202, data=lost, command_id=lost_command)['message']
+            status(result, 'uncertain')
             assert api(owner, origin, send_path, data=lost, command_id=lost_command)['message']['id'] == result['id']
             sink.drop_ack = False
 
@@ -346,8 +343,9 @@ def check_postgres_outbound_email(origin, directory, backend, certificate, owner
             page.locator('#email-compose-subject').fill('Saída pelo Chromium')
             page.locator('#email-compose-text').fill(data['text'])
             page.locator('#email-send').press('Enter')
-            expect(page.get_by_text('O servidor de e-mail aceitou a mensagem.', exact=True)).to_be_visible()
+            expect(page.get_by_text('O envio entrou na fila.', exact=True)).to_be_visible()
             expect(page.get_by_role('heading', name='[CRM] Saída pelo Chromium')).to_be_visible()
+            expect(page.locator('.em-message-state').get_by_text('Aceito pelo servidor', exact=True)).to_be_visible()
             page.set_viewport_size({'width': 390, 'height': 820})
             page.get_by_role('button', name=re.compile('Saída com confirmação perdida')).press('Enter')
             expect(page.get_by_role('heading', name='[CRM] Saída com confirmação perdida')).to_be_visible()
@@ -357,29 +355,59 @@ def check_postgres_outbound_email(origin, directory, backend, certificate, owner
         interrupted_id = str(uuid4())
         gate = threading.Event()
         sink.ack_gate = gate
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            try:
-                with crm(directory, backend, origin, **settings):
-                    request = executor.submit(pending_send, interrupted, interrupted_id)
-                    wait_for_delivery(sink, interrupted['subject'])
-                    summary = api(owner, origin, '/email/messages' + criteria)
-                    assert summary['messages'][0]['status'] == 'sending'
-                assert request.result(timeout=12) == 0
-            finally:
-                sink.ack_gate = None
-                gate.set()
+        try:
+            with crm(directory, backend, origin, **settings) as (_, source_environment):
+                in_flight = api(owner, origin, send_path, 202, data=interrupted, command_id=interrupted_id)['message']
+                wait_for_delivery(sink, interrupted['subject'])
+                status(in_flight, 'sending')
+                waiting = {**data, 'subject': 'Saída retomada após reinício'}
+                still_queued = api(owner, origin, send_path, 202, data=waiting, command_id=str(uuid4()))['message']
+                assert still_queued['status'] == 'queued'
+        finally:
+            sink.ack_gate = None
+            gate.set()
+        with TemporaryDirectory(prefix='crm-outbound-restored-') as folder:
+            restored = Path(folder)
+            config = write_fixture_database_configuration(directory, restored, 'crm_outbound_before_ack')
+            print('PostgreSQL: fila de saída pronta para cópia antes da confirmação.', flush=True)
+            wait_for_fixture_database(config)
+            for count in (2, 0):
+                result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
+                                        env={**source_environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
+                assert json.loads(result.stdout)['outboundHeld'] == count
+            with crm(restored, backend, origin, **settings):
+                api(owner, origin, '/auth/me', 401)
+                time.sleep(2.1)
+                assert len(sink.messages) == 4
+        with TemporaryDirectory(prefix='crm-outbound-quarantine-') as folder, TemporaryDirectory(prefix='crm-outbound-relay-') as relay_folder:
+            isolated = Path(folder)
+            config = write_fixture_database_configuration(directory, isolated, 'crm_outbound_corrupt_queue')
+            wait_for_fixture_database(config)
+            with invitation_relay(Path(relay_folder)) as (isolated_sink, isolated_ca):
+                with crm(isolated, backend, origin, postgres=True, relay=(isolated_sink.server_address[1], isolated_ca), outbound=True):
+                    assert status(still_queued, 'invalid')['text'] == ''
+                    assert not isolated_sink.messages
+                    next_item = api(owner, origin, send_path, 202,
+                                    data={**data, 'subject': 'Saída depois da quarentena'}, command_id=str(uuid4()))['message']
+                    status(next_item, 'accepted')
+                    assert len(isolated_sink.messages) == 1
         with crm(directory, backend, origin, postgres=True):
+            status(in_flight, 'uncertain')
+            status(still_queued, 'queued')
+            assert len(sink.messages) == 4
+        with crm(directory, backend, origin, **settings):
+            status(still_queued, 'accepted')
+            assert len(sink.messages) == 5
             summary = api(owner, origin, '/email/messages' + criteria)
-            assert summary['total'] == 4 and summary['messages'][0]['status'] == 'uncertain'
+            assert summary['total'] == 6
             all_history = api(owner, origin, '/email/messages?leadId=' + str(lead['id']))
-            assert all_history['total'] == 4 and [item['id'] for item in all_history['messages']] == [
+            assert all_history['total'] == 6 and [item['id'] for item in all_history['messages']] == [
                 item['id'] for item in summary['messages']]
             assert api(owner, origin, '/email/messages/' + accepted['id'] + criteria)['message']['text'] == data['text']
-            assert len(sink.messages) == 4
             assert not any(directory.rglob('*.sqlite*'))
             api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
             api(owner, origin, '/email/messages/' + accepted['id'] + criteria, 404)
-        print('SMTP de saída PostgreSQL: STARTTLS, idempotência concorrente, histórico Chromium e retomada sem reenvio.')
+        print('SMTP de saída PostgreSQL: aceite assíncrono, destinatário revalidado e reinício sem repetir tentativa reservada.')
 
 
 def check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page):
@@ -572,9 +600,16 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
         requested.close()
 
 
-def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
-                                  challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
-                                  invitation_id, pending_invitations, sink, certificate):
+def write_fixture_database_configuration(directory, restored, database):
+    config = json.loads((directory / 'postgres-demo-writer.json').read_text(encoding='utf-8'))
+    config['database'] = database
+    writer = restored / 'postgres-demo-writer.json'
+    writer.write_text(json.dumps(config), encoding='utf-8')
+    writer.chmod(0o600)
+    return config
+
+
+def wait_for_fixture_database(config):
     wait_for_database = '''
 import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -591,25 +626,27 @@ while (true) {
   await pause(100);
 }
 '''
+    subprocess.run(['node', '--input-type=module', '-e', wait_for_database], cwd=ROOT, input=json.dumps(config), encoding='utf-8',
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
+                                  challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
+                                  invitation_id, pending_invitations, sink, certificate):
     with TemporaryDirectory(prefix='crm-before-recovery-') as temp:
         restored = Path(temp)
-        config = json.loads((directory / 'postgres-demo-writer.json').read_text(encoding='utf-8'))
-        config['database'] = 'crm_auth_before_recovery'
-        writer = restored / 'postgres-demo-writer.json'
-        writer.write_text(json.dumps(config), encoding='utf-8')
-        writer.chmod(0o600)
+        config = write_fixture_database_configuration(directory, restored, 'crm_auth_before_recovery')
         private = restored / 'setup-private'
         private.mkdir(mode=0o700)
         capture = private / 'first-access.txt'
         capture.write_bytes(admin_link_bytes)
         capture.chmod(0o600)
         print('PostgreSQL: autenticação pronta para cópia antes do aceite.', flush=True)
-        subprocess.run(['node', '--input-type=module', '-e', wait_for_database], cwd=ROOT, input=json.dumps(config), encoding='utf-8',
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        wait_for_fixture_database(config)
         for expected, invitations in ((2, pending_invitations), (0, 0)):
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
-            assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations,
+            assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
                                                   'authenticationPrepared': True}
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
@@ -1003,7 +1040,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
                 former.close()
             assert not any(directory.rglob('*.sqlite*'))
             print('HTTPS PostgreSQL: origem diferente recusada, chave preservada e sessão anterior revogada.')
-        check_postgres_outbound_email(origin, directory, backend, certificate, owner, page)
+        check_postgres_outbound_email(origin, directory, backend, owner, page)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password)
     finally:

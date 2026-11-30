@@ -1448,6 +1448,26 @@ server.listen(port,bindAddress,()=>{
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickTaskAlerts().catch(()=>console.error('Falha ao conciliar alertas de tarefas.'));},1500).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickWorkflowWaits();},1000).unref();
+   if (outboundRelay) {
+     const outboundRunning = new Set();
+     const outboundFailures = new WeakMap();
+     let nextOutbound = 0;
+     setInterval(() => {
+       const tenants = [...runtimes.values()];
+       for (let considered = 0; considered < tenants.length && outboundRunning.size < 4; considered += 1) {
+         const runtime = tenants[nextOutbound % tenants.length];
+         nextOutbound = (nextOutbound + 1) % tenants.length;
+         if (outboundRunning.has(runtime)) continue;
+         outboundRunning.add(runtime);
+         void runtime.tickOutbound().catch(() => {
+           if (Date.now() - (outboundFailures.get(runtime) ?? 0) >= 60_000) {
+             outboundFailures.set(runtime, Date.now());
+             console.error('Falha ao conciliar uma tentativa de e-mail.');
+           }
+         }).finally(() => outboundRunning.delete(runtime));
+       }
+     }, 1000).unref();
+   }
    if(auth.tickRecovery)setInterval(()=>{void auth.tickRecovery().catch(()=>console.error('Falha ao processar o aviso de recuperação.'));},1000).unref();
    setInterval(()=>{void demoWriter.purgeExpiredAuthState().catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
  } else {

@@ -145,6 +145,8 @@ A [verificação de transporte PostgreSQL](phases/07-operacao/07-16-SUMMARY.md) 
 
 **Aceite** — Produto, Segurança, Privacidade e Operações registram a decisão de liberar por funcionalidade e empresa. A expansão depende da janela de observação e dos limites acordados na fase 7. Cada pendência tem responsável, data e critério de encerramento.
 
+O [dossiê da homologação PostgreSQL](phases/08-lancamento/08-07-SUMMARY.md) identifica a revisão publicada e reúne as evidências de publicação, isolamento e recuperação para a avaliação independente.
+
 ## Dependências que afetam o calendário
 
 Engenharia pode antecipar fixtures, referências visuais e coleta de requisitos de volume durante as fases 1–2. Produto pode iniciar o cadastro de aplicativos e solicitar contas de teste em paralelo, pois as aprovações externas controlam parte do prazo. Estimar datas de entrega após a primeira execução reproduzível e o levantamento de volume, equipe e disponibilidade de provedores. Os papéis deste plano são responsáveis propostos até a designação nominal.

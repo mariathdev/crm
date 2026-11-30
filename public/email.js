@@ -34,7 +34,14 @@ function tell(node,text='',error=false){node.textContent=text;node.hidden=!text;
 function badge(text,tone='neutral'){const node=el('span',text,'em-badge');node.dataset.tone=tone;return node;}
 function normalizeMessages(raw){return Array.isArray(raw)?{messages:raw,total:raw.length,hasMore:false,page:1,archiveOnly:false}: {messages:raw.messages||[],total:Number(raw.total??raw.messages?.length??0),hasMore:Boolean(raw.hasMore),page:Number(raw.page||1),archiveOnly:raw.archiveOnly===true};}
 function accountName(id){return state.accounts.find(account=>account.id===id)?.name||'Caixa de e-mail';}
-function statusBadge(message){if(message.direction==='in')return badge('Recebido','blue');return badge(({sent:'Enviado',accepted:'Aceito pelo servidor',uncertain:'Sem confirmação',failed:'Falha no envio',sending:'Enviando'})[message.status]||'Registro de envio',message.status==='uncertain'||message.status==='failed'?'amber':'green');}
+function statusBadge(message){
+ if(message.direction==='in')return badge('Recebido','blue');
+ const label={sent:'Enviado',accepted:'Aceito pelo servidor',uncertain:'Sem confirmação',failed:'Falha no envio',
+  sending:'Enviando',queued:'Em fila',blocked:'Envio bloqueado',paused:'Pausado após restauração',invalid:'Conteúdo indisponível'};
+ const tone=['uncertain','failed','blocked','paused','invalid'].includes(message.status)?'amber'
+  :['queued','sending'].includes(message.status)?'blue':'green';
+ return badge(label[message.status]||'Registro de envio',tone);
+}
 function empty(title,copy,fn){const node=el('div',undefined,'em-empty');node.append(symbol('mail'),el('h2',title),el('p',copy));if(fn)node.append(fn);return node;}
 function newDialog(title,copy,cls=''){
  const dialog=el('dialog',undefined,'em-dialog '+cls);dialog.setAttribute('aria-label',title);const heading=el('header',undefined,'em-dialog-heading'),text=el('div');text.append(el('h2',title));if(copy)text.append(el('p',copy));const close=action('','x',()=>dialog.close(),'em-close');close.setAttribute('aria-label','Fechar '+title.toLowerCase());heading.append(text,close);dialog.append(heading);document.body.append(dialog);
@@ -139,9 +146,9 @@ async function openComposer({lead,message,leadId}={}){
    if(directionFilter)directionFilter.value='out';if(search)search.value='';
    selectedThread=result.accountId+':'+result.messageId;
    detailsCache.delete(result.id);
-   if(result.status==='accepted'){
+   if(['queued','sending','accepted'].includes(result.status)){
     dialog.close();
-    report('O servidor de e-mail aceitou a mensagem.');
+    report(result.status==='accepted'?'O servidor de e-mail aceitou a mensagem.':'O envio entrou na fila.');
     if(root&&!root.hidden)await load(false,false,true);
     if(currentLead?.id===payload.leadId)await refreshLeadPanel();
    }else{

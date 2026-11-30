@@ -125,14 +125,36 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         counts = run(*psql, "-d", target, "-At", "-c",
                      "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if counts != ["accepted|2", "uncertain|2"]:
+        if counts != ["accepted|3", "blocked|1", "uncertain|2"]:
             raise RuntimeError("A cópia restaurada divergiu dos estados de envio PostgreSQL.")
         visible = run(*psql, "-d", target, "-At", "-c",
                       "SET ROLE crm_runtime; SELECT count(*) FROM crm.email_outbound_attempts;",
                       stdout=subprocess.PIPE, text=True).stdout.strip()
         if visible != "0":
             raise RuntimeError("A caixa expôs histórico fora do contexto da empresa.")
-        print("SMTP de saída PostgreSQL: quatro tentativas restauradas, envelope opaco e RLS verificado.", flush=True)
+        recovered = run(*psql, "-d", "crm_outbound_before_ack", "-At", "-c",
+                        "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
+                        stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if recovered != ["accepted|2", "blocked|1", "paused|1", "uncertain|2"]:
+            raise RuntimeError("O preparo da cópia não separou a intenção pausada da tentativa inconclusiva.")
+        quarantined = run(*psql, "-d", "crm_outbound_corrupt_queue", "-At", "-c",
+                           "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
+                           stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if quarantined != ["accepted|3", "blocked|1", "invalid|1", "uncertain|2"]:
+            raise RuntimeError("O envelope inválido interrompeu a fila ou perdeu seu registro de quarentena.")
+        print("SMTP de saída PostgreSQL: seis tentativas restauradas, pausa no destino e RLS verificados.", flush=True)
+
+    def copy_outbound_before_ack():
+        target = "crm_outbound_before_ack"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+        isolated = "crm_outbound_corrupt_queue"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {isolated} TEMPLATE crm_fixture")
+        run(*psql, "-d", isolated, "--single-transaction", "-c",
+            "ALTER TABLE crm.email_outbound_attempts DISABLE TRIGGER email_outbound_transition; "
+            "UPDATE crm.email_outbound_attempts SET tag=decode(repeat('ff',16),'hex') WHERE state='queued'; "
+            "ALTER TABLE crm.email_outbound_attempts ENABLE TRIGGER email_outbound_transition;")
+        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {isolated} FROM PUBLIC; GRANT CONNECT ON DATABASE {isolated} TO crm_runtime")
 
     def copy_auth_before_recovery():
         target = "crm_auth_before_recovery"
@@ -1638,7 +1660,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 "VALUES (gen_random_uuid(),repeat('0',64),'skipped',(extract(epoch from now())*1000)::bigint-90000000,"
                 "1,'expired-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('00','hex'))")
             run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser"],
-                              "PostgreSQL: autenticação pronta para cópia antes do aceite.", copy_auth_before_recovery, env=environment)
+                              "PostgreSQL: autenticação pronta para cópia antes do aceite.", copy_auth_before_recovery, env=environment,
+                              after=("PostgreSQL: fila de saída pronta para cópia antes da confirmação.", copy_outbound_before_ack))
             restore_auth_mail()
             restore_outbound_mail()
             return

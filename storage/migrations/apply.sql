@@ -885,3 +885,11 @@ SELECT NOT EXISTS (
   \ir 109-email-outbound.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (109, 'email-outbound');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 110
+) AS apply_110 \gset
+\if :apply_110
+  \ir 110-email-outbound-worker.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (110, 'email-outbound-worker');
+\endif

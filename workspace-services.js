@@ -290,7 +290,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
     throw Object.assign(new RequestError(409,'O acesso mudou durante o envio. Confira a caixa antes de tentar novamente.'),
      {code:'email_send_uncertain'});
    }
-   return respond(result,result.replayed?200:201);
+   return respond(result,result.replayed?200:202);
   }
   const input=await read(16*1024*1024);lead(input.leadId);mailbox(input.accountId);
   const result=await email.send({...input,leadId:Number(input.leadId)},actor);runtime.publishUpdate();return respond(result,201);
