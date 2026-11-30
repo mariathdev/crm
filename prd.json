@@ -2566,6 +2566,19 @@
       "priority": 199,
       "passes": false,
       "notes": "Plano 06-14 em execução com emissor sintético."
+    },
+    {
+      "id": "REL-11",
+      "title": "Publicar PostgreSQL 122 na VPS de homologação",
+      "description": "Trocar a revisão validada no CI, com backup lógico e sondas na borda pública.",
+      "acceptanceCriteria": [
+        "Conferir o CI, a distribuição e a imagem efetivamente executada.",
+        "Aplicar as migrações e preservar a cópia anterior.",
+        "Verificar HTTPS, HSTS, WebAuthn, isolamento da rede e ausência de arquivos SQLite abertos."
+      ],
+      "priority": 200,
+      "passes": true,
+      "notes": "Plano 08-10. VPS em 861b85c com PostgreSQL 18.7 no esquema 122, borda HTTPS e backup verificados."
     }
   ]
 }

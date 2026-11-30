@@ -1,10 +1,10 @@
 # Homologação do CRM na VPS
 
-A homologação publicada usa a revisão `39f070fb8173cb5cfa0a5548e39153dd30e0c3c7`, PostgreSQL 18.7 e esquema 115. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A homologação publicada usa a revisão `861b85c3acb784ddef83bf7e35dcab91085d2422`, PostgreSQL 18.7 e esquema 122. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:925600161f8c825742324920b1bc8191f2c316cfdf7012f11bf23bfca6fa0fa2`. O CI aprovou as 12 verificações da revisão. As sondas confirmaram HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46417062773/attempts/1) · [Atualização](../.planning/phases/08-lancamento/08-09-SUMMARY.md)
+A imagem executada é `sha256:ab025f7900681f3b6ff604b7a53a0bddedc7a22e34e49fb38b929db5b2a3a9ec`. O CI aprovou as verificações da revisão. As sondas confirmaram HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. Ao extrair a distribuição conferida, preserve os modos do arquivo Git dentro da pasta privada da revisão e verifique os módulos como usuário da imagem antes da promoção. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46435011931/attempts/1) · [Atualização](../.planning/phases/08-lancamento/08-10-SUMMARY.md)
 
 ## Primeiro acesso
 
@@ -33,7 +33,7 @@ O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chav
 Na pasta da revisão publicada, selecione o arquivo de ambiente ativo. Confira se ele aponta para a imagem que está em execução antes de parar o gateway e o aplicativo. Preserve o banco e o volume de dados.
 
 ```bash
-crm_release_env=/opt/followleadz-crm/pg-validation/release-39f070f.env
+crm_release_env=/opt/followleadz-crm/pg-validation/release-861b85c.env
 crm_image_id=$(docker inspect --format '{{.Image}}' followleadz-crm-vps-app-1) || exit 1
 grep -Fxq "CRM_APPROVED_IMAGE=$crm_image_id" "$crm_release_env" || exit 1
 crm_vps() {
