@@ -26,7 +26,7 @@ def oauth_validation_provider(directory, origin):
     redirect = origin + '/oauth/callback/google'
     pending, received = {}, []
     lock = Lock()
-    pause, handshake, resume = Event(), Event(), Event()
+    pause, handshake, resume, drop_reply = Event(), Event(), Event(), Event()
 
     class TlsIssuerServer(ThreadingHTTPServer):
         def get_request(self):
@@ -97,6 +97,10 @@ def oauth_validation_provider(directory, origin):
             if not accepted:
                 self.send_error(400)
                 return
+            if drop_reply.is_set():
+                drop_reply.clear()
+                self.close_connection = True
+                return
             body = json.dumps({'accepted': True, 'challenge': computed}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -108,7 +112,7 @@ def oauth_validation_provider(directory, origin):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield server.server_address[1], certificate, received, (pause, handshake, resume)
+            yield server.server_address[1], certificate, received, (pause, handshake, resume, drop_reply)
         finally:
             resume.set()
             server.shutdown()

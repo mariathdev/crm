@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 192
-  completed_plans: 190
+  total_plans: 193
+  completed_plans: 191
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-14 · registro durável da troca OAuth
+Plan: 06-15 · concessão OAuth confirmada no PostgreSQL
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-13, 07-01 a 07-21 e 08-01 a 08-10 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-14, 07-01 a 07-21 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-30 — A VPS passou a servir a revisão 861b85c com o PostgreSQL no esquema 122.
+Last activity: 2026-11-30 — O PostgreSQL restaurou a tentativa OAuth e preservou o resultado incerto após perda de resposta.
 
 ## Próxima sessão
 

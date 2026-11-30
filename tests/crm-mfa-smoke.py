@@ -949,7 +949,7 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
                 except RemoteDisconnected:
                     return None
 
-            pause, handshaking, resume = handshake_controls
+            pause, handshaking, resume, drop_reply = handshake_controls
             pause.set()
             with ThreadPoolExecutor(max_workers=1) as executor:
                 finishing = executor.submit(delayed_exchange)
@@ -961,9 +961,16 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
                 assert finishing.result(timeout=10) in (401, 403, None)
             assert exchanges == [True]
             api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+            fourth = owner.request.get(start(), max_redirects=0, ignore_https_errors=True)
+            assert fourth.status == 303
+            lost = parse_qs(urlsplit(fourth.headers['location']).fragment)['ticket'][0]
+            drop_reply.set()
+            api(owner, origin, finalize, 502, data={'ticket': lost})
+            api(owner, origin, finalize, 410, data={'ticket': lost})
+            assert exchanges == [True, True]
         with crm(directory, backend, origin, postgres=True):
             api(owner, origin, authorize, 409, data=data)
-        print('OAuth PostgreSQL: Chromium concluiu uma troca TLS e recusou outro emissor, reentrega e outra empresa.')
+        print('OAuth PostgreSQL: uma troca TLS confirmada, uma resposta perdida e nenhuma reentrega ao emissor.')
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):

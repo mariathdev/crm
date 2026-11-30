@@ -16,13 +16,14 @@ const invalid = () => new RequestError(400, 'A autorização OAuth é inválida.
 const forbidden = () => new RequestError(403, 'A sessão não pode concluir esta autorização.');
 
 const columns = `actor_id AS "actorId", permission_revision AS revision, state_digest AS "stateDigest",
-  ticket_digest AS "ticketDigest", provider, issued_at AS "issuedAt", expires_at AS "expiresAt", status,
+  ticket_digest AS "ticketDigest", journal_required AS "journalRequired", provider, issued_at AS "issuedAt", expires_at AS "expiresAt", status,
   envelope_version AS version, key_id AS "keyId", nonce, tag, ciphertext`;
 const envelopeValues = data => [data.version, data.keyId, data.nonce, data.tag, data.ciphertext];
 const context = (workspaceId, state) => ({
   workspaceId, purpose: 'oauth-authorization-state',
   recordId: JSON.stringify([state.stateDigest, state.ticketDigest, state.actorId, state.revision, state.provider,
-    state.issuedAt.toISOString(), state.expiresAt.toISOString(), state.status])
+    state.issuedAt.toISOString(), state.expiresAt.toISOString(), state.status,
+    ...(state.journalRequired ? [{ journalRequired: true }] : [])])
 });
 
 function authorized(actor, workspaceId) {
@@ -75,7 +76,7 @@ export function createPostgresOAuthAuthorizationState({ pool, keyProvider }) {
 
   async function purgeExpired(tx, workspaceId) {
     const { rowCount } = await tx.query(`WITH expired AS (
-      SELECT state_digest FROM crm.oauth_authorization_states WHERE workspace_id=$1 AND expires_at<=statement_timestamp()
+      SELECT state_digest FROM crm.oauth_authorization_states WHERE workspace_id=$1 AND expires_at<=statement_timestamp() AND exchange_id IS NULL
       ORDER BY expires_at,state_digest LIMIT 250 FOR UPDATE SKIP LOCKED
     ) DELETE FROM crm.oauth_authorization_states AS pending USING expired
       WHERE pending.workspace_id=$1 AND pending.state_digest=expired.state_digest`, [workspaceId]);
@@ -95,7 +96,7 @@ export function createPostgresOAuthAuthorizationState({ pool, keyProvider }) {
       [workspaceId, actor.id]);
       if (Number(clock.open) >= 8) throw new RequestError(429, 'Há autorizações em andamento. Tente mais tarde.');
       const row = { ...clock, actorId: actor.id, revision: actor.permissionRevision, provider: binding.provider,
-        stateDigest: hash('oauth-state', state), ticketDigest: null, status: 'issued' };
+        stateDigest: hash('oauth-state', state), ticketDigest: null, status: 'issued', journalRequired: true };
       const data = await remember(workspaceId, row, { ...binding, sessionHash: actor.sessionHash, verifier });
       if (!sameActor(authorized(await requireActor(tx), workspaceId), actor)) throw forbidden();
       await tx.query(`INSERT INTO crm.oauth_authorization_states
@@ -129,7 +130,7 @@ export function createPostgresOAuthAuthorizationState({ pool, keyProvider }) {
   }
 
   /** This method hands the grant materials only to trusted server-side exchange code. */
-  function take(workspaceId, ticket, requireActor, requireRegistration) {
+  function take(workspaceId, ticket, requireActor, requireRegistration, recordAttempt) {
     if (typeof ticket !== 'string' || !token.test(ticket)) throw invalid();
     return withWorkspaceTransaction(pool, workspaceId, async tx => {
       const actor = authorized(await requireActor(tx), workspaceId);
@@ -143,11 +144,15 @@ export function createPostgresOAuthAuthorizationState({ pool, keyProvider }) {
       await requireRegistration(tx, binding);
       const current = authorized(await requireActor(tx), workspaceId);
       if (!sameActor(current, actor)) throw forbidden();
+      const attemptId = recordAttempt ? await recordAttempt(tx, {
+        stateDigest: row.stateDigest, actorId: row.actorId, registration: binding
+      }) : null;
+      if (typeof attemptId !== 'string' || !uuid.test(attemptId)) throw invalid();
       const updated = await tx.query(`UPDATE crm.oauth_authorization_states
-        SET status='consumed',ticket_digest=NULL,envelope_version=NULL,key_id=NULL,nonce=NULL,tag=NULL,ciphertext=NULL
-        WHERE workspace_id=$1 AND state_digest=$2 AND expires_at>clock_timestamp()`, [workspaceId, row.stateDigest]);
+        SET status='consumed',ticket_digest=NULL,envelope_version=NULL,key_id=NULL,nonce=NULL,tag=NULL,ciphertext=NULL,exchange_id=$3
+        WHERE workspace_id=$1 AND state_digest=$2 AND expires_at>clock_timestamp()`, [workspaceId, row.stateDigest, attemptId]);
       if (updated.rowCount !== 1) throw expired();
-      return { ...binding, code: payload.code, codeVerifier: payload.verifier };
+      return { ...binding, code: payload.code, codeVerifier: payload.verifier, attemptId };
     });
   }
 

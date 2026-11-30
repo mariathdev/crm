@@ -6,11 +6,12 @@ import pg from 'pg';
 import { createPostgresOAuthAuthorizationState, oauthAuthorizationWorkspace } from '../storage/oauth-authorization-state.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
+import { createOAuthExchangeAttempts } from '../storage/oauth-exchange-attempts.js';
 import { RequestError } from '../server-utils.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
 
-function writer(pool, backdate = false) {
+function writer(pool, backdate = false, backdateExchange = false, audit = null) {
   return { async connect() {
     const client = await pool.connect();
     return {
@@ -22,6 +23,10 @@ function writer(pool, backdate = false) {
         if (backdate && sql.includes("pg_catalog.date_trunc('milliseconds'")) {
           for (const key of ['issuedAt', 'expiresAt']) result.rows[0][key] = new Date(result.rows[0][key].getTime() - 601000);
         }
+        if (backdateExchange && sql === "SELECT pg_catalog.date_trunc('milliseconds',clock_timestamp()) AS time") {
+          result.rows[0].time = new Date(result.rows[0].time.getTime() - 31000);
+        }
+        audit?.(sql,result);
         return result;
       }
     };
@@ -45,6 +50,9 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   const one = writer(original), second = writer(reopened);
   const broker = pool => createPostgresOAuthAuthorizationState({ pool, keyProvider });
   const issue = broker(one), exchange = broker(second);
+  const journal = pool => createOAuthExchangeAttempts({ pool, keyProvider });
+  const attempts = journal(one);
+  const writeAttempt = (workspace, port = attempts) => (tx, evidence) => port.begin(tx, workspace, evidence);
   const peer = randomUUID(), another = randomUUID();
   const actor = { id: 'owner', workspaceId: 'default', permissionRevision: 3, sessionHash: randomBytes(32).toString('hex') };
   const authorize = () => actor;
@@ -99,15 +107,26 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   let actorReads = 0;
   await assert.rejects(exchange.take('default', ticket, () => ++actorReads === 1 ? actor : peerActor, currentApplication), { status: 403 });
 
+  await assert.rejects(exchange.take('default', ticket, authorize, currentApplication), { status: 400 });
+  await assert.rejects(exchange.take('default', ticket, authorize, currentApplication, async (tx, proof) => {
+    await attempts.begin(tx, 'default', proof);
+    throw new Error('Atomic rollback fixture');
+  }), /Atomic rollback fixture/);
   const deliveries = [];
-  const pending = [one, second].map(pool => broker(pool).take('default', ticket, authorize, currentApplication).then(material => {
+  const pending = [one, second].map(pool => broker(pool).take('default', ticket, authorize, currentApplication,
+    writeAttempt('default')).then(async material => {
     assert.ok(material.code === syntheticCode);
     assert.ok(createHash('sha256').update(material.codeVerifier).digest('base64url') === attempt.codeChallenge);
-    deliveries.push(material.provider);
+    assert.equal(await attempts.settle('default', material.attemptId, 'confirmed'), true);
+    deliveries.push({ id: material.attemptId, provider: material.provider });
   }));
   const exchanged = await Promise.allSettled(pending);
   assert.equal(exchanged.filter(item => item.status === 'rejected' && item.reason.status === 410).length, 1);
-  assert.deepEqual(deliveries, ['google']);
+  assert.deepEqual(deliveries.map(item => item.provider), ['google']);
+  const confirmed = deliveries[0].id;
+  assert.equal(await attempts.settle('default', confirmed, 'confirmed'), true);
+  assert.equal(await attempts.settle('default', confirmed, 'uncertain'), false);
+  assert.equal(await attempts.settle(peer, confirmed, 'confirmed'), false);
   await assert.rejects(exchange.take('default', ticket, authorize, currentApplication), { status: 410 });
 
   const elapsed = await broker(writer(original, true)).issue('default', registration, authorize);
@@ -118,6 +137,34 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   const untouched = await issue.issue('default', registration, authorize);
   const peerIssue = await issue.issue(peer, registration, peerAuthorize);
   const peerStaged = await issue.stage(peerIssue.state, callback);
+
+  const claimSynthetic = async (workspaceId, checkActor, port = attempts, connection = one) => {
+    const authorization = await issue.issue(workspaceId, registration, checkActor);
+    const { ticket } = await issue.stage(authorization.state, callback);
+    const material = await broker(connection).take(workspaceId, ticket, checkActor, currentApplication,
+      writeAttempt(workspaceId, port));
+    return material.attemptId;
+  };
+  const incomplete = await claimSynthetic('default', authorize);
+  const failed = await claimSynthetic(peer, peerAuthorize);
+  assert.equal(await attempts.settle(peer, failed, 'uncertain'), true);
+  const old = writer(original, false, true);
+  const elapsedAttempt = await claimSynthetic('default', authorize, journal(old), old);
+  const reconcile = tx => attempts.reconcileExpired(tx, 'default');
+  assert.equal(await attempts.mayDispatch('default', incomplete, authorize), true);
+  assert.equal(await attempts.mayDispatch('default', incomplete, () => ({ ...actor, id: another })), false);
+  const mutableActor = { ...actor };
+  let transportReads = 0;
+  assert.equal(await attempts.mayDispatch('default', incomplete, () => {
+    if (++transportReads === 2) mutableActor.permissionRevision++;
+    return mutableActor;
+  }), false);
+  assert.equal(await attempts.mayDispatch(peer, incomplete, peerAuthorize), false);
+  assert.equal(await attempts.mayDispatch('default', elapsedAttempt, authorize), false);
+  assert.equal(await attempts.mayDispatch('default', confirmed, authorize), false);
+  assert.equal(await withWorkspaceTransaction(one, 'default', reconcile), 1);
+  assert.equal(await attempts.settle('default', elapsedAttempt, 'confirmed'), false);
+  assert.equal(await withWorkspaceTransaction(one, 'default', reconcile), 0);
   const { rows } = await withWorkspaceTransaction(one, 'default', tx => tx.query(
     'SELECT DISTINCT workspace_id FROM crm.oauth_authorization_states'));
   assert.deepEqual(rows, [{ workspace_id: 'default' }]);
@@ -135,10 +182,26 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   assert.equal(await cancel('default'), 2);
   assert.equal(await cancel('default'), 0);
   assert.equal(await cancel(peer), 1);
+  const restoredConnection = writer(restored);
+  const restoredAttempts = journal(restoredConnection);
+  const prepare = workspace => withWorkspaceTransaction(restoredConnection, workspace,
+    tx => restoredAttempts.prepareRestore(tx, workspace));
+  const badReader = writer(restored, false, false, (sql, result) => {
+    if (sql.includes('FROM crm.oauth_exchange_attempts') && result.rows[0]) result.rows[0].tag[0] ^= 1;
+  });
+  await assert.rejects(withWorkspaceTransaction(badReader, 'default', tx => restoredAttempts.prepareRestore(tx, 'default')),
+    { code: 'RECORD_ENVELOPE_INVALID' });
+  assert.equal(await prepare('default'), 1);
+  assert.equal(await prepare('default'), 0);
+  assert.equal(await prepare(peer), 0);
+  assert.equal(await restoredAttempts.settle('default', incomplete, 'confirmed'), false);
+  assert.equal(await restoredAttempts.settle('default', confirmed, 'confirmed'), true);
+  assert.equal(await restoredAttempts.settle(peer, failed, 'uncertain'), true);
   await assert.rejects(parked.take('default', leftStaged.ticket, authorize, currentApplication), { status: 410 });
   await assert.rejects(parked.take(peer, peerStaged.ticket, peerAuthorize, currentApplication), { status: 410 });
   await assert.rejects(parked.stage(untouched.state, callback), { status: 410 });
   const statuses = await withWorkspaceTransaction(writer(restored), 'default', tx => tx.query(
     'SELECT status, ciphertext IS NULL AS cleared FROM crm.oauth_authorization_states WHERE workspace_id=$1 ORDER BY status', ['default']));
-  assert.deepEqual(statuses.rows, [{ status: 'cancelled', cleared: true }, { status: 'cancelled', cleared: true }, { status: 'consumed', cleared: true }]);
+  assert.deepEqual(statuses.rows.map(row => row.status), ['cancelled','cancelled','consumed','consumed','consumed']);
+  assert.ok(statuses.rows.every(row => row.cleared));
 });

@@ -2564,8 +2564,8 @@
         "Conservar a cifra e suspender tentativas iniciadas no restauro."
       ],
       "priority": 199,
-      "passes": false,
-      "notes": "Plano 06-14 em execução com emissor sintético."
+      "passes": true,
+      "notes": "Plano 06-14. PostgreSQL 124, registro na transação, perda de resposta TLS sem repetição, restauro e FORCE RLS."
     },
     {
       "id": "REL-11",
@@ -2579,6 +2579,19 @@
       "priority": 200,
       "passes": true,
       "notes": "Plano 08-10. VPS em 861b85c com PostgreSQL 18.7 no esquema 122, borda HTTPS e backup verificados."
+    },
+    {
+      "id": "PROV-15",
+      "title": "Persistir a concessão OAuth cifrada após confirmação",
+      "description": "Guardar a prova e o material temporário por empresa e titular, publicando somente os metadados da concessão.",
+      "acceptanceCriteria": [
+        "Gravar a concessão na transação que confirma a tentativa.",
+        "Recusar publicação fora do titular e da empresa autorizados.",
+        "Restaurar com prova íntegra e remover as chaves de uso da cópia."
+      ],
+      "priority": 201,
+      "passes": false,
+      "notes": "Plano 06-15 em execução com materiais exclusivos do emissor sintético."
     }
   ]
 }

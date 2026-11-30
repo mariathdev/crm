@@ -195,6 +195,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             f"REVOKE ALL ON DATABASE {target} FROM PUBLIC, crm_runtime; ALTER DATABASE {target} ALLOW_CONNECTIONS true")
         restore_native_imap_history(target)
         restore_whatsapp_configuration(target)
+        attempts = run(*psql, "-d", target, "-qAt", "-c",
+                       "SELECT status||':'||count(*) FROM crm.oauth_exchange_attempts GROUP BY status ORDER BY status",
+                       stdout=subprocess.PIPE).stdout.splitlines()
+        if attempts != [b"cancelled:1", b"confirmed:1", b"uncertain:1"]:
+            raise RuntimeError("A cópia deve manter as três decisões de troca OAuth.")
         run(*psql, "-d", target, "-c",
             "INSERT INTO crm.auth_recovery_requests (id,subject_digest,state,created_at,envelope_version,key_id,nonce,tag,ciphertext) "
             "VALUES (gen_random_uuid(),repeat('1',64),'queued',(extract(epoch from now())*1000)::bigint,"
@@ -1607,15 +1612,25 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           after=("PostgreSQL: sessoes de WhatsApp prontas para exportacao.", restore_whatsapp_sessions))
 
     def restore_oauth_authorization():
-        tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership", "oauth_authorization_states")
+        tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership", "oauth_authorization_states",
+                  "oauth_exchange_attempts")
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture",
                    "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_oauth_state_fixture",
                    "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
         counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
         markers = (b"OAUTH_STATE_SYNTHETIC_CODE", b"issuer.oauth.example.test", b"crm.oauth.example.test")
-        if counts != [2, 1, 2, 4] or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
-            raise RuntimeError("A cópia precisa de quatro estados OAuth sem valores privados legíveis.")
+        if counts != [2, 1, 2, 7, 4] or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers):
+            raise RuntimeError("A cópia precisa preservar estados e tentativas OAuth sem valores privados legíveis.")
         target = "crm_oauth_state_restore"
+        without_attempt = b"".join(line for line in dump.splitlines(keepends=True)
+                                   if not line.startswith(b"INSERT INTO crm.oauth_exchange_attempts "))
+        try:
+            run(*psql, "-d", target, "--single-transaction", "-f", "-", input=without_attempt, capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if b"oauth_state_required_exchange_fk" not in failure.stderr:
+                raise
+        else:
+            raise RuntimeError("A cópia aceitou estado consumido sem a tentativa OAuth vinculada.")
         run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("OAuth PostgreSQL: cópia cifrada dos estados efêmeros de duas empresas.", flush=True)
         run(*psql, "-d", target, "-c", "NOTIFY crm_test_oauth_state_restore_complete")
