@@ -2343,8 +2343,21 @@
         "Ler o conteúdo como texto, baixar anexos com proteção e preservar o histórico após desligar o transporte."
       ],
       "priority": 182,
+      "passes": true,
+      "notes": "Plano 04-101. PostgreSQL 115, Chromium 1440 e 390 px, duas projeções cifradas e perda de sessão durante FETCH verificada."
+    },
+    {
+      "id": "OPS-23",
+      "title": "Conferir a completude do recebimento IMAP em restaurações",
+      "description": "Autenticar a contagem aceita pelo cursor e recusar a preparação de uma cópia que perdeu mensagens cobertas.",
+      "acceptanceCriteria": [
+        "Distinguir gerações completas, parciais e recebidas antes da prova.",
+        "Recusar perda de mensagem em uma empresa sem alterar a prova de outra.",
+        "Incluir totais na preparação offline sem revelar conteúdo e preservar a operação anterior."
+      ],
+      "priority": 183,
       "passes": false,
-      "notes": "Plano 04-101 em execução. O contrato comercial e os vínculos automáticos continuam sujeitos a aceite."
+      "notes": "Plano 07-20 em execução. O primeiro ensaio AEAD passou; prova integrada e revisão pendentes."
     }
   ]
 }

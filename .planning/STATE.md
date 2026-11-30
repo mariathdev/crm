@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 174
-  completed_plans: 172
+  total_plans: 175
+  completed_plans: 173
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 4 of 8 (Migração PostgreSQL)
-Plan: 04-101 · recepção IMAP na caixa do CRM
+Phase: 7 of 8 (Operação e recuperação)
+Plan: 07-20 · completude do recebimento na cópia restaurada
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-20, 06-01 a 06-09, 07-01 a 07-19 e 08-01 a 08-08 têm verificação registrada.
 
-Last activity: 2026-11-30 — Mensagens e cursor IMAP conferidos no PostgreSQL, incluindo concorrência e restauro lógico.
+Last activity: 2026-11-30 — Recepção IMAP PostgreSQL integrada à caixa, com anexo e isolamento confirmados no Chromium.
 
 ## Próxima sessão
 

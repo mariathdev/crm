@@ -122,7 +122,8 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 
 @contextmanager
-def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None, ads_relay=None):
+def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
+        ads_relay=None, imap_profile=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -135,6 +136,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
     if ads_relay:
         ads_port, ads_ca = ads_relay
         env.update({'CRM_DEMO_AD_CONVERSION_RELAY_PORT': str(ads_port), 'CRM_DEMO_AD_CONVERSION_RELAY_CERT': str(ads_ca)})
+    if imap_profile:
+        env['CRM_DEMO_IMAP_VALIDATION_FILE'] = str(imap_profile)
     if relay:
         port, certificate = relay
         env.update({'CRM_DEMO_INVITATION_CAPTURE': '1', 'CRM_DEMO_INVITATION_SMTP_PORT': str(port),
@@ -517,6 +520,114 @@ def check_postgres_ad_conversion_intents(origin, directory, backend, owner, page
         assert pending['state'] == 'queued'
         api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
     print('Conversões PostgreSQL: HTTPS, payloads originais, recibo divergente e reinício sem repetição verificados.')
+
+
+def check_postgres_imap_inbox(origin, directory, backend, owner, page):
+    with crm(directory, backend, origin, postgres=True):
+        workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de recepção IMAP'})['workspace']['id']
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+    with TemporaryDirectory(prefix='crm-imap-browser-') as temporary, invitation_relay(Path(temporary)) as (sink, ca):
+        profile = Path(temporary) / 'private-imap.json'
+        with subprocess.Popen(['node', 'tests/imap-fixture.mjs', '--browser', str(profile), workspace],
+                              cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True) as server:
+            def wait_for_file(path):
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    if path.is_file() and server.poll() is None:
+                        return
+                    time.sleep(.02)
+                raise AssertionError('O servidor IMAP de teste não sinalizou o ponto de sincronização.')
+
+            def command(text):
+                server.stdin.write(text + '\n')
+                server.stdin.flush()
+
+            try:
+                wait_for_file(profile)
+                with crm(directory, backend, origin, postgres=True, imap_profile=profile,
+                         relay=(sink.server_address[1], ca), outbound=True):
+                    mailbox = next(item for item in api(owner, origin, '/email/accounts')['accounts'] if item.get('syntheticInbound'))
+                    assert mailbox['syncEnabled'] and not mailbox['shared']
+                    criteria = '?accountId=' + mailbox['id']
+                    route = '/email/accounts/' + mailbox['id'] + '/sync'
+                    assert api(owner, origin, '/email/messages' + criteria)['total'] == 0
+                    page.set_viewport_size({'width': 1440, 'height': 900})
+                    page.goto(origin + '/')
+                    page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
+                    page.locator('#email-account-filter').select_option(mailbox['id'])
+                    sync_button = page.get_by_role('button', name='Sincronizar IMAP', exact=True)
+                    expect(sync_button).to_be_visible()
+                    sync_button.press('Enter')
+                    message = page.get_by_role('button', name=re.compile('Recepcao de validacao 1'))
+                    expect(message).to_be_visible()
+                    message.press('Enter')
+                    expect(page.get_by_text('Corpo verificado da mensagem', exact=True)).to_be_visible()
+                    assert page.evaluate('window.crmImapHtmlExecuted !== true')
+                    page.get_by_role('button', name='Novo e-mail', exact=True).press('Enter')
+                    send_box = page.locator('#email-compose-account option')
+                    expect(send_box).to_have_count(1)
+                    expect(send_box).to_contain_text('Caixa de validação')
+                    expect(page.get_by_role('button', name='Anexar arquivos')).to_be_hidden()
+                    page.get_by_role('button', name='Cancelar', exact=True).press('Enter')
+                    listing = api(owner, origin, '/email/messages' + criteria + '&search=recepcao')
+                    assert listing['total'] == 1
+                    assert api(owner, origin, '/email/messages' + criteria + '&search=outro')['total'] == 0
+                    assert api(owner, origin, '/email/messages?unmatched=1&direction=in')['total'] == 1
+                    assert api(owner, origin, '/email/messages?direction=out')['total'] == 0
+                    message_id = listing['messages'][0]['id']
+                    detail_path = '/email/messages/' + message_id + criteria
+                    api(owner, origin, '/email/messages' + criteria + '&leadId=incorreto', 400)
+                    api(owner, origin, detail_path + '&direction=out', 404)
+                    detail = api(owner, origin, detail_path)['message']
+                    attachment_path = '/email/attachments/' + detail['attachments'][0]['id']
+                    attachment = owner.request.get(origin + '/api' + attachment_path, ignore_https_errors=True)
+                    assert attachment.ok and attachment.headers['content-type'] == 'application/octet-stream'
+                    assert attachment.headers['content-disposition'].startswith('attachment;')
+                    assert attachment.body() == b'<h1>Arquivo de validacao</h1>'
+                    assert attachment.headers['cache-control'] == 'no-store'
+
+                    cookie = '; '.join(item['name'] + '=' + item['value'] for item in owner.cookies(origin))
+                    parsed = urlsplit(origin)
+
+                    def pending_sync():
+                        with closing(HTTPSConnection('127.0.0.1', parsed.port, timeout=10, context=ssl._create_unverified_context())) as conn:
+                            conn.request('POST', '/api' + route, '{}',
+                                         {'Host': parsed.netloc, 'Origin': origin, 'Content-Type': 'application/json', 'Cookie': cookie})
+                            result = conn.getresponse()
+                            result.read()
+                            return result.status
+
+                    command('stage')
+                    with ThreadPoolExecutor(max_workers=1) as runner:
+                        pending = runner.submit(pending_sync)
+                        try:
+                            wait_for_file(Path(str(profile) + '.waiting'))
+                            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+                            assert all(not item.get('syntheticInbound') for item in api(owner, origin, '/email/accounts')['accounts'])
+                            api(owner, origin, detail_path, 404)
+                            api(owner, origin, attachment_path, 404)
+                            api(owner, origin, route, 404, data={})
+                        finally:
+                            command('release')
+                        assert pending.result(timeout=12) in (401, 403, 409)
+                    api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+                    assert api(owner, origin, '/email/messages' + criteria)['total'] == 1
+                    assert api(owner, origin, route, data={})['imported'] == 1
+                    assert api(owner, origin, '/email/messages' + criteria)['total'] == 2
+                with crm(directory, backend, origin, postgres=True):
+                    current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
+                    assert not current['syncEnabled'] and not current['active']
+                    assert api(owner, origin, detail_path)['message']['id'] == message_id
+                    page.set_viewport_size({'width': 390, 'height': 844})
+                    page.goto(origin + '/')
+                    page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
+                    page.locator('#email-account-filter').select_option(mailbox['id'])
+                    expect(page.get_by_role('button', name='Sincronizar IMAP')).to_be_hidden()
+                    expect(page.get_by_role('button', name=re.compile('Recepcao de validacao 1'))).to_be_visible()
+                    api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+            finally:
+                server.stdin.close()
+    print('IMAP PostgreSQL: teclado, texto, anexo, mudança de empresa durante FETCH e leitura offline verificados.')
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
@@ -1210,6 +1321,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_outbound_email(origin, directory, backend, owner, page)
         check_postgres_workflow_resume(origin, directory, backend, owner, page, new_password)
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
+        check_postgres_imap_inbox(origin, directory, backend, owner, page)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password)
     finally:

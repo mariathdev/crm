@@ -204,6 +204,18 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(method==='POST')return respond({account:await email.createAccount(await read(),actor)},201);
  }
  found=match(path,'/api/email/accounts/'+uuid+'(?:/(test|sync))?');
+ if(found&&found[2]==='sync'&&method==='POST'&&runtime.listEmailDirectory){
+  if(found[1]!==runtime.imapEmailAccountId||!runtime.syncImapEmail)unavailable();
+  const input=await read(4096);
+  if(Object.keys(input).length)throw new RequestError(400,'A sincronização usa a caixa selecionada.');
+  const result=await runtime.syncImapEmail(async tx=>{
+   const member=await currentMember(request,tx);
+   enforceRoutePermissions({user:member,path,method,params});
+   return member;
+  });
+  await currentMember();
+  return respond(result);
+ }
  if(found){const id=found[1];mailbox(id);
   if(found[2]==='test'&&method==='POST')return respond({account:await email.testAccount(id)});
   if(found[2]==='sync'&&method==='POST'){const result=await email.syncAccount(id);return respond({...result,...(result.account&&{account:safeMailbox(user,result.account)})});}

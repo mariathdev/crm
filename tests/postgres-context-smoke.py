@@ -205,6 +205,24 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         else:
             raise RuntimeError("A conexão sem exclusividade alterou a autenticação restaurada.")
 
+    def verify_imap_history_copy():
+        dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
+                   "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
+                   "--table=crm.email_imap_received", "--table=crm.email_imap_history", stdout=subprocess.PIPE).stdout
+        markers = (b"Recepcao de validacao", b"cliente@example.test", b"Arquivo de validacao", b"nota.html")
+        if (dump.count(b"INSERT INTO crm.email_imap_received ") != 2 or dump.count(b"INSERT INTO crm.email_imap_history ") != 2
+                or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+            raise RuntimeError("A projeção IMAP divergiu do total cifrado da caixa.")
+        try:
+            run(*psql, "-d", "crm_auth_before_recovery", "-c", "DELETE FROM crm.email_imap_history",
+                capture_output=True, encoding="utf-8")
+        except subprocess.CalledProcessError as error:
+            if "email_imap_received_projection_proof" not in error.stderr:
+                raise RuntimeError("A cópia recusou a remoção da projeção por motivo divergente.") from None
+        else:
+            raise RuntimeError("A cópia IMAP aceitou perder a projeção autenticada.")
+        print("IMAP PostgreSQL: cópia conservou duas projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
+
     def restore_tables():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -1723,6 +1741,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             restore_auth_mail()
             restore_outbound_mail()
             verify_conversion_intent_copy()
+            verify_imap_history_copy()
             return
         if transport_only:
             fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")

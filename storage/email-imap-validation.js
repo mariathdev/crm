@@ -6,10 +6,11 @@ import { maxImapMessageBytes, maxImapUid } from './email-imap-inbound.js';
 const failed = () => Object.assign(new Error('A caixa IMAP de validação não confirmou o lote.'), { code: 'IMAP_VALIDATION_FAILED' });
 
 export function createSyntheticImapSampler({ port, certificate, password }) {
-  if (!Number.isInteger(port) || port < 1024 || port > 65535 || !/^[A-Za-z0-9_-]{43}$/.test(password)) throw failed();
+  if (!Number.isInteger(port) || port < 1024 || port > 65535
+    || typeof password !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(password)) throw failed();
   const pinned = new X509Certificate(certificate);
   return {
-    async sync(repository, workspaceId, accountId) {
+    async sync(repository, workspaceId, accountId, commitOptions) {
       const expected = await repository.readCursor(workspaceId, accountId);
       const client = new ImapFlow({
         host: '127.0.0.1', port, secure: true, auth: { user: 'crm-imap@example.test', pass: password },
@@ -67,7 +68,7 @@ export function createSyntheticImapSampler({ port, certificate, password }) {
         clearTimeout(timer);
         client.close();
       }
-      try { return await repository.commitBatch(workspaceId, accountId, expected, { uidValidity, throughUid, messages }); }
+      try { return await repository.commitBatch(workspaceId, accountId, expected, { uidValidity, throughUid, messages }, commitOptions); }
       finally { for (const { source } of messages) source.fill(0); }
     }
   };

@@ -233,6 +233,7 @@
 !tests/crm-mfa-smoke.py
 !tests/postgres-webauthn-browser-seed.mjs
 !tests/postgres-imap-inbound-check.mjs
+!tests/imap-fixture.mjs
 !tests/team-invitations-smoke.py
 !tests/smtp_fixture.py
 !tests/ad_conversion_relay_fixture.py

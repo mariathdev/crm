@@ -396,7 +396,7 @@ export function createArchivedEmailReader(keyProvider, { maximumBytes = emailArc
         messages.sort((a, b) => time(a.date) - time(b.date) || time(a.createdAt) - time(b.createdAt) || a.id.localeCompare(b.id));
         return { messages, archiveOnly:true };
       }
-      if (additionalMessages && includeLinked && direction !== 'in') messages.push(...await additionalMessages(selectedLead));
+      if (additionalMessages) messages.push(...await additionalMessages({ selectedLead, includeLinked, direction }));
       return pageEmailHistory(messages, page, limit);
     }
   };

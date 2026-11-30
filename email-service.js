@@ -65,14 +65,14 @@ function safeError(error,phase='connection') {
   if(phase==='send')return new EmailServiceError(502,'O servidor não confirmou o envio. Confira o histórico antes de tentar enviar novamente.','email_send_uncertain');
   return new EmailServiceError(502,'Não foi possível conectar ao e-mail. Confira servidor, porta, TLS e as permissões do provedor.','email_connection');
 }
-function addresses(value) {
+export function addresses(value) {
   const raw=Array.isArray(value)?value:value?.value||[];return raw.slice(0,100).flatMap(item=>{try{return [{address:normalizeEmail(item.address||item),name:String(item.name||'').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,160)}];}catch{return [];}});
 }
-function incomingAttachments(parsed) {
+export function incomingAttachments(parsed) {
   let total=0;const result=[];
   for(const item of (parsed.attachments||[]).slice(0,20)){
     const bytes=Buffer.from(item.content||[]);if(!bytes.length||bytes.length>MAX_ATTACHMENT||total+bytes.length>MAX_ATTACHMENT)continue;total+=bytes.length;
-    result.push({name:String(item.filename||'Anexo').replace(/[\x00-\x1f\x7f/\\]/g,'_').slice(0,180),mime:String(item.contentType||'application/octet-stream').slice(0,120),bytes});
+    result.push({name:String(item.filename||'Anexo').replace(/[\x00-\x1f\x7f/\\]/g,'_').slice(0,180).toWellFormed(),mime:String(item.contentType||'application/octet-stream').slice(0,120),bytes});
   }
   return result;
 }

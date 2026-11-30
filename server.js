@@ -26,6 +26,7 @@ import { createPublicOriginPolicy } from './public-origin.js';
 import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
 import { createSyntheticAuthRelay } from './mailer.js';
 import { createSyntheticAdConversionRelay } from './storage/ad-conversion-relay.js';
+import { readEmailImapValidationProfile } from './storage/email-imap-validation-profile.js';
 import { ensureCalendarActions,requireNativeCalendarActionBinding } from './calendar-ai-actions.js';
 import { hasPermission,canAccessLead } from './permissions.js';
 import { visibleAction,requireActionBindingAccess } from './agent-action-access.js';
@@ -53,6 +54,7 @@ const outboundRelayPort = process.env.CRM_DEMO_OUTBOUND_SMTP_PORT;
 const conversionCurrency = process.env.CRM_DEMO_AD_CONVERSION_CURRENCY;
 const conversionRelayPort = process.env.CRM_DEMO_AD_CONVERSION_RELAY_PORT;
 const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT;
+const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
 if (!['0','1'].includes(vpsValidation) || (vpsValidation === '1' && (postgresSetting !== '1' || postgresRequired !== '1'))) {
@@ -74,6 +76,10 @@ if ((conversionRelayPort !== undefined || conversionRelayCertificate !== undefin
   && (!conversionRelayPort || !conversionRelayCertificate || !conversionCurrency || mfaSetting !== '1' || !originPolicy.origin)) {
   throw new Error('O receptor de conversões exige porta, certificado dedicado, moeda sintética e WebAuthn.');
 }
+if (imapValidationFile !== undefined && (!imapValidationFile || postgresSetting !== '1' || vpsValidation === '1'
+  || mfaSetting !== '1' || !originPolicy.origin)) {
+  throw new Error('A caixa IMAP de validação exige PostgreSQL local e WebAuthn.');
+}
 if ((postgresRequired === '1' || postgresTlsRequired === '1') && postgresSetting !== '1') {
   throw new Error('O perfil exige um escritor PostgreSQL configurado.');
 }
@@ -89,10 +95,11 @@ const outboundRelay=outboundRelayPort === undefined ? undefined
   : createSyntheticAuthRelay({port:Number(outboundRelayPort),origin:originPolicy.origin}).outbound;
 const conversionRelay=conversionRelayPort === undefined ? undefined
   : createSyntheticAdConversionRelay(Number(conversionRelayPort), await readFile(conversionRelayCertificate));
+const imapValidation = imapValidationFile === undefined ? undefined : await readEmailImapValidationProfile(imapValidationFile);
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,vpsValidation:vpsValidation==='1'});
+  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
