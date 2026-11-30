@@ -12,9 +12,9 @@ const validUid = (value, minimum = 1) => Number.isInteger(value) && value >= min
 const validAccount = accountId => typeof accountId === 'string' && accountPattern.test(accountId);
 const invalid = () => Object.assign(new Error('Os dados da sincronização IMAP divergem do cursor.'), { code: 'IMAP_INBOUND_INVALID' });
 
-function messageContext(workspaceId, accountId, uidValidity, uid, projectionId) {
+function messageContext(workspaceId, accountId, uidValidity, uid, projectionId, receiptKind) {
   return { workspaceId, purpose: 'email-imap-message', recordId: accountId,
-    messageId: JSON.stringify(['INBOX', uidValidity, uid, ...(projectionId ? [projectionId] : [])]), objectVersion: 1 };
+    messageId: JSON.stringify(['INBOX', uidValidity, uid, ...(projectionId ? [projectionId] : []), ...(receiptKind==='oversized' ? ['oversized'] : [])]), objectVersion: 1 };
 }
 
 function validateBatch(expected, { uidValidity, throughUid, messages }) {
@@ -23,10 +23,10 @@ function validateBatch(expected, { uidValidity, throughUid, messages }) {
   const previous = uidValidity === expected?.uidValidity ? expected.lastUid : 0;
   if (throughUid < previous || (expected !== null && uidValidity < expected.uidValidity)) throw invalid();
   let lastUid = previous, size = 0;
-  for (const { uid, internalDate, source } of messages) {
+  for (const { uid, internalDate, source, receiptKind = 'mime' } of messages) {
     if (!validUid(uid) || uid <= lastUid || uid > throughUid || !(internalDate instanceof Date)
       || !Number.isSafeInteger(Number(internalDate))
-      || !Buffer.isBuffer(source) || !source.length || source.length > maxImapMessageBytes) throw invalid();
+      || !['mime','oversized'].includes(receiptKind) || !Buffer.isBuffer(source) || !source.length || source.length > maxImapMessageBytes) throw invalid();
     lastUid = uid;
     size += source.length;
   }
@@ -70,8 +70,8 @@ export function createEmailImapInbound({ pool, keyProvider }) {
       validateBatch(expected, batch);
       const { uidValidity, throughUid } = batch;
       const checkpoint = expected && { uidValidity: expected.uidValidity, lastUid: expected.lastUid };
-      const messages = batch.messages.map(({ uid, internalDate, source }) =>
-        ({ uid, internalDateMs: Number(internalDate), source: Buffer.from(source) }));
+      const messages = batch.messages.map(({ uid, internalDate, source, receiptKind = 'mime' }) =>
+        ({ uid, internalDateMs: Number(internalDate), receiptKind, source: Buffer.from(source) }));
       const cursor = { uidValidity, lastUid: throughUid };
       try { return await transact(workspaceId, async tx => {
         await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
@@ -93,19 +93,19 @@ export function createEmailImapInbound({ pool, keyProvider }) {
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, await sealCursor(workspaceId, accountId, cursor, true));
         }
         await withBatchRecordEncryption(keyProvider, async scopedEncryption => {
-          for (const { uid, internalDateMs, source } of messages) {
+          for (const { uid, internalDateMs, source, receiptKind } of messages) {
             const projectionId = project ? randomUUID() : null;
             const payload = Buffer.allocUnsafe(8 + source.length);
             payload.writeBigInt64BE(BigInt(internalDateMs));
             source.copy(payload, 8);
             try {
               const { version, keyId, nonce, tag, ciphertext } = await scopedEncryption.sealBytes(
-                messageContext(workspaceId, accountId, uidValidity, uid, projectionId), payload);
+                messageContext(workspaceId, accountId, uidValidity, uid, projectionId, receiptKind), payload);
               await tx.query(`INSERT INTO crm.email_imap_received
-                (workspace_id,account_id,uid_validity,uid,projection_id,envelope_version,key_id,nonce,tag,ciphertext)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-              [workspaceId, accountId, uidValidity, uid, projectionId, version, keyId, nonce, tag, ciphertext]);
-              await project?.(tx, uidValidity, { id: projectionId, uid, internalDateMs, source });
+                (workspace_id,account_id,uid_validity,uid,projection_id,receipt_kind,envelope_version,key_id,nonce,tag,ciphertext)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+              [workspaceId, accountId, uidValidity, uid, projectionId, receiptKind, version, keyId, nonce, tag, ciphertext]);
+              await project?.(tx, uidValidity, { id: projectionId, uid, internalDateMs, source, receiptKind });
             } finally { payload.fill(0); }
           }
         });
@@ -117,15 +117,15 @@ export function createEmailImapInbound({ pool, keyProvider }) {
     },
     async withMessageInTransaction(tx, workspaceId, accountId, uidValidity, uid, use) {
       if (!validAccount(accountId) || !validUid(uidValidity) || !validUid(uid) || typeof use !== 'function') throw invalid();
-      const { rows: [row] } = await tx.query(`SELECT projection_id AS "projectionId",${envelopeColumns} FROM crm.email_imap_received
+      const { rows: [row] } = await tx.query(`SELECT projection_id AS "projectionId",receipt_kind AS "receiptKind",${envelopeColumns} FROM crm.email_imap_received
         WHERE workspace_id=$1 AND account_id=$2 AND uid_validity=$3 AND uid=$4`, [workspaceId, accountId, uidValidity, uid]);
       if (!row) return null;
-      const payload = await encryption.openBytes(messageContext(workspaceId, accountId, uidValidity, uid, row.projectionId), row);
+      const payload = await encryption.openBytes(messageContext(workspaceId, accountId, uidValidity, uid, row.projectionId, row.receiptKind), row);
       try {
         if (payload.length < 9) throw invalid();
         const internalDate = new Date(Number(payload.readBigInt64BE()));
         if (!Number.isSafeInteger(Number(internalDate))) throw invalid();
-        return await use({ internalDate, source: payload.subarray(8) });
+        return await use({ internalDate, source: payload.subarray(8), receiptKind: row.receiptKind });
       } finally { payload.fill(0); }
     }
   };

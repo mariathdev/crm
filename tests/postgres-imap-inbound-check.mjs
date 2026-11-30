@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { createEmailImapInbound } from '../storage/email-imap-inbound.js';
+import { openOversizedMessage } from '../storage/email-imap-message-metadata.js';
 import { verifyEmailImapRestore } from '../storage/email-imap-receipt-proof.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
@@ -58,6 +59,16 @@ async function open(repository, workspaceId, uidValidity, uid, expected) {
   assert.ok(privateBuffer.every(byte => byte === 0));
 }
 
+async function verifyOversized(repository) {
+  const result = await repository.withMessage('default', accountId, 41, 2, ({ source, receiptKind }) => {
+    assert.equal(receiptKind, 'oversized');
+    return openOversizedMessage(source);
+  });
+  assert.equal(result.importStatus, 'oversized');
+  assert.equal(result.remoteSize, 1100000);
+  assert.equal(result.subject, 'Mensagem grande registrada');
+}
+
 const directory = await mkdtemp(join(tmpdir(), 'crm-imap-inbound-'));
 let store, fixture;
 try {
@@ -71,16 +82,17 @@ try {
     assert.deepEqual(await verify(tenant), { verifiedGenerations: 1, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 1 });
     console.log('IMAP PostgreSQL: prova de restauro recusou mensagem ausente somente na empresa afetada.');
   } else if (restoreOnly) {
-    assert.deepEqual(await verify('default'), { verifiedGenerations: 2, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 3 });
+    assert.deepEqual(await verify('default'), { verifiedGenerations: 2, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 4 });
     assert.deepEqual(await verify(tenant), { verifiedGenerations: 1, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 1 });
     assert.deepEqual(await repository.readCursor('default', accountId), { uidValidity: 42, lastUid: 1 });
     assert.deepEqual(await repository.readCursor(tenant, accountId), { uidValidity: 42, lastUid: 1 });
     await open(repository, 'default', 41, 1, firstMessage);
+    await verifyOversized(repository);
     await open(repository, 'default', 42, 1, secondMessage);
     await open(repository, tenant, 42, 1, secondMessage);
     console.log('IMAP PostgreSQL: cópia lógica abriu as duas gerações e isolou duas empresas.');
   } else {
-    fixture = await tlsFixture(directory, [[1, firstMessage], [3, secondMessage]]);
+    fixture = await tlsFixture(directory, [[1, firstMessage], [2, Buffer.from('oversized fixture'), 1100000], [3, secondMessage]]);
     const { control, sampler } = fixture;
     assert.equal(await repository.readCursor('default', accountId), null);
     control.interrupted = true;
@@ -99,9 +111,10 @@ try {
       sampler.sync(repository, 'default', accountId), sampler.sync(repository, 'default', accountId)
     ]);
     assert.deepEqual(concurrency.map(result => result.status).sort(), ['committed', 'stale']);
-    assert.equal(concurrency.reduce((sum, result) => sum + result.imported, 0), 2);
+    assert.equal(concurrency.reduce((sum, result) => sum + result.imported, 0), 3);
     assert.deepEqual(await repository.readCursor('default', accountId), { uidValidity: 41, lastUid: 3 });
     await open(repository, 'default', 41, 1, firstMessage);
+    await verifyOversized(repository);
     assert.equal(await repository.withMessage(tenant, accountId, 41, 1, () => assert.fail()), null);
     await store.client.end();
     store = await database();

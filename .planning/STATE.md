@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 178
-  completed_plans: 176
+  total_plans: 179
+  completed_plans: 177
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-10 · mensagens IMAP acima do limite
+Phase: 7 of 8 (Operação e recuperação)
+Plan: 07-21 · PostgreSQL nos pontos de entrada
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-09, 07-01 a 07-20 e 08-01 a 08-09 têm verificação registrada. O passo 06-10 trata mensagens grandes no recebimento IMAP.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-10, 07-01 a 07-20 e 08-01 a 08-09 têm verificação registrada.
 
-Last activity: 2026-11-30 — A VPS promoveu a revisão 39f070f com PostgreSQL 115, CI e sonda HTTPS verificados.
+Last activity: 2026-11-30 — PostgreSQL preservou o recibo de mensagem IMAP acima do limite e confirmou o histórico em Chromium.
 
 ## Próxima sessão
 

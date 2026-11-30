@@ -2395,8 +2395,21 @@
         "Recusar metadados divergentes e manter o cursor em entrega incompleta."
       ],
       "priority": 186,
+      "passes": true,
+      "notes": "Plano 06-10. PostgreSQL 116, mensagem excedente preservada entre duas normais, sem transmitir o literal grande. Cópia incompleta recusada."
+    },
+    {
+      "id": "OPS-24",
+      "title": "Exigir PostgreSQL nos pontos de entrada do CRM",
+      "description": "Manter a execução padrão no PostgreSQL e explicitar o perfil usado pelas fixtures históricas.",
+      "acceptanceCriteria": [
+        "Recusar a inicialização com configuração PostgreSQL ausente e preservar o diretório.",
+        "Recusar conflito entre a caracterização histórica e o perfil publicado.",
+        "Alinhar a opção de recuperação de conta com o procedimento do operador."
+      ],
+      "priority": 187,
       "passes": false,
-      "notes": "Plano 06-10 em execução com transporte de homologação isolado."
+      "notes": "Plano 07-21 em execução. A VPS e a prévia já usam PostgreSQL."
     }
   ]
 }

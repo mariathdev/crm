@@ -27,7 +27,7 @@ export function createEmailImapHistory(keyProvider, inbound) {
 
   async function messageValue(tx, workspaceId, mailbox, row, use) {
     return inbound.withMessageInTransaction(tx, workspaceId, mailbox.id, Number(row.uidValidity), Number(row.uid),
-      ({ source, internalDate }) => withImapPresentation(row.id, source, internalDate, use));
+      ({ source, internalDate, receiptKind }) => withImapPresentation(row.id, source, internalDate, use, receiptKind));
   }
 
   const card = (mailbox, row, summary) => ({
@@ -48,7 +48,7 @@ export function createEmailImapHistory(keyProvider, inbound) {
       await tx.query(`INSERT INTO crm.email_imap_mailboxes (workspace_id,account_id,owner_id,envelope_version,key_id,nonce,tag,ciphertext)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, id, ownerUserId, ...envelopeValues(sealed)]);
     },
-    project(tx, workspaceId, accountId, uidValidity, { id, uid, internalDateMs, source }) {
+    project(tx, workspaceId, accountId, uidValidity, { id, uid, internalDateMs, source, receiptKind }) {
       return withImapPresentation(id, source, new Date(internalDateMs), async ({ summary, attachments }) => {
         const attachmentIds = attachments.map(({ id }) => id);
         const coordinates = { id, uidValidity, uid, attachmentIds };
@@ -57,7 +57,7 @@ export function createEmailImapHistory(keyProvider, inbound) {
           (workspace_id,account_id,uid_validity,uid,id,attachment_ids,envelope_version,key_id,nonce,tag,ciphertext)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [workspaceId, accountId, uidValidity, uid, id, attachmentIds, ...envelopeValues(sealed)]);
-      });
+      }, receiptKind);
     },
     async page(tx, workspaceId, mailbox, member, query, { complete = false } = {}) {
       if (!canReadMailbox(member, mailbox)) throw unavailable();

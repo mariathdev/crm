@@ -650,8 +650,12 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                         assert pending.result(timeout=12) in (401, 403, 409)
                     api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
                     assert api(owner, origin, '/email/messages' + criteria)['total'] == 1
-                    assert api(owner, origin, route, data={})['imported'] == 1
-                    assert api(owner, origin, '/email/messages' + criteria)['total'] == 2
+                    assert api(owner, origin, route, data={})['imported'] == 2
+                    listing = api(owner, origin, '/email/messages' + criteria)
+                    assert listing['total'] == 3
+                    oversized = next(item for item in listing['messages'] if item.get('importStatus') == 'oversized')
+                    oversized_detail = api(owner, origin, '/email/messages/' + oversized['id'] + criteria)['message']
+                    assert oversized_detail['remoteSize'] == 1100000 and oversized_detail['attachments'] == []
                 with crm(directory, backend, origin, postgres=True):
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
@@ -980,7 +984,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
             assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
                                                   'authenticationPrepared': True,
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
-                                                           'earlierGenerations': 0, 'verifiedMessages': 2}}
+                                                           'earlierGenerations': 0, 'verifiedMessages': 3}}
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()

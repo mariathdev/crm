@@ -57,23 +57,33 @@ export async function tlsFixture(directory, initialMessages) {
           const matching = control.messages.filter(([uid]) => uid >= Number(start) && uid <= Number(stop));
           socket.write(`* SEARCH${matching.map(([uid]) => ' ' + uid).join('')}\r\n`);
           reply('OK', 'SEARCH');
-        } else if (command === 'UID' && /^FETCH \d+:\d+ /.test(argument)) {
-          const [, start, stop, fields] = /^FETCH (\d+):(\d+) (.*)$/.exec(argument);
-          assert.match(fields, /BODY\.PEEK\[\]/i);
-          control.fetches.push([Number(start), Number(stop)]);
+        } else if (command === 'UID' && /^FETCH [\d,:]+ /.test(argument)) {
+          const [, spec, fields] = /^FETCH ([\d,:]+) (.*)$/.exec(argument);
+          const includes = uid => spec.split(',').some(range => {
+            const [start, stop = start] = range.split(':').map(Number);
+            return uid >= start && uid <= stop;
+          });
+          const body = /BODY\.PEEK\[\]/i.test(fields);
+          const envelope = /ENVELOPE/i.test(fields);
+          if (body) control.fetches.push(spec);
           for (let index = 0; index < control.messages.length; index += 1) {
-            const [uid, content] = control.messages[index];
-            if (uid < Number(start) || uid > Number(stop)) continue;
-            if (control.incomplete && index === 0) continue;
-            socket.write(`* ${index + 1} FETCH (UID ${uid} RFC822.SIZE ${content.length} INTERNALDATE "12-Nov-2026 11:22:33 +0000" BODY[] {${content.length}}\r\n`);
-            socket.write(content);
-            socket.write(')\r\n');
-            if (control.interrupted) {
-              socket.end();
-              return;
-            }
+            const [uid, content, size = content.length] = control.messages[index];
+            if (!includes(uid) || (body && control.incomplete && index === 0)) continue;
+            const data = '* ' + (index + 1) + ' FETCH (UID ' + uid + ' RFC822.SIZE ' + size
+              + ' INTERNALDATE "12-Nov-2026 11:22:33 +0000"'
+              + (envelope ? ' ENVELOPE ("Thu, 12 Nov 2026 11:22:33 +0000" "Mensagem grande registrada" (("Remetente" NIL "cliente" "example.test")) NIL NIL ((NIL NIL "crm-imap" "example.test")) NIL NIL NIL "<grande@example.test>")' : '');
+            if (body) {
+              assert.equal(size, content.length, 'O cliente pediu um literal acima do limite.');
+              socket.write(data + ' BODY[] {' + content.length + '}\r\n');
+              socket.write(content);
+              socket.write(')\r\n');
+              if (control.interrupted) {
+                socket.end();
+                return;
+              }
+            } else socket.write(data + ')\r\n');
           }
-          if (control.beforeAck) control.beforeAck(() => reply('OK', 'FETCH'));
+          if (body && control.beforeAck) control.beforeAck(() => reply('OK', 'FETCH'));
           else reply('OK', 'FETCH');
         } else {
           reply('BAD', 'Comando não suportado no ensaio');
@@ -108,8 +118,8 @@ if (mode === '--browser') {
     const commands = createInterface({ input: process.stdin });
     for await (const command of commands) {
       if (command === 'stage') {
-        control.messages.push([2, source(2)]);
-        control.nextUid = 3;
+        control.messages.push([2, source(2)], [3, Buffer.from('Mensagem excedente'), 1100000]);
+        control.nextUid = 4;
         control.beforeAck = reply => {
           acknowledge = reply;
           writeFile(profileFile + '.waiting', '', { mode: 0o600 }).catch(() => process.exit(1));

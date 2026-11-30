@@ -36,7 +36,7 @@ function badge(text,tone='neutral'){const node=el('span',text,'em-badge');node.d
 function normalizeMessages(raw){return Array.isArray(raw)?{messages:raw,total:raw.length,hasMore:false,page:1,archiveOnly:false}: {messages:raw.messages||[],total:Number(raw.total??raw.messages?.length??0),hasMore:Boolean(raw.hasMore),page:Number(raw.page||1),archiveOnly:raw.archiveOnly===true};}
 function accountName(id){return state.accounts.find(account=>account.id===id)?.name||'Caixa de e-mail';}
 function statusBadge(message){
- if(message.direction==='in')return badge('Recebido','blue');
+ if(message.direction==='in')return message.importStatus==='oversized'?badge('Conteúdo acima do limite','amber'):badge('Recebido','blue');
  const label={sent:'Enviado',accepted:'Aceito pelo servidor',uncertain:'Sem confirmação',failed:'Falha no envio',
   sending:'Enviando',queued:'Em fila',blocked:'Envio bloqueado',paused:'Pausado após restauração',invalid:'Conteúdo indisponível'};
  const tone=['uncertain','failed','blocked','paused','invalid'].includes(message.status)?'amber'

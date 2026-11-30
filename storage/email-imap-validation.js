@@ -1,6 +1,7 @@
 import { X509Certificate } from 'node:crypto';
 import { checkServerIdentity } from 'node:tls';
 import { ImapFlow } from 'imapflow';
+import { sealableOversizedMessage } from './email-imap-message-metadata.js';
 import { maxImapMessageBytes, maxImapUid } from './email-imap-inbound.js';
 
 const failed = () => Object.assign(new Error('A caixa IMAP de validação não confirmou o lote.'), { code: 'IMAP_VALIDATION_FAILED' });
@@ -43,19 +44,37 @@ export function createSyntheticImapSampler({ port, certificate, password }) {
             if (!Array.isArray(found) || found.length > throughUid - lastUid || new Set(found).size !== found.length
               || found.some(uid => !Number.isInteger(uid) || uid <= lastUid || uid > throughUid)) throw failed();
             const expectedUids = new Set(found);
-            const seen = new Set();
+            const indexed = new Map();
             if (found.length) {
-              for await (const { uid, source, internalDate, size } of client.fetch(span,
+              for await (const item of client.fetch(span,
+                { uid: true, size: true, envelope: true, internalDate: true }, { uid: true })) {
+                const { uid, size, internalDate } = item;
+                if (!expectedUids.has(uid) || indexed.has(uid) || !Number.isSafeInteger(size) || size < 1 || size > maxImapUid
+                  || !(internalDate instanceof Date) || !Number.isFinite(Number(internalDate))) throw failed();
+                indexed.set(uid, item);
+              }
+            }
+            if (indexed.size !== expectedUids.size) throw failed();
+            const literals = new Set();
+            for (const { uid, size, envelope, internalDate } of indexed.values()) {
+              if (size > maxImapMessageBytes) {
+                messages.push({ uid, internalDate, receiptKind: 'oversized', source: sealableOversizedMessage(envelope, size) });
+              } else literals.add(uid);
+            }
+            if (literals.size) {
+              for await (const { uid, source, size, internalDate } of client.fetch([...literals],
                 { uid: true, source: true, internalDate: true, size: true }, { uid: true })) {
-                if (!expectedUids.has(uid) || seen.has(uid) || !Buffer.isBuffer(source) || size !== source.length) {
+                const expectedMetadata = indexed.get(uid);
+                if (!literals.has(uid) || !Buffer.isBuffer(source) || size !== source.length
+                  || expectedMetadata.size !== size || Number(expectedMetadata.internalDate) !== Number(internalDate)) {
                   source?.fill?.(0);
                   throw failed();
                 }
                 messages.push({ uid, source, internalDate });
-                seen.add(uid);
+                literals.delete(uid);
               }
             }
-            if (seen.size !== expectedUids.size) throw failed();
+            if (literals.size) throw failed();
             messages.sort((a, b) => a.uid - b.uid);
           }
           if (Number(client.mailbox.uidValidity) !== uidValidity) throw failed();

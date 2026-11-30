@@ -210,7 +210,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
                    "--table=crm.email_imap_received", "--table=crm.email_imap_history", stdout=subprocess.PIPE).stdout
         markers = (b"Recepcao de validacao", b"cliente@example.test", b"Arquivo de validacao", b"nota.html")
-        if (dump.count(b"INSERT INTO crm.email_imap_received ") != 2 or dump.count(b"INSERT INTO crm.email_imap_history ") != 2
+        if (dump.count(b"INSERT INTO crm.email_imap_received ") != 3 or dump.count(b"INSERT INTO crm.email_imap_history ") != 3
                 or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
             raise RuntimeError("A projeção IMAP divergiu do total cifrado da caixa.")
         try:
@@ -221,7 +221,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("A cópia recusou a remoção da projeção por motivo divergente.") from None
         else:
             raise RuntimeError("A cópia IMAP aceitou perder a projeção autenticada.")
-        print("IMAP PostgreSQL: cópia conservou duas projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
+        print("IMAP PostgreSQL: cópia conservou três projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
 
     def restore_tables():
         dump = run(
@@ -1720,9 +1720,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
                        "--username=postgres", "--role=crm_backup", f"--dbname={source}", "--data-only", "--inserts",
                        "--table=crm.email_imap_cursors", "--table=crm.email_imap_received", stdout=subprocess.PIPE).stdout
-            markers = (b"IMAP_ENVELOPE_CONFIDENTIAL", b"fixture@example.test", b"12-Nov-2026")
+            markers = (b"IMAP_ENVELOPE_CONFIDENTIAL", b"fixture@example.test", b"12-Nov-2026", b"Mensagem grande registrada")
             if (dump.count(b"INSERT INTO crm.email_imap_cursors ") != 3
-                or dump.count(b"INSERT INTO crm.email_imap_received ") != 4
+                or dump.count(b"INSERT INTO crm.email_imap_received ") != 5
                 or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
                 raise RuntimeError("A cópia IMAP perdeu registros ou expôs o conteúdo da caixa.")
             run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
@@ -1731,7 +1731,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {damaged} TEMPLATE {target}")
             run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {damaged} FROM PUBLIC; GRANT CONNECT ON DATABASE {damaged} TO crm_runtime")
             run(*psql, "-d", damaged, "-c",
-                "DELETE FROM crm.email_imap_received WHERE workspace_id='default' AND uid_validity=41 AND uid=1")
+                "DELETE FROM crm.email_imap_received WHERE workspace_id='default' AND uid_validity=41 AND uid=2 AND receipt_kind='oversized'")
             run("run", "-T", "--rm", *command, damaged, "--damaged", env=environment)
             missing_active = "crm_imap_missing_active"
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {missing_active} TEMPLATE {target}")
