@@ -2915,8 +2915,21 @@
         "Preservar a entrada quando a autorização do efeito divergir."
       ],
       "priority": 226,
+      "passes": true,
+      "notes": "Plano 06-22. Chromium e vínculo SQL passaram com três efeitos em uma empresa."
+    },
+    {
+      "id": "PROV-23",
+      "title": "Deduplicar a admissão HTTP da conversa sintética",
+      "description": "Reusar a chave da tentativa para confirmar a mesma entrada e execução PostgreSQL.",
+      "acceptanceCriteria": [
+        "Preservar uma entrada em concorrência e após reiniciar.",
+        "Autenticar o pedido e revalidar o ator em cada replay.",
+        "Exercitar a chave no formulário e no restauro."
+      ],
+      "priority": 227,
       "passes": false,
-      "notes": "Plano 06-22. Execução sintética nativa em andamento."
+      "notes": "Plano 06-23. Persistência, formulário e provas de repetição em andamento."
     }
   ]
 }

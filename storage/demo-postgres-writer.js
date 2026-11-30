@@ -117,7 +117,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputEnabled=false,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputEnabled=false, workflowInbox,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -128,7 +128,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled, workflowInbox, vpsValidation });
   if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
     throw new TypeError('Informe o registro de sockets de validação.');
   }
@@ -215,7 +215,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT publication_id FROM crm.operation_calendar_event_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.calendar_effect_outbox LIMIT 0');
     await holder.query('SELECT 1 FROM crm.calendar_effect_attempts LIMIT 0');
-    await holder.query('SELECT publication_id FROM crm.operation_workflow_local_runs LIMIT 0');
+    await holder.query('SELECT publication_id,inbound_message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT attempt_id FROM crm.workflow_http_outbox LIMIT 0');
     await holder.query('SELECT 1 FROM crm.oauth_validation_grants LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
@@ -1262,6 +1262,26 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           }
         },resume);
       }
+      async function applyInboxTrigger(tx,contactId,inboundId,body,first) {
+        if(workspaceId!==workflowInbox?.workspaceId)return;
+        const actor=await auth.workspaceUser(workspaceId,workflowInbox.actorId,tx);
+        if(!hasPermission(actor,'automations.manage'))return;
+        const lead=await loadLeadInTransaction(tx,contactId,{commercial:true,canRead:candidate=>canAccessLead(actor,candidate)});
+        if(!lead || lead.channel!=='demo' || lead.created_source!==nativeDemoContactSource || lead.optedOut || lead.handoff)return;
+        const flow=await workflowDrafts.selectInboxTrigger(tx,workspaceId,actor,{first,body},workflowInbox.flows);
+        if(!flow)return;
+        await tx.query('SAVEPOINT workflow_inbox_effect');
+        try {
+          const messageId=String(inboundId);
+          await executeLocalWorkflow(tx,{id:flow.id,leadId:Number(contactId),version:flow.version,
+            commandId:workflowInputCommandId(workspaceId,'inbox:'+flow.id,messageId)},actor,{inbound:{type:flow.type,messageId}});
+          await tx.query('SET CONSTRAINTS ALL IMMEDIATE');
+        } catch(error) {
+          await tx.query('ROLLBACK TO SAVEPOINT workflow_inbox_effect');
+          if (![400,403,404,409].includes(error.status)) throw error;
+        }
+        await tx.query('RELEASE SAVEPOINT workflow_inbox_effect');
+      }
       let ticking = false, pendingUpdate, lastCalendarFailureAt = 0, lastWorkflowHttpFailureAt = 0;
       let tickingWorkflowWaits=false,lastWorkflowFailure=0;
       function reportWaitFailure() {
@@ -2245,6 +2265,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const actor = await authorizeActor(tx);
             const candidate = await contactAddresses.find(tx, workspaceId, 'demo', address);
             let contactId = candidate;
+            let first = !candidate;
             const receivedAt = new Date();
             const createdAt = receivedAt.toISOString();
             if (candidate) {
@@ -2252,6 +2273,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               if (!existing) throw new RequestError(404, 'Contato indisponível para este acesso.');
               const contact = await repository.readContactInTransaction(tx, workspaceId, candidate);
               if (contact?.address !== address) throw new Error('O endereço do contato diverge do índice.');
+              if(workspaceId===workflowInbox?.workspaceId)first=(await tx.query(`SELECT 1 FROM crm.messages
+                WHERE workspace_id=$1 AND contact_id=$2 AND direction='in' LIMIT 1`,[workspaceId,candidate])).rowCount===0;
             } else {
               contactId = await createInboxContact(tx, actor, { channel: 'demo', address, name }, nativeDemoContactSource, receivedAt);
             }
@@ -2260,6 +2283,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               metadata: { account: 'demo', channelId: 'demo', receivedKind: nativeDemoContactSource }
             }, { nativeInbound: true });
             await authority.recordInboundInTransaction(tx, workspaceId, contactId, message.messageId, body);
+            await applyInboxTrigger(tx,contactId,message.messageId,body,first);
             const lead = await loadLeadInTransaction(tx, contactId, { commercial: true, canRead: value => canAccessLead(actor, value) });
             return { actor, contactId: Number(contactId), lead };
           });

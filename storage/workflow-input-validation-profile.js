@@ -46,3 +46,23 @@ export async function readWorkflowInputValidationProfile(path) {
     }
   };
 }
+
+
+export async function readWorkflowInboxValidationProfile(path) {
+  const input=await readPrivateValidationSettings(path);
+  if (!input || Object.keys(input).sort().join()!=='actorId,flows,workspaceId' ||
+    !isPostgresWorkspaceId(input.workspaceId) || !(input.actorId==='owner' || typeof input.actorId==='string' && uuid.test(input.actorId)) ||
+    !Array.isArray(input.flows) || input.flows.length<1 || input.flows.length>2) throw unavailableWorkflowInput();
+  const types=new Set();
+  const ids=new Set();
+  const flows=input.flows.map(flow=>{
+    if (!flow || Object.keys(flow).sort().join()!=='id,type,version' || typeof flow.id!=='string' || !uuid.test(flow.id) ||
+      !['keyword','first'].includes(flow.type) || !Number.isSafeInteger(flow.version) || flow.version<1 ||
+      types.has(flow.type) || ids.has(flow.id)) throw unavailableWorkflowInput();
+    types.add(flow.type);
+    ids.add(flow.id);
+    return Object.freeze({id:flow.id,type:flow.type,version:flow.version});
+  });
+  return Object.freeze({workspaceId:input.workspaceId,actorId:input.actorId,
+    flows:Object.freeze(flows.sort((left,right)=>Number(right.type==='keyword')-Number(left.type==='keyword')))});
+}

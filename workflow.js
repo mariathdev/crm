@@ -15,6 +15,7 @@ const types = new Set(['message', 'choice', 'delay', 'media', 'tag', 'stage', 'c
 const triggers = new Set(['first', 'keyword', 'webhook', 'manual']);
 const activeStates = ['pending', 'processing', 'waiting_input', 'waiting_delay'];
 const normalize = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('pt-BR');
+export { normalize as normalizeWorkflowTriggerText };
 const optionalText = (value, max = 4000) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const required = (value, max, label) => { const result = optionalText(value, max + 1); if (!result || result.length > max) fail(label); return result; };
 const idValue = value => value === null || value === undefined || value === '' ? null : required(value, 80, 'Identificador de bloco inválido.');

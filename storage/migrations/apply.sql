@@ -1070,3 +1070,12 @@ SELECT NOT EXISTS (
   \ir 132-inbox-restore-suppressions.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (132, 'inbox-restore-suppressions');
 \endif
+
+
+SELECT NOT EXISTS (
+  SELECT 1 FROM crm.schema_migrations WHERE version = 133
+) AS apply_133 \gset
+\if :apply_133
+  \ir 133-workflow-inbox-triggers.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (133, 'workflow-inbox-triggers');
+\endif

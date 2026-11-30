@@ -1246,3 +1246,6 @@ O PostgreSQL 132 preserva a prova cifrada de oposição posterior à cópia e ap
 
 2026-11-29 | Fase 5 e EML-01 | QA-26 aceito
 O Chromium a 390 px mostrou o assunto recebido junto ao estado de bloqueio. Reabriu pelo teclado, focou o título, mostrou o assunto próprio da tentativa e confirmou a largura da tela. Próxima ação. Aplicar primeira mensagem e palavra-chave à entrada PostgreSQL em 06-22.
+
+2026-11-29 | Fase 6 e AUTO-01 | PROV-22 aceito
+O PostgreSQL 133 liga a primeira mensagem e a palavra-chave ao comprovante de entrada. O ensaio inicial revelou leitura sem origem e handoff. A correção avaliou a projeção comercial. O reteste confirmou a precedência da palavra-chave, oposição, handoff, isolamento e retirada de inbox.reply, com a entrada preservada. O SQL confirmou três vínculos e recusou apontar a outro contato. O CI 46478220455 aprovou 3e1df8d. A prévia 8e3c4e3 respondeu HTTP 204 no esquema 132 e o CI 46480886256 está em andamento. Próxima ação. Adicionar a chave de repetição 06-23 e concluir a promoção do esquema 132 na VPS após o CI.

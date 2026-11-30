@@ -130,7 +130,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None, workflow_input_profile=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None, workflow_input_profile=None, workflow_inbox_profile=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -164,6 +164,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
         env['CRM_DEMO_WORKFLOW_VALIDATION_FILE'] = str(workflow_profile)
     if workflow_input_profile:
         env['CRM_DEMO_WORKFLOW_INPUT_FILE'] = str(workflow_input_profile)
+    if workflow_inbox_profile:
+        env['CRM_DEMO_WORKFLOW_INBOX_FILE'] = str(workflow_inbox_profile)
     if whatsapp_fixture:
         env['CRM_TEST_WHATSAPP_WORKSPACE'] = whatsapp_fixture
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
@@ -1723,6 +1725,82 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
         api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
     profile.unlink()
     print('Entrada HTTPS PostgreSQL: assinatura, escopo, concorrência, reinício e revogação verificados.')
+    return workspace, delegated
+
+
+def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input_scope):
+    effects = {'first':'WORKFLOW_INBOX_FIRST_SYNTHETIC', 'keyword':'WORKFLOW_INBOX_KEYWORD_SYNTHETIC'}
+    flows = []
+    workspace, delegated = input_scope
+    member_path = '/team/'+delegated['id']
+    rights = delegated['permissions'] + ['automations.manage','inbox.reply','leads.view_all']
+    with crm(directory,backend,origin,postgres=True):
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        api(owner,origin,member_path,method='PATCH',data={'permissions':rights})
+        for kind,text in effects.items():
+            trigger = {'type':kind, **({'keyword':'Olá'} if kind=='keyword' else {})}
+            graph = {'start':'message','nodes':[{'id':'message','type':'message','body':text,'next':'finish'},
+                                               {'id':'finish','type':'stop'}]}
+            saved = api(owner,origin,'/workflows',201,command_id=str(uuid4()),
+                        data={'name':'Gatilho '+kind,'trigger':trigger,'graph':graph})['flow']
+            flows.append({'id':saved['id'],'type':kind,'version':saved['version']})
+
+    profile = directory / 'validation-workflow-inbox.json'
+    descriptor = os.open(profile,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(descriptor,'w',encoding='utf-8') as validation:
+        json.dump({'workspaceId':workspace,'actorId':delegated['id'],'flows':flows},validation)
+
+    def capture(address,body):
+        return api(owner,origin,'/demo/inbound',201,data={'address':address,'name':'Conversa de teste','body':body})['id']
+
+    def history(contact):
+        return api(owner,origin,'/leads/'+str(contact))['messages']
+
+    def applied(contact):
+        return [row['body'] for row in history(contact) if row.get('direction')=='out' and row.get('body') in effects.values()]
+
+    with crm(directory,backend,origin,postgres=True,workflow_inbox_profile=profile):
+        keyword = capture('inbox-keyword-test','Olá')
+        assert applied(keyword)==[effects['keyword']]
+        assert capture('inbox-keyword-test','Outra mensagem')==keyword
+        assert applied(keyword)==[effects['keyword']]
+        assert capture('inbox-keyword-test','OLÁ')==keyword
+        assert applied(keyword)==[effects['keyword']]*2
+        first = capture('inbox-first-test','Entrada que inicia a automação')
+        assert applied(first)==[effects['first']]
+        capture('inbox-first-test','Outra mensagem')
+        assert applied(first)==[effects['first']]
+
+        api(owner,origin,'/leads/'+str(keyword),method='PATCH',data={'handoff':True})
+        capture('inbox-keyword-test','Olá')
+        assert applied(keyword)==[effects['keyword']]*2
+        api(owner,origin,'/leads/'+str(keyword),method='PATCH',data={'handoff':False})
+        capture('inbox-keyword-test','CANCELAR INSCRIÇÃO')
+        capture('inbox-keyword-test','Olá')
+        assert applied(keyword)==[effects['keyword']]*2
+        assert sum(row.get('direction')=='in' for row in history(keyword))==6
+
+        api(owner,origin,'/accounts/switch',data={'workspaceId':peer})
+        assert not applied(capture('inbox-keyword-test','Olá'))
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        admissions = sum(row.get('direction')=='in' for row in history(first))
+        api(owner,origin,member_path,method='PATCH',data={'permissions':[right for right in rights if right!='inbox.reply']})
+        capture('inbox-first-test','Olá')
+        assert applied(first)==[effects['first']]
+        assert sum(row.get('direction')=='in' for row in history(first))==admissions+1
+        api(owner,origin,member_path,method='PATCH',data={'permissions':rights})
+        flow = next(item for item in flows if item['type']=='keyword')
+        api(owner,origin,'/workflows/'+flow['id'],method='PUT',command_id=str(uuid4()),
+            data={'name':'Palavra-chave revisada','version':flow['version']})
+        capture('inbox-first-test','Olá')
+        assert applied(first)==[effects['first']]
+
+    with crm(directory,backend,origin,postgres=True,workflow_inbox_profile=profile):
+        assert applied(first)==[effects['first']] and applied(keyword)==[effects['keyword']]*2
+        api(owner,origin,member_path,method='PATCH',data={'permissions':delegated['permissions']})
+        api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
+    profile.unlink()
+    print('Gatilhos da caixa PostgreSQL: primeira mensagem, palavra-chave, oposição e empresa verificados.')
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
@@ -2442,7 +2520,8 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_calendar_validation(origin, directory, backend, owner, imap_link[0], certificate)
         check_postgres_workflow_https(origin, directory, backend, owner, imap_link[0])
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
-        check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
+        input_scope = check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
+        check_postgres_workflow_inbox(origin, directory, backend, owner, imap_link[0], input_scope)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:
         owner.close()

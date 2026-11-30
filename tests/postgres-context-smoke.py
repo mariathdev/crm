@@ -386,6 +386,40 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("A cópia IMAP aceitou perder a prova de origem da ficha.")
         print("IMAP PostgreSQL: cópia conservou quatro projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
 
+    def verify_workflow_inbox_copy(database="crm_auth_before_recovery"):
+        totals = run(*psql, "-d", database, "-qAt", "-c", """
+          SET ROLE crm_backup;
+          SELECT count(*),count(DISTINCT run.workspace_id),count(DISTINCT run.workflow_id)
+          FROM crm.operation_workflow_local_runs run
+          JOIN crm.inbox_postgres_inbound source ON source.workspace_id=run.workspace_id
+            AND source.message_id=run.inbound_message_id AND source.contact_id=run.contact_id
+        """, stdout=subprocess.PIPE, text=True).stdout.strip()
+        if totals != "3|1|2":
+            raise RuntimeError("A cópia da automação perdeu entradas ou misturou empresas.")
+        change = """
+          WITH target AS (
+            SELECT workspace_id,command_id,contact_id FROM crm.operation_workflow_local_runs
+            WHERE inbound_message_id IS NOT NULL ORDER BY command_id LIMIT 1
+          ), alternative AS (
+            SELECT source.message_id FROM target
+            JOIN crm.inbox_postgres_inbound source ON source.workspace_id=target.workspace_id AND source.contact_id<>target.contact_id
+            WHERE NOT EXISTS(SELECT 1 FROM crm.operation_workflow_local_runs used
+              WHERE used.workspace_id=source.workspace_id AND used.inbound_message_id=source.message_id)
+            LIMIT 1
+          )
+          UPDATE crm.operation_workflow_local_runs run
+          SET inbound_message_id=(SELECT message_id FROM alternative)
+          FROM target WHERE target.workspace_id=run.workspace_id AND target.command_id=run.command_id;
+        """
+        try:
+            run(*psql, "-d", database, "--single-transaction", "-f", "-", input=change.encode(), capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_workflow_local_run_inbound_fk" not in failure.stderr:
+                raise
+        else:
+            raise RuntimeError("A automação aceitou vincular uma mensagem de outro contato.")
+        print("Automação PostgreSQL: três execuções vinculadas e troca de contato recusada.", flush=True)
+
     def restore_tables():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -2198,6 +2232,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             restore_outbound_mail()
             verify_conversion_intent_copy()
             verify_imap_history_copy()
+            verify_workflow_inbox_copy()
             return
         if transport_only:
             fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")
