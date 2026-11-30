@@ -6,7 +6,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from hashlib import sha256
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import json
@@ -22,12 +22,13 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 from traceback import extract_tb
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 from ad_conversion_relay_fixture import conversion_relay
 from smtp_fixture import SmtpSink
+from oauth_validation_fixture import oauth_validation_provider
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,7 +124,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -140,6 +141,9 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
         env.update({'CRM_DEMO_AD_CONVERSION_RELAY_PORT': str(ads_port), 'CRM_DEMO_AD_CONVERSION_RELAY_CERT': str(ads_ca)})
     if imap_profile:
         env['CRM_DEMO_IMAP_VALIDATION_FILE'] = str(imap_profile)
+    if oauth_provider:
+        oauth_port, oauth_ca = oauth_provider
+        env.update({'CRM_DEMO_OAUTH_VALIDATION_PORT': str(oauth_port), 'CRM_DEMO_OAUTH_VALIDATION_CERT': str(oauth_ca)})
     if relay:
         port, certificate = relay
         env.update({'CRM_DEMO_INVITATION_CAPTURE': '1', 'CRM_DEMO_INVITATION_SMTP_PORT': str(port),
@@ -878,6 +882,90 @@ def check_postgres_whatsapp_configuration(origin, directory, backend, owner, pag
     print('WhatsApp PostgreSQL: cadastro, repetição concorrente, padrão, pausa, arquivo e duas empresas verificados.')
 
 
+def check_postgres_oauth_validation(origin, directory, backend, owner, page, peer, crm_certificate):
+    authorize = '/integration-oauth/authorize'
+    finalize = '/integration-oauth/finalize'
+    data = {'provider': 'google', 'service': 'calendar'}
+    with oauth_validation_provider(directory, origin) as (port, certificate, exchanges, handshake_controls):
+        trusted = ssl.create_default_context(cafile=certificate)
+        with crm(directory, backend, origin, postgres=True, oauth_provider=(port, certificate)):
+            def start():
+                issued = api(owner, origin, authorize, data=data)
+                assert set(issued) == {'url'}
+                destination = urlsplit(issued['url'])
+                assert destination.hostname == '127.0.0.1' and destination.port == port and destination.scheme == 'https'
+                assert 'code_verifier' not in destination.query
+                with closing(HTTPSConnection('127.0.0.1', port, context=trusted, timeout=5)) as client:
+                    client.request('GET', destination.path + '?' + destination.query)
+                    returned = client.getresponse()
+                    assert returned.status == 302
+                    callback = returned.getheader('Location')
+                    returned.read()
+                assert callback.startswith(origin + '/oauth/callback/google?')
+                return callback
+
+            callback = start()
+            parts = urlsplit(callback)
+            altered = parse_qs(parts.query)
+            altered['iss'] = ['https://different.oauth.example.test']
+            foreign = urlunsplit(parts._replace(query=urlencode(altered, doseq=True)))
+            refused = owner.request.get(foreign, max_redirects=0, ignore_https_errors=True)
+            assert refused.status == 400 and not refused.headers.get('location')
+            duplicated = owner.request.get(callback + '&iss=duplicate', max_redirects=0, ignore_https_errors=True)
+            assert duplicated.status == 400
+            malformed = owner.request.get(callback + '?&iss=duplicate', max_redirects=0, ignore_https_errors=True)
+            assert malformed.status == 400
+            page.goto(callback)
+            expect(page.locator('#oauth-result')).to_have_text('O emissor de teste confirmou a autorização da agenda.')
+            assert page.url == origin + '/oauth-complete' and exchanges == [True]
+            replay = owner.request.get(callback, max_redirects=0, ignore_https_errors=True)
+            assert replay.status == 410
+
+            second = owner.request.get(start(), max_redirects=0, ignore_https_errors=True)
+            assert second.status == 303 and second.headers.get('cache-control') == 'no-store'
+            location = second.headers['location']
+            assert location.startswith('/oauth-complete#ticket=') and 'code=' not in location
+            ticket = parse_qs(urlsplit(location).fragment)['ticket'][0]
+            api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+            api(owner, origin, finalize, 410, data={'ticket': ticket})
+            assert exchanges == [True]
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+
+            third = owner.request.get(start(), max_redirects=0, ignore_https_errors=True)
+            assert third.status == 303
+            delayed_ticket = parse_qs(urlsplit(third.headers['location']).fragment)['ticket'][0]
+            endpoint = urlsplit(origin)
+            gateway_ca = ssl.create_default_context(cadata=crm_certificate)
+            cookies = '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
+
+            def delayed_exchange():
+                try:
+                    with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=gateway_ca, timeout=10)) as client:
+                        client.request('POST', '/api' + finalize, json.dumps({'ticket': delayed_ticket}),
+                                       {'Origin': origin, 'Cookie': cookies, 'Content-Type': 'application/json'})
+                        response = client.getresponse()
+                        response.read()
+                        return response.status
+                except RemoteDisconnected:
+                    return None
+
+            pause, handshaking, resume = handshake_controls
+            pause.set()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                finishing = executor.submit(delayed_exchange)
+                try:
+                    assert handshaking.wait(5), 'O CRM não abriu o transporte do emissor.'
+                    api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+                finally:
+                    resume.set()
+                assert finishing.result(timeout=10) in (401, 403, None)
+            assert exchanges == [True]
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+        with crm(directory, backend, origin, postgres=True):
+            api(owner, origin, authorize, 409, data=data)
+        print('OAuth PostgreSQL: Chromium concluiu uma troca TLS e recusou outro emissor, reentrega e outra empresa.')
+
+
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
     name = 'Espera recuperada em validação'
     label = 'Retomada confirmada'
@@ -1176,7 +1264,8 @@ def check_restored_authentication(browser, origin, directory, backend, environme
             assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
                                                   'authenticationPrepared': True, 'whatsappCatalogs': 2,
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
-                                                           'earlierGenerations': 0, 'verifiedMessages': 4}}
+                                                           'earlierGenerations': 0, 'verifiedMessages': 4},
+                                                  **({'oauthCancelled': 1} if expected else {})}
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
@@ -1589,6 +1678,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
         imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
         check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, imap_link[0], certificate)
+        check_postgres_oauth_validation(origin, directory, backend, owner, page, imap_link[0], certificate)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:

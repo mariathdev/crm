@@ -2551,8 +2551,21 @@
         "Enviar o código apenas ao emissor TLS configurado e retornar uma confirmação sanitizada."
       ],
       "priority": 198,
+      "passes": true,
+      "notes": "Plano 06-13. Chromium, PKCE HTTPS, certificado pinado, retorno único e troca de empresa durante handshake verificados."
+    },
+    {
+      "id": "PROV-14",
+      "title": "Registrar o desfecho da troca OAuth no PostgreSQL",
+      "description": "Vincular a tentativa ao consumo do código e distinguir retorno confirmado, incerto ou cancelado.",
+      "acceptanceCriteria": [
+        "Registrar a tentativa na mesma transação que consome o código.",
+        "Confirmar uma única resposta e tornar uma interrupção conciliável.",
+        "Conservar a cifra e suspender tentativas iniciadas no restauro."
+      ],
+      "priority": 199,
       "passes": false,
-      "notes": "Plano 06-13 em execução com emissor local de validação."
+      "notes": "Plano 06-14 em execução com emissor sintético."
     }
   ]
 }

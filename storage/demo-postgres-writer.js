@@ -108,7 +108,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -119,7 +119,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, vpsValidation });
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
   let configuration;
@@ -634,7 +634,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       return restoreDemoHistory({ pool: writerPool, messages: repository, intents, attachments, mediaStore }, workspaces);
     },
     close: closeRuntime,
+    ...(oauthValidation && { stageSyntheticOAuth: oauthAuthorization.stage }),
     enforce(path, method, publicPage) {
+      if (oauthValidation && (method === 'GET' && path === '/oauth/callback/google'
+        || method === 'POST' && ['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path))) return;
       if (method === 'GET' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path))
         || method === 'POST' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}\/activate$/.test(path))
         || method === 'DELETE' && /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path)) return;
@@ -1131,6 +1134,23 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       return {
         crm, workspaceId, loadLead, archiveMailEvent, durableManualSend: durable.accept, cancelDurableSchedule: durable.cancelSchedule,
+        ...(oauthValidation && {
+          async beginSyntheticOAuth(input, requireAccess) {
+            if (input.provider !== 'google' || input.service !== 'calendar' ||
+              Object.keys(input).some(key=>!['provider','service'].includes(key))) throw new RequestError(400,'Escolha a agenda de validação.');
+            const request=await oauthAuthorization.issue(workspaceId,oauthValidation.registration,requireAccess);
+            return {url:oauthValidation.authorizationUrl(request)};
+          },
+          async finishSyntheticOAuth(input, requireAccess) {
+            if (Object.keys(input).some(key=>key!=='ticket')) throw new RequestError(400,'Informe apenas o comprovante da autorização.');
+            const expected=oauthValidation.registration;
+            const material=await oauthAuthorization.take(workspaceId,input.ticket,requireAccess,(_tx,registration)=>{
+              if (Object.keys(expected).some(key=>expected[key]!==registration[key])) throw new RequestError(409,'A configuração do emissor mudou.');
+            });
+            await requireAccess();
+            return oauthValidation.exchange(material, requireAccess);
+          }
+        }),
         readOfflineWhatsAppCatalog(options,requireViewer) {
           return withWorkspaceTransaction(reportPool,workspaceId,async tx=>{
             await requireViewer(tx);

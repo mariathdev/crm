@@ -17,7 +17,8 @@ import { importDemoLegacySchedules } from './storage/demo-legacy-schedules.js';
 import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
-import { handleIntegrationOAuthRoutes } from './integration-oauth-routes.js';
+import { handleIntegrationOAuthRoutes, requireIntegrationServices } from './integration-oauth-routes.js';
+import { createSyntheticOAuthProvider } from './storage/oauth-validation-provider.js';
 import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
 import { handleCampaignDraftRoutes } from './campaign-draft-routes.js';
 import { renderDashboardPdf } from './dashboard-pdf.js';
@@ -55,6 +56,9 @@ const conversionCurrency = process.env.CRM_DEMO_AD_CONVERSION_CURRENCY;
 const conversionRelayPort = process.env.CRM_DEMO_AD_CONVERSION_RELAY_PORT;
 const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT;
 const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
+const oauthValidationPort = process.env.CRM_DEMO_OAUTH_VALIDATION_PORT;
+const oauthValidationCertificate = process.env.CRM_DEMO_OAUTH_VALIDATION_CERT;
+const usesOAuthValidation = oauthValidationPort !== undefined || oauthValidationCertificate !== undefined;
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
 const postgresSetting = selectRuntimeDatabase({ setting: process.env.CRM_DEMO_POSTGRES,
@@ -83,6 +87,10 @@ if (imapValidationFile !== undefined && (!imapValidationFile || postgresSetting 
   || mfaSetting !== '1' || !originPolicy.origin)) {
   throw new Error('A caixa IMAP de validação exige PostgreSQL local e WebAuthn.');
 }
+if (usesOAuthValidation && (!oauthValidationPort || !oauthValidationCertificate || postgresSetting !== '1'
+  || vpsValidation === '1' || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
+  throw new Error('A validação OAuth exige PostgreSQL local, WebAuthn e um domínio de teste.');
+}
 if ((postgresRequired === '1' || postgresTlsRequired === '1') && postgresSetting !== '1') {
   throw new Error('O perfil exige um escritor PostgreSQL configurado.');
 }
@@ -99,10 +107,13 @@ const outboundRelay=outboundRelayPort === undefined ? undefined
 const conversionRelay=conversionRelayPort === undefined ? undefined
   : createSyntheticAdConversionRelay(Number(conversionRelayPort), await readFile(conversionRelayCertificate));
 const imapValidation = imapValidationFile === undefined ? undefined : await readEmailImapValidationProfile(imapValidationFile);
+const oauthValidation = usesOAuthValidation ? createSyntheticOAuthProvider({
+  port: Number(oauthValidationPort), certificate: await readFile(oauthValidationCertificate), origin: originPolicy.origin
+}) : undefined;
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,vpsValidation:vpsValidation==='1'});
+  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,oauthValidation,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -388,6 +399,20 @@ const server=createServer(async(request,response)=>{
   const meetingHook=/^\/meeting-events\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
   const oauthCallback=/^\/oauth\/callback\/(default|[a-f0-9-]{36})\/(google|microsoft|meta)$/.exec(path);
   const centralOAuthCallback=/^\/oauth\/callback\/(google|microsoft|meta)$/.exec(path);
+  if (demoWriter?.stageSyntheticOAuth && centralOAuthCallback && method==='GET') {
+    const rawQuery=request.url.slice(path.length+1);
+    const returned=new URLSearchParams(rawQuery);
+    const fields=['state','code','iss'];
+    if(!request.crmTrustedHttps||rawQuery.includes('?')||[...returned.keys()].some(key=>!fields.includes(key))||
+      fields.some(key=>returned.getAll(key).length!==1)){
+      throw new RequestError(400,'Retorno de autorização inválido.');
+    }
+    const staged=await demoWriter.stageSyntheticOAuth(returned.get('state'),{
+      provider:centralOAuthCallback[1],issuer:returned.get('iss'),code:returned.get('code'),redirectUri:new URL(path,originPolicy.origin).href
+    });
+    response.writeHead(303,{Location:'/oauth-complete#ticket='+encodeURIComponent(staged.ticket),'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+    return response.end();
+  }
   const stateWorkspace=centralOAuthCallback?/^(default|[a-f0-9-]{36})\./.exec(params.get('state')||'')?.[1]:null;
   if(centralOAuthCallback&&!stateWorkspace)throw new RequestError(400,'Retorno de autorização inválido.');
   const publicWorkspace=(hook&&(hook[1]||'default'))||(capture&&capture[1])||(meetingHook&&meetingHook[1])||(oauthCallback&&oauthCallback[1])||stateWorkspace;
@@ -604,6 +629,21 @@ const server=createServer(async(request,response)=>{
     } else requireLeadAccess(user, crm.get(id));
   }
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
+  if(runtime.beginSyntheticOAuth&&method==='POST'&&['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path)){
+    if(!request.crmTrustedHttps)throw new RequestError(403,'Abra a autorização pelo endereço HTTPS da instalação.');
+    const input=await readWorkspaceJson(request,2048);
+    if(!input||typeof input!=='object'||Array.isArray(input))throw new RequestError(400,'Dados de autorização inválidos.');
+    const requireAccess=async tx=>{
+      const member=await currentMember(request,tx);
+      requireIntegrationServices(member,['calendar']);
+      return {id:member.id,workspaceId:member.workspaceId,permissionRevision:member.permissionRevision,sessionHash:await auth.sessionBinding(request)};
+    };
+    const result=path.endsWith('/authorize')
+      ? await runtime.beginSyntheticOAuth(input,requireAccess)
+      : await runtime.finishSyntheticOAuth(input,requireAccess);
+    await requireAccess();
+    return json(response,200,result);
+  }
   if(!demoWriter&&await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
   if(await handleAdsConversionRoutes({runtime,user,path,method,params,request,response,currentMember,readJson:readWorkspaceJson}))return;
   if(await handleCampaignDraftRoutes({runtime,path,method,request,response,currentMember,readJson:readWorkspaceJson}))return;

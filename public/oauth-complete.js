@@ -6,6 +6,11 @@ async function finish(){
  const response=await fetch('/api/integration-oauth/finalize',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket}),cache:'no-store'});
  const value=await response.json().catch(()=>null);
  if(!response.ok)throw new Error(value?.error||'Não foi possível concluir a conexão. Entre na mesma conta do CRM e tente novamente.');
+ if(value?.validation===true){
+  result.textContent='O emissor de teste confirmou a autorização da agenda.';
+  back.hidden=false;
+  return;
+ }
  const account=value?.account||value,accountId=account?.id||value?.accountId;
  result.textContent='Conta autorizada. Selecione agora os recursos que deseja usar no CRM.';
  const target=new URL('/',location.origin);target.searchParams.set('integration_oauth','connected');if(typeof accountId==='string'&&/^[a-f0-9-]{36}$/.test(accountId))target.searchParams.set('accountId',accountId);if(value.service)target.searchParams.set('service',String(value.service));
