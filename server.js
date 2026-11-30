@@ -670,7 +670,8 @@ const server=createServer(async(request,response)=>{
         readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess, leadId) : undefined,
         readTasks: includeTasks ? id => runtime.readOperationalTasks({ leadId:id }, checkAccess, { complete:true }) : undefined,
         readAppointments: includeAppointments ? id => runtime.readCalendarArchive({ leadId:id }, checkAccess, { complete:true }) : undefined,
-        readTranscripts: includeTranscripts ? id => runtime.readMeetingArchive({ leadId:String(id) }, checkAccess, { complete:true }) : undefined,
+        readTranscripts: includeTranscripts ? (id, bytes) => runtime.readMeetingArchive({ leadId:String(id) }, checkAccess,
+          { complete:true, exportMaximumBytes:bytes, checkAccess }) : undefined,
         checkAccess
       });
       response.setHeader('Cache-Control','no-store');

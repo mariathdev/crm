@@ -50,6 +50,9 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
   });
   edit(peerDirectory, 'operations.sqlite', db => {
     db.prepare('INSERT INTO op_transcript_chunks VALUES (?,0,?,?,NULL,NULL)').run(main.callback.id, privateMarker, 'openai');
+    const add= db.prepare('INSERT INTO op_transcript_chunks VALUES (?,?,?,?,NULL,NULL)');
+    add.run(sameSession,0,privateMarker+' primeiro trecho','openai');
+    add.run(sameSession,4,privateMarker+' terceiro trecho','openai');
   });
   const manifest = await inventoryLegacyCopy(directory);
   const report = await planLegacyMeetingTranscripts(directory, manifest);
@@ -181,7 +184,7 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
       assert.equal((await load(selection, sanitized)).replayed, false);
     }
     assert.equal((await load(chunkPosition(captureChunks[0]))).replayed, true);
-    assert.deepEqual(await counts(), { sessions: 4, chunks: 5, pins: 2, batches: 9 });
+    assert.deepEqual(await counts(), { sessions: 4, chunks: 7, pins: 2, batches: 11 });
     const { rows: pins } = await auditPool.query('SELECT workspace_id, identity_key_id FROM crm.meeting_transcript_import_sources ORDER BY identity_key_id');
     assert.deepEqual(pins, [{ workspace_id: 'default', identity_key_id: keyIds[0] }, { workspace_id: peer, identity_key_id: keyIds[1] }]);
   });
@@ -219,17 +222,29 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
   });
 
   async function verifyOnlineTranscripts(db) {
-    const readArchive = (workspaceId, input, allowed = true, viewer = owner, options) => withWorkspaceTransaction(db, workspaceId, tx =>
-      repo(db).readArchiveInTransaction(tx, workspaceId, viewer, input, async id => allowed && id === '1', options));
+    const readArchive = (workspaceId, input, allowed = true, viewer = owner, options, pageBytes = 0) =>
+      withWorkspaceTransaction(db, workspaceId, tx => {
+        const reader = pageBytes ? {
+          async query(sql, params) {
+            const result = await tx.query(sql, params);
+            if (sql.includes('ORDER BY sequence LIMIT 129')) {
+              // Simulate the page boundary while keeping the original authenticated records.
+              return { ...result, rows:result.rows.map(row => ({ ...row, bytes:pageBytes })) };
+            }
+            return result;
+          }
+        } : tx;
+        return repo(db).readArchiveInTransaction(reader, workspaceId, viewer, input, async id => allowed && id === '1', options);
+      }, {readOnlySnapshot:options?.exportMaximumBytes!==undefined});
     assert.deepEqual(await readArchive('default', { id: sameSession }), []);
     assert.deepEqual(await readArchive('default', { id: 'meeting-orphan-session' }), []);
     const card = await readArchive(peer, { eventId: sameEvent });
     assert.deepEqual(card.map(value => [value.id,value.leadId,value.text,value.archived]), [[sameSession,'1','',true]]);
-    const exportFor = (workspaceId, viewer=owner) => exportInboxContacts({
+    const exportFor = (workspaceId, viewer=owner, options={complete:true}, pageBytes=0) => exportInboxContacts({
       readLeads: async function* () {
         yield {id:1,name:'Contato de validação',address:'meeting@example.test',channel:'email'};
       },
-      readTranscripts: leadId => readArchive(workspaceId,{leadId:String(leadId)},true,viewer,{complete:true}),
+      readTranscripts: leadId => readArchive(workspaceId,{leadId:String(leadId)},true,viewer,options,pageBytes),
       checkAccess: async()=>{}
     });
     const portable=(await exportFor(peer)).rows[0].transcricoes;
@@ -242,6 +257,19 @@ test('carrega e restaura as sessões e os trechos cifrados por empresa e comprom
     const detail = (await readArchive(peer, { id: sameSession }))[0];
     assert.equal(detail.eventId,sameEvent);
     assert.ok(detail.text.includes(privateMarker));
+    let checks=0;
+    const simulatedPageBytes=2 * 1024 * 1024;
+    const exportOptions={complete:true,exportMaximumBytes:65536,checkAccess:async()=>{checks+=1;}};
+    const [textExport]=(await exportFor(peer,owner,exportOptions,simulatedPageBytes)).rows[0].transcricoes;
+    assert.deepEqual(textExport,{...portable[0],texto:detail.text,incompleta:detail.incomplete});
+    assert.ok(checks>1);
+    await assert.rejects(exportFor(peer,owner,{...exportOptions,exportMaximumBytes:8},simulatedPageBytes),{status:409});
+    await assert.rejects(exportFor(peer,owner,exportOptions,6 * 1024 * 1024),{status:409});
+    checks=0;
+    const revoked={...exportOptions,checkAccess:async()=>{
+      if (++checks===2) throw Object.assign(new Error('Acesso revogado na segunda página.'),{status:403});
+    }};
+    await assert.rejects(exportFor(peer,owner,revoked,simulatedPageBytes),{status:403});
     assert.deepEqual(detail.chunks.map(value => value.sequence), expected.chunks
       .filter(chunk => chunk.workspaceId === peer && chunk.transcriptId === sameSession).map(chunk => chunk.sequence).sort((a,b)=>a-b));
     assert.doesNotMatch(JSON.stringify(detail), /sessionKey|sourceProvider|receipt|audioHash/);

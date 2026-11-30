@@ -29,8 +29,9 @@ const exportedAppointment = ({ id, title, description, location, status, start, 
   id, titulo: title, descricao: description, local: location, estado: status, inicio: start, fim: end, fuso: timezone
 });
 
-const exportedTranscript = ({ id, eventId, title, status, createdAt, completedAt }) => ({
-  id, compromisso_id: eventId, titulo: title, estado: status, criada_em: createdAt, concluida_em: completedAt
+const exportedTranscript = ({ id, eventId, title, status, createdAt, completedAt, text, incomplete }) => ({
+  id, compromisso_id: eventId, titulo: title, estado: status, criada_em: createdAt, concluida_em: completedAt,
+  ...(typeof incomplete === 'boolean' && { texto:text, incompleta:incomplete })
 });
 
 export async function exportInboxContacts({
@@ -96,7 +97,7 @@ export async function exportInboxContacts({
   }
   if (readTranscripts) {
     for (const row of rows) {
-      row.transcricoes = (await readTranscripts(row.lead_id)).map(exportedTranscript);
+      row.transcricoes = (await readTranscripts(row.lead_id, remainingBytes())).map(exportedTranscript);
       reserve(row.transcricoes);
     }
   }

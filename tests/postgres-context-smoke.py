@@ -2230,7 +2230,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run(*psql, "-d", destination, "--single-transaction", "-f", "-", input=restoration, stdout=subprocess.PIPE)
 
     def restore_meeting_transcripts():
-        restore_meeting_archive("crm_meeting_transcript_fixture", "crm_meeting_transcript_restore_fixture", sessions=4, chunks=5, sources=2)
+        restore_meeting_archive("crm_meeting_transcript_fixture", "crm_meeting_transcript_restore_fixture", sessions=4, chunks=7, sources=2)
         print("PostgreSQL: cópia cifrada confirmou quatro sessões, cinco trechos, duas chaves de índice e nove checkpoints.")
         run(*psql, "-d", "crm_meeting_transcript_restore_fixture", "-c", "NOTIFY crm_test_meeting_transcript_restore_complete")
 

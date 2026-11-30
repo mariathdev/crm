@@ -3162,8 +3162,21 @@
         "Recusar limite excedido e preservar o indicador de lacuna."
       ],
       "priority": 245,
+      "passes": true,
+      "notes": "Plano 07-32. PostgreSQL restaurado confirmou ordem, lacunas, autorização entre páginas e limites cumulativos."
+    },
+    {
+      "id": "OPS-36",
+      "title": "Registrar a oposição de um contato pela operação",
+      "description": "Conservar no PostgreSQL a primeira prova cifrada e manter o bloqueio dos envios.",
+      "acceptanceCriteria": [
+        "Exigir edição e acesso à carteira do contato.",
+        "Conservar uma prova após repetição e recusar envio posterior.",
+        "Autenticar a prova no destino restaurado e restringir a leitura por empresa."
+      ],
+      "priority": 246,
       "passes": false,
-      "notes": "Plano 07-32. Prova de paginação dos trechos em implementação."
+      "notes": "Plano 07-33. Exercícios SMTP e recuperação em andamento."
     }
   ]
 }

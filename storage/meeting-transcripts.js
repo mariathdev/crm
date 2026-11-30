@@ -293,7 +293,7 @@ async function archiveChunkPage(tx, scope, pin, ordinal, after) {
     page.push(row);
     bytes += row.bytes;
   }
-  return { page, nextAfter: page.length < rows.length ? page.at(-1).sequence : null };
+  return { page, bytes, nextAfter: page.length < rows.length ? page.at(-1).sequence : null };
 }
 
 async function hasUnplacedChunks(tx, scope, pin, ordinal) {
@@ -387,7 +387,51 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   });
   }
 
-  async function readOnlineRecords(tx, scope, member, filters, canReadLead, identity, complete) {
+  async function transcriptChunkPage(tx, chunkScope, identity, session, after, work) {
+    const { page, bytes, nextAfter } = await archiveChunkPage(tx, chunkScope, identity.pin, session.ordinal, after);
+    if (work) {
+      work.bytes -= bytes;
+      work.records -= page.length;
+      if (work.bytes < 0 || work.records < 0) throw archiveBudgetError();
+    }
+    const decoded = await readArchivePages(tx, chunkScope, identity, page, new Map([[session.ordinal, session]]), keyProvider);
+    if (decoded.some(data => data.sequence === null || data.sequence <= after)) throw mismatch();
+    const chunks = decoded.sort((a,b) => a.sequence - b.sequence)
+      .map(({ sequence, text, sourceProvider, startedAt, endedAt }) => ({ sequence, text, provider: sourceProvider, startedAt, endedAt }));
+    return { chunks, nextAfter };
+  }
+
+  async function readPortableTranscripts(tx, scope, identity, sessions, { exportMaximumBytes, checkAccess }) {
+    const chunkScope = meetingTranscriptPosition({ ...scope, type:'chunk' });
+    const results = [];
+    const work = { bytes: 2 * archiveBytes, records: 8000 };
+    let usedBytes = 0;
+    for (const session of sessions) {
+      const parts = [];
+      let after = -1, textBytes = 0;
+      for (;;) {
+        await checkAccess();
+        const { chunks, nextAfter } = await transcriptChunkPage(tx, chunkScope, identity, session, after, work);
+        for (const { text } of chunks) {
+          textBytes += Buffer.byteLength(JSON.stringify(text)) - 2 + (parts.length ? 4 : 0);
+          if (usedBytes + textBytes > exportMaximumBytes) throw archiveBudgetError();
+          parts.push(text);
+        }
+        if (nextAfter === null) break;
+        if (nextAfter <= after) throw mismatch();
+        after = nextAfter;
+      }
+      const incomplete = Boolean(session.chunkGaps?.length) || await hasUnplacedChunks(tx, chunkScope, identity.pin, session.ordinal);
+      const transcript = { ...transcriptCard(session), text:parts.join('\n\n'), incomplete };
+      usedBytes += Buffer.byteLength(JSON.stringify(transcript));
+      if (usedBytes > exportMaximumBytes) throw archiveBudgetError();
+      results.push(transcript);
+    }
+    return results;
+  }
+
+  async function readOnlineRecords(tx, scope, member, filters, canReadLead, identity, options) {
+    const { complete, exportMaximumBytes } = options;
     const { pin, digest } = identity;
     let parents;
     if (filters.eventId) {
@@ -429,17 +473,17 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
     const sessions = (await readArchivePages(tx, scope, identity, authorized, references, keyProvider))
       .filter(data => data.author !== 'outside_scope' && ['verified','absent'].includes(data.lead));
     if (complete && sessions.length > 200) throw archiveBudgetError();
-    if (!filters.id) return sessions.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.ordinal - a.ordinal)
-      .slice(0,200).map(data => ({ ...transcriptCard(data), text: '', truncated: true }));
+    if (!filters.id) {
+      const ordered = sessions.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.ordinal - a.ordinal);
+      return exportMaximumBytes === undefined
+        ? ordered.slice(0,200).map(data => ({ ...transcriptCard(data), text:'', truncated:true }))
+        : readPortableTranscripts(tx,scope,identity,ordered,options);
+    }
     if (!sessions.length) return [];
     if (sessions.length !== 1 || sessions[0].id !== filters.id) throw mismatch();
     const [session] = sessions;
     const chunkScope = meetingTranscriptPosition({ ...scope, type: 'chunk' });
-    const { page, nextAfter } = await archiveChunkPage(tx, chunkScope, pin, session.ordinal, filters.after);
-    const decoded = await readArchivePages(tx, chunkScope, identity, page, new Map([[session.ordinal, session]]), keyProvider);
-    if (decoded.some(data => data.sequence === null || data.sequence <= filters.after)) throw mismatch();
-    const chunks = decoded.sort((a,b) => a.sequence - b.sequence)
-      .map(({ sequence, text, sourceProvider, startedAt, endedAt }) => ({ sequence, text, provider: sourceProvider, startedAt, endedAt }));
+    const { chunks, nextAfter } = await transcriptChunkPage(tx, chunkScope, identity, session, filters.after);
     const text = chunks.map(chunk => chunk.text).join('\n\n');
     const incomplete = Boolean(session.chunkGaps?.length) || await hasUnplacedChunks(tx, chunkScope, pin, session.ordinal);
     const transcript = { ...transcriptCard(session), chunks, text, characters: text.length, nextAfter, incomplete };
@@ -448,14 +492,19 @@ export function createMeetingTranscriptRepository({ pool, keyProvider }) {
   }
 
   return {
-    async readArchiveInTransaction(tx, workspaceId, member, input, canReadLead, { complete = false } = {}) {
+    async readArchiveInTransaction(tx, workspaceId, member, input, canReadLead, options = {}) {
+      const { complete, exportMaximumBytes, checkAccess } = options;
       const filters = archiveFilters(input);
+      if (exportMaximumBytes !== undefined && (!complete || !filters.lead || filters.id
+        || !Number.isSafeInteger(exportMaximumBytes) || exportMaximumBytes < 0 || typeof checkAccess !== 'function')) {
+        throw new TypeError('Informe o contato e o limite da exportação da transcrição.');
+      }
       if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
       const scope = await archiveScope(tx, workspaceId);
       if (!scope) return [];
       const stored = await readPin(tx, scope);
       return withStoredTranscriptIdentity(keyProvider, scope, stored, false,
-        identity => readOnlineRecords(tx, scope, member, filters, canReadLead, identity, complete));
+        identity => readOnlineRecords(tx, scope, member, filters, canReadLead, identity, options));
     },
     /** Check the archived or absent chunk and the exact capture session named by each request. */
     async verifyAudioRequestArchives(selection, links) {
