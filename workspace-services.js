@@ -4,12 +4,24 @@ import { enforceRoutePermissions } from './route-permissions.js';
 import { RequestError,json,readJson as readRequestJson } from './server-utils.js';
 import { serviceActor,requireCapability,requireServiceLead,visibleLinkedRecord,canReadMailbox,safeMailbox,canReadCalendar,canEditCalendar,safeCalendar,canReadTask,canEditTask } from './workspace-service-access.js';
 import { prepareCompanyFile } from './storage/company-file-uploads.js';
+import { routingFields } from './pipeline-routing.js';
 
 const uuid='([a-f0-9-]{36})';
 const match=(path,pattern)=>new RegExp('^'+pattern+'$').exec(path);
 const unavailable=()=>{throw new RequestError(404,'Registro indisponível para este acesso.');};
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 function checkedObject(value){if(!object(value))throw new RequestError(400,'Preencha os campos da operação.');return value;}
+const routingRequestFields = new Set(['channel', 'channelId', 'emailAccountId', 'source']);
+function routingArchiveInput(input) {
+ const { traffic, ...fields } = input;
+ const valid = ([key, value], allowed) => allowed.includes(key) && typeof value === 'string' && value.length <= 2000 && value.isWellFormed();
+ if (Object.entries(fields).some(entry => !valid(entry, [...routingRequestFields]))
+  || traffic !== undefined && (!object(traffic) || Object.entries(traffic).some(entry =>
+   routingRequestFields.has(entry[0]) || !valid(entry, routingFields)))) {
+  throw new RequestError(400, 'Confira os parâmetros de origem da simulação.');
+ }
+ return input;
+}
 export function tokenEquals(actual,expected){const a=Buffer.from(String(actual||'')),b=Buffer.from(String(expected||''));return a.length===b.length&&timingSafeEqual(a,b);}
 export function meetingSettings(runtime,user,port){
  const base=runtime.settings().webhookBaseUrl||runtime.mailer.status().publicBaseUrl||`http://127.0.0.1:${port}`;
@@ -50,11 +62,11 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   const input=editing?await read():null;
   const member=await currentMember();
   const leadAccessVersion=runtime.leadAccessVersion();
-  const {pipelines,defaultPipelineId,canManageCatalog,canManageRouting}=await runtime.readBoard({pipelineId:id,
+  const {pipelines,defaultPipelineId,canManageCatalog,canManageRouting,routingArchive}=await runtime.readBoard({pipelineId:id,
    canRead:row=>canAccessLead(member,row),includeHistory:false,includeActivity:false,checkAccess:()=>currentMember()});
   await currentMember();
   runtime.assertLeadAccessVersion(leadAccessVersion);
-  if(!id)return respond({pipelines,defaultPipelineId,canManageCatalog,canManageRouting});
+  if(!id)return respond({pipelines,defaultPipelineId,canManageCatalog,canManageRouting,routingArchive});
   const pipeline=pipelines.find(row=>row.id===id);
   if(editing){
    const saved=await runtime.savePipelineStages(id,input.stages,requirePipelineEditor);
@@ -65,6 +77,17 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   }
   if(!pipeline)unavailable();
   return respond({pipeline});
+ }
+
+ if (runtime.readPipelineRoutingArchive && (path === '/api/pipeline-routing' && method === 'GET'
+  || path === '/api/pipeline-routing/preview' && method === 'POST')) {
+  const input = method === 'POST' ? routingArchiveInput(await read(48 * 1024)) : null;
+  const result = await runtime.readPipelineRoutingArchive(input, async tx => {
+   const viewer = await currentMember(request, tx);
+   enforceRoutePermissions({ user: viewer, path, method, params });
+  });
+  await currentMember();
+  return respond(result);
  }
 
  if(path==='/api/workspace-context'&&method==='GET'){

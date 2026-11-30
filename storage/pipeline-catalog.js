@@ -307,8 +307,8 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
       });
     },
     readCatalog(workspaceId, expectedBatchId) { return readCatalog(workspaceId, expectedBatchId); },
-    async readOperationalCatalog(workspaceId) {
-      const snapshot = await withWorkspaceTransaction(pool, workspaceId, async tx => {
+    async readOperationalCatalog(workspaceId, { tx: transaction } = {}) {
+      const read = async tx => {
         const { rows: checkpoints } = await tx.query(`SELECT batch_id::text,pg_catalog.encode(manifest_sha256,'hex') AS digest,record_count
           FROM crm.import_batches WHERE workspace_id=$1 AND domain=$2 AND batch_number=1 AND transform_version=$3
           LIMIT 2`, [workspaceId, domain, transformVersion]);
@@ -321,7 +321,8 @@ export function createPipelineCatalogRepository({ pool, keyProvider }) {
         const { batch_id: batchId, digest } = checkpoints[0];
         if (checkedBatchId(workspaceId, digest) !== batchId) throw catalogMismatch();
         return { batchId, planSha256: digest, rows: await readCatalogSnapshot(tx, workspaceId, batchId, digest) };
-      });
+      };
+      const snapshot = transaction ? await read(transaction) : await withWorkspaceTransaction(pool, workspaceId, read);
       if (!snapshot) return null;
       const { batchId, planSha256, rows } = snapshot;
       const catalog = await withBatchRecordEncryption(keyProvider, encryption => openCatalog(encryption, workspaceId, rows));

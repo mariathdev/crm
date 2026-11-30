@@ -13,7 +13,7 @@ import { applyImportBatch } from '../storage/import-batches.js';
 import { inventoryLegacyCopy } from '../storage/legacy-inventory.js';
 import { planLegacyPipelines, readLegacyPipelineRouting } from '../storage/legacy-pipelines.js';
 import { createPipelineCatalogRepository, importLegacyPipelineCatalog } from '../storage/pipeline-catalog.js';
-import { createPipelineRulesRepository, importLegacyPipelineRules } from '../storage/pipeline-rules.js';
+import { createPipelineRulesRepository, importLegacyPipelineRules, readArchivedPipelineRules } from '../storage/pipeline-rules.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { temporaryDirectory } from './private-storage-fixture.js';
 
@@ -139,6 +139,11 @@ test('importa e restaura regras cifradas com destinos no mesmo catálogo e manif
   const keys = fixtureKeys();
   const catalog = (target = pool) => createPipelineCatalogRepository({ pool: target, keyProvider: keys });
   const rules = (target = pool) => createPipelineRulesRepository({ pool: target, keyProvider: keys });
+  async function readArchive(workspaceId, target = pool, transactionPool = target) {
+    const baseline = await catalog(target).readOperationalCatalog(workspaceId);
+    return withWorkspaceTransaction(transactionPool, workspaceId,
+      tx => readArchivedPipelineRules(tx, keys, workspaceId, baseline), { readOnlySnapshot: true });
+  }
   const load = (position = first, target = pool) => importLegacyPipelineRules(rules(target), directory, inventory, position);
   const checkpoints = new Map();
 
@@ -162,6 +167,7 @@ test('importa e restaura regras cifradas com destinos no mesmo catálogo e manif
              (SELECT count(*)::int FROM crm.import_batches WHERE domain = 'regras-funil') AS batches`));
     assert.deepEqual(rows, [{ rules: 0, batches: 0 }]);
     await assert.rejects(rules().readRules(empty.workspaceId, planSha256), rulesMismatch);
+    assert.equal(await readArchive(empty.workspaceId), null);
   });
 
   await t.test('preserva roteamento, escopo, regra desativada e checkpoint de empresa sem regras', async () => {
@@ -178,9 +184,11 @@ test('importa e restaura regras cifradas com destinos no mesmo catálogo e manif
       assert.deepEqual(choose(await catalog().readCatalog(workspaceId), persisted), position.expected);
       const source = await readLegacyPipelineRouting(directory, inventory, position);
       assert.deepEqual(persisted, source.rules);
+      assert.deepEqual(await readArchive(workspaceId), source.rules);
     }
     assert.equal((await rules().readRules(first.workspaceId, planSha256)).find(rule => rule.id === 'archived').enabled, false);
     assert.deepEqual(await rules().readRules(empty.workspaceId, planSha256), []);
+    assert.deepEqual(await readArchive(empty.workspaceId), []);
   });
 
   await t.test('recusa referências a outra empresa, funil ou manifesto e identifica divergência no destino', async () => {
@@ -205,6 +213,9 @@ test('importa e restaura regras cifradas com destinos no mesmo catálogo e manif
     modified.rules[0].conditions[0].value += '_mudou';
     await assert.rejects(rules().applyRulesImport(workspaceId, planSha256, modified), rulesMismatch);
     assert.equal((await load()).replayed, true);
+    const torn = withQueries(pool, (sql, result) => sql.includes('FROM crm.pipeline_routing_rules')
+      ? { ...result, rows: result.rows.slice(1) } : result);
+    await assert.rejects(readArchive(workspaceId, pool, torn), rulesMismatch);
   });
 
   await t.test('restaura o catálogo e as regras e reexecuta a comparação com a custódia autorizada', async () => {
@@ -219,6 +230,7 @@ test('importa e restaura regras cifradas com destinos no mesmo catálogo e manif
       const { workspaceId } = position;
       const persisted = await rules(restorePool).readRules(workspaceId, planSha256);
       assert.deepEqual(persisted, await rules().readRules(workspaceId, planSha256));
+      assert.deepEqual(await readArchive(workspaceId, restorePool), persisted);
       if (position.expected) assert.deepEqual(choose(await catalog(restorePool).readCatalog(workspaceId), persisted), position.expected);
       assert.deepEqual(await load(position, restorePool), { ...checkpoints.get(workspaceId), replayed: true });
     }

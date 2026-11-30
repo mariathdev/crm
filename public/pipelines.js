@@ -8,7 +8,7 @@ const select=(entries,value)=>{const node=make('select');for(const [id,label]of 
 const can=capability=>Boolean(window.crmAccess?.can?.(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
 const normalizeStages=value=>(Array.isArray(value)?value:[]).map(item=>Array.isArray(item)?[item[0],item[1]]:[item.id,item.name]);
 let catalog=[],defaultId='default',loading,center,body,feedback,currentTab='pipelines',rules=[],rulesDirty=false,centerEpoch=0;
-let canManageCatalog=true,canManageRouting=true;
+let canManageCatalog=true,canManageRouting=true,routingArchive=false,routingAvailable=false,routingDestinations=[];
 
 async function api(path,method='GET',data){const response=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',...(data!==undefined?{headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'Não foi possível concluir esta ação.');return result;}
 export function setPipelineCatalog(value,defaultPipelineId){
@@ -17,7 +17,8 @@ export function setPipelineCatalog(value,defaultPipelineId){
  defaultId=defaultPipelineId||value?.defaultPipelineId||catalog.find(item=>item.isDefault)?.id||catalog[0]?.id||'default';
  if(typeof value?.canManageCatalog==='boolean')canManageCatalog=value.canManageCatalog;
  if(typeof value?.canManageRouting==='boolean')canManageRouting=value.canManageRouting;
- if(!canManageRouting)document.getElementById('manage-pipeline-routing')?.remove();
+ if(typeof value?.routingArchive==='boolean')routingArchive=value.routingArchive;
+ if(!canManageRouting&&!routingArchive)document.getElementById('manage-pipeline-routing')?.remove();
  return catalog;
 }
 export function getPipelineCatalog(){return catalog;}
@@ -31,14 +32,43 @@ function note(text,cls='pc-note'){const node=make('p',text,cls);node.prepend(ico
 function rowActions(){return make('div',undefined,'pc-actions');}
 function errorBox(){const node=make('p',undefined,'pc-feedback');node.hidden=true;node.setAttribute('role','status');return node;}
 function showError(node,message){node.textContent=message||'';node.hidden=!message;}
-async function refreshCenter(){const epoch=++centerEpoch;body.setAttribute('aria-busy','true');try{await loadPipelineCatalog();if(epoch!==centerEpoch||!center.open)return;if(!canManageRouting){currentTab='pipelines';center.querySelector('[data-tab="pipelines"]')?.setAttribute('aria-pressed','true');center.querySelector('[data-tab="routing"]')?.remove();}if(currentTab==='routing'){const data=await api('/pipeline-routing');rules=Array.isArray(data)?data:data.rules||[];rulesDirty=false;}renderCenter();}catch(error){report(error.message,true);body.replaceChildren(button('Tentar novamente',refreshCenter));}finally{if(epoch===centerEpoch)body.removeAttribute('aria-busy');}}
+async function refreshCenter(){
+ const epoch=++centerEpoch, current=()=>epoch===centerEpoch&&center?.open;
+ if(routingArchive){
+  body.replaceChildren();
+  rules=[];
+  routingDestinations=[];
+  routingAvailable=false;
+ }
+ body.setAttribute('aria-busy','true');
+ try{
+  await loadPipelineCatalog();
+  if(!current())return;
+  if(!canManageRouting&&!routingArchive){
+   currentTab='pipelines';
+   center.querySelector('[data-tab="pipelines"]')?.setAttribute('aria-pressed','true');
+   center.querySelector('[data-tab="routing"]')?.remove();
+  }
+  if(currentTab==='routing'){
+   const data=await api('/pipeline-routing');
+   if(!current())return;
+   rules=Array.isArray(data)?data:data.rules||[];
+   routingAvailable=data.archived===true;
+   routingDestinations=routingAvailable?data.destinations||[]:[];
+   rulesDirty=false;
+  }
+  renderCenter();
+ }catch(error){
+  if(current()){report(error.message,true);body.replaceChildren(button('Tentar novamente',refreshCenter));}
+ }finally{if(current())body.removeAttribute('aria-busy');}
+}
 export async function openPipelineCenter(tab='pipelines'){
  if(!can('pipeline.manage'))return;
  if(center?.open){center.focus();return;}
  currentTab=tab==='routing'&&(can('tracking.view')||can('tracking.manage'))?'routing':'pipelines';
  center=dialog('Uma operação, vários caminhos.','Organize suas áreas comerciais e encaminhe cada nova oportunidade para o funil certo.',()=>!rulesDirty||confirm('Descartar as alterações nas regras?'));center.classList.add('pc-center');
  const tabs=make('div',undefined,'pc-tabs');for(const [id,label]of [['pipelines','Meus funis'],['routing','Regras de entrada']]){if(id==='routing'&&!can('tracking.view')&&!can('tracking.manage'))continue;const item=button(label,()=>{if(rulesDirty&&!confirm('Há regras ainda não salvas. Descartar essas alterações?'))return;rulesDirty=false;currentTab=id;for(const other of tabs.children)other.setAttribute('aria-pressed',String(other===item));void refreshCenter();},'pc-tab');item.dataset.tab=id;item.setAttribute('aria-pressed',String(currentTab===id));tabs.append(item);}
- feedback=errorBox();body=make('div',undefined,'pc-center-body');center.append(tabs,feedback,body);center.addEventListener('close',()=>{centerEpoch++;rulesDirty=false;});center.showModal();await refreshCenter();
+ feedback=errorBox();body=make('div',undefined,'pc-center-body');center.append(tabs,feedback,body);center.addEventListener('close',()=>{if(center.open)return;centerEpoch++;rulesDirty=false;rules=[];routingAvailable=false;routingDestinations=[];});center.showModal();await refreshCenter();
 }
 function renderCenter(){body.replaceChildren();report();if(currentTab==='routing')renderRouting();else renderPipelines();}
 function renderPipelines(){
@@ -62,7 +92,36 @@ function stageEditorRow(id,name,outcome){const row=make('div',undefined,'pc-stag
 function editStages(pipeline){const panel=dialog('Etapas de '+pipeline.name,'Organize a sequência comercial. Etapas com histórico são preservadas.');const form=make('form',undefined,'pc-editor-form'),rows=make('div',undefined,'pc-stage-editor');for(const [id,name]of pipeline.stages)rows.append(stageEditorRow(id,name,pipeline.stageDetails?.find(item=>item.id===id)?.outcome));const add=button('+ Adicionar etapa',()=>{if(rows.children.length<40){const row=stageEditorRow(null,'');rows.append(row);row.querySelector('input').focus();}},'pc-text-button');const feedback=errorBox(),actions=rowActions(),save=make('button','Salvar etapas','pc-button pc-primary');save.type='submit';actions.append(button('Cancelar',()=>panel.close()),save);form.append(rows,add,feedback,actions);panel.append(form);form.onsubmit=async event=>{event.preventDefault();save.disabled=true;try{await api('/pipelines/'+encodeURIComponent(pipeline.id)+'/stages','PUT',{stages:[...rows.children].map(row=>({id:row.dataset.stageId||null,name:row.querySelector('input').value.trim(),...(!row.dataset.stageId||row.outcomeKnown||row.querySelector('[data-stage-outcome]').value!==row.outcomeInitial?{outcome:row.querySelector('[data-stage-outcome]').value||null}:{})}))});await loadPipelineCatalog();changed();panel.close();renderPipelinesFresh();report('Etapas atualizadas.');}catch(error){showError(feedback,error.message);}finally{save.disabled=false;}};panel.showModal();}
 const routeFields=[['channel','Canal do lead'],['channelId','Número ou canal de origem'],['emailAccountId','Caixa de e-mail de origem'],['source','Fonte da entrada'],['utm_source','UTM · origem'],['utm_medium','UTM · mídia'],['utm_campaign','UTM · campanha'],['utm_content','UTM · conteúdo'],['utm_term','UTM · termo'],['utm_id','UTM · ID'],['gclid','Google · GCLID'],['gbraid','Google · GBRAID'],['wbraid','Google · WBRAID'],['fbclid','Meta · FBCLID'],['fbc','Meta · FBC'],['fbp','Meta · FBP'],['referrer','Página de referência'],['landing_url','Página de entrada']];
 const routeOperators=[['equals','é igual a'],['contains','contém'],['starts_with','começa com'],['exists','está preenchido']];
+function renderArchivedRouting(){
+ body.append(make('h3','Regras históricas de entrada'),
+  note('A distribuição arquivada está pausada. A simulação usa os destinos do catálogo histórico.'));
+ if(!routingAvailable){
+  body.append(make('p','Nenhum lote de regras foi recuperado para esta empresa.'));
+  return;
+ }
+ if(!rules.length)body.append(make('p','A empresa usava apenas o funil padrão.'));
+ const list=make('div',undefined,'pc-rule-list');
+ for(const rule of rules){
+  const card=make('article',undefined,'pc-rule-card');
+  const pipeline=routingDestinations.find(item=>item.id===rule.pipelineId);
+  const stage=pipeline?.stages.find(([id])=>id===rule.stageId)?.[1]||rule.stageId;
+  card.append(make('h4',rule.name),make('p',rule.enabled?'Ativa na origem':'Desativada na origem'),
+   make('p','Destino histórico: '+(pipeline?.name||rule.pipelineId)+' → '+stage));
+  const conditions=make('ul');
+  for(const condition of rule.conditions){
+   const fieldLabel=routeFields.find(([id])=>id===condition.field)?.[1]||condition.field;
+   const operator=routeOperators.find(([id])=>id===condition.operator)?.[1]||condition.operator;
+   const comparison=[fieldLabel,operator,condition.value].filter(Boolean).join(' ');
+   conditions.append(make('li',comparison+(condition.caseSensitive?' (distingue maiúsculas)':'')));
+  }
+  card.append(conditions);
+  list.append(card);
+ }
+ body.append(list);
+ renderRoutingPreview();
+}
 function renderRouting(){
+ if(routingArchive){renderArchivedRouting();return;}
  const writable=can('pipeline.manage')&&can('tracking.manage');const heading=make('div',undefined,'pc-list-toolbar'),copy=make('div');copy.append(make('h3','Cada origem encontra seu caminho'),make('p','A primeira regra ativa que atender a todas as condições define o funil de entrada.'));heading.append(copy);if(writable)heading.append(button('+ Nova regra',()=>{ruleRows.append(ruleEditor({id:crypto.randomUUID(),name:'Nova regra',enabled:true,pipelineId:defaultId,conditions:[{field:'utm_campaign',operator:'contains',value:''}]}));markRulesDirty();},'pc-button pc-primary'));body.append(heading,note('O roteamento vale para novas entradas. Leads já trabalhados ou transferidos manualmente mantêm o funil definido pela equipe.'));
  if(!writable)body.append(note('Você pode consultar as regras. Alterações exigem as permissões de configurar funis e gerenciar a captura de leads.'));
  const form=make('form',undefined,'pc-routing-form'),ruleRows=make('div',undefined,'pc-rule-list');ruleRows.id='pipeline-rule-list';for(const rule of [...rules].sort((a,b)=>(a.priority||0)-(b.priority||0)))ruleRows.append(ruleEditor(rule));form.append(ruleRows);
@@ -78,8 +137,56 @@ function makeOption(id,name){const option=make('option',name);option.value=id;re
 function emptyRules(){const node=make('div',undefined,'pc-rule-empty');node.append(icon('workflow'),make('h4','Comece pela origem das suas oportunidades'),make('p','Ex.: anúncios com utm_campaign contendo “b2b” entram em Empresas. Outras campanhas podem seguir para Consumidores.'));return node;}
 function readRuleRows(rows){return [...rows.querySelectorAll('.pc-rule-card')].map((card,index)=>({id:card.dataset.ruleId,name:card.querySelector('[data-rule-name]').value.trim(),enabled:card.querySelector('[data-rule-enabled]').checked,priority:index+1,pipelineId:card.querySelector('[data-rule-pipeline]').value,stageId:card.querySelector('[data-rule-stage]').value||null,conditions:[...card.querySelectorAll('.pc-condition-row')].map(row=>({field:row.querySelector('[data-condition-field]').value,...(row.caseSensitive?{caseSensitive:true}:{}),operator:row.querySelector('[data-condition-operator]').value,...(row.querySelector('[data-condition-operator]').value!=='exists'&&{value:row.querySelector('[data-condition-value]').value.trim()})}))}));}
 function renderRoutingPreview(){
- const details=make('details',undefined,'pc-preview');details.append(make('summary','Simular uma nova entrada'));const form=make('form',undefined,'pc-preview-form');const channel=select([['whatsapp','WhatsApp'],['email','E-mail'],['demo','Teste']],'whatsapp'),source=textInput('','Ex.: capture, email, webhook');const controls={};for(const [key]of routeFields)if(!['channel','source'].includes(key))controls[key]=textInput('');
- const grid=make('div',undefined,'pc-preview-grid');grid.append(field('Canal',channel),field('Fonte da entrada',source),field('utm_source',controls.utm_source),field('utm_medium',controls.utm_medium),field('utm_campaign',controls.utm_campaign));const advanced=make('details',undefined,'pc-preview-advanced');advanced.append(make('summary','Outros parâmetros de origem'));const extra=make('div',undefined,'pc-preview-grid');for(const [key,label]of routeFields)if(!['channel','source','utm_source','utm_medium','utm_campaign'].includes(key))extra.append(field(label,controls[key]));advanced.append(extra);
- const feedback=make('p',undefined,'pc-preview-result');feedback.hidden=true;feedback.setAttribute('role','status');const submit=make('button','Simular regras salvas','pc-button');submit.type='submit';form.append(make('p','A simulação usa as regras já salvas e não cria nem movimenta leads.','pc-muted'),grid,advanced,submit,feedback);form.onsubmit=async event=>{event.preventDefault();submit.disabled=true;try{const values=Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,input.value.trim()]).filter(([,value])=>value));const {channelId,emailAccountId,...traffic}=values;const result=await api('/pipeline-routing/preview','POST',{channel:channel.value,source:source.value.trim(),channelId,emailAccountId,traffic});const value=result.result||result;const pipeline=catalog.find(item=>item.id===value.pipelineId);const stage=pipeline?.stages.find(([id])=>id===value.stageId);feedback.textContent='Destino: '+(pipeline?.name||value.pipelineId)+(stage?' → '+stage[1]:'')+(value.ruleId?' · Regra correspondente encontrada.':' · Sem correspondência; usando o funil padrão.');feedback.dataset.error='false';feedback.hidden=false;}catch(error){feedback.textContent=error.message;feedback.dataset.error='true';feedback.hidden=false;}finally{submit.disabled=false;}};details.append(form);body.append(details);
+ const details=make('details',undefined,'pc-preview');
+ details.append(make('summary','Simular uma nova entrada'));
+ const form=make('form',undefined,'pc-preview-form');
+ const channel=select([['whatsapp','WhatsApp'],['email','E-mail'],['demo','Teste']],'whatsapp');
+ channel.setAttribute('aria-label','Canal');
+ const source=textInput('','Ex.: capture, email, webhook');
+ const controls=Object.fromEntries(routeFields.filter(([key])=>!['channel','source'].includes(key)).map(([key])=>[key,textInput('')]));
+ const grid=make('div',undefined,'pc-preview-grid');
+ grid.append(field('Canal',channel),field('Fonte da entrada',source),field('utm_source',controls.utm_source),
+  field('utm_medium',controls.utm_medium),field('utm_campaign',controls.utm_campaign));
+ const advanced=make('details',undefined,'pc-preview-advanced');
+ const extra=make('div',undefined,'pc-preview-grid');
+ for(const [key,label]of routeFields){
+  if(controls[key]&&!['utm_source','utm_medium','utm_campaign'].includes(key))extra.append(field(label,controls[key]));
+ }
+ advanced.append(make('summary','Outros parâmetros de origem'),extra);
+ const feedback=make('p',undefined,'pc-preview-result');
+ feedback.hidden=true;
+ feedback.setAttribute('role','status');
+ const submit=make('button',routingArchive?'Simular regras históricas':'Simular regras salvas','pc-button');
+ submit.type='submit';
+ form.append(make('p','A simulação não cria nem movimenta leads.','pc-muted'),grid,advanced,submit,feedback);
+ const destinations=routingArchive?routingDestinations:catalog;
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const previewEpoch=centerEpoch;
+  const current=()=>previewEpoch===centerEpoch&&center?.open&&feedback.isConnected;
+  submit.disabled=true;
+  try{
+   const values=Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,input.value.trim()]).filter(([,value])=>value));
+   const {channelId,emailAccountId,...traffic}=values;
+   const result=await api('/pipeline-routing/preview','POST',{channel:channel.value,source:source.value.trim(),channelId,emailAccountId,traffic});
+   if(!current())return;
+   const value=result.result||result;
+   const pipeline=destinations.find(item=>item.id===value.pipelineId);
+   const stage=pipeline?.stages.find(([id])=>id===value.stageId);
+   feedback.textContent='Destino: '+(pipeline?.name||value.pipelineId)+(stage?' → '+stage[1]:'')
+    +(value.ruleId?' · Regra correspondente encontrada.':' · Sem correspondência; usando o funil padrão.');
+   feedback.dataset.error='false';
+   feedback.hidden=false;
+  }catch(error){
+   if(current()){feedback.textContent=error.message;feedback.dataset.error='true';feedback.hidden=false;}
+  }finally{submit.disabled=false;}
+ };
+ details.append(form);
+ body.append(details);
 }
 window.openPipelineCenter=openPipelineCenter;
+for(const event of ['crm:permissions-invalidated','crm:permissions-changed']){
+ document.addEventListener(event,()=>{
+  if(routingArchive&&center?.open)center.close();
+ });
+}

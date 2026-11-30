@@ -1825,6 +1825,19 @@
       "priority": 142,
       "passes": true,
       "notes": "Plano 04-81. Três conversas, 51 respostas, um documento. Retomada após 3 respostas em Compose, validação após reinício e revisão independente."
+    },
+    {
+      "id": "QA-16",
+      "title": "Consultar e simular regras históricas de distribuição no PostgreSQL",
+      "description": "Reabrir prioridades, condições e destinos do catálogo recuperado em leitura por empresa.",
+      "acceptanceCriteria": [
+        "Exigir permissões para consulta e simulação e descartar a sessão ao invalidar acesso.",
+        "Preservar a comparação de condições e os nomes de etapa capturados na origem.",
+        "Conferir o restauro e recusar um lote incompleto ou sem chave."
+      ],
+      "priority": 143,
+      "passes": true,
+      "notes": "Plano 05-16. Corte integrado 15, seis provas PostgreSQL, Chromium 1440/390 e revisão independente com 31 testes e três sondagens."
     }
   ]
 }

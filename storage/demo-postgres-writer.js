@@ -40,6 +40,8 @@ import { createInboxMediaRefs, readLegacyMediaReservationIds } from './inbox-med
 import { createInboxScheduleHistory } from './inbox-schedule-history.js';
 import { legacyDemoScheduleHistory } from './demo-legacy-schedules.js';
 import { createPipelineCatalogRepository, operationalPipelineCatalog } from './pipeline-catalog.js';
+import { readArchivedPipelineRules } from './pipeline-rules.js';
+import { choosePipeline } from '../pipeline-routing.js';
 import { createLeadPipelineLinkRepository } from './lead-pipeline-links.js';
 import { withPostgresTransaction, withWorkspaceTransaction } from './postgres.js';
 import { createDurableManualSend } from './durable-manual-send.js';
@@ -417,6 +419,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && (reads.has(path) || path === '/api/board' || /^\/api\/leads\/\d+$/.test(path))) return;
       if (method === 'GET' && /^\/api\/leads\/\d+\/metrics$/.test(path)) return;
       if (method === 'GET' && /^\/api\/pipelines(?:\/[^/]+)?$/.test(path)) return;
+      if (method === 'GET' && path === '/api/pipeline-routing' || method === 'POST' && path === '/api/pipeline-routing/preview') return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
@@ -796,6 +799,26 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             await requireViewer(tx);
             return readOfflineWhatsAppCatalog(tx,keyProvider,workspaceId,options);
           },{readOnlySnapshot:true});
+        },
+        readPipelineRoutingArchive(input, requireViewer) {
+          return withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            await requireViewer(tx);
+            const frozen = await catalogs.readOperationalCatalog(workspaceId, { tx });
+            const rules = await readArchivedPipelineRules(tx, keyProvider, workspaceId, frozen);
+            if (rules === null) {
+              if (input === null) return { rules: [], archived: false, destinations: [] };
+              throw new RequestError(409, 'Esta empresa ainda não tem regras de entrada recuperadas.');
+            }
+            const { pipelines, stages } = frozen.catalog;
+            const destinations = pipelines.map(({ id, name, active, isDefault }) => ({
+              id, name, active, isDefault,
+              stages: stagePairs(stages.filter(stage => stage.pipelineId === id).sort((a, b) => a.position - b.position))
+            }));
+            if (input === null) return { rules, archived: true, destinations };
+            const defaultId = destinations.find(pipeline => pipeline.active && pipeline.isDefault)?.id;
+            if (!defaultId) throw new RequestError(409, 'A distribuição histórica precisa de um funil padrão ativo.');
+            return { result: choosePipeline(rules, input, destinations, defaultId), archived: true };
+          }, { readOnlySnapshot: true });
         },
         readWorkflowArchive(query,requireViewer) {
           return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
@@ -1444,7 +1467,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             pipelines: (catalog?.pipelines ?? []).filter(row => row.active).map(row => {
               const stages = stageDetails(catalog, row.id);
               return { ...row, stages: stagePairs(stages), stageDetails: stages, leadCount: counts.get(row.id) ?? 0 };
-            }), nativeLabels: [], channels: [], defaultChannelId: null, canManageCatalog: false, canManageRouting: false };
+            }), nativeLabels: [], channels: [], defaultChannelId: null, canManageCatalog: false, canManageRouting: false, routingArchive: true };
         },
         durableMedia: Boolean(mediaStore), sending: new Set(), subscribers, publishUpdate,
         importLegacySchedule({ legacyScheduleId, upload, ...command }) {

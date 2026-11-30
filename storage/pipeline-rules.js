@@ -65,7 +65,7 @@ function readRows(tx, workspaceId) {
            pg_catalog.encode(manifest_sha256, 'hex') AS "planSha256", pipeline_id AS "pipelineOrdinal", stage_id AS "stageOrdinal",
            priority::text, enabled, envelope_version AS version, key_id AS "keyId", pg_catalog.encode(nonce, 'hex') AS nonce,
            pg_catalog.encode(tag, 'hex') AS tag, pg_catalog.encode(ciphertext, 'hex') AS ciphertext
-      FROM crm.pipeline_routing_rules WHERE workspace_id = $1 ORDER BY id
+      FROM crm.pipeline_routing_rules WHERE workspace_id = $1 ORDER BY id LIMIT 101
   `, [workspaceId]);
 }
 
@@ -104,6 +104,22 @@ async function openRules(encryption, workspaceId, rows) {
     rules.push(await encryption.open(envelopeContext(workspaceId, row), envelope));
   }
   return rules;
+}
+
+export async function readArchivedPipelineRules(tx, keyProvider, workspaceId, baseline) {
+  const { rows: checkpoints } = await tx.query(`SELECT batch_id::text AS "batchId",
+      pg_catalog.encode(manifest_sha256,'hex') AS digest,record_count AS count
+    FROM crm.import_batches WHERE workspace_id=$1 AND domain=$2 AND batch_number=1 AND transform_version=$3 LIMIT 2`,
+  [workspaceId, domain, transformVersion]);
+  const { rows } = await readRows(tx, workspaceId);
+  if (!checkpoints.length && !rows.length) return null;
+  const [checkpoint] = checkpoints;
+  if (!baseline || checkpoints.length !== 1 || rows.length > 100 || checkpoint.digest !== baseline.planSha256
+    || checkpoint.batchId !== checkedBatchId(workspaceId, checkpoint.digest) || checkpoint.count !== rows.length) throw rulesMismatch();
+  const rules = await withBatchRecordEncryption(keyProvider, encryption => openRules(encryption, workspaceId, rows));
+  const prepared = prepareRules(rules, baseline, checkpoint.batchId, checkpoint.digest);
+  if (!isDeepStrictEqual(rows.map(ruleCoordinates), prepared.map(record => record.row))) throw rulesMismatch();
+  return prepared.map(record => record.data);
 }
 
 /** Repositório offline. O chamador já autorizou o acesso à empresa e ao plano. */

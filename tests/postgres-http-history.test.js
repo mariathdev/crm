@@ -57,6 +57,7 @@ import { withLegacyHistorySnapshot } from '../storage/legacy-history.js';
 import { importLegacyHistory } from '../storage/legacy-history-import.js';
 import { createFilesystemAttachmentStore, createMessageAttachmentRepository } from '../storage/message-attachments.js';
 import { createPipelineCatalogRepository } from '../storage/pipeline-catalog.js';
+import { createPipelineRulesRepository } from '../storage/pipeline-rules.js';
 import { createLeadPipelineLinkRepository } from '../storage/lead-pipeline-links.js';
 import { applyImportBatch } from '../storage/import-batches.js';
 import { legacyContactBatchMetadata } from '../storage/legacy-contact-import.js';
@@ -981,6 +982,17 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const catalogPlanSha256 = legacyPipelinePlanSha256(frozen[0]);
   const planSha256 = legacyInboxPlanSha256(frozen[0], 100);
   await catalog.applyCatalogImport('default', catalogPlanSha256, syntheticCatalog);
+  const routing = [
+    { id: 'campanha-prioritaria', name: 'Campanha sintética prioritária', enabled: true, priority: 1,
+      pipelineId: 'postgres-followup', stageId: 'followup-won',
+      conditions: [{ field: 'utm_campaign', operator: 'equals', value: 'campanha-prioritaria-fixture', caseSensitive: true },
+        { field: 'channel', operator: 'equals', value: 'email', caseSensitive: false }] },
+    { id: 'email-geral', name: 'Canal de e-mail geral', enabled: true, priority: 2,
+      pipelineId: 'postgres-default', stageId: 'pgsql-test-stage',
+      conditions: [{ field: 'channel', operator: 'equals', value: 'email', caseSensitive: false }] }
+  ];
+  await createPipelineRulesRepository({ pool, keyProvider }).applyRulesImport('default', catalogPlanSha256,
+    { catalog: syntheticCatalog, rules: routing });
   const contactName = 'Nome presente somente no PostgreSQL';
   const { id: contactId, ...contact } = await repository.getContact('default', 2);
   const frozenContact = { ...contact, name: contactName, email: frozenEmail };
@@ -1566,7 +1578,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   renameSync(defaultInbox, defaultInbox + '.hold');
   try {
     await withoutLegacyAuth(() => exercisePipelineStageHistory({ dataDirectory, pool, password,
-      leadsOnlyEmail, workspaceId: workspaces[1].id, catalog, catalogPlanSha256, syntheticCatalog }));
+      leadsOnlyEmail, workspaceId: workspaces[1].id, catalog, catalogPlanSha256, syntheticCatalog, routing }));
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
   const blockedPipelineReturn = await runConfiguredRollback(dataDirectory);
   assert.equal(blockedPipelineReturn.code, 1);
@@ -1827,7 +1839,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
-      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites });
+      inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing });
   }
 }
 
@@ -3277,9 +3289,32 @@ async function exerciseArchivedEmailCreation(api,password,{creation,accountId,ad
   }
 }
 
+async function verifyRoutingArchive(api, cookie, expected) {
+  const listing = await api('/api/pipeline-routing', undefined, cookie);
+  assert.equal(listing.status, 200, listing.body);
+  const { rules, archived, destinations } = JSON.parse(listing.body);
+  assert.equal(archived, true);
+  assert.deepEqual(rules, expected);
+  assert.deepEqual(destinations.find(item => item.isDefault).stages, [['pgsql-test-stage', 'Etapa presente somente no PostgreSQL']]);
+  const simulate = data => api('/api/pipeline-routing/preview', data, cookie);
+  const cases = [
+    [{ channel: 'email', traffic: { utm_campaign: 'campanha-prioritaria-fixture' } }, 'postgres-followup', 'followup-won', 'campanha-prioritaria'],
+    [{ channel: 'email', traffic: { utm_campaign: 'CAMPANHA-PRIORITARIA-FIXTURE' } }, 'postgres-default', 'pgsql-test-stage', 'email-geral'],
+    [{ channel: 'demo' }, 'postgres-default', 'pgsql-test-stage', null]
+  ];
+  for (const [input, pipelineId, stageId, ruleId] of cases) {
+    const response = await simulate(input);
+    assert.equal(response.status, 200, response.body);
+    const { result, archived: fromArchive } = JSON.parse(response.body);
+    assert.equal(fromArchive, true);
+    assert.deepEqual([result.pipelineId, result.stageId, result.ruleId], [pipelineId, stageId, ruleId]);
+  }
+  assert.equal((await simulate({ channel: 'demo', traffic: { unexpected: 'indisponível' } })).status, 400);
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -3342,6 +3377,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(signed.status, 200, signed.body);
       await verifyHttpEmailArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, emailArchive);
       await verifyOfflineWhatsAppChannels((path,body,cookie)=>api(path,body,cookie,headers),signed.cookie,emailArchive.whatsapp);
+      await verifyRoutingArchive((path, body, cookie) => api(path, body, cookie, headers), signed.cookie, routing);
       const {id,leadId,name,email}=emailArchive.createdContact;
       const createdMail=await api('/api/email/messages/'+id,undefined,signed.cookie,headers);
       assert.equal(createdMail.status,200,createdMail.body);
@@ -3502,7 +3538,7 @@ async function exerciseDraftConfirmation({ dataDirectory, password, pool, draft 
 }
 
 async function exercisePipelineStageHistory({ dataDirectory, pool, password, leadsOnlyEmail, workspaceId,
-  catalog, catalogPlanSha256, syntheticCatalog }) {
+  catalog, catalogPlanSha256, syntheticCatalog, routing }) {
   const endpoint = '/api/pipelines/postgres-default';
   const updatedName = 'Qualificação revisada no PostgreSQL';
   const next = [{ id: 'pgsql-test-stage', name: updatedName, outcome: 'won' }, { name: 'Aguardando decisão' }];
@@ -3543,6 +3579,16 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     const reordered = await api('/api/pipeline', { stages: [{ id: createdId, name: 'Espera' }, next[0]] }, owner.cookie, {}, 'PUT');
     assert.equal(reordered.status, 200, reordered.body);
     assert.deepEqual(JSON.parse(reordered.body), [[createdId, 'Espera'], ['pgsql-test-stage', updatedName]]);
+    await verifyRoutingArchive(api, owner.cookie, routing);
+    assert.equal((await api('/api/pipeline-routing', undefined, reader.cookie)).status, 403);
+    assert.equal((await api('/api/pipeline-routing/preview', { channel: 'email' }, reader.cookie)).status, 403);
+    const otherSession = await firstAccess(api);
+    const other = await api('/api/accounts/switch', { workspaceId }, otherSession.cookie);
+    assert.equal(other.status, 200, other.body);
+    const noArchive = await api('/api/pipeline-routing', undefined, other.cookie);
+    assert.equal(noArchive.status, 200, noArchive.body);
+    assert.deepEqual(JSON.parse(noArchive.body), { rules: [], archived: false, destinations: [] });
+    assert.equal((await api('/api/pipeline-routing/preview', { channel: 'email' }, other.cookie)).status, 409);
     const move = (cookie, stage) => api('/api/leads/2', { stage }, cookie, {}, 'PATCH');
     assert.equal((await move(reader.cookie, createdId)).status, 403);
     assert.equal((await move(owner.cookie, 'archived-stage')).status, 400);
