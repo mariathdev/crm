@@ -245,6 +245,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_restore_suppressions LIMIT 0');
+    await holder.query('SELECT command_id,command_actor_id FROM crm.inbox_postgres_inbound LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
     await holder.query('SELECT 1 FROM crm.workflow_wait_restore_resumes LIMIT 0');
     const workflowConstraints = await holder.query(`SELECT 1 FROM pg_catalog.pg_constraint
@@ -577,6 +578,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const imapEncryption = createRecordEncryption(keyProvider);
         for (const { id } of workspaces) {
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
+          await authority.verifyNativeInboundProofs(tx,id);
           await authority.verifyRestoredSuppressions(tx,id);
           if(id===suppressionProof?.workspaceId) suppressionApplied=await authority.applyRestoredSuppression(tx,id,suppressionProof);
           const imapProof = await verifyEmailImapRestore(tx, imapEncryption, id);
@@ -2260,9 +2262,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { id: visible.id, status: 'existente' };
           });
         },
-        async receiveDemoContact({ address, name, body }, authorizeActor) {
+        async receiveDemoContact({ address, name, body, commandId }, authorizeActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const actor = await authorizeActor(tx);
+            if(commandId) {
+              const original=await authority.findInboundCommand(tx,workspaceId,commandId,actor.id,{address,name,body});
+              if(original) {
+                const lead=await loadLeadInTransaction(tx,original,{commercial:true,canRead:value=>canAccessLead(actor,value)});
+                if(!lead)throw new RequestError(404,'Contato indisponível para este acesso.');
+                return {actor,lead,contactId:Number(original),replayed:true};
+              }
+            }
             const candidate = await contactAddresses.find(tx, workspaceId, 'demo', address);
             let contactId = candidate;
             let first = !candidate;
@@ -2282,7 +2292,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               createdAt, body, externalId: randomUUID(), direction: 'in',
               metadata: { account: 'demo', channelId: 'demo', receivedKind: nativeDemoContactSource }
             }, { nativeInbound: true });
-            await authority.recordInboundInTransaction(tx, workspaceId, contactId, message.messageId, body);
+            await authority.recordInboundInTransaction(tx, workspaceId, contactId, message.messageId, body, null,
+              commandId ? {commandId,actorId:actor.id,address,name} : null);
             await applyInboxTrigger(tx,contactId,message.messageId,body,first);
             const lead = await loadLeadInTransaction(tx, contactId, { commercial: true, canRead: value => canAccessLead(actor, value) });
             return { actor, contactId: Number(contactId), lead };

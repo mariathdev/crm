@@ -1354,13 +1354,17 @@ const server=createServer(async(request,response)=>{
           || (data.channelId !== undefined && data.channelId !== 'demo')) {
           throw new RequestError(400, 'Informe endereço, nome e mensagem para o canal de demonstração.');
         }
-        const result = await runtime.receiveDemoContact({ address, name, body }, async tx => {
+        const keys=request.headersDistinct['idempotency-key'];
+        if(keys && (keys.length!==1 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(keys[0]))) {
+          throw new RequestError(400,'Informe uma chave válida para a entrada da conversa.');
+        }
+        const result = await runtime.receiveDemoContact({ address, name, body, commandId:keys?.[0] }, async tx => {
           const member = await currentMember(request, tx);
           enforceRoutePermissions({ user: member, path, method, params });
           return member;
         });
-        publishUpdate();
-        return json(response, 201, result.lead ? visibleLead(result.actor, result.lead) : { id: result.contactId });
+        if(!result.replayed)publishUpdate();
+        return json(response, result.replayed ? 200 : 201, result.lead ? visibleLead(result.actor, result.lead) : { id: result.contactId });
       }
       const lead = crm.receive({
         channel: 'demo', address, name: requiredText(data.name, 100),

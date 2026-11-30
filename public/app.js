@@ -89,6 +89,10 @@ async function postSend(type, path, data, content, attachment) {
   return result;
 }
 
+function resetChatCommands() {
+  for(const type of sendCommands.keys()) if(type!=='demo-inbound')sendCommands.delete(type);
+}
+
 function make(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
@@ -425,7 +429,7 @@ async function showLead(id) {
     return;
   }
   stopChatRecording();
-  sendCommands.clear();
+  resetChatCommands();
   document.dispatchEvent(new CustomEvent('crm:lead-closed'));
   selectedId = id;
   if(replyChannelLead!==id){selectedReplyChannel='';replyChannelLead=id;}
@@ -461,7 +465,7 @@ async function showLead(id) {
 
 function closeChat() {
   stopChatRecording();
-  sendCommands.clear();
+  resetChatCommands();
   setAttachmentDraft();
   selectedId = undefined;
   currentLead = undefined;
@@ -633,13 +637,21 @@ byId('demo-form').onsubmit = async event => {
   const button = form.querySelector('button[type=submit]');
   button.disabled = true;
   report(demo);
+  const member = window.crmAccess?.user() ?? window.crmSessionUser?.();
+  const sameMember = () => {
+    const current = window.crmAccess?.user() ?? window.crmSessionUser?.();
+    return current?.id === member?.id && current?.workspaceId === member?.workspaceId;
+  };
   try {
-    const lead = await api('/demo/inbound', 'POST', Object.fromEntries(new FormData(form)));
+    const input = Object.fromEntries(new FormData(form));
+    const signature=[String(input.address).trim().toLowerCase(),String(input.name).trim(),String(input.body).trim()];
+    const lead = await postSend('demo-inbound','/demo/inbound',input,signature);
+    if (!demo.open || !sameMember()) return;
     demo.close();
     await refreshBoard();
-    await showLead(lead.id);
+    if (sameMember()) await showLead(lead.id);
   } catch (error) {
-    report(demo.open ? demo : conversation.hidden ? null : conversation, error);
+    if (demo.open && sameMember()) report(demo,error);
   } finally {
     button.disabled = false;
   }
@@ -1179,6 +1191,8 @@ for (const event of ['crm:lead-closed','crm:workspace-open']) {
 }
 document.addEventListener('crm:permissions-changed', () => {
   quickReplyAudience++;
+  sendCommands.delete('demo-inbound');
+  if(demo.open)demo.close();
   pendingQuickReply = undefined;
   if (quickDialog.open) quickDialog.close();
   if (saveDraftDialog.open) saveDraftDialog.close();

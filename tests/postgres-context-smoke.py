@@ -216,7 +216,27 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("A cópia aceitou perder as intenções vinculadas ao primeiro ganho.")
         print("Conversões PostgreSQL: cópia preservou oito intenções, seis decisões e pausou a reserva pendente.", flush=True)
 
+    def copy_inbound_without_command():
+        damaged = "crm_auth_without_inbound_command"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {damaged} TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {damaged} FROM PUBLIC, crm_runtime")
+        stripped = run(*psql, "-d", damaged, "-qAt", "-c", """
+          WITH changed AS (
+            UPDATE crm.inbox_postgres_inbound SET command_id=NULL,command_actor_id=NULL
+            WHERE (workspace_id,message_id)=(
+              SELECT inbound.workspace_id,inbound.message_id FROM crm.inbox_postgres_inbound inbound
+              JOIN crm.operation_workflow_local_runs receipt ON receipt.workspace_id=inbound.workspace_id
+                AND receipt.inbound_message_id=inbound.message_id
+              WHERE inbound.command_id IS NOT NULL ORDER BY inbound.message_id LIMIT 1
+            ) RETURNING 1
+          ) SELECT count(*) FROM changed
+        """, stdout=subprocess.PIPE, text=True).stdout.strip()
+        if stripped != "1":
+            raise RuntimeError("A fixture precisa de um comprovante nativo com chave de entrada.")
+        run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {damaged} TO crm_runtime")
+
     def copy_auth_before_recovery():
+        copy_inbound_without_command()
         target = "crm_auth_before_recovery"
         run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture ALLOW_CONNECTIONS false")
         run(*psql, "-d", "postgres", "-c",
@@ -389,12 +409,13 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
     def verify_workflow_inbox_copy(database="crm_auth_before_recovery"):
         totals = run(*psql, "-d", database, "-qAt", "-c", """
           SET ROLE crm_backup;
-          SELECT count(*),count(DISTINCT run.workspace_id),count(DISTINCT run.workflow_id)
+          SELECT count(*),count(DISTINCT run.workspace_id),count(DISTINCT run.workflow_id),
+            count(source.command_id) FILTER (WHERE source.command_actor_id='owner')
           FROM crm.operation_workflow_local_runs run
           JOIN crm.inbox_postgres_inbound source ON source.workspace_id=run.workspace_id
             AND source.message_id=run.inbound_message_id AND source.contact_id=run.contact_id
         """, stdout=subprocess.PIPE, text=True).stdout.strip()
-        if totals != "3|1|2":
+        if totals != "3|1|2|2":
             raise RuntimeError("A cópia da automação perdeu entradas ou misturou empresas.")
         change = """
           WITH target AS (

@@ -153,6 +153,7 @@ O [ensaio de oposição posterior ao backup](phases/07-operacao/07-25-SUMMARY.md
 
 O [dossiê da homologação PostgreSQL](phases/08-lancamento/08-07-SUMMARY.md) identifica a revisão publicada e reúne as evidências de publicação, isolamento e recuperação para a avaliação independente.
 A [atualização da homologação na VPS](phases/08-lancamento/08-11-SUMMARY.md) registra a imagem aprovada, a transação das migrações e as sondas de borda.
+O [ensaio de publicação no esquema 132](phases/08-lancamento/08-12-SUMMARY.md) registra a atualização de inbox e restauro na mesma VPS.
 
 ## Dependências que afetam o calendário
 

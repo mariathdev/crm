@@ -1641,6 +1641,7 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
     endpoint = urlsplit(origin)
     path = '/workflow-events/' + connection_id
     recipient_mail = 'workflow-actor@example.test'
+    recipient_password=secrets.token_urlsafe(24)
     with TemporaryDirectory(prefix='crm-workflow-actor-') as temporary, invitation_relay(Path(temporary)) as (sink, ca):
         with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1],ca)):
             workspace = api(owner, origin, '/accounts', 201, data={'name':'Gatilho HTTPS local'})['workspace']['id']
@@ -1649,7 +1650,7 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
                 'email':recipient_mail, 'name':'Ator do gatilho', 'jobRole':'atendente','permissions':['inbox.view']})
             _, invitation = smtp_invitation_payload(sink,origin,recipient_mail)
             with closing(browser.new_context()) as recipient:
-                api(recipient,origin,'/invitations/accept',data={**invitation,'password':secrets.token_urlsafe(24)})
+                api(recipient,origin,'/invitations/accept',data={**invitation,'password':recipient_password})
             delegated = next(member for member in api(owner, origin, '/team')['members'] if member['email']==recipient_mail)
     with crm(directory, backend, origin, postgres=True):
         lead = api(owner, origin, '/demo/inbound', 201,
@@ -1725,17 +1726,29 @@ def check_postgres_workflow_input(browser, origin, directory, backend, owner, ce
         api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
     profile.unlink()
     print('Entrada HTTPS PostgreSQL: assinatura, escopo, concorrência, reinício e revogação verificados.')
-    return workspace, delegated
+    return workspace, delegated, recipient_password
 
 
 def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input_scope):
     effects = {'first':'WORKFLOW_INBOX_FIRST_SYNTHETIC', 'keyword':'WORKFLOW_INBOX_KEYWORD_SYNTHETIC'}
     flows = []
-    workspace, delegated = input_scope
+    workspace, delegated, recipient_password = input_scope
     member_path = '/team/'+delegated['id']
     rights = delegated['permissions'] + ['automations.manage','inbox.reply','leads.view_all']
     with crm(directory,backend,origin,postgres=True):
         api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        revoked_key=str(uuid4())
+        revoked_input={'address':'inbox-replay-revoked','name':'Estudo de acesso','body':'Entrada privada'}
+        password_login={'email':delegated['email'],'password':recipient_password,'workspaceId':workspace}
+        api(owner,origin,member_path,method='PATCH',data={'permissions':delegated['permissions']+['leads.create']})
+        with closing(owner.browser.new_context()) as recipient:
+            api(recipient,origin,'/auth/login',data=password_login)
+            api(recipient,origin,'/demo/inbound',201,data=revoked_input,command_id=revoked_key)
+        api(owner,origin,'/demo/inbound',409,data=revoked_input,command_id=revoked_key)
+        api(owner,origin,member_path,method='PATCH',data={'permissions':delegated['permissions']})
+        with closing(owner.browser.new_context()) as recipient:
+            api(recipient,origin,'/auth/login',data=password_login)
+            api(recipient,origin,'/demo/inbound',403,data=revoked_input,command_id=revoked_key)
         api(owner,origin,member_path,method='PATCH',data={'permissions':rights})
         for kind,text in effects.items():
             trigger = {'type':kind, **({'keyword':'Olá'} if kind=='keyword' else {})}
@@ -1750,8 +1763,9 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
     with os.fdopen(descriptor,'w',encoding='utf-8') as validation:
         json.dump({'workspaceId':workspace,'actorId':delegated['id'],'flows':flows},validation)
 
-    def capture(address,body):
-        return api(owner,origin,'/demo/inbound',201,data={'address':address,'name':'Conversa de teste','body':body})['id']
+    def capture(address,body,*,status=201,key=None):
+        return api(owner,origin,'/demo/inbound',status,command_id=key,
+                   data={'address':address,'name':'Conversa de teste','body':body})['id']
 
     def history(contact):
         return api(owner,origin,'/leads/'+str(contact))['messages']
@@ -1759,15 +1773,58 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
     def applied(contact):
         return [row['body'] for row in history(contact) if row.get('direction')=='out' and row.get('body') in effects.values()]
 
-    with crm(directory,backend,origin,postgres=True,workflow_inbox_profile=profile):
-        keyword = capture('inbox-keyword-test','Olá')
+    keyword_key=str(uuid4())
+    with crm(directory,backend,origin,postgres=True,workflow_inbox_profile=profile), closing(owner.new_page()) as page:
+        page.set_viewport_size({'width':390,'height':844})
+        page.goto(origin+'/',wait_until='commit')
+        page.locator('html[data-access-ready=true]').wait_for(state='attached')
+        results=page.evaluate("""async ({ key }) => await Promise.all([0,1].map(async () => {
+          const response = await fetch('/api/demo/inbound', {
+            method:'POST', headers:{'Content-Type':'application/json','Idempotency-Key':key},
+            body:JSON.stringify({address:'inbox-keyword-test',name:'Conversa de teste',body:'Ola\u0301'})
+          });
+          return {status:response.status,id:(await response.json()).id};
+        }))""",{'key':keyword_key})
+        assert sorted(item['status'] for item in results)==[200,201]
+        assert results[0]['id']==results[1]['id']
+        keyword=results[0]['id']
         assert applied(keyword)==[effects['keyword']]
+        assert sum(row.get('direction')=='in' for row in history(keyword))==1
+        api(owner,origin,'/demo/inbound',409,command_id=keyword_key,
+            data={'address':'inbox-keyword-test','name':'Conversa de teste','body':'Troca de corpo'})
         assert capture('inbox-keyword-test','Outra mensagem')==keyword
         assert applied(keyword)==[effects['keyword']]
         assert capture('inbox-keyword-test','OLÁ')==keyword
         assert applied(keyword)==[effects['keyword']]*2
-        first = capture('inbox-first-test','Entrada que inicia a automação')
-        assert applied(first)==[effects['first']]
+        simulated_path=origin+'/api/demo/inbound'
+        requests=[]
+        def without_receipt(route):
+            command=route.request.headers.get('idempotency-key')
+            accepted=api(owner,origin,'/demo/inbound',201,data=route.request.post_data_json,command_id=command)
+            requests.append((command,accepted['id']))
+            route.abort()
+        page.locator('#channel-filter').select_option('demo')
+        page.locator('#demo-button').press('Enter')
+        form=page.locator('#demo-form')
+        form.locator('[name=name]').fill('Conversa de teste')
+        form.locator('[name=address]').fill('inbox-first-test')
+        form.locator('[name=body]').fill('Entrada que inicia a automação')
+        submit=form.get_by_role('button',name='Simular recebimento')
+        page.route(simulated_path,without_receipt,times=1)
+        submit.press('Enter')
+        expect(form.get_by_role('alert')).to_be_visible()
+        assert len(requests)==1 and requests[0][0]
+        page.locator('#demo').get_by_role('button',name='Fechar').press('Enter')
+        page.evaluate('id=>window.crmOpenLead(id)',keyword)
+        page.locator('#channel-filter').select_option('demo')
+        page.locator('#demo-button').press('Enter')
+        form.locator('[name=address]').fill('  INBOX-FIRST-TEST ')
+        with page.expect_response(lambda response:response.url==simulated_path) as retried:
+            submit.press('Enter')
+        assert retried.value.status==200 and retried.value.request.headers.get('idempotency-key')==requests[0][0]
+        first=retried.value.json()['id']
+        assert first==requests[0][1] and applied(first)==[effects['first']]
+        expect(page.locator('#demo')).to_be_hidden()
         capture('inbox-first-test','Outra mensagem')
         assert applied(first)==[effects['first']]
 
@@ -1781,7 +1838,9 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
         assert sum(row.get('direction')=='in' for row in history(keyword))==6
 
         api(owner,origin,'/accounts/switch',data={'workspaceId':peer})
-        assert not applied(capture('inbox-keyword-test','Olá'))
+        assert not applied(capture('inbox-keyword-test','Olá',key=keyword_key))
+        api(owner,origin,'/demo/inbound',400,command_id='invalid',
+            data={'address':'inbox-keyword-test','name':'Conversa de teste','body':'Entrada inválida'})
         api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
         admissions = sum(row.get('direction')=='in' for row in history(first))
         api(owner,origin,member_path,method='PATCH',data={'permissions':[right for right in rights if right!='inbox.reply']})
@@ -1796,7 +1855,10 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
         assert applied(first)==[effects['first']]
 
     with crm(directory,backend,origin,postgres=True,workflow_inbox_profile=profile):
+        assert capture('inbox-keyword-test','Olá',status=200,key=keyword_key)==keyword
+        assert capture('inbox-first-test','Entrada que inicia a automação',status=200,key=requests[0][0])==first
         assert applied(first)==[effects['first']] and applied(keyword)==[effects['keyword']]*2
+        assert sum(row.get('direction')=='in' for row in history(keyword))==6
         api(owner,origin,member_path,method='PATCH',data={'permissions':delegated['permissions']})
         api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
     profile.unlink()
@@ -2082,6 +2144,16 @@ while (true) {
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
+def verify_copy_without_inbound_command(directory,environment):
+    with TemporaryDirectory(prefix='crm-without-inbound-command-') as bad_temp:
+        missing=Path(bad_temp)
+        wait_for_fixture_database(write_fixture_database_configuration(directory,missing,'crm_auth_without_inbound_command'))
+        rejected = subprocess.run(['node','server.js','--prepare-restored-auth'],cwd=ROOT,
+                                  env={**environment,'DATA_DIR':str(missing)},capture_output=True,check=False)
+        assert rejected.returncode==1 and rejected.stderr.strip()==b'RECORD_ENVELOPE_INVALID'
+    print('PostgreSQL: a cópia recusou um comprovante sem as coordenadas de repetição.',flush=True)
+
+
 def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
                                   challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
                                   invitation_id, pending_invitations, sink, certificate, imap_link):
@@ -2095,6 +2167,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
         capture.chmod(0o600)
         print('PostgreSQL: autenticação pronta para cópia antes do aceite.', flush=True)
         wait_for_fixture_database(config)
+        verify_copy_without_inbound_command(directory,environment)
         for expected, invitations in ((2, pending_invitations), (0, 0)):
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)

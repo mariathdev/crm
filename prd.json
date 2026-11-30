@@ -2928,8 +2928,34 @@
         "Exercitar a chave no formulário e no restauro."
       ],
       "priority": 227,
+      "passes": true,
+      "notes": "06-23 aceito. Formulário, concorrência, revogação e cópia do comprovante passaram."
+    },
+    {
+      "id": "REL-13",
+      "title": "Promover o esquema PostgreSQL 132 na VPS",
+      "description": "Publicar a imagem aprovada com atualização de inbox e restauro.",
+      "acceptanceCriteria": [
+        "Conferir CI, distribuição e imagem da mesma revisão.",
+        "Validar o backup 130 e a aplicação transacional do esquema 132.",
+        "Confirmar prontidão, borda HTTPS e serviço do site principal."
+      ],
+      "priority": 228,
+      "passes": true,
+      "notes": "Plano 08-12. Revisão 8e3c4e3 com PostgreSQL 132 ativa na VPS, CI 46480886256."
+    },
+    {
+      "id": "PROV-24",
+      "title": "Executar esperas por primeira mensagem e palavra-chave",
+      "description": "Vincular a fila PostgreSQL à entrada que disparou o fluxo.",
+      "acceptanceCriteria": [
+        "Conservar a espera e a entrada quando o processo reinicia.",
+        "Reavaliar perfil e autorização na execução.",
+        "Autenticar e pausar a espera na cópia."
+      ],
+      "priority": 229,
       "passes": false,
-      "notes": "Plano 06-23. Persistência, formulário e provas de repetição em andamento."
+      "notes": "Plano 06-24. Implementação e ensaio da espera sintética em curso."
     }
   ]
 }

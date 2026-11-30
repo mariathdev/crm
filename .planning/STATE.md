@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 219
-  completed_plans: 218
+  total_plans: 221
+  completed_plans: 220
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-23 · deduplicar a admissão HTTP da conversa sintética
+Plan: 06-24 · espera durável disparada pela caixa
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-26, 06-01 a 06-22, 07-01 a 07-25 e 08-01 a 08-11 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-26, 06-01 a 06-23, 07-01 a 07-25 e 08-01 a 08-12 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — Primeira mensagem e palavra-chave passaram com três comprovantes vinculados no PostgreSQL 133.
+Last activity: 2026-11-29 — O esquema 134 confirmou repetição da entrada e recusou a cópia sem coordenadas de autenticação. A VPS continua no 132 aprovado.
 
 ## Próxima sessão
 
@@ -30,7 +30,7 @@ O plano 04-94 preservou as campanhas históricas no PostgreSQL com seus estados 
 
 O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O editor também reutiliza texto da biblioteca. A fase 5 permite conferir a configuração histórica de conversões. A migração 097 preserva a origem e o valor da primeira venda por funil. A ficha mostra o comprovante e as entregas históricas a quem tem acesso ao contato. A fase 6 verificou o download iCalendar de um compromisso PostgreSQL. O arquivo da agenda PostgreSQL segue o período exibido e o acesso ao contato. A migração 098 importa iCalendar em uma transação nativa e preserva o UID. A migração 099 grava e consome convites de equipe com a sessão ou o desafio WebAuthn na mesma transação. O plano 06-07 confirmou STARTTLS, preservou tentativas após reinício e reabriu a cópia cifrada no PostgreSQL. A migração 101 recupera a senha do titular após confirmação SMTP e chave WebAuthn. A migração 102 prepara uma cópia anterior ao aceite e preserva a chave WebAuthn e o histórico dos convites. O próximo recorte grava rascunhos de campanha por empresa e carteira. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. O corte da VPS foi verificado com PostgreSQL e dados sintéticos. A caixa confirmou o STARTTLS sintético. O aceite dos efeitos externos e dos provedores comerciais continua pendente. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
-A homologação externa em `https://crm.followleadz.com.br` roda a revisão 55a71bd na VPS, com PostgreSQL 18.7 no esquema 130, volume próprio, autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
+A homologação externa em `https://crm.followleadz.com.br` roda a revisão 8e3c4e3 na VPS, com PostgreSQL 18.7 no esquema 132, volume próprio, autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
 ## Abrir e reproduzir localmente
 
