@@ -183,3 +183,160 @@ test('renova o QR após desvincular e arquiva apenas a sessão antiga', async ()
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test('closes a managed session if disconnect cancels initialization or the socket throws', async () => {
+  const opened = Promise.withResolvers(), requested = Promise.withResolvers();
+  let releases = 0, made = 0;
+  const credentials = {
+    state: { creds: {}, keys: { get() {}, set() {} } },
+    close() { releases++; return Promise.resolve(); }
+  };
+  const create = (open, makeSocket) => createWhatsApp({
+    sessionStore: { open },
+    sync: () => assert.fail('Unexpected sync'),
+    load: async () => ({
+      DisconnectReason, DEFAULT_CONNECTION_CONFIG, makeSocket,
+      useMultiFileAuthState: () => assert.fail('Unexpected file storage')
+    })
+  });
+  const adapter = create(() => { requested.resolve(); return opened.promise; }, () => { made++; return {}; });
+  const starting = adapter.connect();
+  await requested.promise;
+  const closing = adapter.disconnect();
+  await assert.rejects(adapter.connect(), { code: 'SESSION_BUSY' });
+  opened.resolve(credentials);
+  await assert.rejects(starting, { code: 'CONNECTION_CANCELLED' });
+  await closing;
+  assert.equal(made, 0);
+  assert.equal(releases, 1);
+
+  const failed = create(async () => credentials, () => { throw new Error('local socket failure'); });
+  await assert.rejects(failed.connect(), /local socket failure/);
+  assert.equal(failed.status().state, 'offline');
+  assert.equal(releases, 2);
+
+  let ended = 0, viewed = 0;
+  const partial = create(async () => credentials, () => {
+    viewed++;
+    return { ev: { on: () => { throw new Error('listener refused'); } }, end: () => { ended++; } };
+  });
+  for (let attempt = 0; attempt < 2; attempt++) await assert.rejects(partial.connect(), /listener refused/);
+  assert.equal(ended, 2);
+  assert.equal(viewed, 2);
+  assert.equal(releases, 4);
+});
+
+
+test('stops managed transport while a credential write is still draining and skips stale label lookups', async t => {
+  const started = Promise.withResolvers(), pending = Promise.withResolvers(), ended = Promise.withResolvers();
+  const sockets = [];
+  let authorized = true;
+  const mapping = t.mock.fn(async () => '123@lid');
+  const adapter = createWhatsApp({
+    sessionStore: { async open() {
+      return {
+        state: { creds: {}, keys: { get() {}, set() {} } },
+        async assertCurrent() { if (!authorized) throw new Error('stale-session'); },
+        async saveCreds() { started.resolve(); await pending.promise; },
+        async close() {}
+      };
+    } },
+    sync: () => assert.fail('Unexpected sync'),
+    load: async () => ({
+      DisconnectReason, DEFAULT_CONNECTION_CONFIG,
+      makeSocket() {
+        const socket = { ev: new EventEmitter(),
+          signalRepository: { lidMapping: { getLIDForPN: mapping } },
+          end: () => ended.resolve()
+        };
+        sockets.push(socket);
+        return socket;
+      }
+    })
+  });
+  await adapter.connect();
+  const socket = sockets[0];
+  socket.ev.emit('connection.update', { connection: 'open' });
+  socket.ev.emit('creds.update');
+  await started.promise;
+  authorized = false;
+  await assert.rejects(adapter.changeNativeLabel('5511000000000@s.whatsapp.net', 'label', true), /stale-session/);
+  const stopped = adapter.disconnect();
+  try {
+    await Promise.race([ended.promise, setTimeout(250).then(() => assert.fail('socket waited for PostgreSQL'))]);
+    assert.equal(adapter.status().state, 'offline');
+    assert.equal(mapping.mock.callCount(), 0);
+  } finally {
+    pending.resolve();
+    await stopped;
+  }
+});
+
+
+test('a disconnect triggered while retry is announced cancels the scheduled connection', async () => {
+  const sockets = [];
+  const stopped = Promise.withResolvers();
+  const adapter = createWhatsApp({
+    sessionStore: { async open() {
+      return { state: { creds: {}, keys: { get() {}, set() {} } }, async close() {} };
+    } },
+    onState({ state }) {
+      if (state === 'reconnecting') stopped.resolve(adapter.disconnect());
+    },
+    sync() {},
+    retryDelay: 1,
+    load: async () => ({
+      DisconnectReason, DEFAULT_CONNECTION_CONFIG,
+      makeSocket() {
+        const socket = { ev: new EventEmitter() };
+        sockets.push(socket);
+        return socket;
+      }
+    })
+  });
+  await adapter.connect();
+  sockets[0].ev.emit('connection.update', {
+    connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.restartRequired } } }
+  });
+  await stopped.promise;
+  await setTimeout(20);
+  assert.equal(adapter.status().state, 'offline');
+  assert.equal(sockets.length, 1);
+});
+
+
+test('transport and inbound persistence stop if disconnect wins after the database check', async () => {
+  for (const effect of ['send', 'receive']) {
+    const disconnected = Promise.withResolvers();
+    const socket = new EventEmitter();
+    let sends = 0, received = 0;
+    const adapter = createWhatsApp({
+      sessionStore: { async open() {
+        return {
+          state: { creds: {}, keys: { get() {}, set() {} } },
+          async assertCurrent() {
+            queueMicrotask(() => queueMicrotask(() => disconnected.resolve(adapter.disconnect())));
+          },
+          async close() {}
+        };
+      } },
+      sync() { received++; },
+      load: async () => ({
+        DisconnectReason, DEFAULT_CONNECTION_CONFIG,
+        makeSocket: () => ({ ev: socket, async sendMessage() { sends++; return { key: { id: 'simulated' } }; } })
+      })
+    });
+    await adapter.connect();
+    socket.emit('connection.update', { connection: 'open' });
+    const address = '5511000000000@s.whatsapp.net';
+    if (effect === 'send') await assert.rejects(adapter.send(address, 'test'), /Canal indispon/);
+    else socket.emit('messages.upsert', { type: 'notify', messages: [
+      { key: { id: 'incoming', remoteJid: address }, message: { conversation: 'test' } }
+    ] });
+    await disconnected.promise;
+    assert.equal(adapter.status().state, 'offline');
+    assert.equal(sends, 0);
+    assert.equal(received, 0);
+  }
+});

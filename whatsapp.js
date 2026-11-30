@@ -12,8 +12,14 @@ async function loadBaileys() {
   return { ...baileys, makeSocket: baileys.default, renderQr: value => qrCode.toDataURL(value, { width: 320, margin: 4 }) };
 }
 
-export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onState, load = loadBaileys, retryDelay = 1500 }) {
+export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wantsMedia, onState, load = loadBaileys, retryDelay = 1500 }) {
+  if (sessionStore && (authDir || typeof sessionStore.open !== 'function')) {
+    throw new TypeError('Informe apenas um armazenamento para a sessão do WhatsApp.');
+  }
   let socket;
+  let activeSession;
+  let savedSession = false;
+  let stopping;
   let starting;
   let retryTimer;
   let retries = 0;
@@ -30,17 +36,37 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
     if (version !== lifecycle) throw Object.assign(new Error('A conexão foi interrompida.'), { code: 'CONNECTION_CANCELLED' });
   }
 
-  const hasSavedSession = () => existsSync(join(authDir, 'creds.json'));
+  const hasSavedSession = () => sessionStore ? savedSession : existsSync(join(authDir, 'creds.json'));
+  const sessionUnavailable = 'A sessão do WhatsApp perdeu o armazenamento autorizado.';
+
+  function failSession(connection) {
+    if (connection && socket === connection) void disconnect(sessionUnavailable);
+  }
+
+  async function assertCurrentSocket(connection) {
+    const session = activeSession;
+    if (!session || socket !== connection) throw new Error(sessionUnavailable);
+    try { await session.assertCurrent(); }
+    catch (error) {
+      failSession(connection);
+      throw error;
+    }
+    if (socket !== connection || activeSession !== session) throw new Error(sessionUnavailable);
+  }
+
+  function assertOnline(connection) {
+    if (socket !== connection || status.state !== 'online') throw new Error('Canal indisponível');
+  }
 
   function connect({ fresh = false } = {}) {
+    if (stopping) return Promise.reject(Object.assign(new Error('A conexão está sendo encerrada.'), { code: 'SESSION_BUSY' }));
     if (fresh && (starting || socket || retryTimer)) {
       return Promise.reject(Object.assign(new Error('Há uma conexão em andamento.'), { code: 'SESSION_BUSY' }));
     }
     if (starting) return starting;
     if (socket || retryTimer) return Promise.resolve();
     const version = ++lifecycle;
-    setStatus({ state: 'connecting' });
-    starting = start(fresh, version).catch(error => {
+    starting = Promise.resolve().then(() => start(fresh, version)).catch(error => {
       if (version !== lifecycle) throw error;
       setStatus({
         state: 'offline',
@@ -50,36 +76,74 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
       });
       throw error;
     }).finally(() => { starting = undefined; });
+    setStatus({ state: 'connecting' });
     return starting;
   }
 
   async function start(fresh, version) {
+    assertLifecycle(version);
     if (fresh) {
-      try {
-        await rename(authDir, authDir + '-anterior-' + randomUUID());
-      } catch (error) {
-        if (error.code !== 'ENOENT') {
-          throw Object.assign(new Error('Falha ao arquivar a sessão.'), { code: 'SESSION_ARCHIVE_FAILED' });
+      if (!sessionStore) {
+        try {
+          await rename(authDir, authDir + '-anterior-' + randomUUID());
+        } catch (error) {
+          if (error.code !== 'ENOENT') {
+            throw Object.assign(new Error('Falha ao arquivar a sessão.'), { code: 'SESSION_ARCHIVE_FAILED' });
+          }
         }
       }
       retries = 0;
       history = { state: 'waiting' };
     }
-    const { makeSocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, renderQr } = await load();
+    const loaded = await load();
     assertLifecycle(version);
-    await mkdir(authDir, { recursive: true, mode: 0o700 });
-    assertLifecycle(version);
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
-    assertLifecycle(version);
-    const labelMarker = join(authDir, 'native-labels-v1');
-    const rebuildLabels = Boolean(onNativeLabel && state.creds.myAppStateKeyId && state.keys && !existsSync(labelMarker));
-    if (rebuildLabels) {
-      // Previous Inbox versions consumed app-state updates without keeping labels.
-      await state.keys.set({ 'app-state-sync-version': { regular: null } });
+    let managedSession, credentials;
+    try {
+      if (sessionStore) {
+        managedSession = await sessionStore.open({ fresh });
+        credentials = managedSession;
+        savedSession = Boolean(credentials.state.creds.registered || credentials.state.creds.me?.id);
+      } else {
+        await mkdir(authDir, { recursive: true, mode: 0o700 });
+        assertLifecycle(version);
+        credentials = await loaded.useMultiFileAuthState(authDir);
+      }
       assertLifecycle(version);
+      const marker = sessionStore ? null : join(authDir, 'native-labels-v1');
+      const { state } = credentials;
+      const rebuild = Boolean(marker && onNativeLabel && state.creds.myAppStateKeyId && state.keys && !existsSync(marker));
+      if (rebuild) {
+        // Previous Inbox versions consumed app-state updates without keeping labels.
+        await state.keys.set({ 'app-state-sync-version': { regular: null } });
+        assertLifecycle(version);
+      }
+      attachSocket(loaded, credentials, managedSession, version, marker, rebuild);
+    } catch (error) {
+      const failed = socket;
+      socket = undefined;
+      activeSession = undefined;
+      try { await failed?.end?.(new Error('Falha ao configurar o canal.')); }
+      catch { /* The partially configured transport can already be closed. */ }
+      await managedSession?.close().catch(() => {});
+      throw error;
     }
-    const connection = makeSocket({
-      auth: state,
+  }
+
+  function attachSocket({ makeSocket, DisconnectReason, DEFAULT_CONNECTION_CONFIG, renderQr }, { state, saveCreds },
+    managedSession, version, labelMarker, rebuildLabels) {
+    // The library receives the same store contract, including fail-closed key operations.
+    let connection;
+    const keyOperation = operation => async (...args) => {
+      try { return await operation(...args); }
+      catch (error) {
+        failSession(connection);
+        throw error;
+      }
+    };
+    const auth = managedSession ? { creds: state.creds,
+      keys: { get: keyOperation(state.keys.get), set: keyOperation(state.keys.set) } } : state;
+    connection = makeSocket({
+      auth,
       connectTimeoutMs: 12000,
       // The Web profile avoids the 428 seen with Desktop during QR registration.
       browser: Browsers.macOS('Chrome'),
@@ -89,6 +153,7 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
       logger: DEFAULT_CONNECTION_CONFIG.logger.child({}, { level: 'silent' })
     });
     socket = connection;
+    activeSession = managedSession;
     let qrVersion = 0;
     let closing = false;
     let credentialWrites = Promise.resolve();
@@ -96,8 +161,12 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
 
     connection.ev.on('creds.update', () => {
       if (socket !== connection || closing) return;
-      credentialWrites = credentialWrites.then(() => saveCreds()).catch(() => {
+      credentialWrites = credentialWrites.then(async () => {
+        await saveCreds();
+        if (managedSession) savedSession = Boolean(state.creds.registered || state.creds.me?.id);
+      }).catch(() => {
         console.error('Falha ao persistir credenciais do WhatsApp.');
+        if (managedSession) failSession(connection);
       });
     });
 
@@ -125,6 +194,12 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
         setStatus({ state: 'connecting' });
         await credentialWrites;
         if (socket !== connection || version !== lifecycle) return;
+        if (managedSession) {
+          try { await managedSession.close(); }
+          catch { failSession(connection); return; }
+          if (socket !== connection || version !== lifecycle) return;
+          activeSession = undefined;
+        }
         socket = undefined;
         const error = lastDisconnect?.error;
         const value = Number(error?.output?.statusCode);
@@ -132,12 +207,12 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
         const temporary = [DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.unavailableService].includes(code);
         if ((code === DisconnectReason.restartRequired || ((state.creds.me?.id || state.creds.registered) && temporary)) && retries < 3) {
           retries++;
-          setStatus({ state: 'reconnecting' });
           retryTimer = setTimeout(() => {
             retryTimer = undefined;
-            void connect().catch(() => {});
+            if (version === lifecycle) void connect().catch(() => {});
           }, retryDelay * retries);
           retryTimer.unref();
+          setStatus({ state: 'reconnecting' });
           return;
         }
         retries = 0;
@@ -179,15 +254,25 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
       }
     });
 
+    function syncFailed(error) {
+      console.error('Falha ao salvar dados do WhatsApp.', error.code ?? '');
+      if (socket === connection && !closing) history = { state: 'error' };
+      return false;
+    }
+
     function persist(events) {
+      if (!events.length) return managedSession ? Promise.resolve(true) : true;
+      const account = directAddress(connection.user?.id ?? state.creds.me?.id);
+      if (managedSession) return (async () => {
+        await assertCurrentSocket(connection);
+        if (socket !== connection || closing) return false;
+        await sync(events, account);
+        return socket === connection && !closing;
+      })().catch(syncFailed);
       try {
-        if (events.length) sync(events, directAddress(connection.user?.id ?? state.creds.me?.id));
+        sync(events, account);
         return true;
-      } catch (error) {
-        console.error('Falha ao salvar dados do WhatsApp.', error.code ?? '');
-        history = { state: 'error' };
-        return false;
-      }
+      } catch (error) { return syncFailed(error); }
     }
 
     const identities = new Map();
@@ -259,9 +344,14 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
         return [{ channel: 'whatsapp', address, ...identities.get(address) }];
       });
       const entries = messages.map(message => normalize(message, false)).filter(Boolean);
-      if (persist([...conversations, ...entries, ...names]) && (conversations.length || entries.length)) {
-        history = progress === 100 ? { state: 'received' } : { state: 'receiving', progress };
-      }
+      const saved = persist([...conversations, ...entries, ...names]);
+      const updateHistory = result => {
+        if (result && (conversations.length || entries.length) && socket === connection && !closing) {
+          history = progress === 100 ? { state: 'received' } : { state: 'receiving', progress };
+        }
+      };
+      if (managedSession) void saved.then(updateHistory);
+      else updateHistory(saved);
     });
     connection.ev.on('messaging-history.status', ({ status: phase, syncType }) => {
       if (socket !== connection || closing || history.state === 'error') return;
@@ -270,6 +360,13 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
     function publishLabel(change) {
       const account = directAddress(connection.user?.id ?? state.creds.me?.id);
       if (!account || socket !== connection || closing || !onNativeLabel) return;
+      if (managedSession) {
+        void (async () => {
+          await assertCurrentSocket(connection);
+          if (socket === connection && !closing) await onNativeLabel(account, change);
+        })().catch(() => console.warn('Não foi possível registrar a etiqueta nativa.'));
+        return;
+      }
       try { onNativeLabel(account, change); }
       catch { console.warn('Não foi possível registrar a etiqueta nativa.'); }
     }
@@ -288,7 +385,10 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
       publishLabel({ kind: 'association', address, alternate, id, active });
       if (!alternate) {
         const mapping = connection.signalRepository?.lidMapping;
-        const result = address.endsWith('@lid') ? mapping?.getPNForLID(address) : mapping?.getLIDForPN(address);
+        const resolve = () => address.endsWith('@lid') ? mapping?.getPNForLID(address) : mapping?.getLIDForPN(address);
+        const result = managedSession
+          ? assertCurrentSocket(connection).then(() => socket !== connection || closing ? undefined : resolve())
+          : resolve();
         void result?.then(value => {
           const resolved = oppositeAddress(address, directAddress(value));
           if (resolved && socket === connection && !closing) {
@@ -313,27 +413,45 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
           if (event.direction === 'in') {
             const content = normalizeMessageContent(message.message);
             if (content?.imageMessage || content?.videoMessage || content?.documentMessage || content?.audioMessage) {
+              if (managedSession) await assertCurrentSocket(connection);
+              if (socket !== connection || closing) return;
               try { event.media = await downloadIncoming(content); }
               catch { event.mediaUnavailable = true; }
             }
           }
-          if (socket === connection && !closing) persist([event]);
+          if (socket === connection && !closing) {
+            const saved = persist([event]);
+            if (managedSession) await saved;
+          }
         }
       }).catch(() => console.warn('Falha ao processar mensagem recebida.'));
     });
   }
 
-  async function disconnect() {
+  function disconnect(detail = 'Canal pausado. A sessão salva foi preservada.') {
+    if (stopping) return stopping;
     lifecycle++;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
     retries = 0;
-    const connection = socket;
+    const connection = socket, session = activeSession;
     socket = undefined;
-    setStatus({ state: 'offline', detail: 'Canal pausado. A sessão salva foi preservada.' });
-    await drainCredentials().catch(() => {});
-    try { if (typeof connection?.end === 'function') await connection.end(new Error('Canal pausado pelo usuário.')); }
-    catch { /* Closing a socket must preserve the saved session even if transport is already closed. */ }
-    if (starting) await starting.catch(() => {});
+    activeSession = undefined;
+    async function closeSocket() {
+      try { if (typeof connection?.end === 'function') await connection.end(new Error('Canal pausado pelo usuário.')); }
+      catch { /* Closing a socket must preserve the saved session even if transport is already closed. */ }
+    }
+    stopping = Promise.resolve().then(async () => {
+      if (session) await Promise.all([closeSocket(), drainCredentials().catch(() => {})]);
+      else {
+        await drainCredentials().catch(() => {});
+        await closeSocket();
+      }
+      try { await session?.close(); }
+      catch { console.warn('Falha ao liberar a sessão do WhatsApp.'); }
+      if (starting) await starting.catch(() => {});
+    }).finally(() => { stopping = undefined; });
+    setStatus({ state: 'offline', detail });
+    return stopping;
   }
 
   return {
@@ -344,8 +462,14 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
     async changeNativeLabel(address, id, active) {
       if (status.state !== 'online' || !socket || !isDirectAddress(address)) throw new Error('Canal indisponível');
       const connection = socket;
-      const mapped = address.endsWith('@lid') ? address : await connection.signalRepository?.lidMapping?.getLIDForPN(address);
-      if (socket !== connection || status.state !== 'online') throw new Error('Canal indisponível');
+      if (sessionStore) {
+        await assertCurrentSocket(connection);
+        assertOnline(connection);
+      }
+      const usesMapping = !address.endsWith('@lid');
+      const mapped = usesMapping ? await connection.signalRepository?.lidMapping?.getLIDForPN(address) : address;
+      if (sessionStore && usesMapping) await assertCurrentSocket(connection);
+      assertOnline(connection);
       const jid = directAddress(mapped) ?? address;
       if (active) await connection.addChatLabel(jid, id);
       else await connection.removeChatLabel(jid, id);
@@ -356,6 +480,10 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
         throw new Error('Canal indisponível');
       }
       const connection = socket;
+      if (sessionStore) {
+        await assertCurrentSocket(connection);
+        assertOnline(connection);
+      }
       if (menu && typeof connection.relayMessage === 'function' && connection.user?.id) {
         const listMessage = {
           description: menu.prompt, buttonText: 'Ver opções',
@@ -376,7 +504,7 @@ export function createWhatsApp({ authDir, sync, onNativeLabel, wantsMedia, onSta
         else if (kind === 'document') message = { document: media, mimetype: mime, fileName: name, caption: body };
         else message = { [kind]: media, mimetype: mime, caption: body };
       }
-      const sent = await socket.sendMessage(address, message);
+      const sent = await connection.sendMessage(address, message);
       if (!sent?.key?.id) throw new Error('Envio sem confirmação do adaptador');
       return sent.key.id;
     }

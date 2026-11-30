@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DEFAULT_CONNECTION_CONFIG, DisconnectReason } from 'baileys';
+import { createWhatsApp } from '../whatsapp.js';
 import test from 'node:test';
 import pg from 'pg';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
@@ -164,4 +167,73 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
   await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', tx => restored.pauseRestored(tx, 'default')),
     { code: 'RECORD_ENVELOPE_INVALID' });
   assert.ok((await readFence()).ownerId);
+
+  const sockets = [], cleanups = [], deliveries = [];
+  const firstInbound = Promise.withResolvers();
+  const adapter = createWhatsApp({
+    sessionStore: { open: options => restored.open(peer, channelId, options) },
+    retryDelay: 1,
+    sync: events => { deliveries.push(...events); firstInbound.resolve(); },
+    load: async () => ({
+      DisconnectReason, DEFAULT_CONNECTION_CONFIG,
+      useMultiFileAuthState: () => assert.fail('Unexpected file storage'),
+      makeSocket({ auth }) {
+        const socket = { auth, ev: new EventEmitter(),
+          sendMessage: t.mock.fn(async () => ({ key: { id: 'simulated-provider-message' } })),
+          end: () => { cleanups.push(socket); } };
+        sockets.push(socket);
+        return socket;
+      }
+    })
+  });
+  try {
+    await adapter.connect();
+    const connected = sockets[0];
+    assert.deepEqual((await connected.auth.keys.get('session', [firstKeyId]))[firstKeyId], secondKey);
+    connected.auth.creds.registered = true;
+    connected.auth.creds.platform = firstRecord;
+    connected.ev.emit('creds.update');
+    connected.ev.emit('connection.update', {
+      connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.restartRequired } } }
+    });
+    for (let tries = 0; sockets.length !== 2 && tries < 100; tries++) await delay(10);
+    assert.equal(sockets.length, 2);
+    const reconnected = sockets[1];
+    assert.equal(reconnected.auth.creds.platform, firstRecord);
+    assert.equal(reconnected.auth.creds.registered, true);
+    reconnected.ev.emit('connection.update', { connection: 'open' });
+    const simulatedAddress = '5511000000000@s.whatsapp.net';
+    const receive = (socket, id) => socket.ev.emit('messages.upsert', { type: 'notify', messages: [{
+      key: { id, remoteJid: simulatedAddress }, message: { conversation: 'PostgreSQL synthetic' }
+    }] });
+    receive(reconnected, 'accepted-before-pause');
+    await firstInbound.promise;
+    assert.deepEqual(deliveries.map(item => item.externalId), ['accepted-before-pause']);
+    assert.equal(await adapter.send(simulatedAddress, 'intent'), 'simulated-provider-message');
+    await restored.open(peer, channelId);
+    await assert.rejects(adapter.send(simulatedAddress, 'stale intent'), { code: 'WHATSAPP_SESSION_STALE' });
+    await adapter.disconnect();
+    assert.equal(adapter.status().state, 'offline');
+    assert.deepEqual(cleanups, [reconnected]);
+    assert.equal(reconnected.sendMessage.mock.callCount(), 1);
+
+    await adapter.connect();
+    const delayed = sockets[2];
+    delayed.ev.emit('connection.update', { connection: 'open' });
+    await restored.open(peer, channelId);
+    await assert.rejects(delayed.auth.keys.set({ session: { [firstKeyId]: firstKey } }), { code: 'WHATSAPP_SESSION_STALE' });
+    await adapter.disconnect();
+    assert.deepEqual(cleanups, [reconnected, delayed]);
+    assert.equal(delayed.sendMessage.mock.callCount(), 0);
+
+    await adapter.connect();
+    const unauthorized = sockets[3];
+    unauthorized.ev.emit('connection.update', { connection: 'open' });
+    await restored.open(peer, channelId);
+    receive(unauthorized, 'ignored-after-pause');
+    for (let tries = 0; adapter.status().state !== 'offline' && tries < 100; tries++) await delay(10);
+    assert.equal(adapter.status().state, 'offline');
+    await adapter.disconnect();
+    assert.deepEqual(deliveries.map(item => item.externalId), ['accepted-before-pause']);
+  } finally { await adapter.disconnect(); }
 });

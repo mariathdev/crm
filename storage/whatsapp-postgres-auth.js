@@ -203,6 +203,7 @@ export function createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel }
 
     return {
       state: { creds, keys: { get, set } },
+      assertCurrent: () => withCurrent(() => {}),
       async saveCreds() {
         const bytes = serialize(creds);
         try {

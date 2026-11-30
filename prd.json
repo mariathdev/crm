@@ -2486,8 +2486,21 @@
         "Verificar o transporte simulado e as regressões da caracterização histórica."
       ],
       "priority": 193,
+      "passes": true,
+      "notes": "Plano 04-106. Transporte simulado, PostgreSQL, 14 regressões, encerramento concorrente e revisão independente passaram."
+    },
+    {
+      "id": "MIG-105",
+      "title": "Gravar recepção durável de WhatsApp no PostgreSQL",
+      "description": "Guardar a mensagem sintética a partir da autorização atual da sessão e reaproveitar o recibo em reentregas.",
+      "acceptanceCriteria": [
+        "Gravar com a empresa e o número autorizados pela sessão atual.",
+        "Reconhecer a mesma entrega após concorrência, reinício e novo pareamento.",
+        "Preservar o recibo cifrado na cópia e verificar o isolamento."
+      ],
+      "priority": 194,
       "passes": false,
-      "notes": "Plano 04-106 em execução. A rota de pareamento comercial segue suspensa."
+      "notes": "Plano 04-107 em execução. O ensaio usa transporte simulado e texto sintético."
     }
   ]
 }
