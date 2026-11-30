@@ -2967,8 +2967,8 @@
         "Produzir uma saída após a repetição da confirmação."
       ],
       "priority": 230,
-      "passes": false,
-      "notes": "Plano 06-25. Retomada explícita e prova de ordem em implementação."
+      "passes": true,
+      "notes": "Plano 06-25. Ensaio Chromium e cópia PostgreSQL. Somente uma saída, inclusive após confirmações concorrentes; modo manual devolve 409."
     },
     {
       "id": "OPS-29",
@@ -2980,8 +2980,21 @@
         "Verificar leitura concorrente na prévia PostgreSQL."
       ],
       "priority": 231,
+      "passes": true,
+      "notes": "Plano 07-26. Corte integrado, revisão e 120 respostas na prévia 135 verificados."
+    },
+    {
+      "id": "QA-27",
+      "title": "Confirmar uma espera da caixa pelo editor",
+      "description": "Apresentar a espera restaurada na revisão visível ao ator configurado.",
+      "acceptanceCriteria": [
+        "Retomar por teclado a espera correta em tela de 390 px.",
+        "Preservar o modo de consulta e o foco após confirmar.",
+        "Registrar uma saída para a geração confirmada."
+      ],
+      "priority": 232,
       "passes": false,
-      "notes": "Plano 07-26. Corte integrado e revisão aprovados. Falta a carga curta com a alteração na prévia."
+      "notes": "Plano 05-27. Prova Chromium da interface pendente."
     }
   ]
 }

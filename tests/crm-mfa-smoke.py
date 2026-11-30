@@ -1925,6 +1925,86 @@ def check_postgres_workflow_inbox_waits(origin,directory,backend,owner,workspace
     print('Espera da caixa PostgreSQL: reinício, handoff, retirada do perfil e fila para cópia verificados.')
 
 
+def check_postgres_inbox_wait_resume(origin,directory,backend,owner,page,environment,password,workspace,peer):
+    marker='RESTORED_INBOX_WAIT_SYNTHETIC'
+    name='Espera restaurada da caixa'
+    profile=directory/'validation-inbox-resume.json'
+    with crm(directory,backend,origin,postgres=True):
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        flow=api(owner,origin,'/workflows',201,command_id=str(uuid4()),data={
+            'name':name,'trigger':{'type':'first'},'graph':{'start':'pause','nodes':[
+                {'id':'pause','type':'delay','seconds':10,'next':'reply'},
+                {'id':'reply','type':'message','body':marker}]}})['flow']
+    descriptor=os.open(profile,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(descriptor,'w',encoding='utf-8') as validation:
+        json.dump({'workspaceId':workspace,'actorId':'owner','flows':[
+            {'id':flow['id'],'type':'first','version':flow['version']}]},validation)
+    settings={'postgres':True,'workflow_inbox_profile':profile}
+    base='/workflows/'+flow['id']+'/run'
+    with crm(directory,backend,origin,**settings):
+        lead=api(owner,origin,'/demo/inbound',201,command_id=str(uuid4()),data={
+            'address':'inbox-wait-resume','name':'Conversa a retomar','body':'Entrada de validação'})['id']
+        query={'leadId':lead,'version':flow['version']}
+        plain=base+'?'+urlencode(query)
+        inbox=plain+'&inboxWait=1'
+        pending=api(owner,origin,inbox)['receipt']
+        assert pending['waiting'] and 'paused' not in pending
+        assert api(owner,origin,plain)['receipt'] is None
+
+    session=owner.cookies(origin)
+    with TemporaryDirectory(prefix='crm-inbox-wait-resume-') as temporary:
+        restored=Path(temporary)
+        config=write_fixture_database_configuration(directory,restored,'crm_inbox_wait_resume_fixture')
+        print('PostgreSQL: espera da caixa pronta para confirmação na cópia.',flush=True)
+        wait_for_fixture_database(config)
+        result=subprocess.run(['node','server.js','--prepare-restored-auth'],cwd=ROOT,
+                              env={**environment,'DATA_DIR':temporary},capture_output=True,check=True)
+        assert json.loads(result.stdout)['authenticationPrepared'] is True
+        with crm(restored,backend,origin,**settings):
+            owner.clear_cookies()
+            page.goto(origin+'/login?workspace='+workspace,wait_until='domcontentloaded')
+            login_form(page,OWNER,password)
+            confirm=page.get_by_role('button',name='Confirmar chave de acesso')
+            expect(confirm).to_be_focused()
+            confirm.press('Enter')
+            page.wait_for_url(origin+'/')
+            assert api(owner,origin,'/auth/me')['user']['workspaceId']==workspace
+            waiting=api(owner,origin,inbox)['receipt']
+            assert waiting['commandId']==pending['commandId'] and waiting['paused'] and waiting['restoreGeneration']=='1'
+            check={**query,'commandId':waiting['commandId'],'restoreGeneration':waiting['restoreGeneration']}
+            api(owner,origin,base,404,method='PATCH',data=check)
+            api(owner,origin,base,409,method='PATCH',data={**check,'inboxWait':True,'restoreGeneration':'2'})
+            api(owner,origin,'/accounts/switch',data={'workspaceId':peer})
+            api(owner,origin,base,404,method='PATCH',data={**check,'inboxWait':True})
+            api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+            receipts=page.evaluate("""async ({ path, command }) => await Promise.all([0,1].map(async () => {
+              const response=await fetch('/api'+path,{method:'PATCH',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify(command)});
+              return {status:response.status,...await response.json()};
+            }))""",{'path':base,'command':{**check,'inboxWait':True}})
+            assert all(receipt['status']==200 and receipt['resumed'] and receipt['commandId']==waiting['commandId']
+                       for receipt in receipts)
+            assert sorted(receipt['replayed'] for receipt in receipts)==[False,True]
+            deadline=time.monotonic()+15
+            while time.monotonic()<deadline:
+                completed=api(owner,origin,inbox)['receipt']
+                if completed.get('messageId'):
+                    break
+                time.sleep(.1)
+            assert completed.get('messageId')
+            assert [row['id'] for row in api(owner,origin,'/leads/'+str(lead))['messages'] if row['body']==marker]==[completed['messageId']]
+        with crm(restored,backend,origin,**settings):
+            assert api(owner,origin,inbox)['receipt']==completed
+            api(owner,origin,base,409,data=query,command_id=waiting['commandId'])
+            assert api(owner,origin,base,method='PATCH',data={**check,'inboxWait':True})['replayed']
+    owner.clear_cookies()
+    owner.add_cookies(session)
+    with crm(directory,backend,origin,postgres=True):
+        api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
+    profile.unlink()
+    print('PostgreSQL: retomada da caixa confirmou a geração, o vínculo e uma única saída.')
+
+
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
     name = 'Espera recuperada em validação'
     label = 'Retomada confirmada'
@@ -2688,6 +2768,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         input_scope = check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
         check_postgres_workflow_inbox(origin, directory, backend, owner, imap_link[0], input_scope)
         check_postgres_workflow_inbox_waits(origin, directory, backend, owner, input_scope[0])
+        check_postgres_inbox_wait_resume(origin, directory, backend, owner, page, environment, new_password, input_scope[0], imap_link[0])
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link, input_scope[0])
     finally:
         owner.close()

@@ -1258,3 +1258,9 @@ O PostgreSQL 134 cifrou o comprovante da entrada com chave, empresa, ator e impr
 
 2026-11-29 | Fase 6 e JOB-01 | PROV-24 aceito
 O PostgreSQL 135 vinculou a espera e seu resultado à entrada da caixa. A revisão encontrou uma variante nula na FK. A coordenada gerada passou a distinguir a espera manual da de inbox e o preparo autentica todos os pares. O primeiro ensaio teve uma coluna ambígua na consulta SQL e o reteste explicitou a origem. Concluiu uma espera após reinício, bloqueou duas por handoff e retirada de perfil e preservou a quarta no destino. O executor recusou a reserva após o prazo simulado. O CI 46483642844 aprovou ef3536c, o 46486644822 acompanha 28b7d80 e o corte do esquema 134 passou com código zero. Próxima ação. Verificar os efeitos da retomada explícita 06-25 e a consulta de autoridade 07-26.
+
+2026-11-29 | Fase 7 e IDT-02 | OPS-29 aceito
+A revisão confirmou a leitura de autoridade com cardinalidade de um registro e bloqueio de envio quando existe oposição restaurada. O corte integrado em duas empresas saiu com código zero. A prévia 135 serviu 120 respostas concorrentes sem erro. Próxima ação. Concluir o ensaio ajustado da retomada explícita e exercitar o controle de teclado no editor.
+
+2026-11-29 | Fase 6 e AUTO-01 | PROV-25 aceito
+A retomada confirmou a geração 1 em uma cópia com WebAuthn, após recusar a geração 2 e outra empresa. Duas requisições simultâneas deram uma confirmação e uma repetição. O revisor encontrou resposta 500 ao reutilizar manualmente uma chave aplicada. O ajuste autentica o recibo antes de recusar o modo divergente com 409. Revisão final e Chromium passaram, com a mesma mensagem após reiniciar. Próxima ação. Exibir e confirmar a espera da caixa no editor usando teclado.

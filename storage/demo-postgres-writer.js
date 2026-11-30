@@ -1267,6 +1267,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           }
         },resume);
       }
+      function inboxFlowConfigured(actorId,id,version,type) {
+        return workflowInbox?.workspaceId===workspaceId && workflowInbox.actorId===actorId
+          && workflowInbox.flows.some(flow=>flow.id===id && String(flow.version)===String(version) && flow.type===type);
+      }
       async function applyInboxTrigger(tx,contactId,inboundId,body,first) {
         if(workspaceId!==workflowInbox?.workspaceId)return;
         const actor=await auth.workspaceUser(workspaceId,workflowInbox.actorId,tx);
@@ -1573,14 +1577,29 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               return receipt;
             }
             const commandId=await workflowDrafts.latestLocalWaitCommand(tx,workspaceId,actor,command);
-            return commandId ? executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true}) : null;
+            if(!commandId)return null;
+            let inbound;
+            if(command.inboxWait){
+              const wait=await workflowDrafts.readLocalWait(tx,workspaceId,commandId);
+              if(!wait?.inbound || !inboxFlowConfigured(actor.id,wait.id,wait.revision,wait.inbound.type)) {
+                throw new RequestError(404,'Espera da caixa indisponível para este acesso.');
+              }
+              inbound=wait.inbound;
+            }
+            return executeLocalWorkflow(tx,{...command,commandId},actor,{replayOnly:true,inbound});
           });
         },
         resumeRestoredWorkflowWait(command, requireActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const actor = await requireActor(tx);
             if (!await canReadArchivedLead(tx, actor)(command.leadId)) throw new RequestError(404, 'Lead indisponível para este acesso.');
-            return workflowDrafts.resumeRestoredWaitInTransaction(tx, workspaceId, actor, command);
+            const lead=command.inboxWait && await loadLeadInTransaction(tx,command.leadId,{
+              commercial:true,lock:true,canRead:value=>canAccessLead(actor,value)
+            });
+            const authorizeInbox=command.inboxWait ? wait=>lead?.channel==='demo' &&
+              lead.created_source===nativeDemoContactSource && !lead.optedOut && !lead.handoff &&
+              inboxFlowConfigured(actor.id,wait.id,wait.revision,wait.inbound.type) : undefined;
+            return workflowDrafts.resumeRestoredWaitInTransaction(tx, workspaceId, actor, command, authorizeInbox);
           });
         },
         async tickWorkflowWaits() {
@@ -1589,9 +1608,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           try {
             const decision=await withWorkspaceTransaction(writerPool,workspaceId,async tx=>
               workflowDrafts.processLocalWaitInTransaction(tx,workspaceId,async (command,actorId,resume)=>{
-                if(resume.inbound && (workflowInbox?.workspaceId!==workspaceId || workflowInbox.actorId!==actorId
-                  || !workflowInbox.flows.some(flow=>flow.id===command.id && String(flow.version)===command.version
-                    && flow.type===resume.inbound.type))) {
+                if(resume.inbound && !inboxFlowConfigured(actorId,command.id,command.version,resume.inbound.type)) {
                   throw new RequestError(409,'O perfil da automação de caixa está indisponível.');
                 }
                 return executeLocalWorkflow(tx,command,await auth.workspaceUser(workspaceId,actorId,tx),resume);

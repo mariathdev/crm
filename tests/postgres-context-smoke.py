@@ -270,6 +270,11 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("A conexão sem exclusividade alterou a autenticação restaurada.")
         run(*psql, "-d", "postgres", "-c", f"GRANT CONNECT ON DATABASE {target} TO crm_runtime")
 
+    def copy_inbox_wait_for_resume():
+        target="crm_inbox_wait_resume_fixture"
+        run(*psql,"-d","postgres","-c",f"CREATE DATABASE {target} TEMPLATE crm_fixture")
+        run(*psql,"-d","postgres","-c",f"REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+
     def verify_queue_pulse():
         sql = (ROOT / "deploy" / "postgres-queue-pulse.sql").read_bytes()
         result = run(*psql, "-d", "crm_fixture", "-qAt", stdout=subprocess.PIPE, input=sql).stdout
@@ -452,6 +457,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
           LEFT JOIN crm.workflow_wait_restore_holds held ON held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id
           LEFT JOIN crm.operation_workflow_local_runs result ON result.workspace_id=wait.workspace_id
             AND result.wait_command_id=wait.command_id AND result.inbound_message_id=wait.inbound_message_id
+          WHERE wait.due_at-wait.queued_at IN (5000,3600000)
           GROUP BY wait.state ORDER BY wait.state
         """, stdout=subprocess.PIPE, text=True).stdout.splitlines()
         if evidence != ["applied|1|0|1", "blocked|2|0|0", f"pending|1|{int(restored)}|0"]:
@@ -485,9 +491,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         print("PostgreSQL: cópia lógica pelo papel de backup incluiu cinco pares e quatro referências sem expor conteúdo.")
         run(*psql, "-d", "crm_restore_fixture", "-c", "NOTIFY crm_test_restore_complete")
 
-    def run_restore_check(arguments, ready, restore, *, env=None, after=None):
+    def run_restore_check(arguments, ready, restore, *, env=None, after=None, extra=()):
         command = [*compose, *arguments]
-        pending = {ready: restore}
+        pending = {ready: restore, **dict(extra)}
         if after is not None:
             marker, action = after
             pending[marker] = action
@@ -2275,7 +2281,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 "1,'expired-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('00','hex'))")
             run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser"],
                               "PostgreSQL: autenticação pronta para cópia antes do aceite.", copy_auth_before_recovery, env=environment,
-                              after=("PostgreSQL: fila de saída pronta para cópia antes da confirmação.", copy_outbound_before_ack))
+                              after=("PostgreSQL: fila de saída pronta para cópia antes da confirmação.", copy_outbound_before_ack),
+                              extra=(("PostgreSQL: espera da caixa pronta para confirmação na cópia.",copy_inbox_wait_for_resume),))
             restore_auth_mail()
             restore_outbound_mail()
             verify_conversion_intent_copy()

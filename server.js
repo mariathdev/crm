@@ -876,14 +876,15 @@ const server=createServer(async(request,response)=>{
         const leadId=method==='GET' && /^[1-9][0-9]{0,15}$/.test(input.leadId??'') ? Number(input.leadId) : input.leadId;
         const revision=typeof input.version==='string'||Number.isSafeInteger(input.version)?String(input.version):'';
         const publication=method==='GET' && input.publication==='1';
-        const allowedFields=method==='PATCH'?['leadId','version','commandId','restoreGeneration']:
-          publication?['leadId','version','publication']:['leadId','version'];
+        const inboxWait=method==='GET' ? input.inboxWait==='1' : method==='PATCH' && input.inboxWait===true;
+        const allowedFields=method==='PATCH'?['leadId','version','commandId','restoreGeneration',...(inboxWait?['inboxWait']:[])]:
+          publication?['leadId','version','publication']:['leadId','version',...(inboxWait?['inboxWait']:[])];
         if(Object.keys(input).some(key=>!allowedFields.includes(key))||!Number.isSafeInteger(leadId)||leadId<1
           ||!(/^[1-9][0-9]{0,18}$/).test(revision)||BigInt(revision)>9223372036854775807n){
           throw new RequestError(400,'Informe o contato e a versão da automação.');
         }
         if(method==='GET'){
-          const receipt=await runtime.readLocalWorkflowRun({id,leadId,version:revision,publication},requireViewer);
+          const receipt=await runtime.readLocalWorkflowRun({id,leadId,version:revision,publication,inboxWait},requireViewer);
           await requireCurrentLead(leadId);
           return json(response,200,{receipt});
         }
@@ -894,7 +895,7 @@ const server=createServer(async(request,response)=>{
             ||BigInt(restoreGeneration)>9223372036854775807n){
             throw new RequestError(400,'Informe o comando e a geração da pausa para confirmar a retomada.');
           }
-          const receipt=await runtime.resumeRestoredWorkflowWait({id,leadId,version:revision,commandId:waitId,restoreGeneration},requireViewer);
+          const receipt=await runtime.resumeRestoredWorkflowWait({id,leadId,version:revision,commandId:waitId,restoreGeneration,inboxWait},requireViewer);
           await requireCurrentLead(leadId);
           return json(response,200,receipt);
         }
