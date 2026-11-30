@@ -713,7 +713,76 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         api(owner,origin,linked,data={'profile':{'email':contact_address}},method='PATCH')
         api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
         api(owner,origin,recipient_path,404,data=reply_body,command_id=reply_key)
+        target='/leads/'+str(lead)
+        api(owner,origin,target,404,method='PATCH',data={'opposition':True})
         api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        api(owner,origin,target,400,method='PATCH',data={'opposition':False})
+        page.evaluate('(id) => window.crmOpenLead(id)',lead)
+        page.locator('#lead-profile > summary').press('Enter')
+        oppose = page.get_by_role('button',name='Registrar oposição',exact=True)
+        dialog = page.get_by_role('dialog',name='Registrar oposição')
+        oppose.press('Enter')
+        expect(dialog.get_by_role('button',name='Cancelar')).to_be_focused()
+        page.keyboard.press('Escape')
+        expect(dialog).to_be_hidden()
+        expect(oppose).to_be_focused()
+        assert not api(owner,origin,target)['lead']['optedOut']
+
+        held = []
+        patch_url = origin+'/api'+target
+        def hold_opposition(route):
+            if route.request.method == 'PATCH':
+                held.append(route)
+            else:
+                route.continue_()
+        page.route(patch_url,hold_opposition)
+        oppose.press('Enter')
+        dialog.get_by_role('button',name='Confirmar oposição').press('Enter')
+        page.wait_for_function("document.querySelector('#contact-opposition-dialog [type=submit]').disabled")
+        deadline = time.monotonic()+5
+        while not held and time.monotonic()<deadline:
+            page.wait_for_timeout(10)
+        assert len(held)==1
+        page.evaluate('(id) => window.crmOpenLead(id)',original['leadId'])
+        expect(dialog).to_be_hidden()
+        with page.expect_response(lambda response: response.url==patch_url and response.request.method=='PATCH'):
+            held[0].fulfill(status=200,json={'optedOut':True})
+        page.unroute(patch_url)
+        page.evaluate('(id) => window.crmOpenLead(id)',lead)
+        if not page.locator('#lead-profile').evaluate('(details) => details.open'):
+            page.locator('#lead-profile > summary').press('Enter')
+        assert not api(owner,origin,target)['lead']['optedOut']
+        expect(oppose).to_be_visible()
+        page.get_by_text('Registrar origem de uma interação',exact=True).press('Enter')
+        source_draft = page.locator('.lead-traffic-form [name=utm_source]')
+        source_draft.fill('rascunho-preservado')
+
+        gate = threading.Event()
+        sink.starttls_started.clear()
+        sink.starttls_complete.clear()
+        sink.starttls_gate = gate
+        try:
+            pending_body = {**sent_body,'subject':'Oposicao durante STARTTLS'}
+            pending = api(owner,origin,recipient_path,202,data=pending_body,command_id=str(uuid4()))['message']
+            assert sink.starttls_started.wait(5)
+            oppose.press('Enter')
+            page.keyboard.press('Tab')
+            confirm = dialog.get_by_role('button',name='Confirmar oposição')
+            expect(confirm).to_be_focused()
+            with page.expect_response(lambda r:r.url.endswith('/api'+target) and r.request.method=='PATCH') as opposed:
+                page.keyboard.press('Enter')
+            assert opposed.value.status == 200 and opposed.value.json()['optedOut']
+            expect(dialog).to_be_hidden()
+            expect(page.locator('#lead-opposition-status')).to_be_focused()
+            expect(source_draft).to_have_value('rascunho-preservado')
+            assert api(owner,origin,target,method='PATCH',data={'opposition':True})['optedOut']
+        finally:
+            sink.starttls_gate = None
+            gate.set()
+        assert sink.starttls_complete.wait(5)
+        wait_status(pending['id'],'blocked')
+        assert api(owner,origin,target)['lead']['optedOut']
+        api(owner,origin,recipient_path,409,data=sent_body,command_id=str(uuid4()))
         with sink.lock:
             assert len(sink.messages) == baseline+3 and sink.mail_from_count == envelope_baseline+3
         portability_path='/contact-tools?leadId='+str(original['leadId'])
@@ -729,7 +798,7 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         assert reply['id'] not in {item['id'] for item in other_selection['historico']}
     print('Resposta SMTP PostgreSQL: mesma caixa, remetente original, conversa, repetição e isolamento verificados.')
     print('Caixa provisionada PostgreSQL: IMAP, SMTP pinado, revogação após STARTTLS e ACK perdido verificados.')
-    return portability_path,exported
+    return portability_path,exported,lead
 
 
 def check_postgres_imap_inbox(origin, directory, backend, owner):
@@ -971,6 +1040,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         api(owner,origin,'/team/'+member['id'],method='PATCH',data={'permissions':permissions+['leads.view_all']})
                         api(operator,origin,'/auth/login',data={'email':operator_email,'password':password,'workspaceId':workspace})
                         private_mailbox=api(operator,origin,portability_path)
+                        api(operator,origin,'/leads/'+str(contact['id']),403,method='PATCH',data={'opposition':True})
                         assert [row['lead_id'] for row in private_mailbox['rows']]==[contact['id']]
                         assert private_mailbox['rows'][0]['historico']==[]
                         assert 'tarefas' not in private_mailbox['rows'][0]
@@ -1049,11 +1119,12 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
                     assert page.evaluate('window.crmOpenedLate !== true')
                     page.unroute(pending_url)
-                sent_path,with_sent=check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)
+                sent_path,with_sent,opposed=check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)
                 with crm(directory, backend, origin, postgres=True), closing(owner.new_page()) as page:
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
                     assert api(owner,origin,sent_path)['rows']==[with_sent]
+                    assert api(owner,origin,'/leads/'+str(opposed))['lead']['optedOut']
                     assert api(owner, origin, detail_path)['message']['id'] == message_id
                     page.set_viewport_size({'width': 390, 'height': 844})
                     page.emulate_media(reduced_motion='reduce')

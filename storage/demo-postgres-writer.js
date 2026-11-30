@@ -246,6 +246,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT inbound_message_id,webhook_wait FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_restore_suppressions LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_oppositions LIMIT 0');
     await holder.query('SELECT command_id,command_actor_id FROM crm.inbox_postgres_inbound LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
     await holder.query('SELECT 1 FROM crm.workflow_wait_restore_resumes LIMIT 0');
@@ -485,7 +486,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           {code:'DEMO_COMPANY_MATERIAL_RETURN_UNAVAILABLE'});
         const changedContacts = await withWorkspaceTransaction(writerPool, id, async tx => {
           if (await contactAddresses.hasNativeContacts(tx, id) || await authority.hasInbound(tx, id)
-            || await authority.hasRestoredSuppressions(tx,id)) return true;
+            || await authority.hasRestoredSuppressions(tx,id) || await authority.hasOppositions(tx,id)) return true;
           let after = '0';
           for (;;) {
             const ids = await contactAddresses.unindexedIds(tx, id, after);
@@ -581,6 +582,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
           await authority.verifyNativeInboundProofs(tx,id);
           await authority.verifyRestoredSuppressions(tx,id);
+          await authority.verifyOppositions(tx,id);
           if(id===suppressionProof?.workspaceId) suppressionApplied=await authority.applyRestoredSuppression(tx,id,suppressionProof);
           const imapProof = await verifyEmailImapRestore(tx, imapEncryption, id);
           if (await whatsappConfiguration.list(tx, id, { includeArchived: true })) whatsappCatalogs++;
@@ -2388,12 +2390,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { actor, contactId: Number(contactId), lead };
           });
         },
-        async editContact(id, { profile, label, assignment, stage, outcome, handoff, pipeline, traffic }, requireEditor, canRead) {
+        async editContact(id, { profile, label, assignment, stage, outcome, handoff, pipeline, traffic, opposition }, requireEditor, canRead) {
           let assignmentChanged = false;
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
-            const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
+            const lead = await loadLeadInTransaction(tx, id, { commercial:true, lock:opposition===true, canRead:candidate=>canRead(editor,candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (opposition === true) {
+              await authority.recordOpposition(tx,workspaceId,id,editor.id);
+              return { ...lead,optedOut:true };
+            }
             if (traffic !== undefined) {
               if (!isNativeContactSource(lead.created_source)) {
                 throw new RequestError(409, 'Concilie a origem legada antes de registrar outra interação.');

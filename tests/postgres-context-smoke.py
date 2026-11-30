@@ -155,7 +155,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         counts = run(*psql, "-d", target, "-At", "-c",
                      "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if counts != ["accepted|5", "blocked|3", "uncertain|3"]:
+        if counts != ["accepted|5", "blocked|4", "uncertain|3"]:
             raise RuntimeError("A cópia restaurada divergiu dos estados de envio PostgreSQL.")
         visible = run(*psql, "-d", target, "-At", "-c",
                       "SET ROLE crm_runtime; SELECT count(*) FROM crm.email_outbound_attempts;",
@@ -443,6 +443,23 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("A cópia IMAP aceitou perder a prova de origem da ficha.")
         print("IMAP PostgreSQL: cópia conservou quatro projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
 
+    def verify_contact_opposition_copy():
+        proofs = []
+        for database in ("crm_fixture", "crm_auth_before_recovery"):
+            proofs.append(run(*psql, "-d", database, "-qAt", "-c", """
+                SET ROLE crm_backup;
+                SELECT workspace_id,contact_id,key_id,encode(nonce,'hex'),encode(tag,'hex'),encode(ciphertext,'hex')
+                FROM crm.inbox_contact_oppositions
+            """,stdout=subprocess.PIPE,text=True).stdout.strip().splitlines())
+        if len(proofs[0]) != 1 or proofs[0] != proofs[1]:
+            raise RuntimeError("A oposicao repetida deve manter o mesmo comprovante na copia.")
+        restricted = run(*psql, "-d", "crm_auth_before_recovery", "-qAt", "-c",
+                         "SET ROLE crm_runtime; SET crm.workspace_id='default'; SELECT count(*) FROM crm.inbox_contact_oppositions",
+                         stdout=subprocess.PIPE, text=True).stdout.strip()
+        if restricted != "0":
+            raise RuntimeError("O destino revelou uma oposição de outra empresa.")
+        print("PostgreSQL: oposição preservou um comprovante cifrado e RLS no destino.", flush=True)
+
     def verify_workflow_inbox_copy(database="crm_auth_before_recovery"):
         totals = run(*psql, "-d", database, "-qAt", "-c", """
           SET ROLE crm_backup;
@@ -572,7 +589,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                   "auth_workspace_membership", "operation_calendars", "operation_calendar_revisions",
                   "operation_calendar_events", "operation_calendar_event_revisions", "calendar_effect_outbox",
                   "calendar_effect_attempts", "operation_workflow_drafts", "operation_workflow_draft_revisions",
-                  "operation_workflow_local_runs", "workflow_http_outbox", "inbox_contact_authority", "inbox_contact_display", "inbox_contact_addresses", "inbox_restore_suppressions", "email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_outbound_attempts")
+                  "operation_workflow_local_runs", "workflow_http_outbox", "inbox_contact_authority", "inbox_contact_display", "inbox_contact_addresses", "inbox_restore_suppressions", "inbox_contact_oppositions", "email_imap_mailboxes", "email_imap_cursors", "email_imap_received", "email_imap_history", "email_outbound_attempts")
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
             "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_cutover_fixture",
@@ -613,7 +630,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         verify_publication_pulse("crm_cutover_restore_fixture", paused=True)
         print("PostgreSQL: pulso distinguiu fila, pausa e incerteza apos o corte.", flush=True)
         selected_tables = ("contacts", "contact_identifiers", "messages", "message_attachments",
-                           "inbox_contact_authority", "inbox_contact_addresses", "inbox_postgres_inbound", "inbox_restore_suppressions")
+                           "inbox_contact_authority", "inbox_contact_addresses", "inbox_postgres_inbound", "inbox_restore_suppressions", "inbox_contact_oppositions")
         markers = (*cutover_markers, b"CUTOVER_REHEARSAL_NATIVE_PRIVATE", "CANCELAR INSCRIÇÃO".encode("utf-8"))
         selected = run(
             "exec", "-T", "-e", "PGOPTIONS=-c crm.workspace_id=default", "--user", "postgres", "postgres-fixture",
@@ -2321,6 +2338,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             restore_outbound_mail()
             verify_conversion_intent_copy()
             verify_imap_history_copy()
+            verify_contact_opposition_copy()
             verify_workflow_inbox_copy()
             verify_workflow_inbox_waits()
             return

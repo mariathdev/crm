@@ -1481,10 +1481,11 @@ const server=createServer(async(request,response)=>{
         const currentLead=requireLeadAccess(member,refreshed);
         const contactExport=runtime.readContactHistoryPage && hasPermission(member,'dashboard.export')
           && ['email','whatsapp'].includes(currentLead.channel);
+        const contactOpposition=runtime.editContact && hasPermission(member,'leads.edit');
         const catalog=pool.listChannels({includeArchived:true});
         const messages=page.messages.map(message=>({...message,channel_name:catalog.find(channel=>channel.id===(message.channel_id||'primary'))?.name||null}));
         return json(response, 200, {
-          lead: { ...visibleLead(member,currentLead), ...(contactExport && { contactExport: true }), pipelineStages:crm.pipeline(runtime.loadLead ? currentLead.pipeline_id : currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
+          lead: { ...visibleLead(member,currentLead), ...(contactExport && { contactExport: true }), ...(contactOpposition && { contactOpposition: true }), pipelineStages:crm.pipeline(runtime.loadLead ? currentLead.pipeline_id : currentLead.pipeline_id||'default'), channels:leadChannels(currentLead.id), nativeLabels:currentLead.channel==='whatsapp'?nativeForLead(currentLead.id):[] },
           ...page, messages,
           schedules,
           ai: before||!viewInbox ? undefined : runtime.aiStateForLead?.(currentLead.id)
@@ -1529,6 +1530,12 @@ const server=createServer(async(request,response)=>{
               throw new RequestError(400, 'Informe um valor de negócio válido.');
             }
             change = { outcome:{ status:outcome.status ?? outcome.outcome, reason:outcome.reason?.trim().slice(0,500).toWellFormed() || null, value } };
+            capability = 'leads.edit';
+          } else if (data.opposition !== undefined) {
+            if (data.opposition !== true || Object.hasOwn(data,'channelId')) {
+              throw new RequestError(400, 'Confirme a oposição do contato.');
+            }
+            change = { opposition:true };
             capability = 'leads.edit';
           } else if (typeof data.handoff === 'boolean') {
             change = { handoff:data.handoff };

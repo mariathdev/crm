@@ -1315,3 +1315,9 @@ O arquivo individual leu o texto da transcrição na ordem original e preservou 
 
 2026-11-29 | Fase 8, REL-01 e DAT-01 | REL-15 aceito
 O CI 46501539365 aprovou 368af9b em todas as etapas obrigatorias. A imagem Linux amd64 conferida foi instalada na VPS apos verificar o backup privado do 134. O PostgreSQL 18.7 recebeu as migracoes 135 e 136 em uma transacao. Escritor e identidade confirmaram TLS 1.3, prontidao 204, zero SQLite aberto e emissores desativados. A borda confirmou 308, 401 e 200 com HSTS e no-store e o site principal 200. Proxima acao. Concluir o ensaio isolado de restauro e teclado do esquema 137.
+
+2026-11-29 | Fase 7, PRI-01 e JOB-01 | OPS-36 aceito
+O esquema 137 conserva uma prova cifrada por contato. A revisao acrescentou a guarda de retorno historico e a verificacao da corrida de envio. Um cadastro fora da empresa recebeu 404 e o perfil sem edicao recebeu 403. A oposicao durante STARTTLS bloqueou a tentativa antes de MAIL FROM. O destino preservou o mesmo envelope, recusou etiqueta alterada e aplicou RLS. O ensaio focado encerrou com codigo zero. A jornada ampla local teve um timeout de prontidao em outra integracao depois destes passos. O CI da nova revisao verificara a sequencia completa.
+
+2026-11-29 | Fase 5, PRI-01 e MAR-01 | QA-31 aceito
+Chromium a 390 px confirmou Cancelar, Escape, foco de retorno, troca de ficha com PATCH retardado e confirmacao quando havia rascunho de origem. A revisao separou o status para preservar o texto do rascunho, com foco apos gravar. O teste focado, incluindo o restauro do PostgreSQL 137, saiu com codigo zero. Proxima acao. Publicar a previa 137 e aguardar o CI antes de promover.

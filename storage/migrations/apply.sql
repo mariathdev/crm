@@ -1103,3 +1103,11 @@ SELECT NOT EXISTS (
   \ir 136-workflow-webhook-waits.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (136, 'workflow-webhook-waits');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT 1 FROM crm.schema_migrations WHERE version = 137
+) AS apply_137 \gset
+\if :apply_137
+  \ir 137-inbox-contact-oppositions.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (137, 'inbox-contact-oppositions');
+\endif

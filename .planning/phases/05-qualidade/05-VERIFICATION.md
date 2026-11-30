@@ -19,5 +19,6 @@ scope: homologacao-sintetica
 | Retomada do webhook assinado | A confirmação por teclado preserva um efeito e o foco em tela de 390 px. [05-28](05-28-SUMMARY.md) |
 | Troca de empresa com leitura antiga em andamento | Um 401 da origem preserva a sessão atual e o isolamento da caixa. [05-29](05-29-SUMMARY.md) |
 | Exportação individual pela ficha | Teclado a 390 px, uma ficha por arquivo e cancelamento ao recolher, fechar ou trocar de empresa. [05-30](05-30-SUMMARY.md) |
+| Oposição pela ficha | Confirmação e cancelamento por teclado a 390 px, foco no estado persistido, rascunho preservado e resposta antiga descartada. [05-31](05-31-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

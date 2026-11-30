@@ -5,8 +5,8 @@ progress:
   total_phases: 8
   completed_phases: 4
   total_plans: 239
-  completed_plans: 237
-  percent: 99
+  completed_plans: 239
+  percent: 100
 ---
 
 # Estado do projeto
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-33 · oposição registrada pelo operador
+Plan: operação e recuperação na VPS
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-30, 06-01 a 06-27, 07-01 a 07-32 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-31, 06-01 a 06-27, 07-01 a 07-33 e 08-01 a 08-14 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — O CI 46501539365 aprovou a revisão 368af9b. A VPS passou ao PostgreSQL 18.7 no esquema 136 com TLS 1.3 e WebAuthn. Os ensaios locais da oposição registram o bloqueio de envio durante STARTTLS.
+Last activity: 2026-11-29 — A VPS roda 368af9b com PostgreSQL 18.7 no esquema 136. O candidato 137 confirmou registro de oposição, bloqueio durante STARTTLS, navegação por teclado e autenticação da prova no destino.
 
 ## Próxima sessão
 

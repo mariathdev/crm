@@ -3175,8 +3175,21 @@
         "Autenticar a prova no destino restaurado e restringir a leitura por empresa."
       ],
       "priority": 246,
-      "passes": false,
-      "notes": "Plano 07-33. Exercícios SMTP e recuperação em andamento."
+      "passes": true,
+      "notes": "Plano 07-33. A oposição bloqueou uma tentativa durante STARTTLS. A cópia manteve a primeira prova cifrada, recusou outro escopo e autenticou a etiqueta no preparo."
+    },
+    {
+      "id": "QA-31",
+      "title": "Confirmar a oposição pela ficha por teclado",
+      "description": "Exibir a ação no perfil autorizado e preservar o rascunho da ficha durante a confirmação.",
+      "acceptanceCriteria": [
+        "Abrir com foco em cancelar e voltar à ação ao pressionar Escape.",
+        "Mover o foco para o status persistido e preservar o rascunho existente.",
+        "Descartar a resposta antiga se a ficha mudou."
+      ],
+      "priority": 247,
+      "passes": true,
+      "notes": "Plano 05-31. Chromium a 390 px conferiu o foco, a troca de ficha e o bloqueio após reiniciar."
     }
   ]
 }

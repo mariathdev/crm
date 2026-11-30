@@ -63,11 +63,29 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
   async function readFrozen(tx, workspaceId, id) {
     const scope = context(workspaceId, id);
     const { rows: [row] } = await tx.query(`SELECT authority.envelope_version AS version,authority.key_id AS "keyId",
-      authority.nonce,authority.tag,authority.ciphertext,restored.contact_id IS NOT NULL AS "hasRestoredSuppression"
+      authority.nonce,authority.tag,authority.ciphertext,restored.contact_id IS NOT NULL AS "hasRestoredSuppression",
+      opposition.contact_id IS NOT NULL AS "hasOpposition"
       FROM crm.inbox_contact_authority authority
       LEFT JOIN crm.inbox_restore_suppressions restored USING (workspace_id,contact_id)
+      LEFT JOIN crm.inbox_contact_oppositions opposition USING (workspace_id,contact_id)
       WHERE authority.workspace_id=$1 AND authority.contact_id=$2`, [workspaceId, scope.recordId]);
-    return row ? { record:validate(await encryption.open(scope, row)), hasRestoredSuppression:row.hasRestoredSuppression } : null;
+    if (!row) return null;
+    return { record:validate(await encryption.open(scope, row)), hasRestoredSuppression:row.hasRestoredSuppression,
+      hasOpposition:row.hasOpposition };
+  }
+  const oppositionContext = (workspaceId, id) => ({ workspaceId, purpose:'inbox-contact-opposition', recordId:postgresRecordId(id) });
+  const oppositionEnvelope = 'envelope_version AS version, key_id AS "keyId", nonce, tag, ciphertext';
+  async function openOpposition(workspaceId, id, row) {
+    if (!row) throw invalid();
+    const record = await encryption.open(oppositionContext(workspaceId,id), row);
+    if (!record || Object.keys(record).length!==2 || typeof record.actorId!=='string' || !userId.test(record.actorId)
+      || !Number.isSafeInteger(record.recordedAt) || record.recordedAt<0) throw invalid();
+    return record;
+  }
+  async function readOpposition(tx, workspaceId, id) {
+    const { rows:[row] } = await tx.query(`SELECT ${oppositionEnvelope} FROM crm.inbox_contact_oppositions
+      WHERE workspace_id=$1 AND contact_id=$2`,[workspaceId,postgresRecordId(id)]);
+    return openOpposition(workspaceId,id,row);
   }
   async function latestAssignment(tx, workspaceId, id) {
     const { rows: [row] } = await tx.query(`SELECT revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
@@ -94,7 +112,8 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const frozen = await readFrozen(tx, workspaceId, id);
     if (!frozen) return null;
     const current = await latestAssignment(tx, workspaceId, id);
-    const suppressed = frozen.record.suppressed || await isSuppressedByInbound(tx, workspaceId, id)
+    const opposition = frozen.hasOpposition && await readOpposition(tx, workspaceId, id);
+    const suppressed = Boolean(opposition) || frozen.record.suppressed || await isSuppressedByInbound(tx, workspaceId, id)
       || (frozen.hasRestoredSuppression && await restoredSuppressions.active(tx, workspaceId, id));
     return { ...frozen.record, ...current?.assignment, suppressed };
   }
@@ -110,6 +129,30 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
   }
   return {
     getInTransaction,
+    async recordOpposition(tx, workspaceId, id, actorId, recordedAt = Date.now()) {
+      if (typeof actorId!=='string' || !userId.test(actorId) || !Number.isSafeInteger(recordedAt) || recordedAt<0) throw invalid();
+      const scope = oppositionContext(workspaceId,id);
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(scope,{actorId,recordedAt});
+      await tx.query(`INSERT INTO crm.inbox_contact_oppositions(workspace_id,contact_id,envelope_version,key_id,nonce,tag,ciphertext)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,contact_id) DO NOTHING`,
+      [workspaceId,scope.recordId,version,keyId,nonce,tag,ciphertext]);
+      await readOpposition(tx,workspaceId,id);
+    },
+    async hasOppositions(tx, workspaceId) {
+      const { rowCount } = await tx.query('SELECT 1 FROM crm.inbox_contact_oppositions WHERE workspace_id=$1 LIMIT 1', [workspaceId]);
+      return rowCount > 0;
+    },
+    async verifyOppositions(tx, workspaceId) {
+      let after = '0';
+      for (;;) {
+        const { rows } = await tx.query(`SELECT contact_id::text AS id, ${oppositionEnvelope}
+          FROM crm.inbox_contact_oppositions WHERE workspace_id=$1 AND contact_id>$2
+          ORDER BY contact_id LIMIT 64`,[workspaceId,after]);
+        for (const row of rows) await openOpposition(workspaceId,row.id,row);
+        if (rows.length<64) return;
+        after=rows.at(-1).id;
+      }
+    },
     captureRestoredSuppression: (tx, workspaceId, id) => restoredSuppressions.capture(tx, workspaceId, id, getInTransaction),
     applyRestoredSuppression: restoredSuppressions.apply,
     verifyRestoredSuppressions: restoredSuppressions.verifyRestored,
