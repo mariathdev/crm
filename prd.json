@@ -1812,6 +1812,19 @@
       "priority": 141,
       "passes": true,
       "notes": "Plano 04-80. Corte integrado 15, Chromium 1440 e 390 px e revisão independente de formatos de envelope e reautorização."
+    },
+    {
+      "id": "MIG-79",
+      "title": "Provisionar uma instalação de prévia diretamente no PostgreSQL",
+      "description": "Preparar proprietário, funis, três conversas e a biblioteca pelo fluxo nativo do CRM.",
+      "acceptanceCriteria": [
+        "Conferir os dados e as mídias de uma instalação nova com zero arquivos SQLite.",
+        "Interromper a carga após commits parciais e recuperar identidade e registros sem duplicidade.",
+        "Preservar dados, credenciais e fontes históricas em uma atualização do volume existente."
+      ],
+      "priority": 142,
+      "passes": true,
+      "notes": "Plano 04-81. Três conversas, 51 respostas, um documento. Retomada após 3 respostas em Compose, validação após reinício e revisão independente."
     }
   ]
 }

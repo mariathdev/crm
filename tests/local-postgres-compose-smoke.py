@@ -12,9 +12,25 @@ import urllib.request
 from uuid import uuid4
 
 
+def verify_native_seed(port):
+    project = f"follow-leadz-local-postgres-{port}"
+    legacy = subprocess.run(["docker", "exec", f"{project}-app-1", "find", "/var/lib/follow-leadz", "-type", "f",
+                             "-iname", "*.sqlite*", "-print"], check=True, capture_output=True, text=True, timeout=10)
+    assert not legacy.stdout.strip(), "A prévia nova criou um banco legado."
+    query = """SELECT (SELECT count(*) FROM crm.auth_identity),
+      (SELECT count(*) FROM crm.contacts), (SELECT count(*) FROM crm.messages),
+      (SELECT count(*) FROM crm.inbox_postgres_inbound), (SELECT count(*) FROM crm.operation_saved_replies),
+      (SELECT count(*) FROM crm.operation_saved_reply_attachments)"""
+    counts = subprocess.run(["docker", "exec", "-u", "postgres", f"{project}-postgres-preview-1", "psql",
+                              "-X", "-q", "-d", "crm_preview", "-Atc", query],
+                             check=True, capture_output=True, text=True, timeout=10)
+    assert counts.stdout.strip() == "1|3|3|3|51|1", "A massa inicial PostgreSQL diverge da configuração da prévia."
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--login-file", required=True, type=Path)
+    parser.add_argument("--fresh-seed", action="store_true", help="confere a instalação nova do PostgreSQL antes do reinício")
     args = parser.parse_args()
     initial_login = args.login_file.read_bytes()
     _, login, email, password = initial_login.decode("utf-8").splitlines()
@@ -22,6 +38,8 @@ def main():
     if (address.scheme != "http" or address.hostname != "127.0.0.1" or
             address.path != "/login" or email != "demonstracao@crm.example.test"):
         raise ValueError("A prova exige uma prévia local provisionada pelo Compose.")
+    if args.fresh_seed:
+        verify_native_seed(address.port)
     origin = f"http://127.0.0.1:{address.port}"
     client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
 

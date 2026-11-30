@@ -10,6 +10,8 @@ O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao, as j
 
 Com Node.js 24 e Docker Compose disponíveis, execute `npm start`. No Windows, `Iniciar_Follow_Leadz.cmd` também abre o navegador. A [prévia local](http://127.0.0.1:4211/login) usa uma conta sintética, um PostgreSQL privado e volumes próprios. O iniciador imprime o caminho do arquivo de acesso. [Configuração e reinício](#verificar-o-banco-de-destino-em-isolamento)
 
+Em um volume novo, a identidade, os funis, os contatos e a biblioteca são preparados diretamente no PostgreSQL. Se a preparação for interrompida, o mesmo comando retoma a carga antes de publicar o acesso.
+
 A composição raiz reúne os ensaios. Para reproduzir a versão histórica em um volume sintético de caracterização, execute `docker compose --profile legacy-preview up -d --build legacy-preview`.
 
 ## Identidade da instalação 1.8.1

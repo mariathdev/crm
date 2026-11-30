@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 133
-  completed_plans: 132
+  total_plans: 134
+  completed_plans: 133
   percent: 99
 ---
 
@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-15, 06-01 a 06-03, 07-01 a 07-13 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — uma condição depois da espera usou a conversa atual após reiniciar o escritor PostgreSQL.
+Last activity: 2026-11-30 — a prévia nova provisionou identidade e dados de demonstração diretamente no PostgreSQL e retomou uma carga interrompida.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência. A automação manual aplica etiquetas, movimenta a etapa e escolhe o caminho imediato ou após uma espera durável. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados e recuperou histórico, mídia e descadastro de uma empresa em separado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. A próxima história provisiona uma instalação de prévia diretamente no PostgreSQL. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência. A automação manual aplica etiquetas, movimenta a etapa e escolhe o caminho imediato ou após uma espera durável. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados e recuperou histórico, mídia e descadastro de uma empresa em separado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. A próxima história verifica a consulta das regras históricas de distribuição por funil. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

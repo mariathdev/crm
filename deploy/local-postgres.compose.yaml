@@ -67,7 +67,7 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:4184/health/postgres').then(r => process.exit(r.status === 204 ? 0 : 1)).catch(() => process.exit(1))"]
+      test: [CMD, node, -e, "require('node:http').get({host:'127.0.0.1',port:4185,path:'/health/postgres',headers:{host:'127.0.0.1:'+process.env.CRM_PREVIEW_PORT}},r=>{r.resume();process.exit(r.statusCode===204?0:1)}).on('error',()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 30
