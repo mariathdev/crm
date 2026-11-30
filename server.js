@@ -1114,6 +1114,9 @@ const server=createServer(async(request,response)=>{
             }
             change = { outcome:{ status:outcome.status ?? outcome.outcome, reason:outcome.reason?.trim().slice(0,500).toWellFormed() || null, value } };
             capability = 'leads.edit';
+          } else if (typeof data.handoff === 'boolean') {
+            change = { handoff:data.handoff };
+            capability = 'leads.edit';
           } else if (['add', 'remove'].includes(data.label?.action)) {
             const value = requiredText(data.label.value, 32);
             if (!value.isWellFormed()) throw new RequestError(400, 'Informe uma etiqueta válida.');

@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 104
-  completed_plans: 103
+  total_plans: 105
+  completed_plans: 104
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-04, 06-01 a 06-02, 07-01 a 07-04 e 08-01 a 08-02 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-05, 06-01 a 06-02, 07-01 a 07-04 e 08-01 a 08-02 têm verificação local.
 
-Last activity: 2026-11-29 — verificou o registro cifrado de resultados comerciais e o comportamento do formulário no PostgreSQL.
+Last activity: 2026-11-29 — verificou intervenção humana, descarte de rascunho e restauro do estado da caixa no PostgreSQL.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Automações têm catálogo arquivado, histórico auditado, escrita cifrada de rascunhos e simulação de caminhos. A biblioteca usa anexos na conversa sintética e o funil grava o resultado comercial. A execução durável de efeitos de automação, relatórios, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. O próximo recorte registra a troca para atendimento humano com autoria e horário para compor o histórico. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. Automações têm catálogo arquivado, histórico auditado, escrita cifrada de rascunhos e simulação de caminhos. A biblioteca usa anexos, o funil grava o resultado comercial e a caixa persiste intervenções humanas. A execução durável de efeitos de automação, relatórios, integrações externas, transportes de e-mail e corte da VPS continuam pendentes. O próximo recorte ajusta os iniciadores locais para abrir a prévia PostgreSQL por padrão. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

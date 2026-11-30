@@ -134,7 +134,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             stdout=subprocess.PIPE,
         ).stdout
         retained = ("auth_identity", "auth_webauthn_credentials", "auth_workspace_creations", "inbox_schedule_history", "pipeline_stage_history",
-                    "inbox_contact_label_history", "inbox_contact_profile_history", "inbox_confirmed_drafts",
+                    "inbox_contact_label_history", "inbox_contact_handoff_revisions", "inbox_contact_handoff_state",
+                    "inbox_contact_profile_history", "inbox_confirmed_drafts",
                     "inbox_contact_assignments", "inbox_contact_stage_moves", "inbox_contact_addresses",
                     "inbox_postgres_inbound", "send_attempts", "email_mailboxes", "email_mailbox_directory", "email_messages",
                     "email_attachments", "email_attachment_directory", "operation_tasks", "operation_task_import_keys", "operation_alerts",
@@ -150,7 +151,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "saved_reply_archive_roots", "saved_reply_archives", "saved_reply_archive_attachments",
                     "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
                     "operation_saved_reply_retirement_state")
-        synthetic_values = ("Rascunho sintético protegido do lead", "Contato renomeado no PostgreSQL", "Cliente A",
+        synthetic_values = ("Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
+                            "Contato renomeado no PostgreSQL", "Cliente A",
                             "atual@contato.example.test", "%PDF-confirmado-empresa-1", "Contato criado na caixa PostgreSQL",
                             "prospecto-sintetico-pg", "Primeira mensagem nativa cifrada", "Cadastro manual PostgreSQL",
                             "cadastro-postgres@example.test", "caixa-arquivada-http@example.test",
@@ -181,6 +183,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         for omitted, constraints in (
             ((b"pipeline_stage_history",), (b"inbox_stage_move_catalog_fk", b"inbox_demo_contact_catalog_fk")),
             ((b"inbox_postgres_inbound",), (b"inbox_native_message_inbound_fk",)),
+            ((b"inbox_contact_handoff_state",), (b"inbox_contact_handoff_state_fk", b"inbox_contact_handoff_revision_head")),
             ((b"operation_task_revisions", b"operation_task_notifications", b"operation_task_notification_reads"),
              (b"operation_task_current_revision_fk", b"operation_task_revision_chain",
               "O histórico inicial da tarefa deve conter todas as revisões".encode())),
@@ -227,6 +230,24 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro parcial falhou antes de validar a cadeia de revisões da agenda.") from failure
         else:
             raise RuntimeError("O restauro aceitou a cadeia de revisões de agenda sem a primeira revisão.")
+        handoffs = [line for line in dump.splitlines(keepends=True)
+                    if line.startswith(b"INSERT INTO crm.inbox_contact_handoff_revisions ")]
+        current_handoffs = [line for line in handoffs if line.split(b", ", 3)[2] == b"3"]
+        if len(current_handoffs) != 1:
+            raise RuntimeError("A cópia deve conter a terceira intervenção sintética.")
+        contact = current_handoffs[0].split(b", ", 3)[:2]
+        for revision, constraint in ((b"1", b"inbox_contact_handoff_previous_fk"),
+                                     (b"3", b"inbox_contact_handoff_current_fk")):
+            missing = [line for line in handoffs if line.split(b", ", 3)[:3] == contact + [revision]]
+            if len(missing) != 1:
+                raise RuntimeError("A cópia deve conter cada intervenção do contato sintético.")
+            try:
+                run(*restore, input=dump.replace(missing[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as failure:
+                if constraint not in failure.stderr:
+                    raise RuntimeError("O restauro parcial falhou antes de validar o vínculo da intervenção.") from failure
+            else:
+                raise RuntimeError("O restauro aceitou a falta de uma intervenção do contato.")
         archived_removals = [ll for ll in dump.splitlines(keepends=True)
                              if ll.startswith(b"INSERT INTO crm.operation_company_material_removals ")
                              and ll.split(b", ", 4)[3] == b"NULL"]

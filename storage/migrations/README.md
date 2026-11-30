@@ -590,3 +590,9 @@ Inclua `crm.saved_reply_archive_roots`, `crm.saved_reply_archives`, `crm.saved_r
 A migração 080 cifra mensagens e anexos nativos, autentica o comando de criação e conserva o recibo de retirada para mensagens nativas e importadas. A lista combina ambas as origens com cursor numérico exato, inclusive para identificadores legados de 64 bits. A repetição de uma gravação confirmada consulta o recibo antes de converter mídia. A retirada encerra leituras, downloads e referências na simulação.
 
 Restaure `crm.operation_saved_replies`, `crm.operation_saved_reply_attachments`, `crm.operation_saved_reply_retirements` e `crm.operation_saved_reply_retirement_state`. O estado e o recibo de retirada exigem um ao outro. A migração de retorno permanece bloqueada enquanto houver gravações a conciliar. [Migração](080-operation-saved-replies.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
+
+### Intervenção humana na conversa
+
+A migração 081 vincula cada mudança à apresentação original do contato e ao predecessor. A 082 vincula a revisão vigente ao seu histórico. A finalidade `inbox-contact-handoff` cifra estado anterior, estado novo, ator e horário. O comando confirma sessão, permissão comercial e carteira na transação do escritor. A intervenção descarta o rascunho antigo e uma repetição conserva a revisão após esse descarte.
+
+Restaure `crm.inbox_contact_handoff_state` e `crm.inbox_contact_handoff_revisions` com `crm.inbox_contact_display` e as chaves. As restrições deferidas exigem o predecessor e a revisão vigente. O retorno operacional exige conciliação. A prévia demonstra a mudança de estado da caixa com executores de automação e WhatsApp pausados. [Revisões](081-inbox-contact-handoff.sql) · [Estado vigente](082-inbox-contact-handoff-state.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)

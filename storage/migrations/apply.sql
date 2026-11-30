@@ -653,3 +653,19 @@ SELECT NOT EXISTS (
   \ir 080-operation-saved-replies.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (80, 'operation-saved-replies');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 81
+) AS apply_081 \gset
+\if :apply_081
+  \ir 081-inbox-contact-handoff.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (81, 'inbox-contact-handoff');
+\endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 82
+) AS apply_082 \gset
+\if :apply_082
+  \ir 082-inbox-contact-handoff-state.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (82, 'inbox-contact-handoff-state');
+\endif

@@ -904,3 +904,6 @@ O ensaio de parada do PostgreSQL confirmou perda de prontidão e recusa de escri
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-04 aceito
 O PostgreSQL grava ganho, perda, motivo, valor e reabertura na revisão cifrada do funil. A operação reaproveita o catálogo existente, revalida sessão e carteira e preserva envelopes anteriores. Revisão independente confirmou concorrência, zero normalizado, escopos e a guarda de reversão. O Chromium validou a jornada em 1440 e 390 px. O formulário bloqueia a atualização para contatos sem vínculo conciliado. O corte integrado confirmou leitura após reinício e proteção por empresa. Próxima ação. Persistir a intervenção humana pela caixa e registrar suas transições para o histórico.
+
+2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-05 aceito
+As migrações 081 e 082 cifram o registro de intervenção humana e relacionam a revisão vigente e os predecessores. O descarte de rascunho protege comandos repetidos e preserva confirmações já aceitas. A revisão independente executou 58 testes focados. Passaram 15 verificações integradas, com restauro integral e rejeição de cópias sem estado, revisão inicial ou revisão vigente. O Chromium validou assumir, encerrar e filtrar a caixa em 1440 e 390 px. Próximo passo. Tornar PostgreSQL o caminho padrão dos iniciadores locais.

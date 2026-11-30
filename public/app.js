@@ -395,7 +395,9 @@ async function refreshLead(id) {
   byId('lead-avatar').textContent = lead.name.split(/\s+/).filter(Boolean).slice(0,2).map(word => word[0]).join('').toUpperCase();
   byId('lead-channel').textContent = lead.channel === 'demo' ? 'CONVERSA SIMULADA' : lead.channel==='email'?'RELACIONAMENTO POR E-MAIL':'WHATSAPP BUSINESS';
   updateStageOptions();
-  byId('handoff').textContent = lead.handoff ? 'Retomar regras' : 'Assumir atendimento';
+  byId('handoff').textContent = lead.handoff
+    ? (lead.handoffResumesRules === false ? 'Encerrar atendimento humano' : 'Retomar regras')
+    : 'Assumir atendimento';
   byId('draft').hidden = !lead.draft;
   byId('draft-text').textContent = lead.draft ?? '';
   const chips = byId('lead-labels');

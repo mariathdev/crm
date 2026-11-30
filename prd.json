@@ -1446,6 +1446,18 @@
       "priority": 112,
       "passes": true,
       "notes": "Plano 05-04 verificado no Chromium e no corte integrado. A leitura agregada dos indicadores permanece pendente."
+    },
+    {
+      "id": "QA-05",
+      "title": "Persistir a intervenção humana pela caixa PostgreSQL",
+      "description": "Assumir e encerrar atendimento com estado e histórico cifrados e retirar o rascunho anterior.",
+      "acceptanceCriteria": [
+        "Confirmar o botão e o filtro da caixa em desktop e celular.",
+        "Recuperar o mesmo estado e rejeitar restauração sem a revisão vigente ou predecessora."
+      ],
+      "priority": 113,
+      "passes": true,
+      "notes": "Plano 05-05 verificado no Chromium, no restauro PostgreSQL e em revisão independente. Gatilhos e entregas externas seguem no plano de migração."
     }
   ]
 }

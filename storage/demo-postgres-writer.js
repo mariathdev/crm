@@ -124,6 +124,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await prepareDemoWebAuthnPolicy(holder, mfaOrigin?.origin);
   } catch {
     holder?.release(true);
@@ -193,7 +195,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   return {
     async readiness() {
       try {
-        await authPool.query({ text:'SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0', query_timeout:1500 });
+        await authPool.query({ text:'SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0', query_timeout:1500 });
         return true;
       } catch { return false; }
     },
@@ -264,6 +266,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         if (await display.hasLabelRevisions(id)) {
           throw Object.assign(new Error('As alterações de etiquetas exigem conciliação antes do retorno.'), { code: 'DEMO_LABEL_RETURN_UNAVAILABLE' });
+        }
+        if (await display.hasHandoffRevisions(id)) {
+          throw Object.assign(new Error('As intervenções de atendimento exigem conciliação antes do retorno.'), { code:'DEMO_HANDOFF_RETURN_UNAVAILABLE' });
         }
         if (await repository.hasInboxProfileChanges(id)) {
           throw Object.assign(new Error('As alterações do perfil do contato exigem conciliação antes do retorno.'), { code: 'DEMO_CONTACT_RETURN_UNAVAILABLE' });
@@ -430,7 +435,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           name: contact.name, address: contact.address, email: contact.email,
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
-          canMoveWithinPipeline: Boolean(link),
+          canMoveWithinPipeline: Boolean(link), handoffResumesRules:false,
           pipeline_pinned: link?.pinned ?? false, pipeline_routing_state: link?.routingState ?? null,
           routed_rule_id: link?.routedRuleId ?? null, lost_reason: link?.lostReason ?? null, value: link?.value ?? null,
           pipeline_source: link?.pipelineSource ?? null, pipeline_channel_id: link?.pipelineChannelId ?? null,
@@ -969,11 +974,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { actor, contactId: Number(contactId), lead };
           });
         },
-        async editContact(id, { profile, label, assignment, stage, outcome }, requireEditor, canRead) {
+        async editContact(id, { profile, label, assignment, stage, outcome, handoff }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
             if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (handoff !== undefined) {
+              if (lead.channel === 'email') throw new RequestError(409, 'Use o atendimento da caixa de e-mail para este contato.');
+              const active = await display.setHandoff(tx, workspaceId, id, editor.id, handoff);
+              return { ...lead, handoff:active, draft:null };
+            }
             if (stage !== undefined || outcome !== undefined) {
               const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
               const catalog = operationalPipelineCatalog(baseline, history);

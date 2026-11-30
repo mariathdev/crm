@@ -879,7 +879,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     db.prepare('UPDATE leads SET draft=? WHERE id=2').run(protectedDraft);
     db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('acompanhamento sintetico', protectedLabel);
     db.prepare('INSERT INTO lead_labels (lead_id,label_key,label) VALUES (2,?,?)').run('legado-duplicado', alternateLabel);
-    db.prepare('UPDATE leads SET handoff=1 WHERE id=3').run();
+    db.prepare('UPDATE leads SET handoff=1,draft=? WHERE id=3').run('Rascunho sintético retirado pela intervenção');
     db.prepare('INSERT INTO audio_clips (id,bytes) VALUES (?,?)').run(historicalMediaId, Buffer.from('Reserva sintética'));
     const past = db.prepare("INSERT INTO scheduled_messages (lead_id,due_at,body,account,status) VALUES (2,?,?,'demo','sent')")
       .run(timestamp, pastSchedule);
@@ -2670,10 +2670,13 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
   const summarize = db => Promise.all([...workspaces, provisioned].map(({ id }) => withWorkspaceTransaction(db, id, async tx => {
     const jobs = (await tx.query('SELECT state,count(*)::integer AS total FROM crm.send_intents GROUP BY state ORDER BY state')).rows;
     const assignments = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_assignments ORDER BY contact_id,revision')).rows;
+    const handoffs = (await tx.query(`SELECT r.contact_id,r.revision,r.ciphertext,s.current_revision
+      FROM crm.inbox_contact_handoff_revisions r JOIN crm.inbox_contact_handoff_state s USING (workspace_id,contact_id)
+      ORDER BY r.contact_id,r.revision`)).rows;
     const stageMoves = (await tx.query('SELECT contact_id,revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision')).rows;
     const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
-    return { jobs, assignments, stageMoves, addresses, inbound };
+    return { jobs, assignments, handoffs, stageMoves, addresses, inbound };
   })));
   const expected = await summarize(pool);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
@@ -2731,6 +2734,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(contact.assigned_user_id, 'owner');
       assert.equal(contact.stage, 'pgsql-test-stage');
       assert.equal(contact.outcome, 'won');
+      const discarded = JSON.parse((await api('/api/leads/3', undefined, signed.cookie, headers)).body).lead;
+      assert.equal(discarded.handoff, true);
+      assert.equal(discarded.draft, null);
       assert.equal(messages.filter(message => message.body === draft).length, 1);
       assert.ok(schedules.some(row => row.id === pastScheduleId && row.historical && row.status === 'sent'));
       assert.deepEqual(contact.pipelineStages.map(([, name]) => name), ['Espera', 'Qualificação revisada no PostgreSQL']);
@@ -2743,6 +2749,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(created.name, inboundProof.name);
       assert.equal(created.optedOut, true);
       assert.equal(created.outcome, 'won');
+      assert.equal(created.handoff, true);
       assert.ok(newHistory.some(item => item.body === inboundProof.stopText));
       const restoredCapture = await api('/api/leads/' + captureProof.id, undefined, signed.cookie, headers);
       assert.equal(restoredCapture.status, 200, restoredCapture.body);
@@ -3383,6 +3390,16 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
   return withServer(dataDirectory, null, async api => {
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     const reader = await api('/api/auth/login', { email: readerEmail, password });
+    const archivedLead = '/api/leads/3';
+    const archived = (await api(archivedLead, undefined, owner.cookie));
+    assert.equal(archived.status, 200, archived.body);
+    assert.equal(JSON.parse(archived.body).lead.handoff, true);
+    assert.equal(JSON.parse(archived.body).lead.draft, 'Rascunho sintético retirado pela intervenção');
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const dismissal = await api(archivedLead, { handoff:true }, owner.cookie, {}, 'PATCH');
+      assert.equal(dismissal.status, 200, dismissal.body);
+      assert.equal(JSON.parse(dismissal.body).draft, null);
+    }
     const ingest = (cookie, input = {}) => api('/api/demo/inbound', { address, name, body: firstBody, ...input }, cookie);
     assert.equal((await ingest(reader.cookie)).status, 403);
     assert.equal((await ingest(owner.cookie, { channelId: 'external' })).status, 400);
@@ -3405,7 +3422,21 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     const initial = JSON.parse((await api(endpoint, undefined, owner.cookie)).body);
     assert.equal(initial.lead.pipeline_id, 'postgres-default');
     assert.equal(initial.lead.stage, initial.lead.pipelineStages[0][0]);
+    assert.equal(initial.lead.handoff, false);
     assert.deepEqual(initial.messages.map(message => message.body), [firstBody, firstBody]);
+    const switchHandoff = (cookie, handoff) => api(endpoint, { handoff }, cookie, {}, 'PATCH');
+    assert.equal(await grantCreator(['inbox.view','leads.view','leads.view_all']).then(response => response.status), 200);
+    const readOnly = await api('/api/auth/login', { email:readerEmail,password });
+    assert.equal((await switchHandoff(readOnly.cookie, true)).status, 403);
+    assert.equal((await grantCreator(['inbox.view','leads.view'])).status, 200);
+    for (const response of await Promise.all([switchHandoff(owner.cookie, true), switchHandoff(owner.cookie, true)])) {
+      assert.equal(response.status, 200, response.body);
+      assert.equal(JSON.parse(response.body).handoff, true);
+    }
+    assert.equal(JSON.parse((await switchHandoff(owner.cookie, false)).body).handoff, false);
+    assert.equal(JSON.parse((await switchHandoff(owner.cookie, true)).body).handoff, true);
+    const switchedBoard = await api('/api/board', undefined, owner.cookie);
+    assert.equal(JSON.parse(switchedBoard.body).leads.find(item => item.id === id).handoff, true);
     const stageMoved = await api(endpoint, { stage: 'pgsql-test-stage' }, owner.cookie, {}, 'PATCH');
     assert.equal(stageMoved.status, 200, stageMoved.body);
     assert.equal(JSON.parse(stageMoved.body).outcome, 'won');
@@ -3428,9 +3459,17 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     assert.equal(other.status, 201, other.body);
     const otherLead = JSON.parse(other.body);
     assert.equal(otherLead.optedOut, false);
+    assert.equal(otherLead.handoff, false);
     assert.deepEqual(JSON.parse((await api('/api/leads/' + otherLead.id, undefined, workspace.cookie)).body)
       .messages.map(message => message.body), ['Histórico da outra empresa']);
     await withWorkspaceTransaction(pool, 'default', async tx => {
+      const handoffs = await tx.query(`SELECT revision,previous_revision,ciphertext FROM crm.inbox_contact_handoff_revisions
+        WHERE contact_id=$1 ORDER BY revision`, [id]);
+      assert.deepEqual(handoffs.rows.map(row => [row.revision,row.previous_revision]), [['1',null],['2','1'],['3','2']]);
+      assert.ok(handoffs.rows.every(row => !row.ciphertext.includes('actorId') && !row.ciphertext.includes('active')));
+      const dismissed = (await tx.query(`SELECT revision FROM crm.inbox_contact_handoff_revisions
+        WHERE contact_id=3 ORDER BY revision`)).rows;
+      assert.deepEqual(dismissed.map(row => row.revision), ['1']);
       const index = await tx.query(`SELECT address_digest,ciphertext FROM crm.inbox_contact_addresses
         WHERE contact_id=$1 AND originated_in_postgres`, [id]);
       assert.equal(index.rowCount, 1);

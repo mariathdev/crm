@@ -23,6 +23,9 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
   const historyContext = (workspaceId, id, revision) => ({
     workspaceId, purpose: 'inbox-contact-label-history', recordId: JSON.stringify([postgresRecordId(id), String(revision)])
   });
+  const handoffContext = (workspaceId, id, revision) => ({
+    workspaceId, purpose:'inbox-contact-handoff', recordId:JSON.stringify([postgresRecordId(id), String(revision)])
+  });
 
   async function readFrozen(tx, workspaceId, id) {
     const scope = context(workspaceId, id);
@@ -42,22 +45,65 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
     return { labels, revision: Number(row.revision) };
   }
 
+  async function latestHandoff(tx, workspaceId, id, initial) {
+    const { rows:[row] } = await tx.query(`SELECT r.revision,s.current_revision,r.envelope_version AS version,r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext
+      FROM crm.inbox_contact_handoff_revisions r JOIN crm.inbox_contact_handoff_state s
+        ON s.workspace_id=r.workspace_id AND s.contact_id=r.contact_id
+      WHERE r.workspace_id=$1 AND r.contact_id=$2 ORDER BY r.revision DESC LIMIT 1`, [workspaceId, postgresRecordId(id)]);
+    if (!row) return { active:initial, revision:0 };
+    const { before, active, actorId, at, change } = await encryption.open(handoffContext(workspaceId, id, row.revision), row);
+    const revision = Number(row.revision);
+    if (row.revision !== row.current_revision || typeof before !== 'boolean' || typeof active !== 'boolean'
+      || (before === active ? change !== 'discard-draft' || revision !== 1 : change !== undefined)
+      || (revision === 1 && before !== initial) || !actorId || !isLegacyActorId(actorId)
+      || !Number.isSafeInteger(at) || at < 0) throw failure();
+    return { active, revision };
+  }
+
+  async function activeDraft(tx, workspaceId, id, { draft }, handoff) {
+    if (draft === null || handoff.revision) return null;
+    const consumed = await tx.query(`SELECT 1 FROM crm.inbox_confirmed_drafts marker
+      JOIN crm.messages message ON message.workspace_id=marker.workspace_id AND message.id=marker.message_id
+        AND message.contact_id=marker.contact_id AND message.direction='out'
+      JOIN crm.send_intents job ON job.workspace_id=marker.workspace_id AND job.id=marker.job_id AND job.state='confirmed'
+      JOIN crm.send_attempts attempt ON attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id
+        AND attempt.lease_id=job.lease_id AND attempt.confirmed_at IS NOT NULL
+      WHERE marker.workspace_id=$1 AND marker.contact_id=$2`, [workspaceId, postgresRecordId(id)]);
+    return consumed.rowCount ? null : draft;
+  }
+
   return {
     async readInTransaction(tx, workspaceId, id) {
       const frozen = await readFrozen(tx, workspaceId, id);
       const current = await latestLabels(tx, workspaceId, id);
-      const consumed = frozen.draft !== null && await tx.query(`SELECT 1 FROM crm.inbox_confirmed_drafts marker
-        JOIN crm.messages message ON message.workspace_id=marker.workspace_id AND message.id=marker.message_id
-          AND message.contact_id=marker.contact_id AND message.direction='out'
-        JOIN crm.send_intents job ON job.workspace_id=marker.workspace_id AND job.id=marker.job_id AND job.state='confirmed'
-        JOIN crm.send_attempts attempt ON attempt.workspace_id=job.workspace_id AND attempt.intent_id=job.id
-          AND attempt.lease_id=job.lease_id AND attempt.confirmed_at IS NOT NULL
-        WHERE marker.workspace_id=$1 AND marker.contact_id=$2`, [workspaceId, postgresRecordId(id)]);
-      const draft = consumed?.rowCount ? null : frozen.draft;
-      return { ...frozen, draft, labels: current?.labels ?? frozen.labels };
+      const handoff = await latestHandoff(tx, workspaceId, id, frozen.handoff);
+      const draft = await activeDraft(tx, workspaceId, id, frozen, handoff);
+      return { ...frozen, draft, handoff:handoff.active, labels:current?.labels ?? frozen.labels };
+    },
+    async setHandoff(tx, workspaceId, id, actorId, active) {
+      const contactId = postgresRecordId(id);
+      await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
+      const frozen = await readFrozen(tx, workspaceId, contactId);
+      const current = await latestHandoff(tx, workspaceId, contactId, frozen.handoff);
+      if (!actorId || !isLegacyActorId(actorId) || typeof active !== 'boolean') throw failure();
+      const unchanged = current.active === active;
+      if (unchanged && await activeDraft(tx, workspaceId, contactId, frozen, current) === null) return active;
+      const revision = current.revision + 1;
+      const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(handoffContext(workspaceId, contactId, revision),
+        { before:current.active, active, actorId, at:Date.now(), ...(unchanged && { change:'discard-draft' }) });
+      await tx.query(`INSERT INTO crm.inbox_contact_handoff_revisions
+        (workspace_id,contact_id,revision,envelope_version,key_id,nonce,tag,ciphertext)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspaceId, contactId, revision, version, keyId, nonce, tag, ciphertext]);
+      const head = await tx.query(`INSERT INTO crm.inbox_contact_handoff_state AS state (workspace_id,contact_id,current_revision)
+        VALUES ($1,$2,$3) ON CONFLICT (workspace_id,contact_id) DO UPDATE SET current_revision=EXCLUDED.current_revision
+        WHERE state.current_revision=$4`, [workspaceId, contactId, revision, current.revision]);
+      if (head.rowCount !== 1) throw failure();
+      return active;
     },
     async consumeDraft(tx, workspaceId, { contactId, jobId, messageId, body }) {
-      const draft = (await readFrozen(tx, workspaceId, contactId)).draft;
+      const frozen = await readFrozen(tx, workspaceId, contactId);
+      const handoff = await latestHandoff(tx, workspaceId, contactId, frozen.handoff);
+      const draft = await activeDraft(tx, workspaceId, contactId, frozen, handoff);
       if (draft === null || draft !== body) return;
       await tx.query(`INSERT INTO crm.inbox_confirmed_drafts (workspace_id,contact_id,job_id,message_id)
         SELECT m.workspace_id,m.contact_id,$3,m.id FROM crm.messages m
@@ -87,6 +133,10 @@ export function createInboxContactDisplay({ pool, keyProvider }) {
     hasLabelRevisions(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx =>
         (await tx.query('SELECT 1 FROM crm.inbox_contact_label_history WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0);
+    },
+    hasHandoffRevisions(workspaceId) {
+      return withWorkspaceTransaction(pool, workspaceId, async tx =>
+        (await tx.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions WHERE workspace_id=$1 LIMIT 1', [workspaceId])).rowCount > 0);
     },
     hasConsumedDrafts(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx =>
