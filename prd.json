@@ -2356,8 +2356,21 @@
         "Incluir totais na preparação offline sem revelar conteúdo e preservar a operação anterior."
       ],
       "priority": 183,
+      "passes": true,
+      "notes": "Plano 07-20. A preparação autenticada verificou totais e a geração ativa. PostgreSQL recusou cópias com uma mensagem ou geração ausente."
+    },
+    {
+      "id": "QA-21",
+      "title": "Navegar entre a caixa e o leitor de e-mail pelo teclado",
+      "description": "Aprimorar foco, download e isolamento da leitura de e-mail no computador e no celular.",
+      "acceptanceCriteria": [
+        "Abrir pelo teclado, alcançar o anexo e retornar ao item original na lista.",
+        "Preservar o foco em atualizações da empresa atual.",
+        "Descartar leitor e foco pendente na troca de empresa."
+      ],
+      "priority": 184,
       "passes": false,
-      "notes": "Plano 07-20 em execução. O primeiro ensaio AEAD passou; prova integrada e revisão pendentes."
+      "notes": "Plano 05-21 em execução. Reutiliza a caixa de e-mail e a prova integrada da fase 4."
     }
   ]
 }

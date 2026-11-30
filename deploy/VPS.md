@@ -133,6 +133,8 @@ A caixa de validação funciona no perfil PostgreSQL local com WebAuthn, origem 
 
 Com a migração 110, o reinício de um mesmo banco retoma intenções sem reserva. A preparação offline de uma cópia pausa essas intenções e concilia como inconclusivas as reservas em curso. Consulte `outboundHeld` no resultado de `--prepare-restored-auth` e verifique o histórico antes de emitir um novo comando. O primeiro retorno do relay confirma a aceitação SMTP.
 
+Em uma revisão que inclui a prova de recebimento IMAP, `--prepare-restored-auth` autentica o cursor e confere a geração ativa e os totais cobertos antes de liberar o destino. O campo `imap` informa `verifiedGenerations`, `partialGenerations`, `earlierGenerations` e `verifiedMessages` quando o banco tem cursores. As gerações anteriores continuam disponíveis para leitura. Compare as gerações anteriores e as caixas ausentes com o inventário do backup. Se a operação retornar `IMAP_RESTORE_INCOMPLETE`, preserve o destino isolado e compare a cópia usada com o manifesto anterior ao corte. [Ensaio do PostgreSQL](../tests/postgres-context-smoke.py)
+
 Com a migração 111, a preparação da cópia cria uma nova geração de pausa para esperas pendentes que já tiveram uma retomada confirmada. Restaure `crm.operation_workflow_local_waits`, `crm.workflow_wait_restore_holds` e `crm.workflow_wait_restore_resumes` do mesmo snapshot. No editor, o ator original consulta a espera da revisão vigente e usa **Retomar espera**. A confirmação vincula ator, contato, revisão e geração. Uma divergência impede o preparo até conferir a origem da cópia.
 
 ### Transporte TLS do banco

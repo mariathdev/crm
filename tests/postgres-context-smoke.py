@@ -1727,6 +1727,19 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("A cópia IMAP perdeu registros ou expôs o conteúdo da caixa.")
             run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
             run("run", "-T", "--rm", *command, target, "--restore", env=environment)
+            damaged = "crm_imap_missing"
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {damaged} TEMPLATE {target}")
+            run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {damaged} FROM PUBLIC; GRANT CONNECT ON DATABASE {damaged} TO crm_runtime")
+            run(*psql, "-d", damaged, "-c",
+                "DELETE FROM crm.email_imap_received WHERE workspace_id='default' AND uid_validity=41 AND uid=1")
+            run("run", "-T", "--rm", *command, damaged, "--damaged", env=environment)
+            missing_active = "crm_imap_missing_active"
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {missing_active} TEMPLATE {target}")
+            run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {missing_active} FROM PUBLIC; GRANT CONNECT ON DATABASE {missing_active} TO crm_runtime")
+            run(*psql, "-d", missing_active, "--single-transaction", "-c",
+                "DELETE FROM crm.email_imap_received WHERE workspace_id='default' AND uid_validity=42; "
+                "DELETE FROM crm.email_imap_cursors WHERE workspace_id='default' AND uid_validity=42")
+            run("run", "-T", "--rm", *command, missing_active, "--damaged", env=environment)
             if imap_inbound_only:
                 return
         if webauthn_browser_only:

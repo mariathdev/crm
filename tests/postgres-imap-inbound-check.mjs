@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { createEmailImapInbound } from '../storage/email-imap-inbound.js';
+import { verifyEmailImapRestore } from '../storage/email-imap-receipt-proof.js';
+import { createRecordEncryption } from '../storage/record-encryption.js';
+import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { tlsFixture } from './imap-fixture.mjs';
 
 const accountId = '4ed6e8d6-26f6-455d-a9ef-798b278396b3';
@@ -27,20 +30,21 @@ const keyProvider = {
 const firstMessage = Buffer.from('From: fixture@example.test\r\nSubject: IMAP_ENVELOPE_CONFIDENTIAL\r\n\r\nOne\r\n');
 const secondMessage = Buffer.from('From: fixture@example.test\r\nSubject: Another message\r\n\r\nTwo\r\n');
 const restoreOnly = process.argv.includes('--restore');
+const damagedOnly = process.argv.includes('--damaged');
 
 async function database() {
   const client = new pg.Client(settings);
   await client.connect();
   await client.query("SELECT pg_advisory_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))");
   let tail = Promise.resolve();
-  const repository = createEmailImapInbound({ keyProvider, pool: { async connect() {
+  const pool = { async connect() {
     const waiting = tail;
     const release = Promise.withResolvers();
     tail = release.promise;
     await waiting;
     return { query: (...args) => client.query(...args), release: () => release.resolve() };
-  } } });
-  return { client, repository };
+  } };
+  return { client, pool, repository: createEmailImapInbound({ keyProvider, pool }) };
 }
 
 async function open(repository, workspaceId, uidValidity, uid, expected) {
@@ -59,7 +63,16 @@ let store, fixture;
 try {
   store = await database();
   const { repository } = store;
-  if (restoreOnly) {
+  const encryption = createRecordEncryption(keyProvider);
+  const verify = workspaceId => withWorkspaceTransaction(store.pool, workspaceId,
+    tx => verifyEmailImapRestore(tx, encryption, workspaceId));
+  if (damagedOnly) {
+    await assert.rejects(verify('default'), { code: 'IMAP_RESTORE_INCOMPLETE' });
+    assert.deepEqual(await verify(tenant), { verifiedGenerations: 1, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 1 });
+    console.log('IMAP PostgreSQL: prova de restauro recusou mensagem ausente somente na empresa afetada.');
+  } else if (restoreOnly) {
+    assert.deepEqual(await verify('default'), { verifiedGenerations: 2, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 3 });
+    assert.deepEqual(await verify(tenant), { verifiedGenerations: 1, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 1 });
     assert.deepEqual(await repository.readCursor('default', accountId), { uidValidity: 42, lastUid: 1 });
     assert.deepEqual(await repository.readCursor(tenant, accountId), { uidValidity: 42, lastUid: 1 });
     await open(repository, 'default', 41, 1, firstMessage);

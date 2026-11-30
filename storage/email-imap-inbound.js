@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { emailImapCursorContext, readEmailImapCursorProof } from './email-imap-receipt-proof.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption, withBatchRecordEncryption } from './record-encryption.js';
 
@@ -10,10 +11,6 @@ const envelopeColumns = 'envelope_version AS version, key_id AS "keyId", nonce, 
 const validUid = (value, minimum = 1) => Number.isInteger(value) && value >= minimum && value <= maxImapUid;
 const validAccount = accountId => typeof accountId === 'string' && accountPattern.test(accountId);
 const invalid = () => Object.assign(new Error('Os dados da sincronização IMAP divergem do cursor.'), { code: 'IMAP_INBOUND_INVALID' });
-
-function cursorContext(workspaceId, accountId, uidValidity) {
-  return { workspaceId, purpose: 'email-imap-cursor', recordId: JSON.stringify([accountId, 'INBOX', uidValidity]) };
-}
 
 function messageContext(workspaceId, accountId, uidValidity, uid, projectionId) {
   return { workspaceId, purpose: 'email-imap-message', recordId: accountId,
@@ -41,18 +38,14 @@ export function createEmailImapInbound({ pool, keyProvider }) {
   const transact = (workspaceId, operation) => withWorkspaceTransaction(pool, workspaceId, operation);
 
   async function current(tx, workspaceId, accountId) {
-    const { rows: [row] } = await tx.query(`SELECT uid_validity AS "uidValidity",last_uid AS "lastUid",${envelopeColumns}
+    const { rows: [row] } = await tx.query(`SELECT account_id AS "accountId",uid_validity AS "uidValidity",last_uid AS "lastUid",active,${envelopeColumns}
       FROM crm.email_imap_cursors WHERE workspace_id=$1 AND account_id=$2 AND active`, [workspaceId, accountId]);
-    if (!row) return null;
-    const cursor = { uidValidity: Number(row.uidValidity), lastUid: Number(row.lastUid) };
-    const proof = await encryption.open(cursorContext(workspaceId, accountId, cursor.uidValidity), row);
-    if (!isDeepStrictEqual(proof, { ...cursor, active: true })) throw invalid();
-    return cursor;
+    return row ? readEmailImapCursorProof(encryption, workspaceId, row) : null;
   }
 
   async function sealCursor(workspaceId, accountId, cursor, active) {
     const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(
-      cursorContext(workspaceId, accountId, cursor.uidValidity), { ...cursor, active });
+      emailImapCursorContext(workspaceId, accountId, cursor.uidValidity), { ...cursor, active });
     return [workspaceId, accountId, cursor.uidValidity, cursor.lastUid, active, version, keyId, nonce, tag, ciphertext];
   }
 
@@ -67,7 +60,10 @@ export function createEmailImapInbound({ pool, keyProvider }) {
   return {
     readCursor(workspaceId, accountId) {
       if (!validAccount(accountId)) throw invalid();
-      return transact(workspaceId, tx => current(tx, workspaceId, accountId));
+      return transact(workspaceId, async tx => {
+        const proof = await current(tx, workspaceId, accountId);
+        return proof && { uidValidity: proof.uidValidity, lastUid: proof.lastUid };
+      });
     },
     async commitBatch(workspaceId, accountId, expected, batch, { authorize, project } = {}) {
       if (!validAccount(accountId)) throw invalid();
@@ -81,12 +77,16 @@ export function createEmailImapInbound({ pool, keyProvider }) {
         await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
           [JSON.stringify(['crm.email-imap', workspaceId, accountId])]);
         const previous = await current(tx, workspaceId, accountId);
-        if (!isDeepStrictEqual(previous, checkpoint)) return { status: 'stale', imported: 0 };
+        const currentPosition = previous && { uidValidity: previous.uidValidity, lastUid: previous.lastUid };
+        if (!isDeepStrictEqual(currentPosition, checkpoint)) return { status: 'stale', imported: 0 };
         await authorize?.(tx);
         if (previous?.uidValidity === uidValidity) {
           if (throughUid === previous.lastUid) return { status: 'unchanged', imported: 0 };
+          const prior = previous.evidence ?? { afterUid: previous.lastUid, received: 0 };
+          cursor.evidence = { afterUid: prior.afterUid, received: prior.received + messages.length };
           await updateCursor(tx, workspaceId, accountId, cursor, true);
         } else {
+          cursor.evidence = { afterUid: 0, received: messages.length };
           if (previous) await updateCursor(tx, workspaceId, accountId, previous, false);
           await tx.query(`INSERT INTO crm.email_imap_cursors
             (workspace_id,account_id,uid_validity,last_uid,active,envelope_version,key_id,nonce,tag,ciphertext)

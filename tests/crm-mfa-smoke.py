@@ -925,7 +925,9 @@ def check_restored_authentication(browser, origin, directory, backend, environme
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
             assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
-                                                  'authenticationPrepared': True}
+                                                  'authenticationPrepared': True,
+                                                  'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
+                                                           'earlierGenerations': 0, 'verifiedMessages': 2}}
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
