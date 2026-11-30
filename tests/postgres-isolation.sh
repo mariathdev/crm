@@ -214,9 +214,9 @@ BEGIN
                       'crm.whatsapp_session_keys'::regclass, 'crm.whatsapp_inbound_pins'::regclass,
                       'crm.whatsapp_inbound_receipts'::regclass, 'crm.oauth_authorization_states'::regclass,
                       'crm.oauth_exchange_attempts'::regclass,
-                      'crm.oauth_validation_grants'::regclass)
+                      'crm.oauth_validation_grants'::regclass, 'crm.calendar_effect_outbox'::regclass)
           AND pg_catalog.pg_get_userbyid(relowner) = current_user
-          AND relrowsecurity AND relforcerowsecurity) <> 125 THEN
+          AND relrowsecurity AND relforcerowsecurity) <> 126 THEN
     RAISE EXCEPTION 'O proprietário não deve contornar FORCE RLS em consultas';
   END IF;
 END

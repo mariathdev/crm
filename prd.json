@@ -2681,8 +2681,21 @@
         "Conferir o vínculo na cópia e pausar os efeitos recuperados."
       ],
       "priority": 208,
+      "passes": true,
+      "notes": "Plano 04-113. PostgreSQL 126, quatro intenções cifradas, duas empresas, falha revertida e recuperação pausada."
+    },
+    {
+      "id": "MIG-112",
+      "title": "Executar publicação de compromissos por revisão no PostgreSQL",
+      "description": "Conferir posse, autorização, ordem e recibo antes de confirmar e conservar incerteza na perda de resposta.",
+      "acceptanceCriteria": [
+        "Começar uma tentativa exclusiva por intenção, com prazo independente da requisição.",
+        "Aceitar recibo do destino e registro corretos e preservar a dependência de revisão.",
+        "Verificar restauração, resposta incerta e permissão removida no perfil de validação."
+      ],
+      "priority": 209,
       "passes": false,
-      "notes": "Plano 04-113 em execução. PostgreSQL 126 e fila cifrada de compromissos."
+      "notes": "Plano 04-114 em execução. PostgreSQL 127 e executor com prazo de transporte."
     }
   ]
 }

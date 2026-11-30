@@ -990,7 +990,10 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             assert duplicated.status == 400
             malformed = owner.request.get(callback + '?&iss=duplicate', max_redirects=0, ignore_https_errors=True)
             assert malformed.status == 400
-            page.goto(callback, wait_until='commit')
+            staged = owner.request.get(callback, max_redirects=0, ignore_https_errors=True)
+            assert staged.status == 303 and staged.headers['location'].startswith('/oauth-complete#ticket=')
+            page.goto('about:blank', wait_until='domcontentloaded')
+            page.goto(origin + staged.headers['location'], wait_until='domcontentloaded')
             expect(page.locator('#oauth-result')).to_have_text('O emissor de teste confirmou a autorização da agenda.')
             assert page.url == origin + '/oauth-complete' and exchanges == [True]
             listing = api(owner, origin, '/integration-oauth')

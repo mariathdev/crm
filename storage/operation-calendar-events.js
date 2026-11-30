@@ -3,7 +3,8 @@ import { parseIcs } from '../calendar-connectors.js';
 import { operationInstant, operationText } from '../operations-validation.js';
 import { RequestError } from '../server-utils.js';
 import { postgresRecordId } from './postgres.js';
-import { createRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+import { checkedCalendarEffectDestination } from './calendar-effect-outbox.js';
+import { createRecordEncryption, withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
 import { deterministicImportBatchId } from './import-batches.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -12,7 +13,7 @@ const fields = ['calendarId','leadId','title','description','location','attendee
   'start','end','status','recordingRequested','transcriptionRequested','requestId','version'];
 const columns = `e.id,e.owner_user_id AS "ownerUserId",r.revision::text,r.command_id AS "commandId",r.actor_user_id AS "actorId",
   r.calendar_id AS "calendarId",r.contact_id::text AS "leadId",r.start_at_ms::text AS "startMs",r.end_at_ms::text AS "endMs",r.status,
-  r.ics_identity_key_id AS "icsKeyId",r.envelope_version AS version,r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext`;
+  r.ics_identity_key_id AS "icsKeyId",r.publication_id AS "publicationId",r.envelope_version AS version,r.key_id AS "keyId",r.nonce,r.tag,r.ciphertext`;
 const joined = `FROM crm.operation_calendar_events e JOIN crm.operation_calendar_event_revisions r
   ON r.workspace_id=e.workspace_id AND r.event_id=e.id`;
 const current = `${joined} AND r.revision=e.current_revision`;
@@ -22,10 +23,10 @@ const conflict = () => Object.assign(new RequestError(409, 'Este horário confli
 const invalid = () => Object.assign(new Error('O compromisso diverge da revisão autenticada.'), { code: 'CALENDAR_EVENT_REVISION_INVALID' });
 const archiveLimit = () => new RequestError(409, 'Reduza o período para consultar os compromissos.');
 
-function context(workspaceId, { id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status, icsKeyId }) {
+function context(workspaceId, { id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status, icsKeyId, publicationId }) {
   return { workspaceId, purpose: 'operation-calendar-event',
     recordId: JSON.stringify([id, ownerUserId, revision, commandId, actorId, calendarId, leadId, startMs, endMs, status,
-      ...(icsKeyId ? [{ icsKeyId }] : [])]) };
+      ...(icsKeyId ? [{ icsKeyId }] : []), ...(publicationId ? [{ publicationId }] : [])]) };
 }
 
 const isIcsUid = text => typeof text === 'string' && text.trim() && text.length <= 300
@@ -113,10 +114,10 @@ function validateCommand({ id, input, commandId, cancel }) {
   }
 }
 
-export function createOperationCalendarEvents(keyProvider) {
+export function createOperationCalendarEvents(keyProvider, publication) {
   const encryption = createRecordEncryption(keyProvider);
-  const open = async (workspaceId,row) => {
-    const data = await encryption.open(context(workspaceId,row),row);
+  const open = async (workspaceId,row,records=encryption) => {
+    const data = await records.open(context(workspaceId,row),row);
     const source = data?.icsSource;
     if (!data || Boolean(row.icsKeyId) !== Boolean(source)
       || (source && (!isIcsUid(source.uid) || !/^[a-f0-9]{64}$/.test(source.digest) || source.keyId !== row.icsKeyId))) throw invalid();
@@ -153,6 +154,33 @@ export function createOperationCalendarEvents(keyProvider) {
   }
 
   const repository = {
+    async verifyRestoredRevisions(tx, workspaceId) {
+      return withBatchRecordEncryption(keyProvider, async records => {
+        let afterId=null, afterRevision=null;
+        for (;;) {
+          const { rows } = await tx.query(`SELECT ${columns}, (r.publication_id IS NULL OR EXISTS (
+            SELECT 1 FROM crm.calendar_effect_outbox p WHERE p.workspace_id=r.workspace_id AND p.id=r.publication_id
+              AND p.event_id=r.event_id AND p.event_revision=r.revision AND p.actor_id=r.actor_user_id
+              AND p.calendar_id=r.calendar_id AND p.event_status=r.status)) AS "publicationPresent" ${joined}
+            WHERE e.workspace_id=$1 AND ($2::uuid IS NULL OR (e.id,r.revision)>($2::uuid,$3::bigint))
+            ORDER BY e.id,r.revision LIMIT 64`, [workspaceId,afterId,afterRevision]);
+          for (const row of rows) {
+            if (!row.publicationPresent) throw invalid();
+            await open(workspaceId,row,records);
+          }
+          if (rows.length<64) return;
+          afterId=rows.at(-1).id;
+          afterRevision=rows.at(-1).revision;
+        }
+      });
+    },
+    async verifyPublicationRevision(tx,workspaceId,proof) {
+      const { rows: [row] } = await tx.query(`SELECT ${columns} ${joined}
+        WHERE e.workspace_id=$1 AND e.id=$2 AND r.revision=$3`, [workspaceId,proof.eventId,proof.revision]);
+      if (!row || row.publicationId!==proof.id || row.calendarId!==proof.calendarId ||
+        row.actorId!==proof.actorId || row.status!==proof.eventStatus) throw invalid();
+      await open(workspaceId,row);
+    },
     async availabilityInTransaction(tx,workspaceId,calendarId,{ start,end,excludeId = null },rights) {
       if (!uuid.test(calendarId)||!await rights.readCalendar(calendarId)) throw unavailable();
       if (excludeId!==null&&(typeof excludeId!=='string'||!uuid.test(excludeId))) throw new RequestError(400,'Informe um compromisso válido.');
@@ -258,16 +286,21 @@ export function createOperationCalendarEvents(keyProvider) {
         revision:String(revision),commandId,actorId:member.id,...draft.row,icsKeyId:icsSource?.keyId??null };
       if (row.leadId && !await rights.canReadLead(row.leadId)) throw unavailable();
       if (await hasOverlap(tx,workspaceId,row)) throw conflict();
+      const selected = await rights.selectPublication?.(Object.freeze({ id:row.id,calendarId:row.calendarId,actorId:row.actorId,status:row.status }));
+      const destination = selected ? checkedCalendarEffectDestination(selected) : null;
+      if (previous?.publicationId) await publication.requireSameDestination(tx, workspaceId, previous.publicationId, destination);
+      if (destination) row.publicationId=commandId;
       const timestamp = new Date().toISOString();
       const sealed = await encryption.seal(context(workspaceId,row),{ ...draft.data,fingerprint,
         createdAt:old?.createdAt??timestamp,updatedAt:timestamp,...(icsSource&&{icsSource}) });
       if (!previous) await tx.query(`INSERT INTO crm.operation_calendar_events(workspace_id,id,owner_user_id,current_revision)
         VALUES ($1,$2,$3,$4)`,[workspaceId,row.id,row.ownerUserId,row.revision]);
       await tx.query(`INSERT INTO crm.operation_calendar_event_revisions
-        (workspace_id,event_id,revision,command_id,actor_user_id,calendar_id,contact_id,start_at_ms,end_at_ms,status,envelope_version,key_id,nonce,tag,ciphertext,ics_identity_key_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        (workspace_id,event_id,revision,command_id,actor_user_id,calendar_id,contact_id,start_at_ms,end_at_ms,status,envelope_version,key_id,nonce,tag,ciphertext,ics_identity_key_id,publication_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [workspaceId,row.id,row.revision,row.commandId,row.actorId,row.calendarId,row.leadId,row.startMs,row.endMs,row.status,
-        sealed.version,sealed.keyId,sealed.nonce,sealed.tag,sealed.ciphertext,row.icsKeyId]);
+        sealed.version,sealed.keyId,sealed.nonce,sealed.tag,sealed.ciphertext,row.icsKeyId,row.publicationId??null]);
+      if (destination) await publication.enqueue(tx, workspaceId, row, destination);
       if (previous && (await tx.query(`UPDATE crm.operation_calendar_events SET current_revision=$3
         WHERE workspace_id=$1 AND id=$2 AND current_revision=$4`,[workspaceId,row.id,row.revision,previous.revision])).rowCount!==1) throw invalid();
       const event = { ...await decode(workspaceId,await read(tx,workspaceId,row.id)), writable: true };

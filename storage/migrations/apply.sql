@@ -1013,3 +1013,11 @@ SELECT NOT EXISTS (
   \ir 125-oauth-validation-grants.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (125, 'oauth-validation-grants');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 126
+) AS apply_126 \gset
+\if :apply_126
+  \ir 126-calendar-effect-outbox.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (126, 'calendar-effect-outbox');
+\endif

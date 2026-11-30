@@ -59,7 +59,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
            whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False,
-           imap_inbound_only=False, oauth_authorization_only=False, queue_pulse_only=False):
+           imap_inbound_only=False, oauth_authorization_only=False, queue_pulse_only=False, calendar_effects_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -1727,6 +1727,42 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                            "tests/postgres-oauth-authorization-state.test.js"],
                           "PostgreSQL: estado OAuth pronto para exportacao.", restore_oauth_authorization)
 
+    def run_calendar_effects(*, build=False):
+        source, target = "crm_calendar_effect_fixture", "crm_calendar_effect_restore"
+        for database in (source, target):
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            run(*psql, "-d", database, "-c", "TRUNCATE crm.auth_workspace_catalog, crm.auth_identity CASCADE",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            run(*psql, "-d", "postgres", "-c",
+                f"REVOKE ALL ON DATABASE {database} FROM PUBLIC; GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
+
+        def restore_effects():
+            tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership", "operation_calendars",
+                      "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions", "calendar_effect_outbox")
+            dump = run("exec", "-T", "--user", "postgres", "postgres-fixture",
+                       "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", f"--dbname={source}",
+                       "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
+            counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
+            marker = b"CALENDAR_EFFECT_SYNTHETIC_"
+            if counts != [2, 1, 2, 2, 2, 3, 5, 4] or marker in dump or marker.hex().encode() in dump.lower():
+                raise RuntimeError("A cópia não preservou quatro publicações de agenda cifradas.")
+            missing = b"".join(line for line in dump.splitlines(keepends=True)
+                               if not line.startswith(b"INSERT INTO crm.calendar_effect_outbox "))
+            try:
+                run(*psql, "-d", target, "--single-transaction", "-f", "-", input=missing, capture_output=True)
+            except subprocess.CalledProcessError as failure:
+                if b"calendar_revision_required_publication_fk" not in failure.stderr:
+                    raise
+            else:
+                raise RuntimeError("A cópia omitiu o comprovante de publicação.")
+            run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+            print("PostgreSQL: quatro publicações de agenda cifradas reabriram em duas empresas.", flush=True)
+            run(*psql, "-d", target, "-c", "NOTIFY crm_calendar_effect_copy_complete")
+
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-calendar-effects.test.js"],
+                          "PostgreSQL: publicacao de agenda pronta para copia.", restore_effects)
+
     def restore_ai_agent_archive():
         dump = run(
             "exec", "-T", "--user", "postgres", "postgres-fixture",
@@ -2049,6 +2085,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             return
         if oauth_authorization_only:
             run_oauth_authorization(build=True)
+            return
+        if calendar_effects_only:
+            run_calendar_effects(build=True)
             return
         if whatsapp_catalog_only:
             for database in ("crm_whatsapp_catalog_fixture", "crm_whatsapp_catalog_restore_fixture"):
@@ -2527,6 +2566,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                           env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
         run_whatsapp_catalog()
         run_oauth_authorization()
+        run_calendar_effects()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-ai-agent-archive.test.js"],
                           AI_AGENT_ARCHIVE_RESTORE_READY, restore_ai_agent_archive,
@@ -2558,6 +2598,7 @@ if __name__ == "__main__":
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
     profile.add_argument("--oauth-authorization-only", action="store_true", help="executa a prova do estado OAuth do PostgreSQL")
     profile.add_argument("--queue-pulse-only", action="store_true", help="executa a conciliação de envio e a consulta operacional")
+    profile.add_argument("--calendar-effects-only", action="store_true", help="executa a prova da fila PostgreSQL de compromissos")
     profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
     profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
     profile.add_argument("--webauthn-browser-only", action="store_true", help="executa a jornada HTTPS de WebAuthn no PostgreSQL")
@@ -2571,4 +2612,4 @@ if __name__ == "__main__":
            whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only,
            webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only,
            imap_inbound_only=args.imap_inbound_only, oauth_authorization_only=args.oauth_authorization_only,
-           queue_pulse_only=args.queue_pulse_only)
+           queue_pulse_only=args.queue_pulse_only, calendar_effects_only=args.calendar_effects_only)

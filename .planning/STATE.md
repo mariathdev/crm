@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 200
-  completed_plans: 198
+  total_plans: 201
+  completed_plans: 199
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)
-Plan: 04-113 · efeito de publicação de compromisso
+Plan: 04-114 · executar e reconciliar a publicação de agenda
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-16, 07-01 a 07-22 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — A operação verificou espera, pausa e conciliação pelas contagens do PostgreSQL.
+Last activity: 2026-11-29 — O PostgreSQL 126 confirmou o vínculo da revisão de agenda com a fila de publicação e a pausa no restauro.
 
 ## Próxima sessão
 
