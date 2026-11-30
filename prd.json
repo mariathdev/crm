@@ -2590,8 +2590,21 @@
         "Restaurar com prova íntegra e remover as chaves de uso da cópia."
       ],
       "priority": 201,
+      "passes": true,
+      "notes": "Plano 06-15. PostgreSQL 125, envelopes separados, prazo na gravação, troca de empresa durante POST e restauro sem tokens verificados."
+    },
+    {
+      "id": "MIG-107",
+      "title": "Vincular o destinatário ao envio de WhatsApp",
+      "description": "Conservar o telefone canônico no comando cifrado e na confirmação da fila PostgreSQL.",
+      "acceptanceCriteria": [
+        "Bloquear o envio se o endereço vigente mudou ou está ausente.",
+        "Aceitar apenas o comprovante do mesmo destinatário, canal, conta e contato.",
+        "Conservar os comandos históricos e impedir a repetição de um envio confirmado."
+      ],
+      "priority": 202,
       "passes": false,
-      "notes": "Plano 06-15 em execução com materiais exclusivos do emissor sintético."
+      "notes": "Plano 04-109 em verificação com transporte controlado."
     }
   ]
 }

@@ -629,15 +629,21 @@ const server=createServer(async(request,response)=>{
     } else requireLeadAccess(user, crm.get(id));
   }
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
-  if(runtime.beginSyntheticOAuth&&method==='POST'&&['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path)){
+  const readSyntheticOAuth=method==='GET'&&path==='/api/integration-oauth';
+  if(runtime.beginSyntheticOAuth&&(readSyntheticOAuth||method==='POST'&&['/api/integration-oauth/authorize','/api/integration-oauth/finalize'].includes(path))){
     if(!request.crmTrustedHttps)throw new RequestError(403,'Abra a autorização pelo endereço HTTPS da instalação.');
-    const input=await readWorkspaceJson(request,2048);
-    if(!input||typeof input!=='object'||Array.isArray(input))throw new RequestError(400,'Dados de autorização inválidos.');
     const requireAccess=async tx=>{
       const member=await currentMember(request,tx);
       requireIntegrationServices(member,['calendar']);
       return {id:member.id,workspaceId:member.workspaceId,permissionRevision:member.permissionRevision,sessionHash:await auth.sessionBinding(request)};
     };
+    if(readSyntheticOAuth){
+      const result=await runtime.readSyntheticOAuthAccounts(requireAccess);
+      await requireAccess();
+      return json(response,200,result);
+    }
+    const input=await readWorkspaceJson(request,2048);
+    if(!input||typeof input!=='object'||Array.isArray(input))throw new RequestError(400,'Dados de autorização inválidos.');
     const result=path.endsWith('/authorize')
       ? await runtime.beginSyntheticOAuth(input,requireAccess)
       : await runtime.finishSyntheticOAuth(input,requireAccess);

@@ -27,6 +27,7 @@ def oauth_validation_provider(directory, origin):
     pending, received = {}, []
     lock = Lock()
     pause, handshake, resume, drop_reply = Event(), Event(), Event(), Event()
+    pause_reply, reply_waiting, resume_reply = Event(), Event(), Event()
 
     class TlsIssuerServer(ThreadingHTTPServer):
         def get_request(self):
@@ -101,7 +102,19 @@ def oauth_validation_provider(directory, origin):
                 drop_reply.clear()
                 self.close_connection = True
                 return
-            body = json.dumps({'accepted': True, 'challenge': computed}).encode()
+            if pause_reply.is_set():
+                pause_reply.clear()
+                reply_waiting.set()
+                if not resume_reply.wait(4):
+                    self.close_connection = True
+                    return
+            body = json.dumps({'accepted': True, 'challenge': computed, 'authorization': {
+                'accountId': 'OAUTH_SYNTHETIC_CALENDAR_ACCOUNT',
+                'scopes': ['calendar.validation'],
+                'accessToken': secrets.token_urlsafe(32),
+                'refreshToken': secrets.token_urlsafe(32),
+                'expiresIn': 600
+            }}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
@@ -112,8 +125,9 @@ def oauth_validation_provider(directory, origin):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield server.server_address[1], certificate, received, (pause, handshake, resume, drop_reply)
+            yield server.server_address[1], certificate, received, (pause, handshake, resume, drop_reply, pause_reply, reply_waiting, resume_reply)
         finally:
             resume.set()
+            resume_reply.set()
             server.shutdown()
             worker.join()

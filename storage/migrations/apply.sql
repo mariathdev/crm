@@ -1005,3 +1005,11 @@ SELECT NOT EXISTS (
   \ir 124-oauth-exchange-attempts.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (124, 'oauth-exchange-attempts');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 125
+) AS apply_125 \gset
+\if :apply_125
+  \ir 125-oauth-validation-grants.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (125, 'oauth-validation-grants');
+\endif

@@ -918,6 +918,18 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             page.goto(callback)
             expect(page.locator('#oauth-result')).to_have_text('O emissor de teste confirmou a autorização da agenda.')
             assert page.url == origin + '/oauth-complete' and exchanges == [True]
+            listing = api(owner, origin, '/integration-oauth')
+            assert listing['validation'] and len(listing['accounts']) == 1
+            account = listing['accounts'][0]
+            assert set(account) == {'id', 'provider', 'services', 'validation', 'status', 'expiresAt'}
+            assert account['status'] == 'authorized' and account['services'] == ['calendar']
+            assert 'OAUTH_SYNTHETIC_CALENDAR_ACCOUNT' not in json.dumps(listing)
+            page.goto(origin + '/', wait_until='domcontentloaded')
+            page.wait_for_function('typeof window.openIntegrationConnectCenter === "function"')
+            page.evaluate('() => window.openIntegrationConnectCenter()')
+            validation_card = page.locator(f'[data-account-id="{account["id"]}"]')
+            assert 'Autorização de validação disponível' in validation_card.inner_text()
+            assert validation_card.get_by_role('button').count() == 0
             replay = owner.request.get(callback, max_redirects=0, ignore_https_errors=True)
             assert replay.status == 410
 
@@ -928,6 +940,7 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             ticket = parse_qs(urlsplit(location).fragment)['ticket'][0]
             api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
             api(owner, origin, finalize, 410, data={'ticket': ticket})
+            assert api(owner, origin, '/integration-oauth')['accounts'] == []
             assert exchanges == [True]
             api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
 
@@ -938,7 +951,7 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             gateway_ca = ssl.create_default_context(cadata=crm_certificate)
             cookies = '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
 
-            def delayed_exchange():
+            def delayed_exchange(delayed_ticket, cookies):
                 try:
                     with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=gateway_ca, timeout=10)) as client:
                         client.request('POST', '/api' + finalize, json.dumps({'ticket': delayed_ticket}),
@@ -949,10 +962,10 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
                 except RemoteDisconnected:
                     return None
 
-            pause, handshaking, resume, drop_reply = handshake_controls
+            pause, handshaking, resume, drop_reply, pause_reply, reply_waiting, resume_reply = handshake_controls
             pause.set()
             with ThreadPoolExecutor(max_workers=1) as executor:
-                finishing = executor.submit(delayed_exchange)
+                finishing = executor.submit(delayed_exchange, delayed_ticket, cookies)
                 try:
                     assert handshaking.wait(5), 'O CRM não abriu o transporte do emissor.'
                     api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
@@ -968,9 +981,30 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             api(owner, origin, finalize, 502, data={'ticket': lost})
             api(owner, origin, finalize, 410, data={'ticket': lost})
             assert exchanges == [True, True]
+            last = owner.request.get(start(), max_redirects=0, ignore_https_errors=True)
+            assert last.status == 303
+            accepted = parse_qs(urlsplit(last.headers['location']).fragment)['ticket'][0]
+            current_cookies = '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
+            pause_reply.set()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                finishing = executor.submit(delayed_exchange, accepted, current_cookies)
+                try:
+                    assert reply_waiting.wait(5), 'O emissor não confirmou o recebimento.'
+                    api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+                finally:
+                    resume_reply.set()
+                assert finishing.result(timeout=10) == 401
+            assert exchanges == [True, True, True]
+            api(owner, origin, '/integration-oauth')
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+            api(owner, origin, finalize, 410, data={'ticket': accepted})
+            assert api(owner, origin, '/integration-oauth')['accounts'] == [account]
+        with crm(directory, backend, origin, postgres=True, oauth_provider=(port, certificate)):
+            opened = api(owner, origin, '/integration-oauth')
+            assert opened['accounts'] == [account]
         with crm(directory, backend, origin, postgres=True):
             api(owner, origin, authorize, 409, data=data)
-        print('OAuth PostgreSQL: uma troca TLS confirmada, uma resposta perdida e nenhuma reentrega ao emissor.')
+        print('OAuth PostgreSQL: a concessao cifrada reapareceu depois de reiniciar.')
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
@@ -1272,7 +1306,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                                                   'authenticationPrepared': True, 'whatsappCatalogs': 2,
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
                                                            'earlierGenerations': 0, 'verifiedMessages': 4},
-                                                  **({'oauthCancelled': 1} if expected else {})}
+                                                  **({'oauthCancelled': 1, 'grantsPaused': 1} if expected else {})}
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()

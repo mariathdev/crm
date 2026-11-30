@@ -4,6 +4,7 @@ import { checkServerIdentity } from 'node:tls';
 import { RequestError } from '../server-utils.js';
 
 const clientId = 'follow-leadz-local-validation';
+const token = /^[A-Za-z0-9_-]{43}$/;
 const provider = 'google';
 const unavailable = () => new RequestError(502, 'O emissor OAuth de validação não confirmou a troca.');
 
@@ -56,8 +57,14 @@ export function createSyntheticOAuthProvider({ port, certificate, origin }) {
           response.once('end', () => {
             try {
               const receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-              if (receipt?.accepted !== true || receipt.challenge !== challenge || Object.keys(receipt).length !== 2) throw unavailable();
-              resolve({ validation: true, service: 'calendar' });
+              if (receipt?.accepted !== true || receipt.challenge !== challenge || Object.keys(receipt).length !== 3) throw unavailable();
+              const { accountId, scopes, accessToken, refreshToken, expiresIn } = receipt.authorization ?? {};
+              if (typeof accountId !== 'string' || !/^[a-zA-Z0-9_-]{8,96}$/.test(accountId) ||
+                !Array.isArray(scopes) || scopes.length !== 1 || scopes[0] !== 'calendar.validation' ||
+                typeof accessToken !== 'string' || !token.test(accessToken) || typeof refreshToken !== 'string' ||
+                !token.test(refreshToken) || accessToken === refreshToken || !Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 900 ||
+                Object.keys(receipt.authorization).length !== 5) throw unavailable();
+              resolve({ accountId, scopes, accessToken, refreshToken, expiresIn });
             } catch { reject(unavailable()); }
           });
         });

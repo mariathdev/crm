@@ -7,6 +7,7 @@ import { createPostgresOAuthAuthorizationState, oauthAuthorizationWorkspace } fr
 import { withWorkspaceTransaction } from '../storage/postgres.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
 import { createOAuthExchangeAttempts } from '../storage/oauth-exchange-attempts.js';
+import { createOAuthValidationGrants } from '../storage/oauth-validation-grants.js';
 import { RequestError } from '../server-utils.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
@@ -51,7 +52,13 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   const broker = pool => createPostgresOAuthAuthorizationState({ pool, keyProvider });
   const issue = broker(one), exchange = broker(second);
   const journal = pool => createOAuthExchangeAttempts({ pool, keyProvider });
-  const attempts = journal(one);
+  const attempts = journal(one), grants = createOAuthValidationGrants(keyProvider);
+  const grantMaterial = {
+    accountId: 'OAUTH_STATE_SYNTHETIC_ACCOUNT', scopes: ['calendar.validation'],
+    accessToken: randomBytes(32).toString('base64url'), refreshToken: randomBytes(32).toString('base64url'), expiresIn: 600
+  };
+  const storeGrant = workspaceId => (tx, receipt) => grants.record(tx, workspaceId, receipt, grantMaterial);
+  const visibleGrants = (pool, workspaceId, actorId) => withWorkspaceTransaction(pool, workspaceId, tx => grants.list(tx, workspaceId, actorId));
   const writeAttempt = (workspace, port = attempts) => (tx, evidence) => port.begin(tx, workspace, evidence);
   const peer = randomUUID(), another = randomUUID();
   const actor = { id: 'owner', workspaceId: 'default', permissionRevision: 3, sessionHash: randomBytes(32).toString('hex') };
@@ -117,8 +124,9 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
     writeAttempt('default')).then(async material => {
     assert.ok(material.code === syntheticCode);
     assert.ok(createHash('sha256').update(material.codeVerifier).digest('base64url') === attempt.codeChallenge);
-    assert.equal(await attempts.settle('default', material.attemptId, 'confirmed'), true);
-    deliveries.push({ id: material.attemptId, provider: material.provider });
+    const grant = await attempts.settle('default', material.attemptId, 'confirmed', storeGrant('default'));
+    assert.deepEqual(Object.keys(grant).sort(), ['expiresAt','id','provider','services','status','validation']);
+    deliveries.push({ id: material.attemptId, provider: material.provider, grant: grant.id });
   }));
   const exchanged = await Promise.allSettled(pending);
   assert.equal(exchanged.filter(item => item.status === 'rejected' && item.reason.status === 410).length, 1);
@@ -146,10 +154,29 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
     return material.attemptId;
   };
   const incomplete = await claimSynthetic('default', authorize);
+  const peerConfirmed = await claimSynthetic(peer, peerAuthorize);
+  await assert.rejects(attempts.settle(peer, peerConfirmed, 'confirmed', async (tx, proof) => {
+    await storeGrant(peer)(tx, proof);
+    throw new RequestError(403, 'Autorizacao devolvida pelo teste.');
+  }), { status: 403 });
+  assert.deepEqual(await visibleGrants(one, peer, actor.id), []);
+  const peerGrant = await attempts.settle(peer, peerConfirmed, 'confirmed', storeGrant(peer));
+  const ownGrants = await visibleGrants(one, 'default', actor.id);
+  assert.deepEqual(ownGrants.map(grant => grant.id), [deliveries[0].grant]);
+  const metadataOnly = createOAuthValidationGrants({ ...keyProvider, getKey(scope) {
+    assert.notEqual(scope.purpose, 'oauth-validation-grant-material');
+    return keyProvider.getKey(scope);
+  } });
+  assert.deepEqual(await withWorkspaceTransaction(one, 'default', tx => metadataOnly.list(tx, 'default', actor.id)), ownGrants);
+  assert.deepEqual((await visibleGrants(one, peer, actor.id)).map(grant => grant.id), [peerGrant.id]);
+  assert.deepEqual(await visibleGrants(one, 'default', another), []);
   const failed = await claimSynthetic(peer, peerAuthorize);
   assert.equal(await attempts.settle(peer, failed, 'uncertain'), true);
   const old = writer(original, false, true);
   const elapsedAttempt = await claimSynthetic('default', authorize, journal(old), old);
+  await assert.rejects(attempts.settle('default', elapsedAttempt, 'confirmed',
+    (tx, proof) => grants.record(tx, 'default', proof, { ...grantMaterial, expiresIn: 1 })),
+  { code: 'OAUTH_VALIDATION_GRANT_EXPIRED' });
   const reconcile = tx => attempts.reconcileExpired(tx, 'default');
   assert.equal(await attempts.mayDispatch('default', incomplete, authorize), true);
   assert.equal(await attempts.mayDispatch('default', incomplete, () => ({ ...actor, id: another })), false);
@@ -194,6 +221,15 @@ test('uses an OAuth ticket once for the configured issuer, browser session and c
   assert.equal(await prepare('default'), 1);
   assert.equal(await prepare('default'), 0);
   assert.equal(await prepare(peer), 0);
+  const hold = workspace => withWorkspaceTransaction(restoredConnection, workspace, tx => grants.pauseRestored(tx, workspace));
+  assert.equal(await hold('default'), 1);
+  assert.equal(await hold(peer), 1);
+  assert.equal(await hold('default'), 0);
+  const visible = await visibleGrants(restoredConnection, 'default', actor.id);
+  assert.deepEqual(visible.map(grant => [grant.id, grant.status]), [[deliveries[0].grant, 'reauthorization_required']]);
+  const absentMaterials = await withWorkspaceTransaction(restoredConnection, 'default', tx => tx.query(
+    'SELECT count(*)::int AS total FROM crm.oauth_validation_grants WHERE material_ciphertext IS NOT NULL'));
+  assert.equal(absentMaterials.rows[0].total, 0);
   assert.equal(await restoredAttempts.settle('default', incomplete, 'confirmed'), false);
   assert.equal(await restoredAttempts.settle('default', confirmed, 'confirmed'), true);
   assert.equal(await restoredAttempts.settle(peer, failed, 'uncertain'), true);
