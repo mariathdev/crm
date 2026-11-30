@@ -2616,8 +2616,21 @@
         "Conservar a prova de entrada e o transporte histórico."
       ],
       "priority": 203,
+      "passes": true,
+      "notes": "Plano 04-110. Conta persistida, ACK correlacionado, perda de sessão, prazo e regressões de adaptador e PostgreSQL verificados."
+    },
+    {
+      "id": "MIG-109",
+      "title": "Percorrer fila de WhatsApp com sessão e histórico PostgreSQL",
+      "description": "Ligar a seleção de canal e a conta pareada ao executor de envios com transporte simulado.",
+      "acceptanceCriteria": [
+        "Confirmar efeito vinculado à empresa, canal, conta e destinatário corretos.",
+        "Gravar a mensagem na transação da confirmação.",
+        "Comprometer a tentativa como incerta quando faltar o ACK e impedir reenvio."
+      ],
+      "priority": 204,
       "passes": false,
-      "notes": "Plano 04-110 em verificação com socket simulado."
+      "notes": "Plano 04-111 em execução no PostgreSQL isolado."
     }
   ]
 }

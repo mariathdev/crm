@@ -1,9 +1,10 @@
 import {adReferral} from './lead-tools.js';
+import { isCanonicalWhatsAppPhoneAddress } from './contact-normalization.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Browsers, normalizeMessageContent, generateWAMessageFromContent, proto } from 'baileys';
+import { Browsers, normalizeMessageContent, generateMessageIDV2, generateWAMessageFromContent, proto } from 'baileys';
 
 const historyTypes = proto.HistorySync.HistorySyncType;
 
@@ -43,10 +44,10 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
     if (connection && socket === connection) void disconnect(sessionUnavailable);
   }
 
-  async function assertCurrentSocket(connection) {
+  async function assertCurrentSocket(connection, expectedAccount) {
     const session = activeSession;
     if (!session || socket !== connection) throw new Error(sessionUnavailable);
-    try { await session.assertCurrent(); }
+    try { await session.assertCurrent(expectedAccount); }
     catch (error) {
       failSession(connection);
       throw error;
@@ -483,6 +484,56 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
       if (active) await connection.addChatLabel(jid, id);
       else await connection.removeChatLabel(jid, id);
       return jid;
+    },
+    async sendBoundText({ accountId, whatsappRecipient, body }) {
+      const connection = socket;
+      if (!sessionStore || !connection || status.state !== 'online' || typeof accountId !== 'string' ||
+        directAddress(connection.user?.id) !== accountId || !isCanonicalWhatsAppPhoneAddress(whatsappRecipient) ||
+        typeof body !== 'string' || !body.trim() || body.length > 4000 || !body.isWellFormed() || body.includes('\0')) {
+        throw Object.assign(new Error('O destino de WhatsApp está indisponível.'), { code: 'WHATSAPP_OUTBOUND_UNAVAILABLE' });
+      }
+      await assertCurrentSocket(connection, accountId);
+      assertOnline(connection);
+      if (directAddress(connection.user?.id) !== accountId) throw new Error('A conta de WhatsApp mudou.');
+      const wire = connection.ws;
+      if (typeof wire?.on !== 'function' || typeof wire.off !== 'function') throw new Error('A confirmação de WhatsApp está indisponível.');
+      const providerReference = generateMessageIDV2(accountId);
+      const acknowledged = Promise.withResolvers();
+      const ended = Promise.withResolvers();
+      const observe = stanza => {
+        const attrs = stanza?.attrs;
+        if (stanza?.tag !== 'ack' || attrs?.class !== 'message' || attrs.id !== providerReference ||
+          typeof attrs.from !== 'string' || directAddress(attrs.from) !== whatsappRecipient) return;
+        acknowledged.resolve(!Object.hasOwn(attrs, 'error'));
+      };
+      const finish = () => ended.resolve(false);
+      const onLifecycle = update => { if (update.connection === 'close') finish(); };
+      const timer = setTimeout(finish, 8000);
+      wire.on('CB:ack,class:message', observe);
+      wire.on('close', finish);
+      connection.ev.on('connection.update', onLifecycle);
+      try {
+        const sendAndConfirm = async () => {
+          const { id, remoteJid, fromMe } = (await connection.sendMessage(whatsappRecipient, { text: body, linkPreview: null },
+            { messageId: providerReference }))?.key ?? {};
+          return id === providerReference && typeof remoteJid === 'string' && directAddress(remoteJid) === whatsappRecipient &&
+            fromMe === true && await acknowledged.promise;
+        };
+        if (!await Promise.race([sendAndConfirm(), ended.promise])) {
+          throw Object.assign(new Error('O comprovante de WhatsApp é inválido ou está ausente.'),
+            { code: 'WHATSAPP_OUTBOUND_RECEIPT_INVALID' });
+        }
+        await assertCurrentSocket(connection, accountId);
+        assertOnline(connection);
+        if (directAddress(connection.user?.id) !== accountId) throw new Error('A conta de WhatsApp mudou.');
+        return { accountId, whatsappRecipient, providerReference };
+      } finally {
+        clearTimeout(timer);
+        acknowledged.resolve(false);
+        wire.off('CB:ack,class:message', observe);
+        wire.off('close', finish);
+        connection.ev.off('connection.update', onLifecycle);
+      }
     },
     async send(address, body, attachment, menu) {
       if (status.state !== 'online' || !socket || !isDirectAddress(address)) {

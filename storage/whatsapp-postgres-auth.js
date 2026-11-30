@@ -211,7 +211,12 @@ export function createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel, 
 
     return {
       state: { creds, keys: { get, set } },
-      assertCurrent: () => withCurrent(() => {}),
+      assertCurrent: expectedAccount => withCurrent(async (_tx, row) => {
+        if (expectedAccount === undefined) return;
+        const saved = await withBatchRecordEncryption(keyProvider, encryption =>
+          openValue(encryption, credentialsContext(...scope, row.keyCount), row));
+        if (!expectedAccount || pairedAccount(saved) !== expectedAccount) throw stale();
+      }),
       ...(receiveInbound && {
         async captureIncoming(events, reportedAccount, isCurrent = () => true) {
           if (!Array.isArray(events)) throw invalid();

@@ -388,7 +388,7 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
 
   const committed = Promise.withResolvers();
   const liveIngress = auth(restoredWriter, true);
-  let connected;
+  let connected, acknowledge;
   const ingestAdapter = createWhatsApp({
     sessionStore: { async open(options) {
       const port = await liveIngress.open(peer, channelId, options);
@@ -401,7 +401,17 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     sync: () => assert.fail('Managed receipts cannot fall back to the ordinary sync path'),
     load: async () => ({
       DisconnectReason, DEFAULT_CONNECTION_CONFIG,
-      makeSocket: () => (connected = { ev: new EventEmitter(), user: { id: registeredAccount } })
+      makeSocket() {
+        const ws = new EventEmitter();
+        return (connected = { ev: new EventEmitter(), ws, user: { id: registeredAccount },
+          sendMessage: t.mock.fn(async (address, message, { messageId }) => {
+            assert.equal(address, received.address);
+            assert.deepEqual(message, { text: 'WA_OUTBOUND_SYNTHETIC_SOCKET', linkPreview: null });
+            acknowledge({ tag: 'ack', attrs: { id: messageId, from: address, class: 'message' } });
+            return { key: { id: messageId, fromMe: true, remoteJid: address } };
+          })
+        });
+      }
     })
   });
   try {
@@ -413,5 +423,29 @@ test('persists scoped Baileys credentials and fenced key batches through Postgre
     }] });
     assert.deepEqual(await committed.promise, { received: 1, duplicate: 0 });
     assert.equal(await withWorkspaceTransaction(restoredWriter, peer, tx => inbound.verifyRestored(tx, peer)), 2);
+    const command = { accountId: registeredAccount, whatsappRecipient: received.address, body: 'WA_OUTBOUND_SYNTHETIC_SOCKET' };
+    await assert.rejects(ingestAdapter.sendBoundText({ ...command, accountId: received.address }),
+      { code: 'WHATSAPP_OUTBOUND_UNAVAILABLE' });
+    assert.equal(connected.sendMessage.mock.callCount(), 0);
+    const emitAck = event => connected.ws.emit('CB:ack,class:message', event);
+    acknowledge = event => {
+      emitAck({ ...event, attrs: { ...event.attrs, from: '5511987654320@s.whatsapp.net' } });
+      connected.ws.emit('close');
+    };
+    await assert.rejects(ingestAdapter.sendBoundText(command), { code: 'WHATSAPP_OUTBOUND_RECEIPT_INVALID' });
+    acknowledge = event => emitAck({ ...event, attrs: { ...event.attrs, error: '479' } });
+    await assert.rejects(ingestAdapter.sendBoundText(command), { code: 'WHATSAPP_OUTBOUND_RECEIPT_INVALID' });
+    acknowledge = emitAck;
+    const result = await ingestAdapter.sendBoundText(command);
+    assert.deepEqual(result, {
+      accountId: registeredAccount, whatsappRecipient: received.address,
+      providerReference: connected.sendMessage.mock.calls.at(-1).arguments[2].messageId
+    });
+    assert.equal(connected.ws.listenerCount('CB:ack,class:message'), 0);
+    assert.equal(connected.ws.listenerCount('close'), 0);
+    assert.equal(connected.sendMessage.mock.callCount(), 3);
+    connected.user.id = received.address;
+    await assert.rejects(ingestAdapter.sendBoundText({ ...command, accountId: received.address }), { code: 'WHATSAPP_SESSION_STALE' });
+    assert.equal(connected.sendMessage.mock.callCount(), 3);
   } finally { await ingestAdapter.disconnect(); }
 });
