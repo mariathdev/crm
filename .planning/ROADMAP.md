@@ -127,6 +127,7 @@ A [transferência entre funis](phases/05-qualidade/05-07-SUMMARY.md) registra a 
 
 A [prévia PostgreSQL reproduzível](phases/07-operacao/07-03-SUMMARY.md) confirma a retenção de escritas e o retorno da prontidão após reiniciar o processo da aplicação em Compose.
 A [carga mista sintética](phases/07-operacao/07-06-SUMMARY.md) mede leitura, escrita, repetição de recibo e cálculo de resposta durante operações concorrentes.
+O [ensaio de recuperação pontual](phases/07-operacao/07-14-SUMMARY.md) valida a cópia física, o arquivo WAL e a recuperação do cluster PostgreSQL até um ponto nomeado.
 
 ### Phase 8: Avaliação independente e lançamento
 

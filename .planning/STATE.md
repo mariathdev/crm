@@ -4,9 +4,9 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 136
-  completed_plans: 135
-  percent: 99
+  total_plans: 138
+  completed_plans: 136
+  percent: 98
 ---
 
 # Estado do projeto
@@ -20,9 +20,9 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-16, 06-01 a 06-03, 07-01 a 07-13 e 08-01 a 08-05 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-16, 06-01 a 06-03, 07-01 a 07-14 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — o rascunho cifrado de distribuição preservou revisões concorrentes e o recibo original depois do restauro.
+Last activity: 2026-11-30 — a recuperação pontual PostgreSQL preservou o isolamento e recusou o alvo sem o WAL necessário.
 
 ## Próxima sessão
 

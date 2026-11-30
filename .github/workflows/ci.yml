@@ -32,6 +32,8 @@ jobs:
         run: docker compose --profile test run --rm --build test
       - name: PostgreSQL e migração
         run: python3 tests/postgres-context-smoke.py
+      - name: Recuperação pontual PostgreSQL
+        run: docker compose run --rm postgres-recovery
       - name: Prévia PostgreSQL persistente no Compose
         env:
           XDG_STATE_HOME: ${{ runner.temp }}/crm-preview-state

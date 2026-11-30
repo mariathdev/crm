@@ -1851,6 +1851,19 @@
       "priority": 144,
       "passes": true,
       "notes": "Plano 04-82, migração 092, corte integrado, Chromium 1440/390 com duas sessões e revisão independente de 31 testes e sondagens."
+    },
+    {
+      "id": "OPS-17",
+      "title": "Ensaiar a recuperação pontual do PostgreSQL",
+      "description": "Validar o manifesto da cópia física e recuperar gravações posteriores pelo WAL arquivado.",
+      "acceptanceCriteria": [
+        "Preservar o registro posterior à cópia e anterior à alteração incorreta.",
+        "Comprovar isolamento de duas empresas após recuperar o cluster.",
+        "Recusar o alvo sem o segmento WAL e exigir a etapa no CI."
+      ],
+      "priority": 145,
+      "passes": true,
+      "notes": "Plano 07-14. Compose sem rede e com tmpfs. Duas execuções em PostgreSQL 18.7, incluindo revisão independente."
     }
   ]
 }

@@ -162,6 +162,22 @@ services:
       - /var/lib/crm-attachment-fixture:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000,size=128m
     command: ["node", "tests/postgres-context-check.mjs"]
 
+  postgres-recovery:
+    profiles: [test-postgres]
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    user: postgres
+    entrypoint: [/bin/bash, /fixtures/postgres-point-in-time.sh]
+    command: []
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./storage/migrations:/migrations:ro
+      - ./tests/postgres-point-in-time.sh:/fixtures/postgres-point-in-time.sh:ro
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=384m,mode=1777
+
 networks:
   postgres-fixture:
     internal: true
