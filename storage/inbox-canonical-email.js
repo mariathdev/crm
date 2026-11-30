@@ -41,8 +41,8 @@ export function createInboxCanonicalEmailIndex({ keyProvider, readLookupKeyIds, 
   return {
     stamp,
     async indexPage(tx, workspaceId, after) {
-      const { rows } = await tx.query(`SELECT id::text FROM crm.contacts
-        WHERE workspace_id=$1 AND id>$2 ORDER BY id LIMIT ${pageSize}`, [workspaceId, postgresRecordId(after)]);
+      const { rows } = await tx.query(`SELECT contact.id::text FROM crm.contacts contact
+        WHERE contact.workspace_id=$1 AND contact.id>$2 ORDER BY contact.id LIMIT ${pageSize}`, [workspaceId, postgresRecordId(after)]);
       for (const {id} of rows) await stamp(tx, workspaceId, await readContact(tx, workspaceId, id,
         { lock:true, includeProfileRevision:true }));
       return rows.length === pageSize ? rows.at(-1).id : null;

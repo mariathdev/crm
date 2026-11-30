@@ -41,7 +41,7 @@ services:
     networks: [data]
 
   app:
-    image: follow-leadz-postgres-preview:local
+    image: "follow-leadz-postgres-preview:${CRM_PREVIEW_PORT:-4211}"
     pull_policy: build
     build:
       context: ..
@@ -74,7 +74,7 @@ services:
     networks: [data]
 
   loopback:
-    image: follow-leadz-postgres-preview:local
+    image: "follow-leadz-postgres-preview:${CRM_PREVIEW_PORT:-4211}"
     pull_policy: never
     command: [node, deploy/local-postgres-loopback.mjs]
     restart: unless-stopped

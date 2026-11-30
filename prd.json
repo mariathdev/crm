@@ -1734,6 +1734,19 @@
       "priority": 135,
       "passes": true,
       "notes": "Plano 05-15. Corte integrado 15, provas PostgreSQL direcionadas 2, Chromium em duas larguras e revisão 27 testes mais cinco provas de integridade."
+    },
+    {
+      "id": "OPS-14",
+      "title": "Reconstruir todo o índice canônico de endereços na inicialização",
+      "description": "Medir a atualização e validar a paginação numérica do PostgreSQL em múltiplos lotes.",
+      "acceptanceCriteria": [
+        "Comparar cobertura e prontidão antes e depois da atualização e do reinício.",
+        "Restaurar e recompor mais de um lote da projeção de uma empresa.",
+        "Isolar as imagens do Compose por porta de prévia."
+      ],
+      "priority": 136,
+      "passes": true,
+      "notes": "Plano 07-11. 1.027 de 1.027 contatos em três empresas, prontidão em 6,684 s e 6,823 s. Revisão independente cobriu chaves bigint e as imagens por porta."
     }
   ]
 }

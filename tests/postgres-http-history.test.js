@@ -3206,6 +3206,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     (await tx.query(`SELECT contact_id,profile_revision,key_id,effective_digest,origin_digest
       FROM crm.inbox_canonical_contact_emails ORDER BY contact_id`)).rows)));
   const expectedIndex=await indexContents(pool);
+  const expectedExtraIndex=expectedIndex.at(-1).length;
+  assert.ok(expectedExtraIndex>100);
   const headers = { Host: new URL(origin).host, 'X-Forwarded-Proto': 'https', Origin: origin };
   try {
     console.log('PostgreSQL: escritor pronto para cópia lógica integral.');
@@ -3214,7 +3216,8 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     assert.deepEqual(await summarize(recovered), expected);
     const staleIndex=await indexContents(recovered);
     assert.equal(staleIndex.flat().filter(row=>row.key_id==='fixture-stale-key').length,1);
-    assert.equal(expectedIndex.flat().length-staleIndex.flat().length,1);
+    assert.equal(staleIndex.at(-1).length,0);
+    assert.equal(expectedIndex.flat().length-staleIndex.flat().length,expectedExtraIndex);
     await withServer(directory, null, async api => {
       assert.deepEqual(await indexContents(recovered),expectedIndex);
       assert.equal((await api('/api/auth/me', undefined, sourceCookie, headers)).status, 401);
@@ -4272,6 +4275,13 @@ async function exercisePostgresContactCapture({ dataDirectory, pool, password, p
     assert.equal(peerResult.status, 'criado');
     const peerLead = JSON.parse((await api('/api/leads/' + peerResult.id, undefined, workspace.cookie)).body).lead;
     assert.equal(peerLead.name, 'Cadastro em outra empresa');
+    const contacts = Array.from({ length: 110 }, (_, index) => ({ nome: 'Ficha sintética para reconstruir o índice',
+      email: `reconstrucao-indice-${index}@example.test` }));
+    const seeded = await capture(workspace.cookie, contacts);
+    assert.equal(seeded.status, 200, seeded.body);
+    const { results: seededResults } = JSON.parse(seeded.body);
+    assert.equal(seededResults.length, contacts.length);
+    assert.deepEqual(seededResults.filter(row => row.status !== 'criado').slice(0, 3), []);
     await withWorkspaceTransaction(pool, 'default', async tx => {
       const { rows } = await tx.query('SELECT ciphertext FROM crm.inbox_contact_addresses WHERE contact_id IN ($1,$2)', [id, phone.id]);
       assert.equal(rows.length, 2);

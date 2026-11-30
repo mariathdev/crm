@@ -407,16 +407,16 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro parcial falhou antes de conferir a retirada do material arquivado.") from failure
         else:
             raise RuntimeError("O restauro aceitou um material arquivado sem a evidência de retirada.")
-        # Keep the revision while replacing its lookup key and digest. Omit an independent tenant's derived row.
+        # Keep one true revision with a stale lookup and rebuild a second company's multi-page projection.
         stale_lookup = b"""
             UPDATE crm.inbox_canonical_contact_emails entry
             SET key_id='fixture-stale-key',effective_digest=pg_catalog.decode(pg_catalog.repeat('ab',32),'hex')
             FROM crm.inbox_contact_addresses origin WHERE entry.workspace_id=origin.workspace_id
               AND entry.contact_id=origin.contact_id AND origin.email_origin_batch_id IS NOT NULL;
-            WITH victim AS (SELECT workspace_id,contact_id FROM crm.inbox_canonical_contact_emails
-              WHERE workspace_id<>'default' ORDER BY workspace_id,contact_id LIMIT 1)
+            WITH victim AS (SELECT workspace_id FROM crm.inbox_canonical_contact_emails
+              WHERE workspace_id<>'default' GROUP BY workspace_id HAVING count(*)>100)
             DELETE FROM crm.inbox_canonical_contact_emails entry USING victim
-              WHERE entry.workspace_id=victim.workspace_id AND entry.contact_id=victim.contact_id;
+              WHERE entry.workspace_id=victim.workspace_id;
         """
         run(*restore, input=dump + stale_lookup, stdout=subprocess.PIPE)
         print("PostgreSQL: estado do escritor restaurado sem sessões transitórias ou conteúdo legível.")
