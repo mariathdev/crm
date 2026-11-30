@@ -1,0 +1,29 @@
+services:
+  app:
+    environment:
+      CRM_DEMO_POSTGRES: "1"
+      CRM_REQUIRE_POSTGRES_TLS: "1"
+      CRM_VPS_SYNTHETIC_STAGING: "1"
+    networks:
+      database:
+    volumes:
+      - type: bind
+        source: ${CRM_VPS_POSTGRES_WRITER_FILE:?Informe o arquivo privado de configuração PostgreSQL}
+        target: /var/lib/follow-leadz/postgres-demo-writer.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CRM_VPS_POSTGRES_CA_FILE:?Informe a autoridade certificadora PostgreSQL}
+        target: /run/crm-postgres-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+  gateway:
+    environment:
+      CRM_CADDY_BIND_HOST: followleadz-crm-gateway
+
+networks:
+  database:
+    external: true
+    name: followleadz-crm-postgres_database

@@ -45,9 +45,13 @@ const postgresRequired = process.env.CRM_REQUIRE_POSTGRES ?? '0';
 const postgresSetting = process.env.CRM_DEMO_POSTGRES;
 const postgresTlsRequired = process.env.CRM_REQUIRE_POSTGRES_TLS ?? '0';
 const syntheticInvites = process.env.CRM_DEMO_INVITATION_CAPTURE ?? '0';
+const vpsValidation = process.env.CRM_VPS_SYNTHETIC_STAGING ?? '0';
 const invitationRelayPort = process.env.CRM_DEMO_INVITATION_SMTP_PORT;
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
 if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
+if (!['0','1'].includes(vpsValidation) || (vpsValidation === '1' && (postgresSetting !== '1' || postgresRequired !== '1'))) {
+  throw new Error('A homologação sintética na VPS exige um escritor PostgreSQL configurado.');
+}
 if (!['0','1'].includes(syntheticInvites) || (syntheticInvites === '1' && postgresSetting !== '1')) {
   throw new Error('A captura de convites exige o modo PostgreSQL de demonstração.');
 }
@@ -68,7 +72,7 @@ const authRelay=invitationRelayPort === undefined ? undefined
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery});
+  recoveryRelay:authRelay?.recovery,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');
@@ -336,6 +340,7 @@ const server=createServer(async(request,response)=>{
   demoWriter?.enforce(path,method,path==='/'||Object.hasOwn(assets,path));
   const capture=/^\/capture\/(default|[a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);
   request.crmTrustedHttps=originPolicy.validate(request,{allowCrossOrigin:Boolean(capture)});
+  if(vpsValidation==='1'&&!request.crmTrustedHttps)throw new RequestError(403,'Acesso restrito à origem autorizada.');
   if(request.crmTrustedHttps)applySecurityHeaders(response,{trustedHttps:true});
   const params=new URLSearchParams(query);
   const hook=/^\/webhooks\/(?:(default|[a-f0-9-]{36})\/)?([a-f0-9-]{36})\/([A-Za-z0-9_-]+)$/.exec(path);

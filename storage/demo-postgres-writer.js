@@ -9,6 +9,7 @@ import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
 import { renderLocalWorkflowMessage } from '../workflow.js';
 import { postgresTransport } from './postgres-transport.js';
+import { assertSyntheticWriterProfile } from './postgres-deployment-profile.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
@@ -90,7 +91,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay }) {
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -98,10 +99,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     if (file) throw new Error('O diretório está reservado ao escritor PostgreSQL de demonstração.');
     return null;
   }
-  if (process.platform !== 'linux' || bindAddress !== '127.0.0.1' || whatsappEnabled
-    || (publicOrigin && (mfaOrigin?.origin !== publicOrigin || !mfaOrigin.hostname.endsWith('.test'))) || !ownerEmail?.endsWith('.test')) {
-    throw new Error('O ensaio exige Linux, loopback, proprietário sintético e WhatsApp desativado.');
-  }
+  if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
+  assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, vpsValidation });
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
   let configuration;

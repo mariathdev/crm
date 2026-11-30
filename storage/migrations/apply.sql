@@ -861,3 +861,11 @@ SELECT NOT EXISTS (
   \ir 106-runtime-queue-restore-holds.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (106, 'runtime-queue-restore-holds');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 107
+) AS apply_107 \gset
+\if :apply_107
+  \ir 107-webauthn-vps-validation.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (107, 'webauthn-vps-validation');
+\endif

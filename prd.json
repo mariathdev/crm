@@ -2163,6 +2163,19 @@
       "priority": 168,
       "passes": true,
       "notes": "Plano 04-95. PostgreSQL 106, corte e restauro com 16 testes e revisão independente com 24 regressões e sondagens."
+    },
+    {
+      "id": "PROV-08",
+      "title": "Preparar a homologação PostgreSQL no domínio da VPS",
+      "description": "Ligar o gateway à aplicação em loopback e a aplicação ao banco privado com TLS e WebAuthn.",
+      "acceptanceCriteria": [
+        "Vincular o WebAuthn à origem canônica e recusar domínio alternativo, falta de TLS e conta externa.",
+        "Restringir o listener do Caddy à rede de borda, sem portas públicas do aplicativo e do banco.",
+        "Provar o perfil no Compose isolado e confirmar o estado da publicação anterior na VPS."
+      ],
+      "priority": 169,
+      "passes": true,
+      "notes": "Plano 06-08. PostgreSQL 107, prova TLS, WebAuthn e Caddy em rede dupla, e sete regressões independentes. A promoção segue no plano 07-18."
     }
   ]
 }

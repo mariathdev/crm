@@ -130,6 +130,22 @@ O perfil de ensaio aceita `CRM_REQUIRE_POSTGRES_TLS=1`. Forneça um hostname DNS
 
 Execute `python tests/postgres-context-smoke.py --transport-only` para conferir autoridade, nome, versão TLS e as conexões do escritor, da identidade e dos relatórios no Compose de teste. A custódia e rotação da autoridade e do certificado da VPS aguardam o aceite operacional. [TLS no PostgreSQL 18](https://www.postgresql.org/docs/18/ssl-tcp.html) · [TLS no driver Node](https://node-postgres.com/features/ssl)
 
+### Perfil HTTPS sintético com PostgreSQL
+
+A composição adicional liga o aplicativo à rede privada do PostgreSQL. O Caddy escuta no endereço do seu alias exclusivo da rede de borda. O gateway mantém o desafio no hostname `crm.followleadz.com.br` e encaminha ao loopback. A composição exige WebAuthn, TLS do PostgreSQL e conta sintética. WhatsApp e os relays sintéticos de e-mail permanecem desativados. [Perfil Compose](vps.postgres-app.compose.yaml) · [Bind do Caddy](https://caddyserver.com/docs/caddyfile/directives/bind)
+
+Depois de preparar o banco e validar o destino, configure `CRM_VPS_POSTGRES_WRITER_FILE` e `CRM_VPS_POSTGRES_CA_FILE` com caminhos absolutos privados no arquivo de variáveis da publicação. O arquivo do escritor deve pertencer ao UID do processo da aplicação e ter modo `0600`. Use `/run/crm-postgres-ca.pem` em `tls.caFile` e o hostname interno que consta no certificado em `host`. Os arquivos são montados somente para leitura. Preserve o volume de objetos cifrados e a custódia das chaves.
+
+Aplique a migração 107. Ela permite a origem canônica no registro WebAuthn e preserva a origem já registrada. Durante a preparação, confira se a rede do PostgreSQL foi criada pela composição do banco e se aparece como interna. Valide a composição com os dois arquivos antes de aplicar a revisão conferida.
+
+```bash
+docker compose --env-file /opt/followleadz-crm/config/release.env \
+  -f deploy/vps.compose.yaml -f deploy/vps.postgres-app.compose.yaml config -q
+test "$(docker network inspect --format '{{.Internal}}' followleadz-crm-postgres_database)" = true
+```
+
+Use a mesma composição dupla nas etapas de promoção. Mantenha a rota antiga até conferir a origem de login, a autenticação de borda e os critérios do retorno PostgreSQL no ambiente de validação.
+
 ## Eventos de prontidão
 
 No host da prévia, `node deploy/postgres-health-observer.mjs` acompanha a porta local 4211. Use `CRM_PREVIEW_PORT` para selecionar outra porta de loopback que exponha a sonda `/health/postgres`. Três falhas consecutivas geram `postgres_unready`. Duas respostas 204 consecutivas geram `postgres_recovered` com o mesmo identificador e a duração observada. A saída JSON por linha contém somente horário, severidade, motivo e correlação operacional. Finalize com `SIGINT` ou `SIGTERM` no Linux. O coletor e o destinatário de plantão fazem parte do aceite de operação da VPS.
