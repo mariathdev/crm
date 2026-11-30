@@ -22,10 +22,17 @@ services:
 
   migrate:
     image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
-    command: [psql, -X, --no-password, --host, postgres-preview, --username, postgres, --dbname, crm_preview, --single-transaction, --set=ON_ERROR_STOP=1, --file=/migrations/apply.sql]
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        psql -X --no-password --file=/migrations/provision-transit-key-custodian.sql
+        PGOPTIONS='-c role=crm_migrator' psql -X --no-password --single-transaction --set=ON_ERROR_STOP=1 --file=/migrations/apply.sql
     environment:
       PGPASSWORD: ${CRM_PREVIEW_POSTGRES_PASSWORD:?Execute o iniciador da prévia}
-      PGOPTIONS: -c role=crm_migrator
+      PGHOST: postgres-preview
+      PGUSER: postgres
+      PGDATABASE: crm_preview
     volumes:
       - ../storage/migrations:/migrations:ro
     depends_on:

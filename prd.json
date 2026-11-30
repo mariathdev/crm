@@ -1542,6 +1542,18 @@
       "priority": 120,
       "passes": true,
       "notes": "Plano 07-07 verificado em dois sistemas e revisão independente. A VPS mantém a versão anterior à promoção PostgreSQL."
+    },
+    {
+      "id": "OPS-11",
+      "title": "Restaurar o catálogo PostgreSQL de versões de chave Transit",
+      "description": "Persistir envelopes e ponteiros ativos com custódia de publicação segregada e leitura restrita à empresa.",
+      "acceptanceCriteria": [
+        "Demonstrar rotação concorrente, abertura histórica e segregação em PostgreSQL e OpenBao.",
+        "Restaurar o catálogo e os registros cifrados em outra base PostgreSQL."
+      ],
+      "priority": 121,
+      "passes": true,
+      "notes": "Plano 07-08 verificado em Compose, no restauro lógico e em revisão independente. A ativação do OpenBao na VPS continua pendente."
     }
   ]
 }

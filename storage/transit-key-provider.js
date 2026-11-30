@@ -7,6 +7,10 @@ const wrappedKeyPattern = /^vault:v[1-9][0-9]{0,8}:[A-Za-z0-9+/]+={0,2}$/;
 const tokenPattern = /^[A-Za-z0-9._-]{1,4096}$/;
 const maxResponseBytes = 8 * 1024;
 
+export function isTransitWrappedKey(value) {
+  return typeof value === 'string' && value.length <= 512 && wrappedKeyPattern.test(value);
+}
+
 function unavailable() {
   return Object.assign(new Error('Chave de cifra indisponível para este registro.'), {
     code: 'RECORD_KEY_UNAVAILABLE'
@@ -141,7 +145,7 @@ function createBoundTransitProvider({ origin, mount = 'transit', keyName, ca, ca
       const id = checkedId(record?.id);
       const wrappedKey = record.wrappedKey;
       if ((requestedId !== undefined && requestedId !== id)
-        || typeof wrappedKey !== 'string' || wrappedKey.length > 512 || !wrappedKeyPattern.test(wrappedKey)) {
+        || !isTransitWrappedKey(wrappedKey)) {
         throw unavailable();
       }
 

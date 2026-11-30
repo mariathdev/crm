@@ -677,3 +677,11 @@ SELECT NOT EXISTS (
   \ir 083-inbox-contact-attribution.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (83, 'inbox-contact-attribution');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 84
+) AS apply_084 \gset
+\if :apply_084
+  \ir 084-workspace-transit-key-catalog.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (84, 'workspace-transit-key-catalog');
+\endif

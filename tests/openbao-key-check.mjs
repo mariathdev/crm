@@ -10,12 +10,16 @@ import pg from 'pg';
 import { contactLookupPurpose } from '../storage/contact-identifiers.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
+import { createPostgresTransitKeyCatalog } from '../storage/postgres-transit-key-catalog.js';
 import { createRecordEncryption } from '../storage/record-encryption.js';
 import { createOAuthInstallationTransitKeyProvider, createTransitKeyProvider, oauthInstallationTransitKeyContext,
   transitKeyContext } from '../storage/transit-key-provider.js';
 
 const password = process.env.CRM_TEST_PG_PASSWORD;
-if (!/^[a-f0-9]{64}$/.test(password ?? '')) throw new Error('Use o verificador descartável do OpenBao.');
+const custodianPassword = process.env.CRM_TEST_PG_CUSTODIAN_PASSWORD;
+if (![password, custodianPassword].every(value => /^[a-f0-9]{64}$/.test(value ?? ''))) {
+  throw new Error('Use o verificador descartável do OpenBao.');
+}
 
 const origin = 'https://127.0.0.1:8200';
 const keyName = 'crm-fixture';
@@ -25,15 +29,19 @@ const version1 = 'fixture-v1';
 const version2 = 'fixture-v2';
 const unavailable = { code: 'RECORD_KEY_UNAVAILABLE' };
 
-const pool = new pg.Pool({
+const database = {
   host: 'postgres-fixture',
   database: 'crm_fixture',
   user: 'crm_runtime',
   password,
   max: 1,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: 1000,
+  query_timeout: 4000,
   statement_timeout: 5000
-});
+};
+const pool = new pg.Pool(database);
+const catalogPool = new pg.Pool(database);
+const custodyPool = new pg.Pool({ ...database, user: 'crm_fixture_key_operator', password: custodianPassword, max: 2 });
 
 function api(ca) {
   return (path, { token, data } = {}) => new Promise((resolve, reject) => {
@@ -204,10 +212,9 @@ async function verify(call, ca, key, stop) {
     assert.equal((await call(path, { token: decryptToken, data })).status, 403);
   }
 
-  let activeVersion = version1;
   let lookupVersions = [version1];
-  const records = new Map();
-  const catalog = catalogFor(records, () => activeVersion);
+  const catalog = createPostgresTransitKeyCatalog({ pool: catalogPool });
+  const custody = createPostgresTransitKeyCatalog({ pool: custodyPool });
   const options = { origin, keyName, ca, catalog, getToken: () => decryptToken };
   const keyProvider = createTransitKeyProvider(options);
   const repository = createContactMessageRepository({ pool, keyProvider });
@@ -226,12 +233,37 @@ async function verify(call, ca, key, stop) {
         assert.equal(typeof generated.data.ciphertext, 'string');
         assert.equal(generated.data.ciphertext.startsWith(`vault:v${wrappingVersion}:`), true);
         assert.equal(generated.data.plaintext, undefined);
-        records.set(`${workspaceId}/${purpose}/${keyId}`, { id: keyId, wrappedKey: generated.data.ciphertext });
+        const publication = { workspaceId, purpose, id: keyId, wrappedKey: generated.data.ciphertext,
+          expectedActive: keyId === version1 ? null : version1 };
+        if (workspaceId === workspaceA && purpose === 'contact') {
+          const receipts = await Promise.all([custody.publish(publication), custody.publish(publication)]);
+          assert.deepEqual(receipts.map(receipt => receipt.replayed).sort(), [false, true]);
+        } else {
+          assert.deepEqual(await custody.publish(publication), { id: keyId, replayed: false });
+        }
       }
     }
   }
 
   await issue(version1, 1);
+  const aContact = { workspaceId: workspaceA, purpose: 'contact' };
+  const originalKey = await catalog.readActive(aContact);
+  assert.equal(originalKey.id, version1);
+  const proposedKey = { ...aContact, ...originalKey, id: 'fixture-rejected', expectedActive: version1 };
+  await assert.rejects(catalog.publish(proposedKey), { code: '42501' });
+  await assert.rejects(withWorkspaceTransaction(custodyPool, workspaceA, tx => tx.query(
+    'UPDATE crm.workspace_transit_key_versions SET wrapped_key = wrapped_key'
+  )), { code: '42501' });
+  await assert.rejects(custodyPool.query('SELECT id FROM crm.contacts LIMIT 1'), { code: '42501' });
+  await assert.rejects(custody.publish({ ...proposedKey, expectedActive: null }), { code: 'TRANSIT_KEY_ROTATION_CONFLICT' });
+  await assert.rejects(custody.publish({ ...proposedKey, ...originalKey,
+    wrappedKey: 'vault:v1:AAAA' }), { code: 'TRANSIT_KEY_ROTATION_CONFLICT' });
+  assert.equal(await catalog.readVersion({ ...aContact, keyId: proposedKey.id }), undefined);
+  assert.equal((await catalogPool.query('SELECT count(*)::int AS count FROM crm.workspace_transit_key_versions')).rows[0].count, 0);
+  const otherRows = await withWorkspaceTransaction(catalogPool, workspaceB, tx => tx.query(
+    'SELECT key_id FROM crm.workspace_transit_key_versions WHERE workspace_id = $1', [workspaceA]
+  ));
+  assert.deepEqual(otherRows.rows, []);
   const oldPair = contactPair('antigo', '61');
   const sharedId = { contactId: '61', messageId: '61' };
   await indexedRepository.createContactWithMessage(workspaceA, oldPair);
@@ -243,7 +275,9 @@ async function verify(call, ca, key, stop) {
   await provision(`transit/keys/${keyName}/rotate`, {}, 200);
   await issue(version2, 2);
   lookupVersions = [version1, version2];
-  activeVersion = version2;
+  assert.equal((await catalog.readActive(aContact)).id, version2);
+  await assert.rejects(custody.publish({ ...aContact, ...originalKey, expectedActive: version2 }),
+    { code: 'TRANSIT_KEY_ROTATION_CONFLICT' });
   authority = undefined;
 
   const newPair = contactPair('novo', '62');
@@ -270,7 +304,9 @@ async function verify(call, ca, key, stop) {
   assert.deepEqual(await findEmail(workspaceA, oldPair.contact.email), { contactIds: ['61'], nextCursor: null });
   console.log(`OpenBao: 21 buscas exatas com chave do índice no Transit, mediana ${lookupTimings[10].toFixed(2)} ms e p95 ${lookupTimings[19].toFixed(2)} ms.`);
 
-  const oldWrappedKey = catalog.readVersion({ workspaceId: workspaceA, purpose: 'contact', keyId: version1 }).wrappedKey;
+  const oldVersion = await catalog.readVersion({ ...aContact, keyId: version1 });
+  assert.deepEqual(oldVersion, originalKey);
+  const oldWrappedKey = oldVersion.wrappedKey;
   const tamperedKeyProvider = createTransitKeyProvider({
     ...options,
     catalog: {
@@ -291,7 +327,7 @@ async function verify(call, ca, key, stop) {
     SELECT envelope_version AS version, key_id AS "keyId", nonce, tag, ciphertext
       FROM crm.contacts WHERE id = $1
   `, [sharedId.contactId]));
-  const savedCopy = JSON.stringify({ catalog: [...records], envelope: originalEnvelope });
+  const savedCopy = JSON.stringify({ catalog: [[`${workspaceA}/contact/${version1}`, oldVersion]], envelope: originalEnvelope });
   assert.equal(savedCopy.includes(decryptToken), false);
   assert.equal(savedCopy.includes(oldPair.contact.name), false);
   const copied = JSON.parse(savedCopy);
@@ -363,6 +399,6 @@ listener "tcp" {
   await verify(call, ca, readFileSync(keyPath), stop);
 } finally {
   await stop();
-  await pool.end();
+  await Promise.all([pool.end(), catalogPool.end(), custodyPool.end()]);
   rmSync(directory, { recursive: true });
 }

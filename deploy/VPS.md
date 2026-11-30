@@ -80,7 +80,9 @@ db_compose() {
 db_compose config -q
 db_compose up -d --wait
 db_compose exec -T -u postgres postgres psql -X -q -d crm -v ON_ERROR_STOP=1 \
+  -f /migrations/provision-transit-key-custodian.sql
+db_compose exec -T -u postgres postgres psql -X -q -d crm -v ON_ERROR_STOP=1 \
   --single-transaction -c 'SET ROLE crm_migrator' -f /migrations/apply.sql
 ```
 
-O bootstrap cria papéis independentes para migração, aplicação, arquivo OAuth e cópia de segurança. O papel de arquivo OAuth permanece sem login. Provisione as identidades operacionais antes de conectar serviços. Em uma instalação nova, o socket local usa autenticação por identidade do processo e as conexões TCP exigem SCRAM. Faça a restauração em destino isolado e confira as migrações, os objetos cifrados e o acesso por empresa. A aplicação deve assumir a escrita somente após as rotas e filas da fase 4 passarem no ensaio integrado.
+O bootstrap cria papéis independentes para migração, aplicação, arquivo OAuth e cópia de segurança. O provisionamento Transit também se aplica a volumes existentes e cria um papel sem login próprio para publicar versões de chave. O papel de arquivo OAuth permanece sem login. Provisione as identidades operacionais antes de conectar serviços. Em uma instalação nova, o socket local usa autenticação por identidade do processo e as conexões TCP exigem SCRAM. Faça a restauração em destino isolado e confira as migrações, os objetos cifrados e o acesso por empresa. A aplicação deve assumir a escrita somente após as rotas e filas da fase 4 passarem no ensaio integrado.

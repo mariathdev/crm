@@ -55,6 +55,7 @@
 !workspace-services.js
 !storage/
 !storage/postgres.js
+!storage/postgres-transit-key-catalog.js
 !storage/record-encryption.js
 !storage/transit-key-provider.js
 !storage/contact-messages.js

@@ -16,6 +16,7 @@ services:
       - ../storage/migrations:/migrations:ro
       - ../storage/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
       - ../storage/migrations/provision-oauth-archive.sql:/docker-entrypoint-initdb.d/11-crm-oauth-archive.sql:ro
+      - ../storage/migrations/provision-transit-key-custodian.sql:/docker-entrypoint-initdb.d/12-crm-transit-custodian.sql:ro
     secrets: [postgres_bootstrap]
     tmpfs:
       - /tmp:rw,nosuid,nodev,mode=1777

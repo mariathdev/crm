@@ -925,3 +925,6 @@ O TAR canônico de 87738d1 foi conferido e construído em um diretório vazio. O
 
 2026-11-29 | Fase 7 em paralelo | OPS-10 aceito
 O perfil de publicação e a prévia passaram a exigir PostgreSQL. A recusa de configuração ausente passou no Windows e em Linux antes de qualquer SQLite, inclusive na guarda da trava. A sonda depende de HTTP 204 no loopback. A prévia configurada retornou 204 com 83 migrações e zero descritores SQLite. A revisão independente confirmou os dois estados e o procedimento da VPS. Próxima ação. Persistir o catálogo de versões de chave encapsuladas pelo Transit com segregação da custódia.
+
+2026-11-29 | Fase 7 em paralelo | OPS-11 aceito
+A migração 084 guarda 16 envelopes de duas versões e oito ponteiros no ensaio com duas empresas. O papel Transit tem permissões próprias. Docker confirmou abertura histórica, replay concorrente, bloqueio de atualização pelo runtime e bloqueio de alteração de versões e leitura de contatos pela custódia. O dump foi restaurado em outra base e devolveu as mesmas linhas cifradas. A prévia atualizou seu volume PostgreSQL e devolveu 204. A revisão independente corrigiu a separação de papéis e o prazo do pool. A ativação operacional do OpenBao segue pendente. Próxima ação. Retomar os efeitos duráveis de automação no escritor PostgreSQL.
