@@ -3111,7 +3111,7 @@
       ],
       "priority": 241,
       "passes": false,
-      "notes": "Plano 08-14. O CI 46494525626 atingiu 20 minutos no teste final. Candidato novo executará todas as etapas com orçamento de 30 minutos."
+      "notes": "Plano 08-14. O workflow revisado mantém todas as etapas com 30 minutos. CI 46498609573 em 223bcbb."
     },
     {
       "id": "OPS-32",
@@ -3123,8 +3123,21 @@
         "Recusar um conjunto maior que o limite em vez de devolver um pacote parcial."
       ],
       "priority": 242,
+      "passes": true,
+      "notes": "Plano 07-29. Prova HTTP de tarefa atribuída e de outro contato, permissão de carteira e leitura cifrada da tarefa arquivada no destino."
+    },
+    {
+      "id": "OPS-33",
+      "title": "Incluir compromissos visíveis na portabilidade individual",
+      "description": "Ler a agenda atual e arquivada pelo contato e pelas permissões da empresa.",
+      "acceptanceCriteria": [
+        "Incluir somente compromissos vinculados e autorizados.",
+        "Preservar acesso de agenda privada e de carteira.",
+        "Aplicar limite de tamanho e recusar recorte incompleto."
+      ],
+      "priority": 243,
       "passes": false,
-      "notes": "Plano 07-29. Ensaio de tarefas de dois contatos em implementação."
+      "notes": "Plano 07-30. Prova com agendas privada e compartilhada em implementação."
     }
   ]
 }

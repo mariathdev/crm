@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 234
-  completed_plans: 232
+  total_plans: 235
+  completed_plans: 233
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-29 · tarefas na portabilidade individual
+Plan: 07-30 · compromissos na portabilidade individual
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-30, 06-01 a 06-27, 07-01 a 07-28 e 08-01 a 08-13 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-30, 06-01 a 06-27, 07-01 a 07-29 e 08-01 a 08-13 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. A prévia local 910744b roda o PostgreSQL 136. O Chromium confirmou o download da ficha e descartou as respostas após recolher, fechar ou iniciar outra empresa. O CI 46494525626 confirmou PostgreSQL, WebAuthn e a jornada integrada, e atingiu o limite de tempo no teste final de convites.
+Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. A prévia local 910744b roda o PostgreSQL 136. O ensaio PostgreSQL incluiu tarefas atuais e arquivadas no recorte individual. O CI 46498609573 acompanha a revisão cujo tempo foi ajustado de 20 para 30 minutos.
 
 ## Próxima sessão
 

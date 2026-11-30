@@ -186,7 +186,7 @@ export function createOperationTaskRecords(keyProvider) {
       if (typeof id !== 'string' || !uuid.test(id)) return null;
       return visible(workspaceId, await readCurrent(tx, workspaceId, id), member, rights, Date.now());
     },
-    async listInTransaction(tx, workspaceId, member, input, rights) {
+    async listInTransaction(tx, workspaceId, member, input, rights, { complete = false } = {}) {
       const now = Date.now();
       const { status = 'all', assigneeId = '', search = '', mine } = input;
       const from = input.from ? Date.parse(input.from) : null;
@@ -232,6 +232,7 @@ export function createOperationTaskRecords(keyProvider) {
           records.push(task);
         }
       }
+      if (complete && records.length > 1000) throw archiveLimit();
       return records.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(0, 1000);
     }
   };

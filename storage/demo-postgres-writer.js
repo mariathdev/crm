@@ -1840,7 +1840,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return accounts;
           });
         },
-        readOperationalTasks(query, requireViewer) {
+        readOperationalTasks(query, requireViewer, { complete = false } = {}) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
             const rights = taskRights(tx, member);
@@ -1849,9 +1849,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               if (current) return [current];
               return archivedTasks.readArchivedInTransaction(tx, workspaceId, member, { id: query.id }, rights.canReadLead);
             }
-            const current = await taskRecords.listInTransaction(tx, workspaceId, member, query, rights);
-            const historical = await archivedTasks.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead);
-            return current.concat(historical).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)
+            const current = await taskRecords.listInTransaction(tx, workspaceId, member, query, rights, { complete });
+            const historical = await archivedTasks.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { complete });
+            const tasks = current.concat(historical);
+            if (complete && tasks.length > 1000) throw new RequestError(422, 'As tarefas excedem o limite da exportação.');
+            return tasks.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)
               || Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(0, 1000);
           });
         },

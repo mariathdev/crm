@@ -1297,3 +1297,6 @@ O Chromium a 390 px baixou somente o contato escolhido. A revisão apontou que r
 
 2026-11-29 | Fase 8 e REL-15 | Candidato 136 e limite do CI
 O CI 46494525626 passou testes Node, migração, recuperação pontual, repositório cifrado, TLS, Compose, OpenBao, WebAuthn e a jornada integrada. Convites e MFA iniciou aos 19m14 e o job alcançou o limite de 20 minutos. A imagem conferida de 8adf23f ficou em preparação privada e a VPS continua na revisão 28b7d80 do PostgreSQL 134. A prévia 910744b confirmou HTTP 204 no esquema 136. Próxima ação. Reexecutar o CI com as mesmas etapas e 30 minutos, conferir o novo hash do workflow e seguir o ensaio de tarefas.
+
+2026-11-29 | Fase 7, PRI-01 e TAR-01 | OPS-32 aceito
+O JSON individual trouxe tarefas atuais do contato sem as da outra ficha. O operador sem carteira recebeu 404; depois de autorizado, viu as tarefas somente com o perfil adequado e recebeu a delegada. O leitor arquivado repetiu a mesma seleção após restauro. Chromium e PostgreSQL terminaram com código zero. O workflow revisado com 30 minutos subiu em 223bcbb e o 46498609573 iniciou. Próxima ação. Incluir compromissos das agendas visíveis e acompanhar o CI da VPS.

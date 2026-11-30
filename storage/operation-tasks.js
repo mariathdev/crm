@@ -269,7 +269,7 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
     });
   }
 
-  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, { references = null, includeArchivePointer = false } = {}) {
+  async function readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, { references = null, includeArchivePointer = false, complete = false } = {}) {
     const { id = null, assigneeId = '', status = 'all', search = '' } = input;
     let leadId = null;
     if (input.leadId) {
@@ -351,6 +351,7 @@ export function createOperationTaskRepository({ pool, keyProvider }) {
         }
         return accepted;
       });
+      if (complete && tasks.length > 1000) throw archiveLimit();
       return tasks.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt) || Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(0, 1000);
     });
   }

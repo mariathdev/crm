@@ -656,11 +656,14 @@ const server=createServer(async(request,response)=>{
         if (includeEmail) runtime.assertArchiveMailVersion(archiveMailVersion);
         return viewer;
       };
+      const includeTasks = leadId && runtime.readOperationalTasks
+        && ['tasks.view','tasks.view_team','tasks.manage'].some(capability => hasPermission(member,capability));
       const exported = await exportInboxContacts({
         readLeads: remainingBytes => runtime.exportableContacts({ leadId, checkAccess, remainingBytes }),
         includeWhatsAppHistory: hasPermission(member, 'inbox.view'),
         readPage: (id, before, maximumBytes) => runtime.readContactHistoryPage(id, before, maximumBytes, checkAccess),
         readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess, leadId) : undefined,
+        readTasks: includeTasks ? id => runtime.readOperationalTasks({ leadId:id }, checkAccess, { complete:true }) : undefined,
         checkAccess
       });
       response.setHeader('Cache-Control','no-store');

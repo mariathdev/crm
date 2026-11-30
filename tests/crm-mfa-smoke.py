@@ -916,13 +916,24 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     history = api(owner, origin, '/email/messages' + lead_filter)
                     assert [item['id'] for item in history['messages']] == [message_id]
                     portability_path='/contact-tools'+lead_filter
+                    due=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+86400))
+                    own_task=api(owner,origin,'/tasks',201,command_id=str(uuid4()),data={
+                        'title':'Rever retorno solicitado','description':'Acompanhamento fictício','leadId':contact['id'],'dueAt':due})['task']
+                    other_task=api(owner,origin,'/tasks',201,command_id=str(uuid4()),data={
+                        'title':'Tarefa de outro contato','leadId':other['id'],'dueAt':due})['task']
                     portable=api(owner,origin,portability_path)
                     assert portable['includesHistory'] and [row['lead_id'] for row in portable['rows']]==[contact['id']]
                     assert [row['id'] for row in portable['rows'][0]['historico']]==[message_id]
                     portable_message=portable['rows'][0]['historico'][0]
                     assert 'Corpo verificado da mensagem' in portable_message['texto']
                     assert any(part['nome']=='nota.html' for part in portable_message['anexos'])
+                    assert portable['rows'][0]['tarefas']==[{
+                        'id':own_task['id'],'titulo':own_task['title'],'descricao':own_task['description'],
+                        'estado':own_task['status'],'prazo':own_task['dueAt'],'criada_em':own_task['createdAt'],'concluida_em':None}]
+                    other_export=api(owner,origin,'/contact-tools?leadId='+str(other['id']))['rows'][0]
+                    assert [task['id'] for task in other_export['tarefas']]==[other_task['id']]
                     general=api(owner,origin,'/contact-tools')['rows']
+                    assert all('tarefas' not in row for row in general)
                     assert {contact['id'],other['id']}<={row['lead_id'] for row in general}
                     api(owner,origin,portability_path+'&leadId='+str(other['id']),400)
                     api(owner,origin,'/contact-tools?leadId=9007199254740992',400)
@@ -941,6 +952,14 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         private_mailbox=api(operator,origin,portability_path)
                         assert [row['lead_id'] for row in private_mailbox['rows']]==[contact['id']]
                         assert private_mailbox['rows'][0]['historico']==[]
+                        assert 'tarefas' not in private_mailbox['rows'][0]
+                        api(owner,origin,'/team/'+member['id'],method='PATCH',
+                            data={'permissions':permissions+['leads.view_all','tasks.view']})
+                        api(operator,origin,'/auth/login',data={'email':operator_email,'password':password,'workspaceId':workspace})
+                        assert api(operator,origin,portability_path)['rows'][0]['tarefas']==[]
+                        assigned=api(owner,origin,'/tasks',201,command_id=str(uuid4()),data={
+                            'title':'Tarefa delegada para acompanhamento','leadId':contact['id'],'dueAt':due,'assigneeId':member['id']})['task']
+                        assert [task['id'] for task in api(operator,origin,portability_path)['rows'][0]['tarefas']]==[assigned['id']]
                     second_id = next(item['id'] for item in listing['messages'] if item['subject'] == 'Recepcao de validacao 2')
                     reused = api(owner, origin, '/email/messages/' + second_id + '/create-lead',
                                  data={'name': 'Contato existente', 'email': 'cliente@example.test'})

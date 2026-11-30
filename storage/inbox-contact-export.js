@@ -20,7 +20,12 @@ const exportedEmail = ({ id, accountId, date, direction, from, actorUserName, su
   assunto:subject, texto:text, anexos:attachments.map(({ name, mime }) => ({ nome:name, mime }))
 });
 
-export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, readPage, readEmail, checkAccess }) {
+const exportedTask = ({ id, title, description, status, dueAt, createdAt, completedAt }) => ({
+  id, titulo: title, descricao: description, estado: status, prazo: dueAt, criada_em: createdAt,
+  concluida_em: completedAt
+});
+
+export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, readPage, readEmail, readTasks, checkAccess }) {
   const rows = [];
   const includesHistory = includeWhatsAppHistory || Boolean(readEmail);
   let bytes = 0;
@@ -66,6 +71,12 @@ export async function exportInboxContacts({ readLeads, includeWhatsAppHistory, r
       touched.add(lead);
     }
     for(const lead of touched)lead.historico.sort((left,right)=>Date.parse(left.data)-Date.parse(right.data));
+  }
+  if (readTasks) {
+    for (const row of rows) {
+      row.tarefas = (await readTasks(row.lead_id)).map(exportedTask);
+      reserve(row.tarefas);
+    }
   }
   await checkAccess();
   return { rows, includesHistory };
