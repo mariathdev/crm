@@ -3240,8 +3240,8 @@
         "Conservar as verificações da cópia lógica HTTP e das filas."
       ],
       "priority": 251,
-      "passes": false,
-      "notes": "Plano 07-36. Retestes PostgreSQL em andamento."
+      "passes": true,
+      "notes": "Plano 07-36. PITR passou três vezes na VPS. Corte e restauro HTTP locais passaram com anexos, WebAuthn, isolamento e 14 verificações de fila."
     }
   ]
 }

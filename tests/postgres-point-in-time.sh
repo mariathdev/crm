@@ -15,7 +15,7 @@ cleanup() {
   local status=$?
   trap - EXIT
   if (( status != 0 )); then
-    for log in "$sandbox/primary.log" "$sandbox/target.log"; do
+    for log in "$sandbox/primary.log" "$sandbox/target.log" "$sandbox/missing-wal.log" "$sandbox/refused.log"; do
       if [[ -f "$log" ]]; then tail -n 40 "$log" >&2; fi
     done
   fi
@@ -125,12 +125,21 @@ mv "$target" "$sandbox/restored"
 
 mv "$archive/$segment" "$sandbox/withheld-segment"
 prepare_recovery
-if pg_ctl -D "$target" -l "$sandbox/missing-wal.log" -w -t 30 start >"$sandbox/refused.log" 2>&1; then
-  printf 'O cluster aceitou subir sem o WAL que contém o ponto de recuperação.\n' >&2
-  exit 1
-fi
-if ! grep -Fq 'recovery ended before configured recovery target was reached' "$sandbox/missing-wal.log"; then
-  cat "$sandbox/refused.log" "$sandbox/missing-wal.log" >&2
+missing_wal_log="$sandbox/missing-wal.log"
+pg_ctl -D "$target" -l "$missing_wal_log" -W start >"$sandbox/refused.log" 2>&1
+missing_target='FATAL:[[:space:]]+recovery ended before configured recovery target was reached$'
+deadline=$((SECONDS+12))
+while (( SECONDS < deadline )); do
+  if grep -Eq "$missing_target" "$missing_wal_log" 2>/dev/null; then break; fi
+  if PGCONNECT_TIMEOUT=1 PGOPTIONS='-c statement_timeout=1000' timeout --kill-after=1s 2s \
+    psql -X --no-password --dbname=crm_recovery -qAt -c 'SELECT 1' >/dev/null 2>&1; then
+    printf 'O destino aceitou uma consulta antes de encontrar o ponto de recuperação.\n' >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+if ! grep -Eq "$missing_target" "$missing_wal_log"; then
+  printf 'O destino sem WAL excedeu o prazo da prova negativa.\n' >&2
   exit 1
 fi
 
