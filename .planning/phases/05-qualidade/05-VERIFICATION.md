@@ -26,5 +26,6 @@ scope: homologacao-sintetica
 | Recusa e recuperação de envio | Chromium a 1440 e 390 px. 403, modo offline, confirmação perdida, rascunho e repetição com a mesma chave e uma gravação. [05-35](05-35-SUMMARY.md) |
 | Indicadores conhecidos e assinatura no PDF | Três leads, ganho, perda, pendência, conversão de 33,33% e uma resposta humana. Download em 1440 e 390 px com assinatura oficial vetorial. [05-36](05-36-SUMMARY.md) |
 | Tarefa delegada, alerta e reunião | Atendimento vê o atraso, gestão reagenda, atendimento conclui e reunião vinculada é agendada e aberta no CRM. Interface e API conferidas em 1440 e 390 px. [05-37](05-37-SUMMARY.md) |
+| Login, convite e favicon | Assinatura oficial SVG com no mínimo 220 px em login e convite a 1440 e 390 px. O ICO é o favicon de abas. [05-39](05-39-SUMMARY.md) |
 
 O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

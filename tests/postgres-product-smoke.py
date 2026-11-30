@@ -64,7 +64,7 @@ def check_brand(page):
         assert mark.bounding_box()["width"] >= 36
     selected_asset = full if width >= 1200 else mark
     assert selected_asset.evaluate("(image) => image.complete && image.naturalWidth > 0")
-    assert page.locator('link[rel="icon"]').get_attribute("href") == "/brand/crm-mark.svg"
+    assert page.locator('link[rel="icon"]').get_attribute("href") == "/brand/crm-favicon.ico"
 
     skip = page.get_by_role("link", name="Ir para o conte\u00fado")
     skip.focus()
@@ -97,6 +97,22 @@ def check_brand(page):
     assert styles["outlineWidth"] >= 2 and focus_ratio >= 3, focus_ratio
     assert text_ratio >= 4.5, text_ratio
     print(f"Marca PostgreSQL {width}px. Foco {focus_ratio:.2f}:1. Texto do item ativo {text_ratio:.2f}:1.")
+
+
+def check_access_brand(page, origin):
+    for path in ("/login", "/invite/default"):
+        page.goto(origin + path, wait_until="load")
+        assert page.locator('link[rel="icon"]').get_attribute("href") == "/brand/crm-favicon.ico"
+        logo = page.locator('main img[src="/brand/crm-logo.svg"]')
+        expect(logo).to_be_visible()
+        assert logo.evaluate("(image) => image.complete && image.naturalWidth > 0")
+        assert logo.bounding_box()["width"] >= 220
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    icon = page.request.get(origin + "/brand/crm-favicon.ico")
+    assert icon.ok and icon.headers["content-type"] == "image/x-icon"
+    assert icon.body().startswith(b"\x00\x00\x01\x00")
+    print(f"Login e convite a {page.viewport_size['width']} px. Assinatura SVG e favicon ICO verificados.")
+    page.close()
 
 
 def check_compact_reflow(page):
@@ -441,6 +457,7 @@ def main():
         browser = playwright.chromium.launch(executable_path=args.chromium)
         for width, height in [(1440, 900), (390, 844)]:
             with browser.new_context(viewport={"width": width, "height": height}, accept_downloads=True) as context:
+                check_access_brand(context.new_page(), origin)
                 api(context, origin, "/auth/login", "POST", {"email": email, "password": password})
                 page = open_page(context, origin)
                 check_brand(page)

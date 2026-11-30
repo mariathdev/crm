@@ -1363,3 +1363,6 @@ O PDF desenha a assinatura oficial em curvas. O SVG de largura intrínseca 1280 
 
 2026-11-30 | Fase 5, CRM-01, TAR-01 e AGE-01 | QA-37 aceito
 Chromium em 1440 e 390 px verificou convites, três perfis, tarefa delegada atrasada, alerta, reagendamento e conclusão, e reunião vinculada pela agenda do CRM. Ajustei a massa de Atendimento para uma conversa atribuída com permissão de resposta e abri a reunião pela Lista, disponível nos dois tamanhos. Próxima ação. Concluir o corte com exportação paginada e consolidar a matriz de aceite.
+
+2026-11-30 | Fase 5, MAR-01 | QA-39 aceito
+Produto, login, convite e retorno OAuth declaram o ICO oficial. Chromium conferiu arquivo, MIME e assinatura SVG no acesso a 1440 e 390 px e repetiu a prova de marca e refluxo. Próxima ação. Atualizar a prévia principal e concluir a evidência de exportação longa.
