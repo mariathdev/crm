@@ -3071,8 +3071,21 @@
         "Preservar a exportação geral."
       ],
       "priority": 238,
+      "passes": true,
+      "notes": "Plano 07-27. Exportação individual com IMAP autenticado. Empresa, carteira, caixa privada e exportação geral verificados."
+    },
+    {
+      "id": "OPS-31",
+      "title": "Incluir envios confirmados na portabilidade individual",
+      "description": "Reunir e-mail SMTP confirmado da caixa autorizada com as mensagens recebidas.",
+      "acceptanceCriteria": [
+        "Abrir o envio confirmado no mesmo escopo do contato e da caixa.",
+        "Excluir estados de tentativa e respeitar o limite de leitura.",
+        "Recuperar o mesmo histórico após desligar o relay."
+      ],
+      "priority": 239,
       "passes": false,
-      "notes": "Plano 07-27. Ensaio individual na caixa de validação em implementação."
+      "notes": "Plano 07-28. Prova de exportação do SMTP confirmado em implementação."
     }
   ]
 }

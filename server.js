@@ -641,6 +641,10 @@ const server=createServer(async(request,response)=>{
     publishUpdate();return json(response,200,{results});
   }
   if(path==='/api/contact-tools'&&method==='GET'){
+    const selection = params.getAll('leadId');
+    const leadId = selection.length === 1 && /^[1-9][0-9]{0,15}$/.test(selection[0]) ? Number(selection[0]) : undefined;
+    if (selection.length && !Number.isSafeInteger(leadId)) throw new RequestError(400, 'Informe um contato válido para exportar.');
+    if (leadId && !runtime.readContactHistoryPage) throw new RequestError(404, 'Contato indisponível para esta exportação.');
     if (runtime.readContactHistoryPage) {
       const member = await currentMember();
       const leadAccessVersion = runtime.leadAccessVersion();
@@ -653,10 +657,10 @@ const server=createServer(async(request,response)=>{
         return viewer;
       };
       const exported = await exportInboxContacts({
-        readLeads: remainingBytes => runtime.exportableContacts({ checkAccess, remainingBytes }),
+        readLeads: remainingBytes => runtime.exportableContacts({ leadId, checkAccess, remainingBytes }),
         includeWhatsAppHistory: hasPermission(member, 'inbox.view'),
         readPage: (id, before, maximumBytes) => runtime.readContactHistoryPage(id, before, maximumBytes, checkAccess),
-        readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess) : undefined,
+        readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess, leadId) : undefined,
         checkAccess
       });
       response.setHeader('Cache-Control','no-store');

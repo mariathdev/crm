@@ -2146,21 +2146,50 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return repository.boundedHistoryPageInTransaction(tx, workspaceId, id, before, maximumBytes);
           });
         },
-        async readContactEmailHistory(ids, maximumBytes, checkAccess) {
-          const member=await checkAccess();
-          const allowed=new Set(ids.map(String));
-          const emails=await withWorkspaceTransaction(reportPool,workspaceId,async tx=>{
-            const canRead=canReadArchivedLead(tx,member);
-            const {messages}=await archivedEmail.readInTransaction(tx,workspaceId,member,{},id=>allowed.has(id)&&canRead(id),{
-              operational:true,exportMaximumBytes:maximumBytes,
-              loadAttachments:(parent,messageId)=>archivedEmailAttachments.listInTransaction(tx,workspaceId,parent,messageId)
+        async readContactEmailHistory(ids, maximumBytes, checkAccess, leadId) {
+          const member = await checkAccess();
+          const allowed = new Set(ids.map(String));
+          const emails = await withWorkspaceTransaction(reportPool, workspaceId, async tx => {
+            const canRead = canReadArchivedLead(tx, member);
+            const canReadSelection = id => allowed.has(String(id)) && canRead(id);
+            const query = leadId === undefined ? {} : { leadId };
+            const { messages } = await archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadSelection, {
+              operational: true, exportMaximumBytes: maximumBytes,
+              loadAttachments: (parent, messageId) => archivedEmailAttachments.listInTransaction(tx, workspaceId, parent, messageId)
             });
+            if (leadId === undefined) return messages;
+
+            const mailbox = await imapMailbox(tx);
+            if (!canReadMailbox(member, mailbox)) return messages;
+            const { messages: summaries } = await imapHistory.page(tx, workspaceId, mailbox, member,
+              query, canReadSelection, { complete: true });
+            let usedBytes = messages.reduce((size, message) => size + Buffer.byteLength(JSON.stringify(message)), 0);
+            for (const [index, { id }] of summaries.entries()) {
+              if (index % 16 === 0) await checkAccess();
+              const message = await imapHistory.detail(tx, workspaceId, mailbox, member, id, canReadSelection);
+              if (!message) throw new RequestError(409, 'O histórico mudou durante a exportação.');
+              usedBytes += Buffer.byteLength(JSON.stringify(message));
+              if (usedBytes > maximumBytes) throw new RequestError(422, 'O histórico excede o limite de tamanho desta operação.');
+              messages.push(message);
+            }
             return messages;
-          },{readOnlySnapshot:true});
+          }, { readOnlySnapshot: true });
           await checkAccess();
           return emails;
         },
-        async *exportableContacts({ checkAccess, remainingBytes }) {
+        async *exportableContacts({ leadId, checkAccess, remainingBytes }) {
+          const readExportable = id => withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await checkAccess(tx);
+            const lead = await loadLeadInTransaction(tx, id, { forExport: true, maximumBytes: remainingBytes(),
+              canRead: value => canAccessLead(member, value) });
+            return lead && ['email', 'whatsapp'].includes(lead.channel) ? lead : null;
+          });
+          if (leadId !== undefined) {
+            const lead = await readExportable(leadId);
+            if (!lead) throw new RequestError(404, 'Contato indisponível para esta exportação.');
+            yield lead;
+            return;
+          }
           let after = '0';
           for (;;) {
             const ids = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
@@ -2169,12 +2198,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             });
             if (!ids.length) break;
             for (const id of ids) {
-              const lead = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-                const member = await checkAccess(tx);
-                return loadLeadInTransaction(tx, id, { forExport: true, maximumBytes: remainingBytes(),
-                  canRead: value => canAccessLead(member, value) });
-              });
-              if (lead && ['email', 'whatsapp'].includes(lead.channel)) yield lead;
+              const lead = await readExportable(id);
+              if (lead) yield lead;
             }
             after = ids.at(-1);
           }

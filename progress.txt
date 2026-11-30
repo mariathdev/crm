@@ -1285,3 +1285,6 @@ O Chromium a 390 px abriu o rascunho com o perfil correto, selecionou a conversa
 
 2026-11-29 | Fase 5 e IDT-02 | Regressão unitária da sessão
 O CI 46493697036 parou no teste unitário que ainda exigia redirecionamento antes da resposta da sessão atual. Ajustado o teste para confirmar o 401 da consulta e manter a proteção contra o 409 antigo. Node local passou. Próxima ação. Executar todos os jobs na nova revisão.
+
+2026-11-29 | Fase 7, PRI-01 e INB-01 | OPS-30 aceito
+A exportação individual reutiliza a porta autenticada, limita por contato no SQL e abre o MIME do IMAP visível. A revisão apontou a falta do IMAP e a varredura de vínculos gerais. O reteste conferiu MIME, exportação geral, recusa de outra empresa e carteira e omissão da caixa privada mesmo para quem lê o contato. A prévia local 8adf23f está saudável no PostgreSQL 136. Próxima ação. Acrescentar SMTP confirmado ao recorte e acompanhar o CI 46494525626.

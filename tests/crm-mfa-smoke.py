@@ -903,6 +903,32 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     lead_filter = '?leadId=' + str(contact['id'])
                     history = api(owner, origin, '/email/messages' + lead_filter)
                     assert [item['id'] for item in history['messages']] == [message_id]
+                    portability_path='/contact-tools'+lead_filter
+                    portable=api(owner,origin,portability_path)
+                    assert portable['includesHistory'] and [row['lead_id'] for row in portable['rows']]==[contact['id']]
+                    assert [row['id'] for row in portable['rows'][0]['historico']]==[message_id]
+                    portable_message=portable['rows'][0]['historico'][0]
+                    assert 'Corpo verificado da mensagem' in portable_message['texto']
+                    assert any(part['nome']=='nota.html' for part in portable_message['anexos'])
+                    general=api(owner,origin,'/contact-tools')['rows']
+                    assert {contact['id'],other['id']}<={row['lead_id'] for row in general}
+                    api(owner,origin,portability_path+'&leadId='+str(other['id']),400)
+                    api(owner,origin,'/contact-tools?leadId=9007199254740992',400)
+                    operator_email='portabilidade@example.test'
+                    permissions=['leads.view','dashboard.export','email.view']
+                    api(owner,origin,'/team/invitations',201,data={
+                        'name':'Operador de portabilidade','email':operator_email,'jobRole':'atendente','permissions':permissions})
+                    _,invitation=smtp_invitation_payload(sink,origin,operator_email)
+                    password=secrets.token_urlsafe(24)
+                    with closing(owner.browser.new_context()) as operator:
+                        api(operator,origin,'/invitations/accept',data={**invitation,'password':password})
+                        api(operator,origin,portability_path,404)
+                        member=next(item for item in api(owner,origin,'/team')['members'] if item['email']==operator_email)
+                        api(owner,origin,'/team/'+member['id'],method='PATCH',data={'permissions':permissions+['leads.view_all']})
+                        api(operator,origin,'/auth/login',data={'email':operator_email,'password':password,'workspaceId':workspace})
+                        private_mailbox=api(operator,origin,portability_path)
+                        assert [row['lead_id'] for row in private_mailbox['rows']]==[contact['id']]
+                        assert private_mailbox['rows'][0]['historico']==[]
                     second_id = next(item['id'] for item in listing['messages'] if item['subject'] == 'Recepcao de validacao 2')
                     reused = api(owner, origin, '/email/messages/' + second_id + '/create-lead',
                                  data={'name': 'Contato existente', 'email': 'cliente@example.test'})
@@ -1012,6 +1038,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     expect(page.get_by_role('heading', name='Recepcao de validacao 1')).to_have_count(0)
                     expect(page.get_by_role('link', name=re.compile('nota.html'))).to_have_count(0)
                     api(owner, origin, detail_path, 404)
+                    api(owner, origin, portability_path, 404)
             finally:
                 server.stdin.close()
     print('IMAP PostgreSQL: teclado, texto, anexo, mudança de empresa durante FETCH e leitura offline verificados.')

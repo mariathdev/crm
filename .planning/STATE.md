@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 230
-  completed_plans: 229
+  total_plans: 231
+  completed_plans: 230
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-27 · exportação individual para exercício de portabilidade
+Plan: 07-28 · envios confirmados na portabilidade individual
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-29, 06-01 a 06-27, 07-01 a 07-26 e 08-01 a 08-13 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-29, 06-01 a 06-27, 07-01 a 07-27 e 08-01 a 08-13 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
 
-Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. O Chromium confirmou a espera do webhook no editor. O reteste unitário confirmou a expiração da sessão após a consulta da credencial atual.
+Last activity: 2026-11-29 — O esquema PostgreSQL 136 verificou a confirmação da espera restaurada. A VPS roda o esquema 134 aprovado. A prévia local 8adf23f roda o PostgreSQL 136. O ensaio individual confirmou e-mail IMAP, carteira e caixa privada; o CI 46494525626 acompanha a revisão.
 
 ## Próxima sessão
 
