@@ -1786,6 +1786,19 @@
       "priority": 139,
       "passes": true,
       "notes": "Plano 07-13. PostgreSQL real no perfil seletivo e 12 sondagens de orquestração em revisão independente."
+    },
+    {
+      "id": "REL-06",
+      "title": "Evitar iniciar a versão histórica pela composição padrão",
+      "description": "Manter a prévia operacional em PostgreSQL e exigir escolha explícita para a caracterização antiga.",
+      "acceptanceCriteria": [
+        "Demonstrar a seleção padrão vazia e os perfis explícitos independentes.",
+        "Iniciar a prévia PostgreSQL com a revisão aprovada e confirmar prontidão, esquema e acesso.",
+        "Conferir que o processo operacional tem zero descritores para bancos legados."
+      ],
+      "priority": 140,
+      "passes": true,
+      "notes": "Plano 08-05. Prévia principal 4211 na revisão 91e5aa1, migração 091, login 200, prontidão 204 e zero descritores legados."
     }
   ]
 }

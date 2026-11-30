@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 131
-  completed_plans: 130
+  total_plans: 132
+  completed_plans: 131
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-15, 06-01 a 06-03, 07-01 a 07-13 e 08-01 a 08-04 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-15, 06-01 a 06-03, 07-01 a 07-13 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — a recuperação seletiva preservou histórico importado, entrada nativa e descadastro.
+Last activity: 2026-11-30 — a porta 4211 recebeu a prévia PostgreSQL com ramificação manual. A caracterização usa o serviço legado explícito.
 
 ## Próxima sessão
 
-O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência. A automação manual aplica etiquetas, movimenta a etapa, retoma espera inicial e escolhe caminhos com base no estado do contato. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados e recuperou histórico, mídia e descadastro de uma empresa em separado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. A próxima história confirma quais serviços o Compose seleciona para abrir a prévia e a caracterização. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração recuperou estado e objetos no segundo PostgreSQL. O funil grava resultado e transferência. A automação manual aplica etiquetas, movimenta a etapa, retoma espera inicial e escolhe caminhos com base no estado do contato. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados e recuperou histórico, mídia e descadastro de uma empresa em separado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. A próxima história avalia a condição ao fim da espera e revalida o efeito escolhido. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 
@@ -36,11 +36,11 @@ A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volum
 |---|---|
 | Plano e diário no navegador | `uv run doc/acompanhar.py` e abrir [o roteiro local](http://localhost:4182/roteiro). |
 | Prévia local do escritor PostgreSQL | `npm start` ou `Iniciar_Follow_Leadz.cmd` no Windows. Abra o [CRM local na porta 4211](http://127.0.0.1:4211/login). O acesso sintético no Windows fica em `%LOCALAPPDATA%/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt`. |
-| Instalação sintética 1.8.1 para caracterização | `docker compose up -d --build preview` e abrir [a porta 4183](http://127.0.0.1:4183/login). Use o volume de teste separado. |
+| Instalação histórica de caracterização | `docker compose --profile legacy-preview up -d --build legacy-preview` e abrir [a porta 4183](http://127.0.0.1:4183/login). Use o volume de teste separado. |
 | Suíte Node isolada | `docker compose --profile test run --rm --build test`. A imagem de testes não usa o volume da prévia. |
 | Teste integrado de Chromium em Linux | `docker compose --profile test run --rm --build test-browser`. O navegador e o servidor usam o loopback do contêiner, com a rede externa desativada. |
 | Teste integrado de Chromium em Windows | `python tests/crm-16-integration-smoke.py`, com Playwright e Chromium instalados. Para selecionar um binário, use `--chromium CAMINHO`. |
-| Pausar a prévia mantendo os dados | `docker compose stop preview`. |
+| Pausar a prévia PostgreSQL mantendo os dados | `node deploy/local-postgres.mjs down`. |
 
 Na instalação Docker nova, o proprietário de teste é `proprietario@example.test`. Um volume de demonstração existente mantém o e-mail de sua instalação original. No PowerShell, o comando abaixo abre o link temporário para definir a senha sem imprimi-lo. Ele vale por 30 minutos. Se expirar, execute `docker compose restart preview`, aguarde o serviço ficar saudável e use o comando de novo. Após criar a senha, use o endereço normal de login.
 

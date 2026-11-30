@@ -10,6 +10,8 @@ O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao, as j
 
 Com Node.js 24 e Docker Compose disponíveis, execute `npm start`. No Windows, `Iniciar_Follow_Leadz.cmd` também abre o navegador. A [prévia local](http://127.0.0.1:4211/login) usa uma conta sintética, um PostgreSQL privado e volumes próprios. O iniciador imprime o caminho do arquivo de acesso. [Configuração e reinício](#verificar-o-banco-de-destino-em-isolamento)
 
+A composição raiz reúne os ensaios. Para reproduzir a versão histórica em um volume sintético de caracterização, execute `docker compose --profile legacy-preview up -d --build legacy-preview`.
+
 ## Identidade da instalação 1.8.1
 
 Na instalação histórica, `CRM_OWNER_EMAIL` define o e-mail usado para a criação inicial de uma conta. O link temporário desse modo vale 30 minutos e exige uma senha de pelo menos 12 caracteres. O procedimento de implantação e recuperação da hospedagem está na documentação da VPS. [Procedimento da VPS](deploy/VPS.md)
@@ -20,7 +22,7 @@ Depois, o acesso normal exige e-mail e senha em `/login`. **Sair** encerra a ses
 
 Para recuperar o acesso localmente, pare o servidor, execute `node --env-file-if-exists=.env auth-reset.mjs --confirm` na pasta do aplicativo com o mesmo `DATA_DIR` e inicie novamente. Abra o novo link de primeiro acesso e use o e-mail já cadastrado para definir outra senha. A recuperação encerra as sessões e preserva a identidade, os vínculos, as chaves WebAuthn, os contatos e o histórico. Se a pasta informada estiver sem o proprietário cadastrado, confira `DATA_DIR` ou restaure a base de autenticação antes de repetir o procedimento.
 
-## Ensaio local de staging com HTTPS
+## Ensaio HTTPS da versão histórica
 
 O operador define `CRM_PUBLIC_ORIGIN` com a origem HTTPS da instalação quando há proxy TLS. O backend escuta em loopback. O proxy preserva o `Host` e define `X-Forwarded-Proto` segundo a requisição TLS que recebeu. Configurações de convites, webhooks e OAuth continuam definindo URLs dos recursos. Para uma instalação já publicada, configure a origem no ambiente antes da atualização e confira se os links existentes usam esse domínio. O acesso HTTP de manutenção permanece no loopback do backend.
 

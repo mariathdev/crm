@@ -1,7 +1,8 @@
 name: follow-leadz-crm-preview
 
 services:
-  preview:
+  legacy-preview:
+    profiles: [legacy-preview]
     build:
       context: .
       target: preview
