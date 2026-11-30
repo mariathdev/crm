@@ -7,6 +7,7 @@ import pg from 'pg';
 import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
 import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
+import { renderLocalWorkflowMessage } from '../workflow.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
@@ -148,7 +149,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_attribution_state LIMIT 0');
-    await holder.query('SELECT stage_step FROM crm.operation_workflow_local_runs LIMIT 0');
+    await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_pipeline_routing_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_pipeline_activation_heads LIMIT 0');
@@ -484,14 +485,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       }
       async function nativeTiming(tx, id, before, budget) {
         const history = await repository.timingHistoryInTransaction(tx, workspaceId, id, before, budget);
-        return history.map(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId }) => {
+        return history.flatMap(({ direction, createdAt, account, channelId, receivedKind, senderKind, senderUserId, localWorkflowCommandId }) => {
           const knownIncoming = direction === 'in' && receivedKind === nativeDemoContactSource;
-          const knownOutgoing = direction === 'out' && senderKind === 'human' && typeof senderUserId === 'string' && senderUserId;
+          const knownSender = senderKind === 'human' || (senderKind === 'automation' && localWorkflowCommandId);
+          const knownOutgoing = direction === 'out' && knownSender && typeof senderUserId === 'string' && senderUserId;
           if (account !== 'demo' || channelId !== 'demo' || (!knownIncoming && !knownOutgoing)) {
             throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
           }
-          return { direction, created_at:createdAt, received_kind:'live', channel_id:channelId,
-            sender_kind:senderKind, sender_user_id:senderUserId };
+          if (senderKind === 'automation') return [];
+          return [{ direction, created_at:createdAt, received_kind:'live', channel_id:channelId,
+            sender_kind:senderKind, sender_user_id:senderUserId }];
         });
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
@@ -804,6 +807,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if(lead.channel!=='demo'||lead.created_source!==nativeDemoContactSource){
           throw new RequestError(409,'Escolha um contato criado na conversa de demonstração.');
         }
+        let messageStage = lead.stage;
         return workflowDrafts.runLocalInTransaction(tx,workspaceId,actor,command,{
           lead,
           editLabels:(step,execution)=>display.editLabels(tx,workspaceId,command.leadId,actor.id,step,execution),
@@ -812,7 +816,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               throw new RequestError(409,'Escolha uma etapa do funil atual desta conversa.');
             }
             const moved=await changeCommercialPosition(tx,command.leadId,lead,{stage:step.stageId},actor,commandId);
+            messageStage = moved.stageId;
             return moved.stageRevision;
+          },
+          async recordMessage(step, commandId) {
+            if (lead.optedOut || lead.handoff) throw new RequestError(409, 'A conversa está com o envio por automação pausado.');
+            const body = renderLocalWorkflowMessage(step.body, { ...lead, stage: messageStage });
+            const { messageId } = await repository.appendMessageInTransaction(tx, workspaceId, command.leadId, {
+              direction: 'out', body, externalId: 'workflow:' + commandId, createdAt: new Date().toISOString(),
+              metadata: { account: 'demo', channelId: 'demo', senderUserId: actor.id, senderKind: 'automation',
+                localWorkflowCommandId: commandId }
+            }, { workflowCommandId: commandId });
+            return messageId;
           }
         },resume);
       }

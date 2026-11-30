@@ -293,7 +293,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                                                         b"operation_workflow_local_wait_revision_fk")),
             ((b"inbox_contact_label_history",), (b"operation_workflow_local_run_label_fk",)),
             ((b"operation_workflow_local_runs",), (b"inbox_contact_label_workflow_receipt_fk",b"operation_workflow_local_wait_result_fk",
-                                                  b"inbox_stage_move_workflow_receipt_fk")),
+                                                  b"inbox_stage_move_workflow_receipt_fk",b"workflow_local_message_receipt_fk")),
             ((b"email_archived_lead_links",), (b"email_archived_lead_current_fk",)),
             ((b"inbox_native_handling_heads",), (b"inbox_native_handling_session_head_fk", b"inbox_native_handling_current_head")),
             ((b"inbox_native_handling_sessions",), (b"inbox_native_handling_head_session_fk", b"inbox_native_handling_current_head")),
@@ -352,7 +352,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                               if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                               and line.split(b", ", 6)[1] in stage_commands
                               and line.split(b", ", 6)[5] == b"NULL"
-                              and line.rstrip().endswith(b", NULL);")]
+                              and line.rstrip().endswith(b", NULL, NULL);")]
         if not stage_only_receipt:
             raise RuntimeError("A cópia precisa identificar a movimentação de automação sem etiquetas.")
         try:
@@ -369,7 +369,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                                if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                                and line.split(b", ", 6)[1] in applied_waits
                                and line.split(b", ", 6)[5] == b"NULL"
-                               and line.rsplit(b", ", 2)[1] == b"NULL"]
+                               and line.rsplit(b", ", 3)[1] == b"NULL"]
         if len(applied_waits) < 2 or not stage_wait_receipts:
             raise RuntimeError("A cópia precisa conter esperas aplicadas, inclusive a etapa mantida.")
         stage_wait_receipt = stage_wait_receipts[0]
@@ -397,6 +397,26 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro falhou antes de conferir o ator da espera.") from failure
         else:
             raise RuntimeError("O restauro aceitou uma espera e um recibo com atores diferentes.")
+        text_receipts = [line for line in dump.splitlines(keepends=True)
+                         if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
+                         and line.split(b", ", 6)[5] == b"NULL" and re.search(rb", NULL, [1-9][0-9]*\);\r?\n$", line)]
+        if len(text_receipts) != 1:
+            raise RuntimeError("A cópia precisa conter um recibo de automação com texto avulso.")
+        text_receipt = text_receipts[0]
+        text_command = text_receipt.split(b", ", 2)[1]
+        text_messages = [line for line in dump.splitlines(keepends=True)
+                         if line.startswith(b"INSERT INTO crm.messages ") and line.rstrip().endswith(b", " + text_command + b");")]
+        if len(text_messages) != 1:
+            raise RuntimeError("A cópia precisa conter a mensagem ligada ao recibo de texto.")
+        for removed, constraint in ((text_messages[0], b"workflow_local_receipt_message_fk"),
+                                    (text_receipt, b"workflow_local_message_receipt_fk")):
+            try:
+                run(*restore, input=dump.replace(removed, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError as failure:
+                if constraint not in failure.stderr:
+                    raise RuntimeError("O restauro falhou antes de conferir a referência da mensagem da automação.") from failure
+            else:
+                raise RuntimeError("O restauro aceitou uma mensagem ou um recibo de automação sem sua referência.")
         handling_rows = [line for line in dump.splitlines(keepends=True)
                          if line.startswith(b"INSERT INTO crm.inbox_native_handling_sessions ")]
         third_session = [line for line in handling_rows if line.split(b", ", 3)[2] == b"3"]

@@ -48,6 +48,7 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const contactId = postgresRecordId(id);
     const { rows: [row] } = await tx.query(`SELECT m.id::text,m.created_at,m.direction,m.envelope_version AS message_version,
       m.key_id AS message_key_id,m.nonce AS message_nonce,m.tag AS message_tag,m.ciphertext AS message_ciphertext,
+      m.workflow_run_command_id,
       inbound.envelope_version AS version,inbound.key_id AS "keyId",inbound.nonce,inbound.tag,inbound.ciphertext
       FROM crm.inbox_postgres_inbound inbound JOIN crm.messages m ON m.workspace_id=inbound.workspace_id
         AND m.inbox_inbound_id=inbound.message_id AND m.contact_id=inbound.contact_id

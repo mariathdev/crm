@@ -122,7 +122,7 @@ export function createInboxMediaRefs({ pool, keyProvider }) {
           const next = await withWorkspaceTransaction(pool, workspaceId, async tx => {
             const { rows } = await tx.query(`SELECT a.id,m.id::text AS message_id,m.contact_id::text,m.direction,m.created_at,
                 m.envelope_version AS message_version,m.key_id AS message_key_id,m.nonce AS message_nonce,
-                m.tag AS message_tag,m.ciphertext AS message_ciphertext
+                m.tag AS message_tag,m.ciphertext AS message_ciphertext,m.workflow_run_command_id
               FROM crm.message_attachments a JOIN crm.messages m ON m.workspace_id=a.workspace_id AND m.id=a.message_id
               WHERE a.workspace_id=$1 AND ($2::uuid IS NULL OR a.id>$2) ORDER BY a.id LIMIT $3`, [workspaceId, after, pageSize]);
             for (const row of rows) {

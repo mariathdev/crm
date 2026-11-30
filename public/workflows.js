@@ -743,7 +743,8 @@ function renderTrigger() {
  if(flow.nativeDraft){
   const plan=localWorkflowPlan(flow.graph);
   const canEffect=capability=>Boolean(window.crmAccess?.can(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
-  const canRunPath=({tags, stage})=>(!tags||canEffect('tags.manage')) && (!stage||canEffect('leads.edit'));
+  const canRunPath=({tags, stage, message})=>(!tags||canEffect('tags.manage')) && (!stage||canEffect('leads.edit'))
+    && (!message || (canEffect('inbox.view') && canEffect('inbox.reply')));
   if (canEditFlow() && flow.trigger.type==='manual' && plan?.connected && plan.fieldsComplete
     && plan.paths.some(canRunPath)) {
    renderLocalRun(plan,plan.paths.every(canRunPath));
@@ -778,7 +779,7 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
  const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
  const hasWait=delay!==null;
  const receiptOnly=hasWait&&!canSchedule;
- const startLabel=receiptOnly?'Conferir execução':hasWait?'Agendar automação':condition||paths[0].stage?'Executar fluxo':'Executar etiquetas';
+ const startLabel=receiptOnly?'Conferir execução':hasWait?'Agendar automação':condition||paths[0].stage||paths[0].message?'Executar fluxo':'Executar etiquetas';
  const endpoint='/workflows/'+runFlow.id+'/run';
  const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({leadId,version:runFlow.version}))).receipt;
  let checking=false;
@@ -790,7 +791,7 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
   try {
    const result=checking||receiptOnly ? await readReceipt(lead.value)
      : await writeDraft(endpoint,'POST',{leadId:Number(lead.value),version:runFlow.version});
-   const {tagSteps,stageChanged,waiting,blocked,dueAt}=result??{};
+   const {tagSteps,stageChanged,messageId,waiting,blocked,dueAt}=result??{};
    if(waiting){
     checking=true;
     const date=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(dueAt));
@@ -810,7 +811,8 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
    }
    const labels=tagSteps===1?'Um passo de etiqueta concluído.':`${tagSteps} passos de etiqueta concluídos.`;
    const movement=stageChanged===true?'A etapa foi atualizada.':'A conversa já estava na etapa escolhida.';
-   if(flow===runFlow)notify(typeof stageChanged==='boolean'?[movement,tagSteps&&labels].filter(Boolean).join(' '):labels);
+   const details=[typeof stageChanged==='boolean'&&movement,tagSteps>0&&labels,messageId&&'Mensagem registrada na conversa de demonstração.'];
+   if(flow===runFlow)notify(details.filter(Boolean).join(' '));
   } catch (error) {
    if (flow === runFlow) notify(error.message, true);
   } finally {

@@ -765,3 +765,11 @@ SELECT NOT EXISTS (
   \ir 094-inbox-capture-attribution.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (94, 'inbox-capture-attribution');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 95
+) AS apply_095 \gset
+\if :apply_095
+  \ir 095-operation-workflow-local-messages.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (95, 'operation-workflow-local-messages');
+\endif

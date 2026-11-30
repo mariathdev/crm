@@ -205,7 +205,7 @@ function attachmentSourceMismatch() {
 async function readImportMessage(tx, workspaceId, { contactId, messageId, page }, lock = false) {
   const { rows: [row] } = await tx.query(`
     SELECT m.direction, m.created_at, m.envelope_version AS message_version, m.key_id AS message_key_id,
-           m.nonce AS message_nonce, m.tag AS message_tag, m.ciphertext AS message_ciphertext
+           m.nonce AS message_nonce, m.tag AS message_tag, m.ciphertext AS message_ciphertext,m.workflow_run_command_id
       FROM crm.messages m WHERE m.workspace_id = $1 AND m.contact_id = $2 AND m.id = $3 AND EXISTS (
         SELECT 1 FROM crm.import_batches b WHERE b.workspace_id = m.workspace_id AND b.batch_id = $4
           AND b.domain = 'mensagens' AND b.manifest_sha256 = $5 AND b.batch_number = $6

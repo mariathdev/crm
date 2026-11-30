@@ -1914,8 +1914,21 @@
         "Restaurar mensagem e recibo e recusar a cópia que perde a referência."
       ],
       "priority": 149,
+      "passes": true,
+      "notes": "Plano 04-85, migração 095, corte integrado, Chromium 1440/390 e 33 testes na revisão independente."
+    },
+    {
+      "id": "MIG-84",
+      "title": "Registrar texto PostgreSQL depois de uma espera persistida",
+      "description": "Reavaliar condição e acesso no vencimento e gravar uma mensagem na conversa sintética.",
+      "acceptanceCriteria": [
+        "Retomar depois de reiniciar e devolver um recibo sem repetir a mensagem.",
+        "Consultar o estado atual, respeitar supressão e bloquear a perda de permissão.",
+        "Recuperar os vínculos entre espera, recibo e mensagem."
+      ],
+      "priority": 150,
       "passes": false,
-      "notes": "Plano 04-85. Mensagens adiadas e transportes continuam nos respectivos planos."
+      "notes": "Plano 04-86. Validação local com dados fictícios."
     }
   ]
 }

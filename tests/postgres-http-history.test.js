@@ -1819,8 +1819,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const localRun = await exerciseLocalWorkflowRun(api, owner.cookie, password, inboundProof.id, captureProof.id, changes.saved);
       const stageRun=await exerciseLocalStageRun(api,owner.cookie,password,pool);
       const conditionalRun=await exerciseConditionalWorkflow(api,owner.cookie,password);
+      const messageRun=await exerciseLocalWorkflowMessage(api,owner.cookie,password);
       const waits=await prepareLocalWorkflowWaits(api,owner.cookie,password,stageRun);
-      return { ...changes, localRun,stageRun,conditionalRun,waits };
+      return { ...changes, localRun,stageRun,conditionalRun,messageRun,waits };
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
   await withoutLegacyAuth(()=>verifyWorkflowWaitRestart({dataDirectory,pool,password,fixture:workflowDraftWrites.waits}));
@@ -2351,6 +2352,103 @@ async function exerciseLocalWorkflowRun(api, cookie, password, leadId, otherLead
   assert.equal(retired.status, 200, retired.body);
   assert.equal((await execute(input)).status, 404);
   return { path, input, commandId, receipt, label };
+}
+
+async function exerciseLocalWorkflowMessage(api,cookie,password) {
+  const name = 'Cliente sintético da automação';
+  const label = 'Mensagem local concluída';
+  const createLead = async (suffix, body) => {
+    const response = await api('/api/demo/inbound', { name, address: 'mensagem-local-' + suffix, body }, cookie);
+    assert.equal(response.status, 201, response.body);
+    return JSON.parse(response.body).id;
+  };
+  const leadId = await createLead('recebida', 'Entrada sintética.');
+  const optedOut = await createLead('suprimida', 'SAIR');
+  const manual = await createLead('intervencao', 'Entrada sintética.');
+  const handoff = await api('/api/leads/' + manual, { handoff: true }, cookie, {}, 'PATCH');
+  assert.equal(handoff.status, 200, handoff.body);
+  const read = async contact => {
+    const response = await api('/api/leads/' + contact, undefined, cookie);
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body);
+  };
+  const before = (await read(leadId)).lead;
+  const [stageId] = before.pipelineStages.find(([id]) => id !== before.stage);
+  const syntheticBody = `Olá, ${name}! Sua etapa é ${stageId}.`;
+  const graph = { start: 'tag', nodes: [
+    { id: 'tag', type: 'tag', label, next: 'stage' },
+    { id: 'stage', type: 'stage', pipelineId: before.pipeline_id, stageId, next: 'text' },
+    { id: 'text', type: 'message', body: 'Olá, {{name}}! Sua etapa é {{stage}}.', next: 'stop' },
+    { id: 'stop', type: 'stop' }
+  ] };
+  const drafts=[];
+  const createDraft = async (graph, name) => {
+    const response = await api('/api/workflows', { name, trigger: { type: 'manual' }, graph }, cookie,
+      { 'Idempotency-Key': randomUUID() });
+    assert.equal(response.status, 201, response.body);
+    const {flow}=JSON.parse(response.body);
+    drafts.push(flow);
+    return flow;
+  };
+  const flow = await createDraft(graph, 'Mensagem da conversa de demonstração');
+  const path = '/api/workflows/' + flow.id + '/run';
+  const input = { leadId, version: flow.version };
+  const commandId = randomUUID();
+  const run = (contact = leadId, key = randomUUID(), active = cookie, draft = flow) => api('/api/workflows/' + draft.id + '/run',
+    { leadId: contact, version: draft.version }, active, { 'Idempotency-Key': key });
+  for (const contact of [optedOut,manual]) {
+    const denied = await run(contact);
+    assert.equal(denied.status,409,denied.body);
+    const { lead, messages } = await read(contact);
+    assert.equal(lead.stage,before.stage);
+    assert.equal(lead.labels.includes(label),false);
+    assert.equal(messages.some(message=>message.direction==='out'),false);
+  }
+  const wait = await createDraft({ start: 'delay', nodes: [
+    { id: 'delay', type: 'delay', seconds: 1, next: 'tag' }, ...graph.nodes
+  ] }, 'Mensagem indisponível em espera');
+  assert.equal((await run(leadId,randomUUID(),cookie,wait)).status,409);
+  const reader=JSON.parse((await api('/api/team',undefined,cookie)).body).members.find(member=>member.email===readerEmail);
+  const grant=permissions=>api('/api/team/'+reader.id,{permissions},cookie,{},'PATCH');
+  const operatorRights=['automations.manage','tags.manage','leads.view','leads.view_all','leads.edit','inbox.view'];
+  assert.equal((await grant(operatorRights)).status,200);
+  try {
+    const operator=await api('/api/auth/login',{email:readerEmail,password});
+    assert.equal(operator.status,200,operator.body);
+    const denied=await run(leadId,commandId,operator.cookie);
+    assert.equal(denied.status,403,denied.body);
+    assert.equal((await read(leadId)).lead.labels.includes(label),false);
+  } finally { assert.equal((await grant(reader.permissions)).status,200); }
+  const replies=await Promise.all([run(leadId,commandId),run(leadId,commandId)]);
+  for(const response of replies)assert.equal(response.status,200,response.body);
+  const receipt=JSON.parse(replies[0].body);
+  assert.ok(Number.isSafeInteger(receipt.messageId));
+  assert.deepEqual(JSON.parse(replies[1].body),receipt);
+  assert.equal(receipt.tagSteps,1);
+  assert.equal(receipt.stageChanged,true);
+  const {lead,messages}=await read(leadId);
+  assert.equal(lead.stage,stageId);
+  assert.ok(lead.labels.includes(label));
+  const outgoing=messages.filter(message=>message.direction==='out');
+  assert.equal(outgoing.length,1);
+  assert.deepEqual([outgoing[0].id,outgoing[0].sender_kind,outgoing[0].body],[receipt.messageId,'automation',syntheticBody]);
+  const metrics=await api('/api/leads/'+leadId+'/metrics',undefined,cookie);
+  assert.equal(metrics.status,200,metrics.body);
+  const {firstResponseSeconds,firstResponseSamples,responseSamples}=JSON.parse(metrics.body);
+  assert.deepEqual([firstResponseSeconds,firstResponseSamples,responseSamples],[null,0,0]);
+  const messageOnlyLead=await createLead('so-texto','Entrada sintética separada.');
+  const messageOnly=await createDraft({start:'text',nodes:[{id:'text',type:'message',body:'Registro de texto avulso.'}]},
+    'Mensagem sem etiqueta ou etapa');
+  const messageOnlyReply=await run(messageOnlyLead,randomUUID(),cookie,messageOnly);
+  assert.equal(messageOnlyReply.status,200,messageOnlyReply.body);
+  assert.equal(JSON.parse(messageOnlyReply.body).tagSteps,0);
+  assert.ok(Number.isSafeInteger(JSON.parse(messageOnlyReply.body).messageId));
+  for(const draft of drafts){
+    const retired=await api('/api/workflows/'+draft.id+'?drafts=1',{version:draft.version},cookie,
+      {'Idempotency-Key':randomUUID()},'DELETE');
+    assert.equal(retired.status,200,retired.body);
+  }
+  return {path,input,commandId,receipt,syntheticBody};
 }
 
 async function exerciseLocalStageRun(api,cookie,password,pool) {
@@ -3579,7 +3677,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       FROM crm.inbox_contact_stage_moves ORDER BY contact_id,revision`)).rows;
     const addresses = (await tx.query('SELECT contact_id,address_digest,ciphertext FROM crm.inbox_contact_addresses ORDER BY contact_id')).rows;
     const inbound = (await tx.query('SELECT contact_id,message_id,ciphertext FROM crm.inbox_postgres_inbound ORDER BY message_id')).rows;
-    const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,stage_step,stage_revision,ciphertext
+    const localRuns = (await tx.query(`SELECT command_id,workflow_id,workflow_revision,contact_id,label_revision,stage_step,stage_revision,message_id,ciphertext
       FROM crm.operation_workflow_local_runs ORDER BY command_id`)).rows;
     const localWaits=(await tx.query(`SELECT command_id,workflow_id,workflow_revision,state,due_at,closed_at,ciphertext
       FROM crm.operation_workflow_local_waits ORDER BY command_id`)).rows;
@@ -3686,6 +3784,17 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
         undefined, signed.cookie, headers)).body).lead;
       assert.equal(conditionalLead.stage, conditionalRun.stageId);
       assert.equal(conditionalLead.labels.filter(label => label === conditionalRun.label).length, 1);
+      const { messageRun } = workflowDraftWrites;
+      const messageReplay = await api(messageRun.path,messageRun.input,signed.cookie,
+        {...headers,'Idempotency-Key':messageRun.commandId});
+      assert.equal(messageReplay.status,200,messageReplay.body);
+      assert.deepEqual(JSON.parse(messageReplay.body),messageRun.receipt);
+      const messageHistory=await api('/api/leads/'+messageRun.input.leadId,undefined,signed.cookie,headers);
+      assert.equal(messageHistory.status,200,messageHistory.body);
+      const localMessages=JSON.parse(messageHistory.body).messages.filter(message=>message.direction==='out');
+      assert.equal(localMessages.length,1);
+      assert.deepEqual([localMessages[0].id,localMessages[0].sender_kind,localMessages[0].body],
+        [messageRun.receipt.messageId,'automation',messageRun.syntheticBody]);
       const waited=workflowDraftWrites.waits.entries.accepted;
       const waitReplay=await api(waited.path,waited.input,signed.cookie,{...headers,'Idempotency-Key':waited.commandId});
       assert.equal(waitReplay.status,200,waitReplay.body);

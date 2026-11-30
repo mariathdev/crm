@@ -205,6 +205,12 @@ function template(value, lead, context, jsonEscape = false, maximum = Infinity) 
     return output;
   });
 }
+
+export function renderLocalWorkflowMessage(body, lead) {
+  const rendered = template(body, lead, {}, false, 4000).trim();
+  if (!rendered || !rendered.isWellFormed()) fail('Informe um texto válido para o fluxo.');
+  return rendered;
+}
 export function conditionMatches(node, lead, context) {
   const actual = node.field === 'tag' ? lead.labels || [] : node.field === 'message' ? context.incoming : node.field?.startsWith('field:') ? (context.fields || {})[node.field.slice(6)] : lead[node.field];
   const values = Array.isArray(actual) ? actual.map(normalize) : [normalize(actual)];
