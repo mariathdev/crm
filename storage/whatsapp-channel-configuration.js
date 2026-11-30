@@ -45,6 +45,13 @@ export function createWhatsAppChannelConfiguration(keyProvider) {
   }
 
   return {
+    async requireAvailable(tx, workspaceId, channelId) {
+      const catalog = await read(tx, workspaceId);
+      if (!catalog?.channels.some(channel => channel.id === channelId && available(channel))) {
+        throw new RequestError(409, 'O canal de WhatsApp está indisponível.');
+      }
+    },
+
     async list(tx, workspaceId, { includeArchived }) {
       const catalog = await read(tx, workspaceId);
       return catalog && { defaultChannelId: catalog.defaultChannelId,

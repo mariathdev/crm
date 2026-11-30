@@ -31,6 +31,7 @@ import { canReadMailbox } from '../workspace-service-access.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { createWhatsAppChannelConfiguration } from './whatsapp-channel-configuration.js';
+import { createPostgresWhatsAppAuth } from './whatsapp-postgres-auth.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
 import { createAdConversionIntents } from './ad-conversion-intents.js';
 import { createAdConversionDispatch } from './ad-conversion-dispatch.js';
@@ -173,6 +174,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
     await holder.query('SELECT 1 FROM crm.whatsapp_channel_configuration LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.whatsapp_session_state LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.whatsapp_session_keys LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_notifications LIMIT 0');
@@ -286,6 +289,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const outboundEmail = createEmailOutbound({ pool: writerPool, keyProvider, relay: outboundRelay });
   const inboundEmail = createEmailImapInbound({ pool: writerPool, keyProvider });
   const whatsappConfiguration = createWhatsAppChannelConfiguration(keyProvider);
+  const whatsappSessionAuth = createPostgresWhatsAppAuth({ pool: writerPool, keyProvider,
+    requireChannel: whatsappConfiguration.requireAvailable });
   const imapHistory = createEmailImapHistory(keyProvider, inboundEmail);
   const archivedEmailAttachments = createArchivedEmailAttachments(keyProvider);
   const archivedTasks = createOperationTaskRepository({ pool: writerPool, keyProvider });
@@ -478,15 +483,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async prepareRestoredAuth() {
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs } = await withPostgresTransaction(writerPool, async tx => {
+      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
-        let outboundHeld = 0, whatsappCatalogs = 0;
+        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0;
         const imap = { verifiedGenerations: 0, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 0 };
         const imapEncryption = createRecordEncryption(keyProvider);
         for (const { id } of identity.allWorkspaces()) {
           await tx.query("SELECT pg_catalog.set_config('crm.workspace_id',$1,true)", [id]);
           const imapProof = await verifyEmailImapRestore(tx, imapEncryption, id);
           if (await whatsappConfiguration.list(tx, id, { includeArchived: true })) whatsappCatalogs++;
+          whatsappSessions += await whatsappSessionAuth.pauseRestored(tx, id);
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
           outboundHeld += await outboundEmail.prepareRestore(tx, id);
@@ -509,12 +515,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs };
+        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
       return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true,
         ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}),
-        ...(whatsappCatalogs ? { whatsappCatalogs } : {}) };
+        ...(whatsappCatalogs ? { whatsappCatalogs } : {}), ...(whatsappSessions ? { whatsappSessions } : {}) };
     },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
@@ -1124,6 +1130,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               ? await readOfflineWhatsAppCatalog(tx, keyProvider, workspaceId, { includeArchived: true }) : null;
             const historicalIds = new Set(archived?.channels.map(item => item.id));
             const result = await whatsappConfiguration.mutate(tx, workspaceId, command, historicalIds);
+            if (result.paused) await whatsappSessionAuth.suspendChannel(tx, workspaceId, result.id);
             await requireManager(tx);
             return result;
           });

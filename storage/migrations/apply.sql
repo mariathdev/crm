@@ -965,3 +965,11 @@ SELECT NOT EXISTS (
   \ir 119-whatsapp-channel-configuration.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (119, 'whatsapp-channel-configuration');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 120
+) AS apply_120 \gset
+\if :apply_120
+  \ir 120-whatsapp-session-state.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (120, 'whatsapp-session-state');
+\endif

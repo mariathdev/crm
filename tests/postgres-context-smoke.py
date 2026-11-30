@@ -1546,12 +1546,30 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         print("PostgreSQL: cópia cifrada preservou seis canais, três seleções e seus checkpoints.")
         run(*psql, "-d", "crm_whatsapp_catalog_restore_fixture", "-c", "NOTIFY crm_test_whatsapp_catalog_restore_complete")
 
+    def restore_whatsapp_sessions():
+        tables = ("auth_workspace_catalog", "whatsapp_channel_configuration", "whatsapp_session_state", "whatsapp_session_keys")
+        dump = run(
+            "exec", "-T", "--user", "postgres", "postgres-fixture",
+            "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", "--dbname=crm_whatsapp_catalog_fixture",
+            "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE,
+        ).stdout
+        marker = b"WA_SESSION_SYNTHETIC"
+        counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
+        if counts != [2, 2, 3, 4] or marker in dump or marker.hex().encode("ascii") in dump.lower():
+            raise RuntimeError("A cópia da sessão do WhatsApp diverge do inventário cifrado.")
+        target = "crm_whatsapp_catalog_restore_fixture"
+        run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+        print("PostgreSQL: reabertura de três sessões cifradas entre duas empresas.", flush=True)
+        run(*psql, "-d", target, "-c", "NOTIFY crm_test_whatsapp_session_restore_complete")
+
     def run_whatsapp_catalog(*, build=False):
         run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
                            "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
-                           "node", "--test", "--test-reporter=spec", "tests/postgres-whatsapp-channels.test.js"],
+                           "node", "--test", "--test-concurrency=1", "--test-reporter=spec", "tests/postgres-whatsapp-channels.test.js",
+                           "tests/postgres-whatsapp-session.test.js"],
                           WHATSAPP_CATALOG_RESTORE_READY, restore_whatsapp_catalog,
-                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password})
+                          env={**environment, "CRM_TEST_PG_BACKUP_PASSWORD": backup_password},
+                          after=("PostgreSQL: sessoes de WhatsApp prontas para exportacao.", restore_whatsapp_sessions))
 
     def restore_ai_agent_archive():
         dump = run(

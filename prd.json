@@ -2473,8 +2473,21 @@
         "Restaurar a sessão suspensa e verificar o envelope antes da retomada."
       ],
       "priority": 192,
+      "passes": true,
+      "notes": "Plano 04-105. PostgreSQL 120, três sessões, quatro chaves, duas empresas, omissão e alteração recusadas e retomada explícita."
+    },
+    {
+      "id": "MIG-104",
+      "title": "Conectar o adaptador de WhatsApp à sessão PostgreSQL",
+      "description": "Comprovar reconexão sem arquivos e encerramento do adaptador após perder a exclusividade, usando transporte simulado.",
+      "acceptanceCriteria": [
+        "Recuperar a sessão e as chaves depois de reconectar.",
+        "Encerrar o socket se a autorização ou a persistência falhar.",
+        "Verificar o transporte simulado e as regressões da caracterização histórica."
+      ],
+      "priority": 193,
       "passes": false,
-      "notes": "Plano 04-105 em execução com chaves sintéticas. O pareamento comercial continua pausado."
+      "notes": "Plano 04-106 em execução. A rota de pareamento comercial segue suspensa."
     }
   ]
 }

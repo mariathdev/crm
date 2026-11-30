@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 184
-  completed_plans: 182
+  total_plans: 185
+  completed_plans: 183
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração)
-Plan: 04-105 · sessão PostgreSQL do adaptador de WhatsApp
+Plan: 04-106 · conexão do adaptador à sessão PostgreSQL
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-21, 06-01 a 06-11, 07-01 a 07-21 e 08-01 a 08-09 têm verificação registrada.
 
-Last activity: 2026-11-30 — O PostgreSQL restaurou as configurações cifradas de canais em duas empresas.
+Last activity: 2026-11-30 — O PostgreSQL restaurou três sessões cifradas e exigiu retomada explícita.
 
 ## Próxima sessão
 

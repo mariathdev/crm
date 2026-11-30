@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import test from 'node:test';
+import pg from 'pg';
+import { withWorkspaceTransaction } from '../storage/postgres.js';
+import { createWhatsAppChannelConfiguration } from '../storage/whatsapp-channel-configuration.js';
+import { createPostgresWhatsAppAuth } from '../storage/whatsapp-postgres-auth.js';
+import { createRecordEncryption } from '../storage/record-encryption.js';
+
+const password = process.env.CRM_TEST_PG_PASSWORD;
+
+function writerWithLock(pool, beforeQuery) {
+  return { async connect() {
+    const client = await pool.connect();
+    return {
+      release: discard => client.release(discard),
+      async query(sql, values) {
+        beforeQuery?.(sql);
+        const result = await client.query(sql, values);
+        if (sql === 'BEGIN') await client.query(
+          "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))");
+        return result;
+      }
+    };
+  } };
+}
+
+test('persists scoped Baileys credentials and fenced key batches through PostgreSQL restore', {
+  skip: !password && 'Requer o PostgreSQL do verificador Compose.', timeout: 95000
+}, async t => {
+  const connect = database => new pg.Pool({
+    host: 'postgres-fixture', database, user: 'crm_runtime', password, max: 5,
+    connectionTimeoutMillis: 5000, statement_timeout: 15000
+  });
+  const primary = connect('crm_whatsapp_catalog_fixture');
+  const backup = connect('crm_whatsapp_catalog_restore_fixture');
+  t.after(() => Promise.all([primary.end(), backup.end()]));
+  const master = randomBytes(32);
+  t.after(() => master.fill(0));
+  const keyId = 'synthetic-session-fixture';
+  const key = ({ workspaceId, purpose }) => createHmac('sha256', master).update(JSON.stringify([workspaceId, purpose])).digest();
+  const keyProvider = { getActiveKey: scope => ({ id: keyId, key: key(scope) }), getKey: scope => scope.keyId === keyId ? key(scope) : undefined };
+  const local = createWhatsAppChannelConfiguration(keyProvider);
+  const encryption = createRecordEncryption(keyProvider);
+  const auth = pool => createPostgresWhatsAppAuth({ pool, keyProvider, requireChannel: local.requireAvailable });
+  const writer = writerWithLock(primary), restoredWriter = writerWithLock(backup);
+  const peer = randomUUID(), channelId = randomUUID(), emptyChannel = randomUUID();
+  const firstRecord = 'WA_SESSION_SYNTHETIC_CREDS';
+  const firstKeyId = 'WA_SESSION_SYNTHETIC_KEY_ID';
+  const firstKey = Buffer.from('WA_SESSION_SYNTHETIC_PAYLOAD');
+  const secondKey = Buffer.from('WA_SESSION_SYNTHETIC_OTHER');
+  const privateLabel = 'WA_SESSION_SYNTHETIC_LID';
+  const live = auth(writer);
+
+  for (const workspace of ['default', peer]) {
+    await withWorkspaceTransaction(writer, workspace, async tx => {
+      const proof = await encryption.seal({ workspaceId: workspace, purpose: 'test-workspace', recordId: 'name' }, { synthetic: true });
+      await tx.query(`INSERT INTO crm.auth_workspace_catalog (id,envelope_version,key_id,nonce,tag,ciphertext) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [workspace, proof.version, proof.keyId, proof.nonce, proof.tag, proof.ciphertext]);
+      await local.mutate(tx, workspace, { action: 'create', id: channelId, input: { name: 'Sessao sintetica' } }, new Set());
+      if (workspace === 'default') await local.mutate(tx, workspace,
+        { action: 'create', id: emptyChannel, input: { name: 'Sessao a renovar' } }, new Set());
+    });
+  }
+  await assert.rejects(live.open('default', randomUUID()), { status: 409 });
+  const first = await live.open('default', channelId);
+  assert.equal(first.state.creds.registered, false);
+  first.state.creds.platform = firstRecord;
+  await first.saveCreds();
+  await first.state.keys.set({ session: { [firstKeyId]: firstKey },
+    'lid-mapping': { [privateLabel]: 'WA_SESSION_SYNTHETIC_NUMBER' },
+    'app-state-sync-key': { custom: { keyData: firstKey } } });
+  assert.deepEqual((await first.state.keys.get('app-state-sync-key', ['custom'])).custom.keyData, firstKey);
+
+  const replacement = await live.open('default', channelId);
+  assert.equal(replacement.state.creds.platform, firstRecord);
+  await assert.rejects(first.saveCreds(), { code: 'WHATSAPP_SESSION_STALE' });
+  await assert.rejects(first.state.keys.set({ session: { [firstKeyId]: secondKey } }), { code: 'WHATSAPP_SESSION_STALE' });
+  await first.close();
+  assert.deepEqual((await replacement.state.keys.get('session', [firstKeyId]))[firstKeyId], firstKey);
+  assert.equal((await replacement.state.keys.get('lid-mapping', [privateLabel]))[privateLabel], 'WA_SESSION_SYNTHETIC_NUMBER');
+  const peerPort = await live.open(peer, channelId);
+  assert.equal((await peerPort.state.keys.get('session', [firstKeyId]))[firstKeyId], null);
+  await peerPort.state.keys.set({ session: { [firstKeyId]: secondKey } });
+  await withWorkspaceTransaction(writer, 'default', async tx => {
+    await local.mutate(tx, 'default', { action: 'update', id: channelId, input: { paused: true } }, new Set());
+    await live.suspendChannel(tx, 'default', channelId);
+  });
+  await assert.rejects(replacement.state.keys.get('session', [firstKeyId]), { code: 'WHATSAPP_SESSION_STALE' });
+  await assert.rejects(live.open('default', channelId), { status: 409 });
+  await withWorkspaceTransaction(writer, 'default', tx => local.mutate(tx, 'default',
+    { action: 'update', id: channelId, input: { paused: false } }, new Set()));
+  await assert.rejects(replacement.saveCreds(), { code: 'WHATSAPP_SESSION_STALE' });
+
+  let writes = 0;
+  const interrupt = auth(writerWithLock(primary, sql => {
+    if (sql.includes('INSERT INTO crm.whatsapp_session_keys') && ++writes === 2) throw new Error('interrupted batch');
+  }));
+  const newer = await interrupt.open('default', channelId);
+  await assert.rejects(newer.state.keys.set({ session: { [firstKeyId]: secondKey, aborted: secondKey } }), /interrupted batch/);
+  assert.deepEqual(await newer.state.keys.get('session', [firstKeyId, 'aborted']),
+    { [firstKeyId]: firstKey, aborted: null });
+  await newer.state.keys.set({ session: { removed: secondKey } });
+  await newer.state.keys.set({ session: { removed: null } });
+  assert.equal((await newer.state.keys.get('session', ['removed'])).removed, null);
+
+  const { rows: [snapshot] } = await withWorkspaceTransaction(writer, 'default', async tx => {
+    const proof = await tx.query(`SELECT owner_id AS "ownerId", generation, restore_paused AS "held"
+      FROM crm.whatsapp_session_state WHERE channel_id=$1`, [channelId]);
+    const { rows } = await tx.query('SELECT DISTINCT workspace_id FROM crm.whatsapp_session_keys');
+    assert.deepEqual(rows, [{ workspace_id: 'default' }]);
+    return proof;
+  });
+  const renew = await live.open('default', emptyChannel);
+  await renew.state.keys.set({ session: { discarded: secondKey } });
+  const fresh = await live.open('default', emptyChannel, { fresh: true });
+  await assert.rejects(renew.state.keys.get('session', ['discarded']), { code: 'WHATSAPP_SESSION_STALE' });
+  assert.equal((await fresh.state.keys.get('session', ['discarded'])).discarded, null);
+  await fresh.close();
+
+  const listener = await backup.connect();
+  try {
+    await listener.query('LISTEN crm_test_whatsapp_session_restore_complete');
+    const ready = once(listener, 'notification', { signal: AbortSignal.timeout(55_000) });
+    console.log('PostgreSQL: sessoes de WhatsApp prontas para exportacao.');
+    await ready;
+  } finally { listener.release(); }
+
+  const restored = auth(restoredWriter);
+  const readFence = () => withWorkspaceTransaction(restoredWriter, 'default',
+    async tx => (await tx.query(`SELECT owner_id AS "ownerId", generation, restore_paused AS "held"
+      FROM crm.whatsapp_session_state WHERE channel_id=$1`, [channelId])).rows[0]);
+  assert.deepEqual(await readFence(), snapshot);
+  await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', async tx => {
+    await tx.query('DELETE FROM crm.whatsapp_session_keys WHERE channel_id=$1', [channelId]);
+    await restored.pauseRestored(tx, 'default');
+  }), { code: 'WHATSAPP_SESSION_INVALID' });
+  await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', async tx => {
+    await tx.query(`UPDATE crm.whatsapp_session_keys SET tag=pg_catalog.set_byte(tag,0,pg_catalog.get_byte(tag,0)#1)
+      WHERE channel_id=$1`, [channelId]);
+    await restored.pauseRestored(tx, 'default');
+  }), { code: 'RECORD_ENVELOPE_INVALID' });
+  assert.deepEqual(await readFence(), snapshot);
+  for (const workspace of ['default', peer]) {
+    const count = workspace === 'default' ? 2 : 1;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal(await withWorkspaceTransaction(restoredWriter, workspace, tx => restored.pauseRestored(tx, workspace)), count);
+    }
+  }
+  assert.deepEqual(await readFence(), { generation: snapshot.generation, ownerId: null, held: true });
+  await assert.rejects(restored.open('default', channelId), { code: 'WHATSAPP_SESSION_RESTORE_HELD' });
+  await assert.rejects(restored.open('default', channelId, { fresh: true }), { code: 'WHATSAPP_SESSION_RESTORE_HELD' });
+  const opened = await restored.open('default', channelId, { resumeRestored: true });
+  assert.equal(opened.state.creds.platform, firstRecord);
+  assert.deepEqual((await opened.state.keys.get('session', [firstKeyId]))[firstKeyId], firstKey);
+  const other = await restored.open(peer, channelId, { resumeRestored: true });
+  assert.deepEqual((await other.state.keys.get('session', [firstKeyId]))[firstKeyId], secondKey);
+  await withWorkspaceTransaction(restoredWriter, 'default', tx => tx.query(`UPDATE crm.whatsapp_session_keys
+    SET tag=pg_catalog.set_byte(tag,0,pg_catalog.get_byte(tag,0)#1) WHERE channel_id=$1`, [channelId]));
+  await assert.rejects(opened.state.keys.get('session', [firstKeyId]), { code: 'RECORD_ENVELOPE_INVALID' });
+  await withWorkspaceTransaction(restoredWriter, 'default', tx => tx.query(`UPDATE crm.whatsapp_session_state
+    SET tag=pg_catalog.set_byte(tag,0,pg_catalog.get_byte(tag,0)#1) WHERE channel_id=$1`, [channelId]));
+  await assert.rejects(withWorkspaceTransaction(restoredWriter, 'default', tx => restored.pauseRestored(tx, 'default')),
+    { code: 'RECORD_ENVELOPE_INVALID' });
+  assert.ok((await readFence()).ownerId);
+});
