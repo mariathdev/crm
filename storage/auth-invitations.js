@@ -255,6 +255,25 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
           await reconcileInterruptedInvitationDelivery(tx, id, clock());
         });
       }
+    },
+    async revokeRestoredPending(tx) {
+      const revoked = [];
+      const now = clock();
+      for (const { id: workspaceId } of identity.allWorkspaces()) {
+        await scope(tx, workspaceId);
+        const { rows } = await tx.query(`SELECT ${columns} FROM crm.auth_invitations
+          WHERE workspace_id=$1 AND status='pending' AND expires_at>$2`, [workspaceId, now]);
+        for (const row of rows) {
+          const value = await open(row);
+          await save(tx, { ...row, status: 'revoked' }, { ...value, token: null }, row);
+          if (row.delivery_attempt_id) {
+            await closeInvitationDelivery(tx, { workspaceId, id: row.id, attemptId: row.delivery_attempt_id, version: row.token_hash },
+              'obsolete', now);
+          }
+          revoked.push(row.id);
+        }
+      }
+      return revoked;
     }
   };
 }

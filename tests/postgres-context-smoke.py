@@ -80,7 +80,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("A cópia lógica do convite expôs dados protegidos da operação.")
         inserts = {table: [row for row in dump.splitlines() if row.startswith(f"INSERT INTO crm.{table} ".encode())]
                    for table in tables}
-        if len(inserts["auth_invitations"]) != 5 or len(inserts["auth_invitation_delivery_attempts"]) != 6:
+        if len(inserts["auth_invitations"]) != 6 or len(inserts["auth_invitation_delivery_attempts"]) != 7:
             raise RuntimeError("A cópia lógica do convite não preservou todos os estados.")
         if len(inserts["auth_recovery_requests"]) != 2:
             raise RuntimeError("A cópia lógica deve preservar uma solicitação por endereço.")
@@ -90,7 +90,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         states = run(*psql, "-d", target, "-At", "-c",
                      "SELECT state,count(*) FROM crm.auth_invitation_delivery_attempts GROUP BY state ORDER BY state",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if states != ["accepted|2", "declined|1", "obsolete|1", "uncertain|2"]:
+        if states != ["accepted|3", "declined|1", "obsolete|1", "uncertain|2"]:
             raise RuntimeError("O restauro alterou os estados de entrega dos convites.")
         recovery = run(*psql, "-d", target, "-At", "-c", "SELECT state FROM crm.auth_recovery_requests ORDER BY state",
                        stdout=subprocess.PIPE, text=True).stdout.splitlines()
@@ -110,7 +110,24 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("A falta da tentativa restaurada deve violar a referência do convite.") from None
         else:
             raise RuntimeError("O convite restaurado perdeu sua tentativa SMTP.")
-        print("SMTP PostgreSQL: seis tentativas e duas solicitações restauradas com os dados protegidos.", flush=True)
+        print("SMTP PostgreSQL: sete tentativas e duas solicitações restauradas com os dados protegidos.", flush=True)
+
+    def copy_auth_before_recovery():
+        target = "crm_auth_before_recovery"
+        run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE crm_fixture")
+        run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+        run(*psql, "-d", target, "-c",
+            "INSERT INTO crm.auth_recovery_requests (id,subject_digest,state,created_at,envelope_version,key_id,nonce,tag,ciphertext) "
+            "VALUES (gen_random_uuid(),repeat('1',64),'queued',(extract(epoch from now())*1000)::bigint,"
+            "1,'queued-restore-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('00','hex'))")
+        try:
+            run(*psql, "-d", target, "-c", "SET ROLE crm_runtime; SELECT crm.reset_restored_auth_state();",
+                encoding="utf-8", capture_output=True)
+        except subprocess.CalledProcessError as error:
+            if "conexão exclusiva do escritor" not in error.stderr:
+                raise RuntimeError("O preparo da cópia precisa recusar uma conexão sem exclusividade.") from None
+        else:
+            raise RuntimeError("A conexão sem exclusividade alterou a autenticação restaurada.")
 
     def restore_tables():
         dump = run(
@@ -1570,7 +1587,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 "INSERT INTO crm.auth_recovery_requests (id,subject_digest,state,created_at,envelope_version,key_id,nonce,tag,ciphertext) "
                 "VALUES (gen_random_uuid(),repeat('0',64),'skipped',(extract(epoch from now())*1000)::bigint-90000000,"
                 "1,'expired-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('00','hex'))")
-            run("run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser", env=environment)
+            run_restore_check(["run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser"],
+                              "PostgreSQL: autenticação pronta para cópia antes do aceite.", copy_auth_before_recovery, env=environment)
             restore_auth_mail()
             return
         if transport_only:

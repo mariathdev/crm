@@ -74,19 +74,23 @@ const importDemoSchedules = process.argv.includes('--import-demo-schedules');
 const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority');
 const indexDemoMedia = process.argv.includes('--index-demo-inbox-media');
 const prepareDemoRecovery = process.argv.includes('--prepare-demo-auth-recovery');
-const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery].filter(Boolean).length;
+const prepareRestoredAuth = process.argv.includes('--prepare-restored-auth');
+const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery, prepareRestoredAuth].filter(Boolean).length;
 if(demoOperations) {
   if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const opened = new Map();
   try {
-    const identity = importDemoIdentity ? null : await demoWriter.openAuth();
+    const identity = importDemoIdentity || prepareRestoredAuth ? null : await demoWriter.openAuth();
     const workspaces = identity?.allWorkspaces().map(({ id }) => ({ id, directory: identity.workspaceDirectory(id) }));
     const runtimeFor = workspaceId => {
       if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, auth: identity }));
       return opened.get(workspaceId);
     };
     let report;
-    if (prepareDemoRecovery) {
+    if (prepareRestoredAuth) {
+      report = await demoWriter.prepareRestoredAuth();
+      createPrivateBootstrapDelivery(directory).clear();
+    } else if (prepareDemoRecovery) {
       if (!identity.prepareRecovery) throw new Error('A recuperação PostgreSQL exige WebAuthn ativo.');
       const delivery = createPrivateBootstrapDelivery(directory);
       delivery.write(await identity.prepareRecovery());
@@ -124,7 +128,8 @@ if(demoOperations) {
     }
     console.log(JSON.stringify(report));
   } catch(error) {
-    console.error(error.code || (prepareDemoRecovery ? 'DEMO_AUTH_RECOVERY_FAILED' : revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_IMPORT_FAILED'));
+    console.error(error.code || (prepareRestoredAuth ? 'RESTORE_AUTH_PREPARATION_FAILED'
+      : prepareDemoRecovery ? 'DEMO_AUTH_RECOVERY_FAILED' : revertDemo ? 'DEMO_ROLLBACK_FAILED' : 'DEMO_IMPORT_FAILED'));
     process.exitCode=1;
   } finally {
     await demoWriter.close();

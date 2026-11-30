@@ -2098,6 +2098,19 @@
       "priority": 163,
       "passes": true,
       "notes": "Plano 04-91. PostgreSQL 101, Chromium com STARTTLS e WebAuthn, 16 testes de corte e 52 regressões independentes. O preparo da cópia anterior ao consumo segue na etapa operacional 07-17."
+    },
+    {
+      "id": "OPS-20",
+      "title": "Revogar autorizações transitórias antes de abrir uma cópia restaurada",
+      "description": "Preparar o destino PostgreSQL com conexão exclusiva antes de receber tráfego de login, convites ou recuperação de senha.",
+      "acceptanceCriteria": [
+        "Bloquear sessões, desafios, links administrativos, recuperações por e-mail e convites pendentes trazidos pela cópia.",
+        "Preservar credenciais WebAuthn, identidades e comprovantes SMTP, com revogação atômica e repetível.",
+        "Abrir a cópia isolada com senha e chave existentes, sem envio de avisos recuperados."
+      ],
+      "priority": 164,
+      "passes": true,
+      "notes": "Plano 07-17. PostgreSQL 102, cópia anterior ao aceite, Chromium por HTTPS, 16 testes de corte e 39 regressões independentes. Preparo offline documentado."
     }
   ]
 }

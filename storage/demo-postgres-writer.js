@@ -380,6 +380,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     applyReturnIdentity: plan => applyDemoLegacyIdentityReturn(directory, ownerEmail, plan),
     purgeExpiredAuthState: () => authPool.query('SELECT crm.purge_expired_auth_state(), crm.purge_expired_webauthn_challenges()'),
     resetSessions: () => holder.query('SELECT crm.reset_auth_sessions()'),
+    async prepareRestoredAuth() {
+      const identity = await authIdentity.openRuntime();
+      const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
+      const { cancelled, revoked } = await withPostgresTransaction(writerPool, async tx => {
+        const revoked = await invitations.revokeRestoredPending(tx);
+        const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
+        return { cancelled, revoked };
+      });
+      for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
+      return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, authenticationPrepared: true };
+    },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
       const ids = existsSync(filename) ? readLegacyMediaReservationIds(filename) : undefined;

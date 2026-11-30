@@ -89,6 +89,14 @@ db_compose exec -T -u postgres postgres psql -X -q -d crm -v ON_ERROR_STOP=1 \
 
 O bootstrap cria papéis independentes para migração, aplicação, arquivo OAuth e cópia de segurança. O provisionamento Transit também se aplica a volumes existentes e cria um papel sem login próprio para publicar versões de chave. O papel de arquivo OAuth permanece sem login. Provisione as identidades operacionais antes de conectar serviços. Em uma instalação nova, o socket local usa autenticação por identidade do processo e as conexões TCP exigem SCRAM. Faça a restauração em destino isolado e confira as migrações, os objetos cifrados e o acesso por empresa. A aplicação deve assumir a escrita somente após as rotas e filas da fase 4 passarem no ensaio integrado.
 
+### Autenticação após restauro
+
+No perfil PostgreSQL de homologação, mantenha a aplicação parada e o destino restaurado isolado do gateway e dos provedores. Confira se `DATA_DIR` contém o arquivo privado `postgres-demo-writer.json` apontando para o banco restaurado. Com o ambiente desse escritor e a migração 102 aplicados, execute `node server.js --prepare-restored-auth` na imagem aprovada do CRM.
+
+O comando exige a conexão exclusiva do escritor. Ele elimina sessões, desafios WebAuthn, links administrativos e solicitações de recuperação ainda utilizáveis. Também revoga os convites pendentes dentro do prazo e preserva seu histórico de entrega. Mantém identidades, credenciais WebAuthn, auditoria e solicitações encerradas. A saída registra `authenticationPrepared: true`, solicitações canceladas e convites revogados. Depois, abra a aplicação isolada e confira o titular com a senha e a chave correspondentes à cópia restaurada.
+
+A liberação do gateway também depende de conferir o estado das demais filas restauradas. [Plano operacional](../.planning/phases/07-operacao/07-17-PLAN.md)
+
 ### Transporte TLS do banco
 
 O perfil de ensaio aceita `CRM_REQUIRE_POSTGRES_TLS=1`. Forneça um hostname DNS que corresponda ao certificado do PostgreSQL e o caminho absoluto `tls.caFile` no arquivo privado de configuração do escritor. Monte o PEM da autoridade em modo somente leitura para a aplicação. Guarde a chave privada do servidor sob a identidade do PostgreSQL, em arquivo `0600`. Configure `ssl` no PostgreSQL e use entradas `hostssl` com SCRAM e recusa de transporte claro no `pg_hba.conf`. A rede do banco continua interna.

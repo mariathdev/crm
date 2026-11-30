@@ -102,7 +102,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
                         self.wfile.flush()
                 else:
                     self.wfile.write(response.read())
-            except (ConnectionError, TimeoutError):
+            except (ConnectionError, TimeoutError, ssl.SSLEOFError):
                 pass
             finally:
                 conn.close()
@@ -404,7 +404,20 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
                 admin_access = api(requested, origin, '/auth/setup', 202,
                                    data={'token': admin_token, 'email': OWNER, 'password': secrets.token_urlsafe(24)})
                 assert admin_access['mfa']['type'] == 'authenticate'
+                staged_email = 'convite-entregue-antes-do-restauro@example.test'
+                invitation = api(owner, origin, '/team/invitations', 201, data={
+                    'email': staged_email, 'name': 'Convite anterior à restauração', 'jobRole': 'atendente', 'permissions': ['inbox.view']
+                })['invitation']
+                assert invitation['deliveryStatus'] == 'sent'
+                _, staged_invite = smtp_invitation_payload(sink, origin, staged_email)
+                current_invitations = api(owner, origin, '/team/invitations')['invitations']
+                pending = sum(item['status'] == 'pending' for item in current_invitations)
 
+            check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
+                                          admin_access['mfa'], admin_token, link.group(1), original_admin, current_password,
+                                          staged_invite, invitation['id'], pending, sink, certificate)
+
+            with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
                 page.goto(link.group(), wait_until='domcontentloaded')
                 page.wait_for_url(origin + '/login')
                 expect(page.locator('#confirm-password')).to_be_visible()
@@ -426,6 +439,75 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
     finally:
         former.close()
         requested.close()
+
+
+def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
+                                  challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
+                                  invitation_id, pending_invitations, sink, certificate):
+    wait_for_database = '''
+import { readFileSync } from 'node:fs';
+import { setTimeout as pause } from 'node:timers/promises';
+import pg from 'pg';
+const config = JSON.parse(readFileSync(0, 'utf8'));
+const deadline = Date.now() + 20_000;
+while (true) {
+  const client = new pg.Client({ host: config.host, port: config.port, database: config.database,
+    password: config.password, user: 'crm_runtime', connectionTimeoutMillis: 1000 });
+  try { await client.connect(); await client.query('SELECT 1'); break; }
+  catch { if (Date.now() > deadline) process.exitCode = 1; }
+  finally { await client.end(); }
+  if (process.exitCode) break;
+  await pause(100);
+}
+'''
+    with TemporaryDirectory(prefix='crm-before-recovery-') as temp:
+        restored = Path(temp)
+        config = json.loads((directory / 'postgres-demo-writer.json').read_text(encoding='utf-8'))
+        config['database'] = 'crm_auth_before_recovery'
+        writer = restored / 'postgres-demo-writer.json'
+        writer.write_text(json.dumps(config), encoding='utf-8')
+        writer.chmod(0o600)
+        private = restored / 'setup-private'
+        private.mkdir(mode=0o700)
+        capture = private / 'first-access.txt'
+        capture.write_bytes(admin_link_bytes)
+        capture.chmod(0o600)
+        print('PostgreSQL: autenticação pronta para cópia antes do aceite.', flush=True)
+        subprocess.run(['node', '--input-type=module', '-e', wait_for_database], cwd=ROOT, input=json.dumps(config), encoding='utf-8',
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        for expected, invitations in ((2, pending_invitations), (0, 0)):
+            result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
+                                    env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
+            assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations,
+                                                  'authenticationPrepared': True}
+        assert not capture.exists()
+        starting_cookies = owner.cookies(origin)
+        stale = browser.new_context()
+        try:
+            with crm(restored, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
+                stale.add_cookies([previous])
+                api(stale, origin, '/auth/me', 401)
+                api(requested, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': native_assertion(page, challenge)})
+                for token in (admin_token, email_token):
+                    api(stale, origin, '/auth/setup', 400, data={'token': token, 'email': OWNER, 'password': password})
+                api(stale, origin, '/invitations/inspect', 410, data=staged_invite)
+                api(stale, origin, '/invitations/accept', 410, data={**staged_invite, 'password': password})
+                owner.clear_cookies()
+                page.goto(origin + '/login', wait_until='domcontentloaded')
+                login_form(page, OWNER, password)
+                verify = page.get_by_role('button', name='Confirmar chave de acesso')
+                expect(verify).to_be_focused()
+                verify.press('Enter')
+                page.wait_for_url(origin + '/')
+                assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+                assert len(api(owner, origin, '/auth/mfa/credentials')['credentials']) == 1 and len(sink.messages) == 2
+                reviewed = next(item for item in api(owner, origin, '/team/invitations')['invitations'] if item['id'] == invitation_id)
+                assert reviewed['status'] == 'revoked' and reviewed['deliveryStatus'] == 'sent'
+        finally:
+            stale.close()
+            owner.clear_cookies()
+            owner.add_cookies(starting_cookies)
+        print('Autenticação PostgreSQL restaurada: preparo repetível revogou sessão, links e desafio e preservou WebAuthn.')
 
 
 def invitation_link(ctx, origin, env, permissions):
