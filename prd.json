@@ -2330,8 +2330,21 @@
         "Manter a geração anterior e impedir acesso PostgreSQL de outra empresa."
       ],
       "priority": 181,
+      "passes": true,
+      "notes": "Plano 04-100. PostgreSQL 114 com cursor autenticado, EXAMINE TLS, concorrência, reinício, rollback e cópia lógica em duas empresas."
+    },
+    {
+      "id": "MIG-99",
+      "title": "Sincronizar e abrir a recepção IMAP na caixa do CRM",
+      "description": "Mostrar mensagens e anexos da recepção PostgreSQL à empresa e ao titular autorizados.",
+      "acceptanceCriteria": [
+        "Acionar a sincronização controlada de uma caixa autorizada pela interface.",
+        "Revalidar empresa e titular após a consulta IMAP e antes da gravação.",
+        "Ler o conteúdo como texto, baixar anexos com proteção e preservar o histórico após desligar o transporte."
+      ],
+      "priority": 182,
       "passes": false,
-      "notes": "Plano 04-100 em execução. Contas reais e projeção de anexos continuam sujeitas ao aceite próprio."
+      "notes": "Plano 04-101 em execução. O contrato comercial e os vínculos automáticos continuam sujeitos a aceite."
     }
   ]
 }

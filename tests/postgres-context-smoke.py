@@ -57,7 +57,8 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
-           whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False):
+           whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False,
+           imap_inbound_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -1684,6 +1685,32 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 encoding="utf-8", capture_output=True)
         except subprocess.CalledProcessError:
             raise RuntimeError("Falha ao provisionar a credencial descartável do teste.") from None
+        if imap_inbound_only or webauthn_browser_only:
+            source = "crm_imap_source"
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {source} TEMPLATE crm_fixture")
+            run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {source} FROM PUBLIC; GRANT CONNECT ON DATABASE {source} TO crm_runtime")
+            run(*psql, "-d", source, "-c",
+                "INSERT INTO crm.auth_workspace_catalog (id,envelope_version,key_id,nonce,tag,ciphertext) VALUES "
+                "('default',1,'imap-fixture',decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('00','hex')), "
+                "('af2c07d6-ecd0-4534-bf00-3edb31f97aca',1,'imap-fixture',"
+                "decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),decode('00','hex'))")
+            target = "crm_imap_restored"
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {target} TEMPLATE {source}")
+            run(*psql, "-d", "postgres", "-c", f"REVOKE ALL ON DATABASE {target} FROM PUBLIC; GRANT CONNECT ON DATABASE {target} TO crm_runtime")
+            command = ("-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser", "node", "/app/tests/postgres-imap-inbound-check.mjs")
+            run("run", "-T", "--rm", "--build", *command, source, env=environment)
+            dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
+                       "--username=postgres", "--role=crm_backup", f"--dbname={source}", "--data-only", "--inserts",
+                       "--table=crm.email_imap_cursors", "--table=crm.email_imap_received", stdout=subprocess.PIPE).stdout
+            markers = (b"IMAP_ENVELOPE_CONFIDENTIAL", b"fixture@example.test", b"12-Nov-2026")
+            if (dump.count(b"INSERT INTO crm.email_imap_cursors ") != 3
+                or dump.count(b"INSERT INTO crm.email_imap_received ") != 4
+                or any(marker in dump or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
+                raise RuntimeError("A cópia IMAP perdeu registros ou expôs o conteúdo da caixa.")
+            run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+            run("run", "-T", "--rm", *command, target, "--restore", env=environment)
+            if imap_inbound_only:
+                return
         if webauthn_browser_only:
             run(*psql, "-d", "postgres", "-c", "CREATE DATABASE crm_invitation_smtp_restored TEMPLATE crm_fixture")
             run(*psql, "-d", "crm_fixture", "-c",
@@ -2250,10 +2277,11 @@ if __name__ == "__main__":
     profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
     profile.add_argument("--webauthn-browser-only", action="store_true", help="executa a jornada HTTPS de WebAuthn no PostgreSQL")
     profile.add_argument("--transport-only", action="store_true", help="executa a verificação do TLS do PostgreSQL")
+    profile.add_argument("--imap-inbound-only", action="store_true", help="executa a recepção IMAP e o restauro no PostgreSQL")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
            calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
            company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
            whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only,
-           webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only)
+           webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only, imap_inbound_only=args.imap_inbound_only)

@@ -715,7 +715,9 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
                 known = api(requested, origin, request_path, 202, data={'email': OWNER})
                 assert unknown == known == {'accepted': True}
                 page.goto(origin + '/login', wait_until='domcontentloaded')
-                page.get_by_text('Esqueceu sua senha?', exact=True).press('Enter')
+                help_summary = page.get_by_text('Esqueceu sua senha?', exact=True)
+                expect(help_summary).to_be_visible()
+                help_summary.press('Enter')
                 page.get_by_label('Seu e-mail de acesso').fill(OWNER)
                 page.get_by_role('button', name='Solicitar recuperação').press('Enter')
                 expect(page.get_by_role('status')).to_contain_text('Se o e-mail estiver habilitado')

@@ -917,3 +917,11 @@ SELECT NOT EXISTS (
   \ir 113-ad-conversion-relay-attempts.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (113, 'ad-conversion-relay-attempts');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 114
+) AS apply_114 \gset
+\if :apply_114
+  \ir 114-email-imap-inbound.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (114, 'email-imap-inbound');
+\endif

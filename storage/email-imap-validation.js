@@ -1,0 +1,74 @@
+import { X509Certificate } from 'node:crypto';
+import { checkServerIdentity } from 'node:tls';
+import { ImapFlow } from 'imapflow';
+import { maxImapMessageBytes, maxImapUid } from './email-imap-inbound.js';
+
+const failed = () => Object.assign(new Error('A caixa IMAP de validação não confirmou o lote.'), { code: 'IMAP_VALIDATION_FAILED' });
+
+export function createSyntheticImapSampler({ port, certificate, password }) {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || !/^[A-Za-z0-9_-]{43}$/.test(password)) throw failed();
+  const pinned = new X509Certificate(certificate);
+  return {
+    async sync(repository, workspaceId, accountId) {
+      const expected = await repository.readCursor(workspaceId, accountId);
+      const client = new ImapFlow({
+        host: '127.0.0.1', port, secure: true, auth: { user: 'crm-imap@example.test', pass: password },
+        logger: false, disableAutoIdle: true, disableCompression: true, connectionTimeout: 4000,
+        greetingTimeout: 4000, socketTimeout: 4000, maxLineLength: 65536, maxLiteralSize: maxImapMessageBytes,
+        maxResponseSize: maxImapMessageBytes + 65536, tls: {
+          minVersion: 'TLSv1.2', ca: pinned.toString(), rejectUnauthorized: true,
+          checkServerIdentity: (host, peer) => checkServerIdentity(host, peer)
+            ?? (peer.fingerprint256 === pinned.fingerprint256 ? undefined : failed())
+        }
+      });
+      client.on('error', () => {});
+      const timer = setTimeout(() => client.close(), 10000);
+      timer.unref();
+      const messages = [];
+      let uidValidity, throughUid;
+      try {
+        await client.connect();
+        const lock = await client.getMailboxLock('INBOX', { readOnly: true, acquireTimeout: 4000 });
+        try {
+          uidValidity = Number(client.mailbox.uidValidity);
+          const nextUid = Number(client.mailbox.uidNext);
+          const lastUid = uidValidity === expected?.uidValidity ? expected.lastUid : 0;
+          if (!Number.isInteger(uidValidity) || uidValidity < 1 || uidValidity > maxImapUid
+            || !Number.isInteger(nextUid) || nextUid < 1 || nextUid > maxImapUid || nextUid <= lastUid) throw failed();
+          throughUid = Math.min(nextUid - 1, lastUid + 4);
+          if (throughUid > lastUid) {
+            const span = `${lastUid + 1}:${throughUid}`;
+            const found = await client.search({ uid: span }, { uid: true });
+            if (!Array.isArray(found) || found.length > throughUid - lastUid || new Set(found).size !== found.length
+              || found.some(uid => !Number.isInteger(uid) || uid <= lastUid || uid > throughUid)) throw failed();
+            const expectedUids = new Set(found);
+            const seen = new Set();
+            if (found.length) {
+              for await (const { uid, source, internalDate, size } of client.fetch(span,
+                { uid: true, source: true, internalDate: true, size: true }, { uid: true })) {
+                if (!expectedUids.has(uid) || seen.has(uid) || !Buffer.isBuffer(source) || size !== source.length) {
+                  source?.fill?.(0);
+                  throw failed();
+                }
+                messages.push({ uid, source, internalDate });
+                seen.add(uid);
+              }
+            }
+            if (seen.size !== expectedUids.size) throw failed();
+            messages.sort((a, b) => a.uid - b.uid);
+          }
+          if (Number(client.mailbox.uidValidity) !== uidValidity) throw failed();
+        } finally { lock.release(); }
+        await client.logout();
+      } catch {
+        for (const { source } of messages) source.fill(0);
+        throw failed();
+      } finally {
+        clearTimeout(timer);
+        client.close();
+      }
+      try { return await repository.commitBatch(workspaceId, accountId, expected, { uidValidity, throughUid, messages }); }
+      finally { for (const { source } of messages) source.fill(0); }
+    }
+  };
+}
