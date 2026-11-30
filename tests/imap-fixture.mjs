@@ -100,8 +100,8 @@ export async function tlsFixture(directory, initialMessages) {
 const [mode, profileFile, workspaceId] = process.argv.slice(2);
 if (mode === '--browser') {
   const directory = await mkdtemp(join(dirname(profileFile), 'imap-cert-'));
-  const source = number => Buffer.from([
-    'From: Remetente sintético <cliente@example.test>', 'To: crm-imap@example.test',
+  const source = (number, sender = 'cliente@example.test') => Buffer.from([
+    'From: Remetente sintético <' + sender + '>', 'To: crm-imap@example.test',
     'Subject: Recepcao de validacao ' + number, 'Message-ID: <imap-validacao-' + number + '@example.test>',
     'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="crm-fixture"', '',
     '--crm-fixture', 'Content-Type: text/html; charset=utf-8', '',
@@ -118,8 +118,8 @@ if (mode === '--browser') {
     const commands = createInterface({ input: process.stdin });
     for await (const command of commands) {
       if (command === 'stage') {
-        control.messages.push([2, source(2)], [3, Buffer.from('Mensagem excedente'), 1100000]);
-        control.nextUid = 4;
+        control.messages.push([2, source(2)], [3, Buffer.from('Mensagem excedente'), 1100000], [4, source(4, 'novo-imap@example.test')]);
+        control.nextUid = 5;
         control.beforeAck = reply => {
           acknowledge = reply;
           writeFile(profileFile + '.waiting', '', { mode: 0o600 }).catch(() => process.exit(1));

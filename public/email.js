@@ -22,6 +22,7 @@ let imapSyncButton;
 let session,state={accounts:[],messages:[],total:0,page:1,hasMore:false},filter={accountId:'',direction:'',unmatched:false,search:''},selectedThread='',epoch=0,readerEpoch=0,openEpoch=0,controller,readController,refreshTimer,searchTimer;
 let accountDialog,composeDialog,linkDialog,editorDialog,createLeadDialog;
 let currentLead,leadPanel,leadEpoch=0,leadOpenEpoch=0,leadController,leadRefreshTimer,lastLeadRefresh=0;
+let emailAccessGeneration=0;
 let archiveRefreshTimer, leadArchiveOnly=false, readerFocusRequest, refreshedListFocus;
 const detailsCache=new Map();
 
@@ -277,11 +278,13 @@ async function openCreateLeadDialog(message){
  form.append(linkExisting,footer);dialog.append(form);dialog.showModal();name.focus();let busy=false;
  if(!archived)void api('/workspace-context').then(context=>{if(!dialog.open)return;const pipelines=Array.isArray(context)?[]:context.pipelines||[];for(const value of pipelines.filter(value=>value.active!==false)){const option=el('option',value.name);option.value=value.id;pipeline.append(option);}}).catch(()=>{if(dialog.open)pipeline.closest('label')?.append(el('small','A lista de funis não está disponível agora. A seleção automática continua seguindo as regras salvas.'));});
  form.onsubmit=async event=>{event.preventDefault();if(busy||!canCreateLead()||!form.reportValidity())return;if(!name.value.trim()){name.setCustomValidity('Informe o nome do lead.');name.reportValidity();name.setCustomValidity('');return;}
+  const accessGeneration=emailAccessGeneration;
+  const currentDialog=()=>accessGeneration===emailAccessGeneration&&dialog.open&&createLeadDialog===dialog;
   busy=true;save.disabled=true;save.textContent='Criando contato…';tell(status);linkExisting.hidden=true;
-  try{const payload={name:name.value.trim(),email:email.value.trim(),...(pipeline.value&&{pipelineId:pipeline.value})};const result=await api('/email/messages/'+encodeURIComponent(message.id)+'/create-lead','POST',payload);const lead=result.lead;if(!Number.isSafeInteger(lead?.id)||lead.id<1)throw new Error('O servidor não confirmou o contato. Atualize o histórico antes de tentar novamente.');
+  try{const payload={name:name.value.trim(),email:email.value.trim(),...(pipeline.value&&{pipelineId:pipeline.value})};const result=await api('/email/messages/'+encodeURIComponent(message.id)+'/create-lead','POST',payload);if(!currentDialog())return;const lead=result.lead;if(!Number.isSafeInteger(lead?.id)||lead.id<1)throw new Error('O servidor não confirmou o contato. Atualize o histórico antes de tentar novamente.');
    detailsCache.delete(message.id);if(result.message)state.messages=state.messages.map(value=>value.id===message.id?{...value,...result.message}:value);dialog.close();if(linkDialog?.open)linkDialog.close();report(result.created===false?'Contato existente localizado e e-mail vinculado ao histórico.':'Lead criado e e-mail vinculado ao histórico.');window.dispatchEvent(new Event('crm:email-updated'));window.dispatchEvent(new Event('crm:lead-updated'));
-   if(!composeDialog?.open&&(can('leads.view')||can('inbox.view'))&&window.crmOpenLead){try{await window.crmOpenLead(lead.id);}catch{report('O contato foi salvo. Abra o lead no pipeline para acompanhar o histórico.');}}
-  }catch(error){tell(status,error.message,true);linkExisting.hidden=!(error.status===409&&canLinkLead());}
+   if(accessGeneration===emailAccessGeneration&&!composeDialog?.open&&(can('leads.view')||can('inbox.view'))&&window.crmOpenLead){try{await window.crmOpenLead(lead.id);}catch{if(accessGeneration===emailAccessGeneration)report('O contato foi salvo. Abra o lead no pipeline para acompanhar o histórico.');}}
+  }catch(error){if(!currentDialog())return;tell(status,error.message,true);linkExisting.hidden=!(error.status===409&&canLinkLead());}
   finally{busy=false;if(save.isConnected){save.disabled=false;save.textContent='Criar lead e vincular e-mail';}}
  };
 }
@@ -316,6 +319,7 @@ document.addEventListener('crm:lead-open',async event=>{const pending=++leadOpen
 document.addEventListener('crm:lead-closed',()=>{if(currentLead&&composeDialog?.open&&composeDialog.dataset.leadId===String(currentLead.id))composeDialog.close();currentLead=undefined;leadOpenEpoch++;leadEpoch++;clearTimeout(leadRefreshTimer);leadController?.abort();leadPanel?.remove();leadPanel=undefined;detailsCache.clear();});
 document.addEventListener('crm:workspace-open',event=>{if(event.detail?.id!=='email-workspace')closeEmailCenter();});
 document.addEventListener('crm:permissions-changed',async()=>{
+ emailAccessGeneration++;
  controller?.abort();readController?.abort();leadController?.abort();epoch++;readerEpoch++;leadEpoch++;
  detailsCache.clear();readerFocusRequest=refreshedListFocus=undefined;selectedThread='';state={accounts:[],messages:[],total:0,page:1,hasMore:false,archiveOnly:state.archiveOnly};
  threadList?.replaceChildren();reader?.replaceChildren();

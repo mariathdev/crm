@@ -2434,8 +2434,21 @@
         "Recusar perda da origem ou do vínculo na recuperação."
       ],
       "priority": 189,
+      "passes": true,
+      "notes": "Plano 04-103. Criação, repetição, reuso, ambiguidade e origem autenticada verificados no PostgreSQL 118 e Chromium."
+    },
+    {
+      "id": "PROV-11",
+      "title": "Informar a continuidade das janelas de recepção IMAP",
+      "description": "Conservar o cursor confirmado e indicar trabalho restante após intervalo vazio ou parcial.",
+      "acceptanceCriteria": [
+        "Retornar a quantidade recebida e indicar a próxima janela.",
+        "Avançar por lacunas com o cursor autenticado e recuperar depois de reiniciar.",
+        "Mostrar uma informação fiel à última sincronização no leitor."
+      ],
+      "priority": 190,
       "passes": false,
-      "notes": "Plano 04-103 em execução. Usa a caixa IMAP PostgreSQL e a mesma política de carteira."
+      "notes": "Plano 06-11 em execução. O teste usa três janelas controladas e uma lacuna."
     }
   ]
 }

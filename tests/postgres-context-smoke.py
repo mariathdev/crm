@@ -216,11 +216,22 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                    stdout=subprocess.PIPE).stdout
         markers = (b"Recepcao de validacao", b"cliente@example.test", b"Arquivo de validacao", b"nota.html")
         inserts = [[row for row in dump.splitlines() if row.startswith(f"INSERT INTO crm.{table} ".encode())] for table in tables]
-        if (list(map(len, inserts)) != [1, 1, 3, 3, 1]
+        if (list(map(len, inserts)) != [1, 1, 4, 4, 3]
                 or any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers)):
             raise RuntimeError("A projeção IMAP divergiu do total cifrado da caixa.")
-        clear = [f"DELETE FROM crm.{table};".encode() for table in reversed(tables)]
-        restore = b"\n".join([b"SET CONSTRAINTS ALL DEFERRED;", *clear, *(row for table in inserts for row in table)]) + b"\n"
+        origin_columns = run(*psql, "-d", "crm_fixture", "-At", "-c",
+            "SELECT string_agg(quote_ident(attname),',' ORDER BY attnum) FROM pg_catalog.pg_attribute "
+            "WHERE attrelid='crm.inbox_contact_addresses'::regclass AND attnum>0 AND NOT attisdropped AND attgenerated=''",
+            stdout=subprocess.PIPE).stdout.decode("ascii").strip()
+        origin_rows = run(*psql, "-d", "crm_fixture", "-c", "SET ROLE crm_backup", "-c",
+                          f"COPY (SELECT {origin_columns} FROM crm.inbox_contact_addresses WHERE email_imap_origin_id IS NOT NULL) TO STDOUT",
+                          stdout=subprocess.PIPE).stdout
+        if len(origin_rows.splitlines()) != 1 or b"novo-imap@example.test" in origin_rows:
+            raise RuntimeError("A cópia da origem IMAP não preservou exatamente a ficha criada.")
+        clear = [b"DELETE FROM crm.inbox_contact_addresses WHERE email_imap_origin_id IS NOT NULL;",
+                 *(f"DELETE FROM crm.{table};".encode() for table in reversed(tables))]
+        restore = b"\n".join([b"SET CONSTRAINTS ALL DEFERRED;", *clear, *(row for table in inserts for row in table),
+                              f"COPY crm.inbox_contact_addresses ({origin_columns}) FROM STDIN;".encode()]) + b"\n" + origin_rows + b"\\.\n"
         run(*psql, "-d", target, "--single-transaction", "-f", "-", input=restore, stdout=subprocess.PIPE)
 
     def verify_imap_history_copy():
@@ -233,14 +244,23 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         else:
             raise RuntimeError("A cópia IMAP aceitou perder a projeção autenticada.")
         try:
-            run(*psql, "-d", "crm_auth_before_recovery", "-c", "DELETE FROM crm.email_imap_lead_links",
+            run(*psql, "-d", "crm_auth_before_recovery", "-c", "DELETE FROM crm.email_imap_lead_links WHERE message_id NOT IN (SELECT email_imap_origin_id FROM crm.inbox_contact_addresses WHERE email_imap_origin_id IS NOT NULL)",
                 capture_output=True, encoding="utf-8")
         except subprocess.CalledProcessError as error:
             if "email_imap_history_lead_link_proof" not in error.stderr:
                 raise RuntimeError("A cópia recusou a remoção do vínculo por motivo divergente.") from None
         else:
             raise RuntimeError("A cópia IMAP aceitou perder o vínculo com o contato.")
-        print("IMAP PostgreSQL: cópia conservou três projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
+        try:
+            run(*psql, "-d", "crm_auth_before_recovery", "-c",
+                "DELETE FROM crm.inbox_contact_addresses WHERE email_imap_origin_id IS NOT NULL",
+                capture_output=True, encoding="utf-8")
+        except subprocess.CalledProcessError as error:
+            if "email_imap_created_link_origin_proof" not in error.stderr:
+                raise RuntimeError("A cópia recusou a retirada da origem por motivo divergente.") from None
+        else:
+            raise RuntimeError("A cópia IMAP aceitou perder a prova de origem da ficha.")
+        print("IMAP PostgreSQL: cópia conservou quatro projeções cifradas e recusou perder o vínculo com o MIME.", flush=True)
 
     def restore_tables():
         dump = run(

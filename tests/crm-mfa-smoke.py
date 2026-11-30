@@ -583,6 +583,8 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     back = page.get_by_role('button', name='Voltar à lista', exact=True)
                     expect(back).to_be_focused()
                     page.keyboard.press('Tab')
+                    expect(page.get_by_role('button', name='Criar lead deste e-mail', exact=True)).to_be_focused()
+                    page.keyboard.press('Tab')
                     expect(page.get_by_role('button', name='Vincular lead', exact=True)).to_be_focused()
                     page.keyboard.press('Tab')
                     attachment_link = page.get_by_role('link', name=re.compile('nota.html'))
@@ -654,9 +656,9 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                         assert pending.result(timeout=12) in (401, 403, 409)
                     api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
                     assert api(owner, origin, '/email/messages' + criteria)['total'] == 1
-                    assert api(owner, origin, route, data={})['imported'] == 2
+                    assert api(owner, origin, route, data={})['imported'] == 3
                     listing = api(owner, origin, '/email/messages' + criteria)
-                    assert listing['total'] == 3
+                    assert listing['total'] == 4
                     oversized = next(item for item in listing['messages'] if item.get('importStatus') == 'oversized')
                     oversized_detail = api(owner, origin, '/email/messages/' + oversized['id'] + criteria)['message']
                     assert oversized_detail['remoteSize'] == 1100000 and oversized_detail['attachments'] == []
@@ -673,7 +675,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     expect(link_button).to_be_visible()
                     link_button.press('Enter')
                     link_dialog = page.get_by_role('dialog', name='Vincular ao lead')
-                    expect(link_dialog.get_by_role('button', name='Criar lead deste e-mail')).to_have_count(0)
+                    expect(link_dialog.get_by_role('button', name='Criar lead deste e-mail')).to_be_visible()
                     options = link_dialog.locator('#email-link-lead option')
                     expect(options).to_have_count(2)
                     expect(options.nth(1)).to_have_attribute('value', str(contact['id']))
@@ -694,10 +696,67 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     assert links == [(200, {'message': {'id': message_id, 'leadId': contact['id']}})] * 2
                     api(owner, origin, link_path, 409, data={'leadId': other['id']}, method='PATCH')
                     assert api(owner, origin, detail_path)['message']['leadId'] == contact['id']
-                    assert api(owner, origin, '/email/messages' + criteria + '&unmatched=1')['total'] == 2
+                    assert api(owner, origin, '/email/messages' + criteria + '&unmatched=1')['total'] == 3
                     lead_filter = '?leadId=' + str(contact['id'])
                     history = api(owner, origin, '/email/messages' + lead_filter)
                     assert [item['id'] for item in history['messages']] == [message_id]
+                    second_id = next(item['id'] for item in listing['messages'] if item['subject'] == 'Recepcao de validacao 2')
+                    reused = api(owner, origin, '/email/messages/' + second_id + '/create-lead',
+                                 data={'name': 'Contato existente', 'email': 'cliente@example.test'})
+                    assert not reused['created'] and reused['lead']['id'] == contact['id']
+                    api(owner, origin, '/leads/' + str(other['id']), data={'profile': {'email': 'cliente@example.test'}}, method='PATCH')
+                    api(owner, origin, '/email/messages/' + oversized['id'] + '/create-lead', 409,
+                        data={'name': 'Contato ambiguo', 'email': 'cliente@example.test'})
+                    fresh = next(item for item in listing['messages'] if item['subject'] == 'Recepcao de validacao 4')
+                    create_path = '/email/messages/' + fresh['id'] + '/create-lead'
+                    api(owner, origin, create_path, 400, data={'name': 'Contato novo', 'email': 'divergente@example.test'})
+                    page.goto(origin + '/')
+                    page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
+                    page.locator('#email-account-filter').select_option(mailbox['id'])
+                    new_message = page.get_by_role('button', name=re.compile('Recepcao de validacao 4'))
+                    expect(new_message).to_be_visible()
+                    new_message.press('Enter')
+                    create_contact = page.get_by_role('button', name='Criar lead deste e-mail', exact=True)
+                    expect(create_contact).to_be_visible()
+                    create_contact.press('Enter')
+                    expect(page.locator('#email-create-lead-email')).to_have_value('novo-imap@example.test')
+                    page.locator('#email-create-lead-name').fill('Novo contato IMAP')
+                    with page.expect_response(lambda response: response.url.endswith('/api' + create_path) and response.request.method == 'POST') as creation:
+                        page.locator('#email-create-lead-submit').press('Enter')
+                    assert creation.value.status == 201
+                    new_contact = creation.value.json()
+                    assert new_contact['created'] is True
+                    created_id = new_contact['lead']['id']
+                    replay = api(owner, origin, create_path, data={'name': 'Novo contato IMAP', 'email': 'novo-imap@example.test'})
+                    assert not replay['created'] and replay['lead']['id'] == created_id
+                    assert api(owner, origin, '/email/messages/' + fresh['id'] + criteria)['message']['leadId'] == created_id
+                    assert [item['id'] for item in api(owner, origin, '/email/messages?leadId=' + str(created_id))['messages']] == [fresh['id']]
+                    page.goto(origin + '/')
+                    page.evaluate("() => { window.crmOpenedLate = false; window.crmOpenLead = () => { window.crmOpenedLate = true; }; }")
+                    page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
+                    page.locator('#email-account-filter').select_option(mailbox['id'])
+                    pending_message = page.get_by_role('button', name=re.compile('Mensagem grande registrada'))
+                    expect(pending_message).to_be_visible()
+                    pending_message.press('Enter')
+                    pending_create = page.get_by_role('button', name='Criar lead deste e-mail', exact=True)
+                    expect(pending_create).to_be_visible()
+                    pending_create.press('Enter')
+                    pending_path = '/api/email/messages/' + oversized['id'] + '/create-lead'
+                    pending_url = origin + pending_path
+                    routed = []
+                    page.route(pending_url, lambda route: routed.append(route))
+                    with page.expect_request(pending_url):
+                        page.locator('#email-create-lead-submit').press('Enter')
+                    assert len(routed) == 1
+                    page.keyboard.press('Escape')
+                    expect(page.locator('#email-create-lead-form')).to_have_count(0)
+                    assert not page.evaluate('window.crmOpenedLate')
+                    with page.expect_response(pending_url) as late_result:
+                        routed[0].fulfill(status=201, json={'created': True, 'lead': {'id': created_id}, 'message': {'id': oversized['id']}})
+                    late_result.value.finished()
+                    page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                    assert page.evaluate('window.crmOpenedLate !== true')
+                    page.unroute(pending_url)
                 with crm(directory, backend, origin, postgres=True):
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
@@ -728,7 +787,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
             finally:
                 server.stdin.close()
     print('IMAP PostgreSQL: teclado, texto, anexo, mudança de empresa durante FETCH e leitura offline verificados.')
-    return workspace, detail_path, attachment_path, contact['id']
+    return workspace, detail_path, attachment_path, contact['id'], created_id
 
 
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
@@ -1026,11 +1085,10 @@ def check_restored_authentication(browser, origin, directory, backend, environme
         for expected, invitations in ((2, pending_invitations), (0, 0)):
             result = subprocess.run(['node', 'server.js', '--prepare-restored-auth'], cwd=ROOT,
                                     env={**environment, 'DATA_DIR': str(restored)}, capture_output=True, check=True)
-            report = json.loads(result.stdout)
-            assert report == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
-                              'authenticationPrepared': True,
-                              'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
-                                       'earlierGenerations': 0, 'verifiedMessages': 3}}, report
+            assert json.loads(result.stdout) == {'emailRequestsCancelled': expected, 'invitationsRevoked': invitations, 'outboundHeld': 0,
+                                                  'authenticationPrepared': True,
+                                                  'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
+                                                           'earlierGenerations': 0, 'verifiedMessages': 4}}
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
@@ -1054,9 +1112,11 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                 assert len(api(owner, origin, '/auth/mfa/credentials')['credentials']) == 1 and len(sink.messages) == 2
                 reviewed = next(item for item in api(owner, origin, '/team/invitations')['invitations'] if item['id'] == invitation_id)
                 assert reviewed['status'] == 'revoked' and reviewed['deliveryStatus'] == 'sent'
-                workspace, detail_path, attachment_path, contact_id = imap_link
+                workspace, detail_path, attachment_path, contact_id, created_id = imap_link
                 api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
                 assert api(owner, origin, detail_path)['message']['leadId'] == contact_id
+                created = api(owner, origin, '/leads/' + str(created_id))['lead']
+                assert created['email'] == 'novo-imap@example.test' and created['pipeline_id']
                 attachment = owner.request.get(origin + '/api' + attachment_path, ignore_https_errors=True)
                 assert attachment.ok and attachment.body() == b'<h1>Arquivo de validacao</h1>'
                 api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})

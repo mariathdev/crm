@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '../server-utils.js';
-import { hasPermission } from '../permissions.js';
+import { canAccessLead, hasPermission } from '../permissions.js';
 import { canReadMailbox } from '../workspace-service-access.js';
 import { createEmailImapLeadLinks } from './email-imap-lead-links.js';
 import { postgresRecordId } from './postgres.js';
@@ -39,16 +39,19 @@ export function createEmailImapHistory(keyProvider, inbound) {
       ({ source, internalDate, receiptKind }) => withImapPresentation(row.id, source, internalDate, use, receiptKind));
   }
 
+  const canCreateContact = member => hasPermission(member, 'email.view') && hasPermission(member, 'leads.create')
+    && canAccessLead(member, { assigned_user_id: member.id });
   const card = (mailbox, member, row, summary) => ({
     ...summary, id: row.id, accountId: mailbox.id, leadId: row.linkedContactId ? Number(row.linkedContactId) : null, createdAt: summary.date,
-    syntheticInbound: true, canCreateLeadArchived: false, canLinkArchived: !row.linkedContactId
+    syntheticInbound: true, canCreateLeadArchived: !row.linkedContactId && canCreateContact(member), canLinkArchived: !row.linkedContactId
       && (hasPermission(member, 'email.manage') || hasPermission(member, 'leads.edit'))
   });
   const allowed = async (row, canReadLead) => Boolean(row && (!row.linkedContactId || await canReadLead(row.linkedContactId)));
 
   async function openSummary(tx, workspaceId, accountId, row) {
-    if (row.linkedContactId) await links.prove(tx, workspaceId, row.id, row.linkedContactId);
-    return encryption.open(historyScope(workspaceId, accountId, row), row);
+    const link = row.linkedContactId ? await links.prove(tx, workspaceId, row.id, row.linkedContactId) : null;
+    const summary = await encryption.open(historyScope(workspaceId, accountId, row), row);
+    return { summary, link };
   }
 
   async function visibleLinkedContacts(tx, workspaceId, accountId, canReadLead, selectedLead, unmatched) {
@@ -115,7 +118,7 @@ export function createEmailImapHistory(keyProvider, inbound) {
       if (rows.some(row => !row.ciphertext)) throw new RequestError(422, 'O conteúdo da busca excede o limite da validação.');
       const messages = [];
       for (const row of rows) {
-        const summary = await openSummary(tx, workspaceId, mailbox.id, row);
+        const { summary } = await openSummary(tx, workspaceId, mailbox.id, row);
         const text = search && [summary.subject, summary.textSnippet, ...[...summary.from, ...summary.to, ...summary.cc]
           .flatMap(({ address, name }) => [address, name])].join(' ').toLocaleLowerCase('pt-BR');
         if (!search || text.includes(search)) messages.push(card(mailbox, member, row, summary));
@@ -124,13 +127,14 @@ export function createEmailImapHistory(keyProvider, inbound) {
       const shown = search ? messages.slice(offset, offset + limit) : messages;
       return { messages: shown, total: available, hasMore: offset + shown.length < available, page, limit, archiveOnly: true };
     },
-    async detail(tx, workspaceId, mailbox, member, id, canReadLead) {
+    async detail(tx, workspaceId, mailbox, member, id, canReadLead, { association = false } = {}) {
       if (!canReadMailbox(member, mailbox)) return null;
       validateMessageId(id);
       const { rows: [row] } = await tx.query(`SELECT ${book},${envelope} FROM crm.email_imap_history
         WHERE workspace_id=$1 AND account_id=$2 AND id=$3`, [workspaceId, mailbox.id, id]);
       if (!await allowed(row, canReadLead)) return null;
-      const saved = await openSummary(tx, workspaceId, mailbox.id, row);
+      const { summary: saved, link } = await openSummary(tx, workspaceId, mailbox.id, row);
+      if (association) return { ...card(mailbox, member, row, saved), archiveMailboxEmail: mailbox.email, archiveCreationAddress: link?.address };
       return messageValue(tx, workspaceId, mailbox, row, ({ summary, text, attachments }) => {
         if (!isDeepStrictEqual(saved, summary) || !isDeepStrictEqual(row.attachmentIds, attachments.map(({ id }) => id))) throw unavailable();
         return { ...card(mailbox, member, row, summary), text, attachments: attachments.map(({ bytes, ...descriptor }) => descriptor) };
@@ -142,16 +146,17 @@ export function createEmailImapHistory(keyProvider, inbound) {
       const { rows: [row] } = await tx.query(`SELECT ${book},${envelope} FROM crm.email_imap_history
         WHERE workspace_id=$1 AND account_id=$2 AND attachment_ids @> ARRAY[$3]::uuid[] LIMIT 1`, [workspaceId, mailbox.id, id]);
       if (!await allowed(row, canReadLead)) return null;
-      const saved = await openSummary(tx, workspaceId, mailbox.id, row);
+      const { summary: saved } = await openSummary(tx, workspaceId, mailbox.id, row);
       return messageValue(tx, workspaceId, mailbox, row, ({ summary, attachments }) => {
         if (!isDeepStrictEqual(saved, summary) || !isDeepStrictEqual(row.attachmentIds, attachments.map(({ id }) => id))) throw unavailable();
         const selected = attachments.find(file => file.id === id);
         return selected && { ...selected, bytes: Buffer.from(selected.bytes), mime: 'application/octet-stream' };
       });
     },
-    async bindLead(tx, workspaceId, mailbox, member, id, contactId, loadAddress, canReadLead) {
+    async bindLead(tx, workspaceId, mailbox, member, id, contactId, loadAddress, canReadLead, { createdContact = false } = {}) {
+      const canLink = hasPermission(member, 'email.manage') || hasPermission(member, 'leads.edit');
       if (!canReadMailbox(member, mailbox) || !hasPermission(member, 'email.view')
-        || (!hasPermission(member, 'email.manage') && !hasPermission(member, 'leads.edit'))) throw unavailable();
+        || (!canLink && !(createdContact && canCreateContact(member)))) throw unavailable();
       if (!await canReadLead(contactId)) throw unavailable();
       validateMessageId(id);
       const linkedContactId = postgresRecordId(contactId);
@@ -161,14 +166,14 @@ export function createEmailImapHistory(keyProvider, inbound) {
         WHERE workspace_id=$1 AND account_id=$2 AND id=$3`, [workspaceId, mailbox.id, id]);
       if (!row) return null;
       if (!await allowed(row, canReadLead)) throw unavailable();
-      const summary = await openSummary(tx, workspaceId, mailbox.id, row);
+      const { summary } = await openSummary(tx, workspaceId, mailbox.id, row);
       if (row.linkedContactId === linkedContactId) return false;
       if (row.linkedContactId) throw new RequestError(409, 'O e-mail já tem vínculo. Atualize o histórico.');
       const address = await loadAddress();
       if (!summary.from.some(from => from.address === address) || address === mailbox.email) {
         throw new RequestError(409, 'O endereço do contato precisa coincidir com o remetente do e-mail.');
       }
-      await links.bind(tx, workspaceId, id, linkedContactId, { actorId: member.id, address });
+      await links.bind(tx, workspaceId, id, linkedContactId, { actorId: member.id, address, createdContact });
       const sealed = await encryption.seal(historyScope(workspaceId, mailbox.id, { ...row, linkedContactId }), summary);
       const result = await tx.query(`UPDATE crm.email_imap_history SET linked_contact_id=$4,envelope_version=$5,
         key_id=$6,nonce=$7,tag=$8,ciphertext=$9 WHERE workspace_id=$1 AND account_id=$2 AND id=$3 AND linked_contact_id IS NULL`,

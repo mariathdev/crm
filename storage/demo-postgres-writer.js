@@ -168,6 +168,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT reserved_at FROM crm.email_outbound_attempts LIMIT 0');
     await holder.query('SELECT id,linked_contact_id FROM crm.email_imap_history LIMIT 0');
+    await holder.query('SELECT email_imap_origin_id FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_archived_lead_links LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
@@ -763,7 +764,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         return moved;
       }
-      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId, route = true, traffic } = {}) {
+      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId, emailImapOriginId, route = true, traffic } = {}) {
         const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
         const catalog = operationalPipelineCatalog(baseline, history);
         const activation = route ? await pipelineActivation.readCurrentInTransaction(tx, workspaceId) : null;
@@ -802,7 +803,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (initialAttributionCommandId) await attribution.append(tx, workspaceId, contactId, actor.id, initialAttributionCommandId, traffic);
         await contactAddresses.insert(tx, workspaceId, contactId, input.channel, input.address, {
           ordinal, catalogRevision: history?.get(pipelineId)?.revision ?? null, pipelineId, stageId: stage.id, actorId: actor.id,
-          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId, initialAttributionCommandId,
+          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId, emailImapOriginId, initialAttributionCommandId,
           ...(selection && { activation, routedRuleId: selection.ruleId })
         });
         return contactId;
@@ -1663,8 +1664,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         createLeadFromArchivedEmail({id,name,email,pipelineId},requireCreator) {
           return mutateArchivedEmail(requireCreator,async (tx,member,canReadLead)=>{
             if(!canAccessLead(member,{assigned_user_id:member.id}))throw new RequestError(403,'Seu acesso não permite abrir o novo contato.');
-            const message=await emailForAssociation(tx,member,id,canReadLead);
-            if(!message.archiveBatchId)throw new RequestError(409,'Concilie a mensagem antes de criar um contato.');
+            const imap=await imapMailbox(tx);
+            const native=canReadMailbox(member,imap)
+              ? await imapHistory.detail(tx,workspaceId,imap,member,id,canReadLead,{association:true}) : null;
+            const message=native??await emailForAssociation(tx,member,id,canReadLead);
+            if(!native&&!message.archiveBatchId)throw new RequestError(409,'Concilie a mensagem antes de criar um contato.');
             const counterparties=archivedCounterparties(message);
             const address=email===undefined&&counterparties.size===1 ? counterparties.values().next().value : canonicalEmail(email);
             if(!address||!counterparties.has(address))throw new RequestError(400,'Informe o endereço da contraparte desta mensagem.');
@@ -1698,13 +1702,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                 const fallback=currentCatalog()?.pipelines.find(item=>item.isDefault&&item.active)?.id;
                 if(pipelineId&&pipelineId!==fallback)throw new RequestError(409,'Escolha o funil padrão para criar o contato arquivado.');
                 const leadId=await createInboxContact(tx,member,{channel:'email',address,email:address,name},'postgres:email',new Date(),
-                  {emailAccountId:message.accountId,emailOriginBatchId:message.archiveBatchId,route:false});
+                  {emailAccountId:message.accountId,route:false,
+                    ...(native?{emailImapOriginId:id}:{emailOriginBatchId:message.archiveBatchId})});
                 lead=await loadLeadInTransaction(tx,leadId,{commercial:true,includeDisplay:false});
                 created=true;
               }
               if(!lead)throw new RequestError(404,'Contato indisponível para este acesso.');
-              await archivedEmail.linkInTransaction(tx,workspaceId,member,{batchId:message.archiveBatchId,contactId:String(lead.id),
-                creationAddress:address,createdContact:created});
+              if(native){
+                const linked=await imapHistory.bindLead(tx,workspaceId,imap,member,id,lead.id,async()=>address,canReadLead,{createdContact:created});
+                if(!linked)throw new RequestError(409,'O vínculo da mensagem mudou. Atualize a caixa.');
+              }else{
+                await archivedEmail.linkInTransaction(tx,workspaceId,member,{batchId:message.archiveBatchId,contactId:String(lead.id),
+                  creationAddress:address,createdContact:created});
+              }
             }
             const {id:leadId,name:leadName,email:contactEmail,channel,pipeline_id,stage}=lead;
             return {changed:message.leadId===null,created,
