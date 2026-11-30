@@ -21,6 +21,7 @@ import { createArchivedEmailReader } from './email-messages.js';
 import { createArchivedEmailAttachments } from './email-attachments.js';
 import { readOfflineWhatsAppCatalog } from './whatsapp-channels.js';
 import { readArchivedAdConfig } from './ad-conversion-config.js';
+import { readLinkedAdDeliveries } from './ad-conversion-deliveries.js';
 import { createOperationTaskRepository } from './operation-tasks.js';
 import { createOperationAlertRepository } from './operation-alerts.js';
 import { createOperationTaskRecords } from './operation-task-records.js';
@@ -949,8 +950,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             const viewer = await requireViewer(tx);
             if (!await canReadArchivedLead(tx, viewer)(leadId)) throw new RequestError(404,'Lead indisponível para este acesso.');
             const sales = await firstSales.list(tx, workspaceId, leadId, { showAttribution:hasPermission(viewer,'tracking.view') });
+            const deliveries = await readLinkedAdDeliveries(tx, keyProvider, workspaceId, leadId);
             const catalog = currentCatalog();
-            return { archiveOnly:true, dispatchPaused:true, sales:sales.map(sale => ({
+            return { archiveOnly:true, dispatchPaused:true, deliveries, sales:sales.map(sale => ({
               ...sale, pipelineName:catalog?.pipelines.find(item => item.id === sale.pipelineId)?.name ?? sale.pipelineId,
               stageName:catalog?.stages.find(item => item.id === sale.stageId && item.pipelineId === sale.pipelineId)?.name ?? sale.stageId
             })) };

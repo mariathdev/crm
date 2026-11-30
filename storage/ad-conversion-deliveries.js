@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
+import { RequestError } from '../server-utils.js';
 import { adConversionConfigPosition } from './ad-conversion-config.js';
-import { createAdConversionSalesRepository } from './ad-conversion-sales.js';
+import { createAdConversionSalesRepository, openLinkedAdSale } from './ad-conversion-sales.js';
 import { applyImportBatch, deterministicImportBatchId } from './import-batches.js';
 import { legacyAdDeliveryPlanSha256, legacyAdDeliveryState, legacyAdSalesPlanSha256, readLegacyAdDeliveryBatch } from './legacy-ad-conversions.js';
 import { legacyId, legacyUtcMillis } from './legacy-snapshot.js';
-import { withWorkspaceTransaction } from './postgres.js';
+import { postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
 
 const domain = 'entregas-conversoes';
@@ -179,6 +180,86 @@ async function openDeliveries(encryption, scope, rows) {
       tag: Buffer.from(tag, 'hex'), ciphertext: Buffer.from(ciphertext, 'hex') }));
   }
   return entries;
+}
+
+function linkedRows(tx, workspaceId, contactId, limit, bytes) {
+  return tx.query(`WITH linked AS MATERIALIZED (
+    SELECT d.*, c.catalog_plan_sha256, c.history_batch_size, b.record_count, sb.record_count AS sale_record_count,
+      s.batch_number AS sale_batch_number, s.batch_id AS sale_batch_id, s.batch_position AS sale_batch_position,
+      s.event_id, s.event_contact_id, s.event_pipeline_id, s.event_at_ms, s.requires_review AS sale_requires_review,
+      s.envelope_version AS sale_version, s.key_id AS sale_key_id, s.nonce AS sale_nonce, s.tag AS sale_tag, s.ciphertext AS sale_ciphertext
+    FROM crm.ad_conversion_sales s
+    JOIN crm.ad_conversion_deliveries d USING (workspace_id,sale_ordinal,config_batch_id,sales_plan_sha256)
+    JOIN crm.ad_conversion_configs c ON c.workspace_id=d.workspace_id AND c.batch_id=d.config_batch_id
+    LEFT JOIN crm.import_batches b ON b.workspace_id=d.workspace_id AND b.batch_id=d.batch_id AND b.domain=d.domain
+      AND b.manifest_sha256=d.deliveries_plan_sha256 AND b.batch_number=d.batch_number AND b.transform_version=1
+    LEFT JOIN crm.import_batches sb ON sb.workspace_id=s.workspace_id AND sb.batch_id=s.batch_id AND sb.domain=s.domain
+      AND sb.manifest_sha256=s.sales_plan_sha256 AND sb.batch_number=s.batch_number AND sb.transform_version=1
+    WHERE s.workspace_id=$1 AND s.event_contact_id=$2 AND s.event_id IS NOT NULL AND NOT s.requires_review
+    ORDER BY d.delivery_ordinal LIMIT $3
+  ), bounded AS (
+    SELECT linked.*, sum(pg_catalog.octet_length(ciphertext)::bigint+pg_catalog.octet_length(sale_ciphertext)) OVER () <= $4 AS allowed
+    FROM linked
+  ) SELECT delivery_ordinal AS ordinal, batch_position AS "batchPosition", sale_ordinal AS "saleOrdinal", connection_id AS "connectionOrdinal",
+    batch_id AS "batchId", config_batch_id AS "configBatchId", batch_number AS "batchNumber", batch_size AS "batchSize",
+    pg_catalog.encode(source_manifest_sha256,'hex') AS "sourceManifestSha256", pg_catalog.encode(catalog_plan_sha256,'hex') AS "catalogPlanSha256",
+    pg_catalog.encode(history_plan_sha256,'hex') AS "commercialPlanSha256", history_batch_size AS "historyBatchSize",
+    pg_catalog.encode(ad_plan_sha256,'hex') AS "adPlanSha256", sales_batch_size AS "salesBatchSize",
+    pg_catalog.encode(sales_plan_sha256,'hex') AS "salesPlanSha256", pg_catalog.encode(deliveries_plan_sha256,'hex') AS "deliveriesPlanSha256",
+    identity_key_id AS "identityKeyId", pg_catalog.encode(event_key_digest,'hex') AS "eventKeyDigest", original_status AS status,
+    resume_status AS "resumeStatus", dispatch, dispatch_paused AS "dispatchPaused", requires_review AS "requiresReview", attempts::text,
+    next_attempt_at_ms::text AS "nextMs", last_attempt_at_ms::text AS "lastMs", envelope_version AS version,key_id AS "keyId",
+    pg_catalog.encode(nonce,'hex') AS nonce, pg_catalog.encode(tag,'hex') AS tag,
+    CASE WHEN allowed THEN pg_catalog.encode(ciphertext,'hex') END AS ciphertext,
+    record_count AS "expectedCount", (
+      SELECT count(*)::integer FROM crm.ad_conversion_deliveries d
+      WHERE d.workspace_id=$1 AND d.batch_id=bounded.batch_id
+    ) AS "batchCount",
+    sale_record_count AS "saleExpectedCount", (
+      SELECT count(*)::integer FROM crm.ad_conversion_sales s
+      WHERE s.workspace_id=$1 AND s.batch_id=bounded.sale_batch_id
+    ) AS "saleBatchCount",
+    CASE WHEN allowed THEN pg_catalog.jsonb_build_object(
+      'ordinal',sale_ordinal,'batchNumber',sale_batch_number,'batchId',sale_batch_id,'batchPosition',sale_batch_position,
+      'requiresReview',sale_requires_review,'eventId',event_id::text,'eventLeadId',event_contact_id::text,
+      'eventPipelineOrdinal',event_pipeline_id,'eventAtMs',event_at_ms::text,
+      'version',sale_version,'keyId',sale_key_id,'nonce',pg_catalog.encode(sale_nonce,'hex'),'tag',pg_catalog.encode(sale_tag,'hex'),
+      'ciphertext',pg_catalog.encode(sale_ciphertext,'hex')
+    ) END AS sale FROM bounded ORDER BY delivery_ordinal`, [workspaceId, contactId, limit, bytes]);
+}
+
+export async function readLinkedAdDeliveries(tx, keyProvider, workspaceId, id) {
+  const contactId = postgresRecordId(id);
+  const maximumRows = 100;
+  const { rows } = await linkedRows(tx, workspaceId, contactId, maximumRows + 1, 2 * 1024 * 1024);
+  if (!rows.length) return [];
+  if (rows.length > maximumRows || rows.some(row => row.ciphertext === null)) {
+    throw new RequestError(422, 'As entregas deste contato excedem o limite da consulta.');
+  }
+  const pinScope = adDeliveryPosition(workspaceId, rows[0]);
+  const pin = await readPin(tx, pinScope);
+  if (!pin) throw mismatch();
+  return withPinnedImportKey(keyProvider, { workspaceId, purpose:identityPurpose }, pin,
+    ['follow-leadz.crm.ad-delivery-key-pin', transformVersion, workspaceId, pinScope.configBatchId],
+    ({ digest }) => withBatchRecordEncryption(keyProvider, async encryption => {
+      const deliveries = [];
+      for (const row of rows) {
+        const scope = adDeliveryPosition(workspaceId, row);
+        if (row.configBatchId !== pinScope.configBatchId || row.configBatchId !== scope.configBatchId || row.batchId !== scope.batchId
+          || row.expectedCount !== row.batchCount || row.saleExpectedCount !== row.saleBatchCount
+          || row.identityKeyId !== pin.id || !row.dispatchPaused) throw mismatch();
+        const linked = await openLinkedAdSale(encryption, scope, contactId, row.sale);
+        const [delivery] = await openDeliveries(encryption, scope, [row]);
+        if (delivery?.ordinal !== row.ordinal || delivery.saleOrdinal !== row.saleOrdinal || delivery.saleId !== linked.id
+          || delivery.status !== row.status || delivery.resumeStatus !== row.resumeStatus || delivery.attempts !== row.attempts
+          || !textId(delivery.eventKey) || digest(['follow-leadz.crm.ad-delivery-identity', transformVersion, workspaceId,
+            scope.configBatchId, delivery.eventKey]) !== row.eventKeyDigest) throw mismatch();
+        deliveries.push({ status:row.status, occurredAt:linked.occurredAt, attempts:row.attempts,
+          lastAttemptAt:row.lastMs === null ? null : new Date(Number(row.lastMs)).toISOString(),
+          requiresReview:row.requiresReview || row.dispatch === 'requires_reconciliation' });
+      }
+      return deliveries;
+    }));
 }
 
 /** Offline records for reconciliation. All imported deliveries remain paused. */

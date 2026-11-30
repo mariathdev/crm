@@ -141,6 +141,17 @@ async function openSales(encryption, scope, rows) {
   return sales;
 }
 
+export async function openLinkedAdSale(encryption, deliveryScope, contactId, row) {
+  const scope = adSalePosition(deliveryScope.workspaceId, { ...deliveryScope, batchNumber:row.batchNumber,
+    batchSize:deliveryScope.salesBatchSize });
+  if (row.requiresReview || row.eventLeadId !== contactId || row.batchId !== scope.batchId) throw mismatch();
+  const [sale] = await openSales(encryption, scope, [row]);
+  if (sale?.ordinal !== row.ordinal || sale.leadId !== contactId || sale.sourceEventId !== row.eventId
+    || sale.pipelineOrdinal !== row.eventPipelineOrdinal || Date.parse(sale.at) !== Number(row.eventAtMs)
+    || !textId(sale.id) || !snapshotMatches(sale.snapshot, sale)) throw mismatch();
+  return { id:sale.id, occurredAt:new Date(Number(row.eventAtMs)).toISOString() };
+}
+
 /** Offline sales storage. It preserves review cases without creating an executable delivery. */
 export function createAdConversionSalesRepository({ pool, keyProvider }) {
   const configs = createAdConversionConfigRepository({ pool, keyProvider });

@@ -11,7 +11,7 @@ import { createAdsConversions } from '../ads-conversions.js';
 import { createAuth } from '../auth.js';
 import { openCrm } from '../crm.js';
 import { createAdConversionConfigRepository, importLegacyAdConversionConfig } from '../storage/ad-conversion-config.js';
-import { createAdConversionDeliveriesRepository, importLegacyAdDeliveries } from '../storage/ad-conversion-deliveries.js';
+import { createAdConversionDeliveriesRepository, importLegacyAdDeliveries, readLinkedAdDeliveries } from '../storage/ad-conversion-deliveries.js';
 import { createAdConversionSalesRepository, importLegacyAdSales } from '../storage/ad-conversion-sales.js';
 import { legacyAdDeliveryPlanSha256, legacyAdSalesPlanSha256, planLegacyAdConversions, readLegacyAdDeliveryBatch } from '../storage/legacy-ad-conversions.js';
 import { planLegacyCommercialEvents } from '../storage/legacy-commercial-events.js';
@@ -189,6 +189,8 @@ test('carrega e restaura entregas, vinculando o destino e mantendo todos os efei
   const repository = (db = pool) => createAdConversionDeliveriesRepository({ pool: db, keyProvider });
   const importPage = (position = positions[0], db = pool) => importLegacyAdDeliveries(repository(db), directory, inventory, position);
   const readSource = async position => (await readLegacyAdDeliveryBatch(directory, inventory, position)).deliveries;
+  const linked = (workspaceId, contactId, database = pool) => withWorkspaceTransaction(database, workspaceId,
+    tx => readLinkedAdDeliveries(tx,keyProvider,workspaceId,contactId), { readOnlySnapshot:true });
   const checkpoints = [];
 
   await t.test('confere vendas e configuração, exige chaves e reverte registros e pinagem', async () => {
@@ -271,5 +273,29 @@ test('carrega e restaura entregas, vinculando o destino e mantendo todos os efei
       assert.deepEqual(await importPage(position, restored), { ...checkpoints[index], replayed: true });
     }
     assert.deepEqual([root.requests(), other.requests()], [2, 0]);
+  });
+
+  await t.test('consulta apenas a entrega vinculada ao ganho do contato na empresa ativa', async () => {
+    const views = await Promise.all(['1','2','3','4'].map(id => linked('default',id)));
+    assert.deepEqual(views.map(rows => rows.map(row=>row.status)), [['sent'],['uncertain'],['sending'],['pending']]);
+    assert.deepEqual(views[0], [{ status:'sent', occurredAt:at(1), attempts:'1', lastAttemptAt:at(20), requiresReview:true }]);
+    assert.deepEqual(views[2], [{ status:'sending', occurredAt:at(5), attempts:'1', lastAttemptAt:at(20), requiresReview:true }]);
+    assert.deepEqual((await linked(peer,'1')).map(row=>[row.status,row.requiresReview]), [['pending',true]]);
+    assert.deepEqual(await linked(peer,'2'), []);
+    assert.deepEqual(await linked('default','99999'), []);
+    assert.deepEqual(await linked('default','1',restored), views[0]);
+    assert.deepEqual(await linked('default','3',restored), views[2]);
+    const mutate = patch => intercept(pool,(sql,result)=>{
+      if (sql.includes('WITH linked AS MATERIALIZED')) patch(result.rows[0]);
+      return result;
+    });
+    await assert.rejects(linked('default','1',mutate(row=>{row.status='pending';})),{code:'RECORD_ENVELOPE_INVALID'});
+    await assert.rejects(linked('default','1',mutate(row=>{row.sale.tag='00'.repeat(16);})),{code:'RECORD_ENVELOPE_INVALID'});
+    await assert.rejects(linked('default','1',mutate(row=>{row.expectedCount+=1;})),mismatch);
+    await assert.rejects(linked('default','1',mutate(row=>{row.saleExpectedCount=null;})),mismatch);
+    keyProvider.omitHistoricalIdentity = true;
+    try { await assert.rejects(linked('default','1'),{code:'RECORD_KEY_UNAVAILABLE'}); }
+    finally { keyProvider.omitHistoricalIdentity=false; }
+    assert.deepEqual([root.requests(),other.requests()], [2,0]);
   });
 });

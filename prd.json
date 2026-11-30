@@ -2007,6 +2007,19 @@
       "priority": 156,
       "passes": true,
       "notes": "Plano 05-18. Corte com 16 testes, cinco provas de rota, Chromium 1440/390 e revisão independente."
+    },
+    {
+      "id": "QA-19",
+      "title": "Conferir o estado de entrega importado na ficha",
+      "description": "Projetar o estado da entrega cifrada associada ao ganho de um contato autorizado.",
+      "acceptanceCriteria": [
+        "Preservar estado original, datas e necessidade de revisão.",
+        "Abrir somente venda e entrega vinculadas com checkpoints e chave histórica verificados.",
+        "Recuperar após restauro e manter a ficha em consulta."
+      ],
+      "priority": 157,
+      "passes": true,
+      "notes": "Plano 05-19. Seis provas PostgreSQL com restauro, Chromium com projeção da fixture em duas larguras e revisão independente."
     }
   ]
 }

@@ -307,18 +307,19 @@ function retryDialog(delivery) {
 }
 
 function clearLeadPanel() { leadEpoch++; leadController?.abort(); clearTimeout(leadTimer); lead = undefined; leadSignature = undefined; leadPanel?.remove(); leadPanel = undefined; }
-function renderLeadSales(rows, open, restoreFocus) {
+function renderLeadConversionArchive(sales, deliveries, open, restoreFocus) {
   const details = el('details',undefined,'ads-lead-details');
   details.open = open;
   const summary = el('summary'), heading = el('span',undefined,'ads-lead-heading');
-  heading.append(icon('trend'),el('strong','Primeiros ganhos por funil'));
+  heading.append(icon('trend'),el('strong','Conversões de tráfego'));
   summary.append(heading,badge('Envios pausados'));
   const body = el('div',undefined,'ads-lead-body');
-  if (!rows.length) {
+  body.append(el('h4','Primeiros ganhos por funil'));
+  if (!sales.length) {
     body.append(el('p','Nenhum primeiro ganho registrado após a migração.','ads-muted'));
   } else {
     const entries = el('ol',undefined,'ads-steps');
-    for (const sale of rows) {
+    for (const sale of sales) {
       const item = el('li');
       const amount = sale.value === null ? 'Valor a informar' : sale.value.toLocaleString('pt-BR',{ minimumFractionDigits:2 });
       item.append(el('strong',sale.pipelineName),el('p',sale.stageName+' · '+dateTime(sale.occurredAt)),
@@ -327,6 +328,19 @@ function renderLeadSales(rows, open, restoreFocus) {
       entries.append(item);
     }
     body.append(entries);
+  }
+  if (deliveries.length) {
+    const history = el('ol',undefined,'ads-steps');
+    for (const delivery of deliveries) {
+      const item = el('li');
+      item.append(delivery.status === 'sending' ? badge('Envio interrompido','amber') : statusBadge(delivery.status),
+        el('p','Ganho em '+dateTime(delivery.occurredAt)),
+        el('p',delivery.attempts+(delivery.attempts==='1'?' tentativa':' tentativas')));
+      if (delivery.lastAttemptAt) item.append(el('p','Última tentativa em '+dateTime(delivery.lastAttemptAt)));
+      if (delivery.requiresReview) item.append(badge('Requer revisão','amber'));
+      history.append(item);
+    }
+    body.append(el('h4','Entregas importadas'),history);
   }
   details.append(summary,body);
   leadPanel.append(details);
@@ -341,7 +355,8 @@ async function loadLeadPanel(currentLead,container) {
   try {
     const value = await api('/ads-conversions/deliveries?leadId=' + encodeURIComponent(currentLead.id),'GET',undefined,signal); if (signal.aborted || epoch !== leadEpoch || !leadPanel?.isConnected) return;
     const archiveOnly = value.archiveOnly === true;
-    const rows = list(value,archiveOnly?'sales':'deliveries'), signature = JSON.stringify([archiveOnly,rows,currentLead.outcome,currentLead.value]);
+    const rows = list(value,'deliveries'), sales = list(value,'sales');
+    const signature = JSON.stringify([archiveOnly,rows,sales,currentLead.outcome,currentLead.value]);
     if (leadSignature === signature) return;
     const wasOpen = leadPanel.querySelector('details')?.open ?? false;
     const focused = same && leadPanel.contains(document.activeElement);
@@ -349,7 +364,7 @@ async function loadLeadPanel(currentLead,container) {
     leadSignature = signature;
     leadPanel.dataset.archiveOnly = String(archiveOnly);
     leadPanel.replaceChildren();
-    if (archiveOnly) { renderLeadSales(rows,wasOpen,focused); return; }
+    if (archiveOnly) { renderLeadConversionArchive(sales,rows,wasOpen,focused); return; }
     const details = el('details',undefined,'ads-lead-details'); details.open = wasOpen || rows.some(row => ['blocked','failed','uncertain'].includes(row.status)); const summary = el('summary'),heading = el('span',undefined,'ads-lead-heading'); heading.append(icon('trend'),el('strong','Conversões de tráfego')); summary.append(heading); if (rows.length) summary.append(statusBadge(rows[0].status)); else summary.append(badge(currentLead.outcome === 'won' ? 'Venda ganha' : 'Aguardando venda','neutral')); details.append(summary);
     const body = el('div',undefined,'ads-lead-body'); if (currentLead.outcome === 'won' && (currentLead.value === null || currentLead.value === undefined || currentLead.value === '')) body.append(note('Informe o valor da venda no lead para preparar a conversão.'));
     const deliveries = el('div',undefined,'ads-lead-deliveries'); renderDeliveryRows(deliveries,rows,{compact:true}); body.append(deliveries); if (manage()) body.append(button('Abrir tráfego e conversões',() => openAdsConversionsCenter(),'ads-text-button')); details.append(body); leadPanel.append(details);
