@@ -6,10 +6,25 @@ import { serviceActor,requireCapability,requireServiceLead,visibleLinkedRecord,c
 import { prepareCompanyFile } from './storage/company-file-uploads.js';
 import { routingFields } from './pipeline-routing.js';
 import { eventsToIcs } from './calendar-connectors.js';
+import { operationInstant } from './operations-validation.js';
 
 const uuid='([a-f0-9-]{36})';
 const match=(path,pattern)=>new RegExp('^'+pattern+'$').exec(path);
 const unavailable=()=>{throw new RequestError(404,'Registro indisponível para este acesso.');};
+function calendarFile(response,events,{name,filename,maximumBytes,requirePortableUids=false}){
+ const exportable=events.map(event=>{
+  const start=new Date(event.start);
+  const end=new Date(Math.ceil(Date.parse(event.end)/1000)*1000);
+  if(start.getUTCFullYear()<0||end.getUTCFullYear()>9999)throw new RequestError(422,'O horário está fora do intervalo do iCalendar.');
+  return {...event,end:end.toISOString()};
+ });
+ const bytes=Buffer.from(eventsToIcs(exportable,{name,requirePortableUids}),'utf8');
+ if(bytes.length>maximumBytes)throw new RequestError(422,'O arquivo excede o limite de exportação. Escolha um período menor.');
+ response.writeHead(200,{'Content-Type':'text/calendar; charset=utf-8','Cache-Control':'no-store',
+  'Content-Disposition':'attachment; filename="'+filename+'"','Content-Length':bytes.length});
+ response.end(bytes);
+ return true;
+}
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 function checkedObject(value){if(!object(value))throw new RequestError(400,'Preencha os campos da operação.');return value;}
 const routingRequestFields = new Set(['channel', 'channelId', 'emailAccountId', 'source']);
@@ -380,6 +395,27 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
  }
  if(found&&['PATCH','POST'].includes(method)){const value=ops.notifications(actor).find(row=>row.id===found[1]);if(!value)unavailable();task(value.taskId);return respond(ops.acknowledgeNotification(value.id,actor));}
 
+ const periodExportRoute=match(path,'/api/calendars/([^/]{1,6144})/export');
+ if(runtime.readCalendarPeriodExport&&periodExportRoute&&method==='GET'){
+  let calendarId;
+  try{calendarId=decodeURIComponent(periodExportRoute[1]);}catch{throw new RequestError(400,'Informe uma agenda válida.');}
+  if(calendarId.length>512||calendarId.includes('\0'))throw new RequestError(400,'Informe uma agenda válida.');
+  const from=operationInstant(query.from,'Início'),to=operationInstant(query.to,'Término');
+  const span=Date.parse(to)-Date.parse(from);
+  if(span<=0||span>366*86400000)throw new RequestError(400,'Escolha um período de exportação de até 366 dias.');
+  const requireViewer=async tx=>{
+   const member=await currentMember(request,tx);
+   if(!hasPermission(member,'calendar.view_team'))requireCapability(member,'calendar.view');
+   return member;
+  };
+  const leadVersion=runtime.leadAccessVersion(),calendarVersion=runtime.calendarAccessVersion();
+  const {name,events}=await runtime.readCalendarPeriodExport(calendarId,{from,to},requireViewer);
+  await requireViewer();
+  runtime.assertLeadAccessVersion(leadVersion);
+  runtime.assertCalendarAccessVersion(calendarVersion);
+  if(!events.length)throw new RequestError(404,'Nenhum compromisso visível no período selecionado.');
+  return calendarFile(response,events,{name,filename:'agenda.ics',maximumBytes:1024*1024,requirePortableUids:true});
+ }
  const calendarAvailabilityRoute=match(path,'/api/calendars/'+uuid+'/availability');
  if(runtime.readCalendarAvailability&&calendarAvailabilityRoute&&method==='GET'){
   const leadVersion=runtime.leadAccessVersion(),calendarVersion=runtime.calendarAccessVersion();
@@ -439,18 +475,7 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
   if(!calendarArchiveRoute)return respond({calendars:values,archiveOnly:true});
   if(!id)return respond({events:values,archiveOnly:!runtime.mutateCalendarEvent});
   if(!values.length)unavailable();
-  if(calendarExportRoute){
-   const event=values[0];
-   const start=new Date(event.start);
-   const end=new Date(Math.ceil(Date.parse(event.end)/1000)*1000);
-   if(start.getUTCFullYear()<0||end.getUTCFullYear()>9999)throw new RequestError(422,'O horário está fora do intervalo do iCalendar.');
-   const bytes=Buffer.from(eventsToIcs([{...event,end:end.toISOString()}]),'utf8');
-   if(bytes.length>128*1024)throw new RequestError(422,'O compromisso excede o limite de exportação.');
-   response.writeHead(200,{'Content-Type':'text/calendar; charset=utf-8','Cache-Control':'no-store',
-    'Content-Disposition':'attachment; filename="compromisso.ics"','Content-Length':bytes.length});
-   response.end(bytes);
-   return true;
-  }
+  if(calendarExportRoute)return calendarFile(response,[values[0]],{filename:'compromisso.ics',maximumBytes:128*1024,requirePortableUids:true});
   return respond({event:values[0],archiveOnly:!runtime.mutateCalendarEvent});
  }
  const nativeEventRoute=match(path,'/api/calendar-events(?:/'+uuid+')?');

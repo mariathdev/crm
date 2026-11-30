@@ -93,11 +93,20 @@ function separatorOutsideQuotes(value,separator){let quoted=false;for(let index=
 function parameterValue(property,name){let rest=property;for(let start=separatorOutsideQuotes(rest,';');start>=0;start=separatorOutsideQuotes(rest,';')){rest=rest.slice(start+1);const end=separatorOutsideQuotes(rest,';'),part=end<0?rest:rest.slice(0,end),equal=part.indexOf('=');if(equal>0&&part.slice(0,equal).toUpperCase()===name){let value=part.slice(equal+1);if(value.startsWith('"')&&value.endsWith('"'))value=value.slice(1,-1);return value.replace(/\^([nN'^])/g,(_,char)=>char==='^'?'^':char==="'"?'"':'\n');}}return undefined;}
 const dateStamp=value=>new Date(value).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
 function fold(line){let result='',bytes=0;for(const char of line){const size=Buffer.byteLength(char);if(bytes+size>73){result+='\r\n ';bytes=1;}result+=char;bytes+=size;}return result;}
-export function eventsToIcs(events,{name='Follow Leadz CRM',now=Date.now}={}) {
+export function eventsToIcs(events,{name='Follow Leadz CRM',now=Date.now,requirePortableUids=false}={}) {
   const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Follow Leadz//CRM//PT-BR','CALSCALE:GREGORIAN','X-WR-CALNAME:'+escape(name)];
+  const uids=new Set();
   for(const event of events){
+    const sourceUid=event.icsUid||event.id+'@followleadz-crm',uid=escape(sourceUid);
+    if(requirePortableUids){
+      if(sourceUid.length>300||!sourceUid.isWellFormed()||unescape(uid)!==sourceUid){
+        fail(422,'Um identificador iCalendar do período não pode ser exportado integralmente.','invalid_ics_uid');
+      }
+      if(uids.has(uid))fail(409,'Há identificadores iCalendar duplicados neste período. Confira os compromissos.','duplicate_ics_uid');
+      uids.add(uid);
+    }
     const status = event.status==='cancelled'?'CANCELLED':event.status==='tentative'?'TENTATIVE':'CONFIRMED';
-    lines.push('BEGIN:VEVENT','UID:'+escape(event.icsUid||event.id+'@followleadz-crm'),'DTSTAMP:'+dateStamp(now()),'DTSTART:'+dateStamp(event.start),'DTEND:'+dateStamp(event.end),'SUMMARY:'+escape(event.title),'DESCRIPTION:'+escape(event.description||''),'STATUS:'+status);
+    lines.push('BEGIN:VEVENT','UID:'+uid,'DTSTAMP:'+dateStamp(now()),'DTSTART:'+dateStamp(event.start),'DTEND:'+dateStamp(event.end),'SUMMARY:'+escape(event.title),'DESCRIPTION:'+escape(event.description||''),'STATUS:'+status);
     if(event.location)lines.push('LOCATION:'+escape(event.location));
     if(event.meetingUrl&&!/[\x00-\x20\x7f]/.test(event.meetingUrl)){try{const url=new URL(event.meetingUrl);if(url.protocol==='https:'&&!url.username&&!url.password)lines.push('URL:'+url.href);}catch{}}
     for(const attendee of event.attendees||[]){const email=String(attendee.email||'');if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||/[\x00-\x1f\x7f]/.test(email))continue;lines.push('ATTENDEE;CN='+parameter(attendee.name||email)+':mailto:'+email);}

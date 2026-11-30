@@ -2033,6 +2033,19 @@
       "priority": 158,
       "passes": true,
       "notes": "Plano 06-05. Corte com 16 testes, Chromium 1440/390 e revisão independente com 48 testes."
+    },
+    {
+      "id": "PROV-06",
+      "title": "Exportar o período autorizado da agenda PostgreSQL",
+      "description": "Exportar um arquivo iCalendar íntegro com os compromissos visíveis no período selecionado.",
+      "acceptanceCriteria": [
+        "Manter estados, UIDs e limites de tempo de todos os compromissos permitidos.",
+        "Validar sessão, agenda e carteira e impedir download se o acesso mudou.",
+        "Não truncar arquivo e informar períodos vazios ou identificadores incompatíveis."
+      ],
+      "priority": 159,
+      "passes": true,
+      "notes": "Plano 06-06. Corte PostgreSQL com 16 testes, Chromium 1440/390 e revisão independente com 49 testes."
     }
   ]
 }

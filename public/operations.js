@@ -324,21 +324,18 @@ async function eventDetails(event){
   if(context.calendarArchive&&(can('calendar.view')||can('calendar.view_team'))) controls.append(eventCalendarDownload(event,panel,body));
   if(context.calendarArchive&&(!event.archived||!context.meetingArchive)){panel.append(body);panel.showModal();return;}
   if(!event.archived&&can('meetings.transcribe'))body.append(notice('Para capturar uma reunião pelo navegador, autorize o áudio da aba da chamada e o microfone. O CRM transcreve o áudio autorizado e salva o resultado neste encontro e no lead.','video'));const history=el('section',undefined,'ops-transcript-section');history.dataset.archivedMeeting=String(event.archived===true);history.append(el('h3','Transcrições e histórico'));body.append(history);if(!event.archived&&can('meetings.transcribe'))body.append(audioUpload(event,history));panel.append(body);const view={eventId:event.id,target:history};transcriptViews.add(view);panel.addEventListener('close',()=>transcriptViews.delete(view),{once:true});panel.showModal();await renderTranscripts(history,{eventId:event.id});}
-function eventCalendarDownload(event,panel,body){
+function calendarDownloadButton({label,path,filename,panel,feedback}){
   const viewer=window.crmAccess?.user?.()||me;
   const epoch=calendarState.permissionEpoch;
-  const controller=new AbortController();
-  panel.addEventListener('close',()=>controller.abort(),{once:true});
-  const feedback=el('p',undefined,'ops-feedback');
-  feedback.hidden=true;
-  feedback.setAttribute('role','status');
-  body.prepend(feedback);
-  const control=action('Baixar compromisso (.ics)','download',async()=>{
+  const control=action(label,'download',async()=>{
+    const controller=new AbortController();
+    const close=()=>controller.abort();
+    panel.addEventListener('close',close,{once:true});
     setBusy(control,true);
     info(feedback);
     try{
       if(!viewer?.id||!viewer.workspaceId)throw new Error('Entre novamente para baixar o compromisso.');
-      const response=await fetch('/api/calendar-events/'+encodeURIComponent(event.id)+'/export',{
+      const response=await fetch(path,{
         cache:'no-store',credentials:'same-origin',signal:controller.signal,
         headers:{'X-User-Id':viewer.id,'X-Workspace-Id':viewer.workspaceId}
       });
@@ -351,16 +348,27 @@ function eventCalendarDownload(event,panel,body){
       if(controller.signal.aborted||!panel.open||calendarState.permissionEpoch!==epoch)return;
       const url=URL.createObjectURL(blob),link=el('a');
       link.href=url;
-      link.download='compromisso.ics';
+      link.download=filename;
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(error){
       if(!controller.signal.aborted&&panel.open)info(feedback,error.message,true);
-    }finally{setBusy(control,false);}
+    }finally{
+      panel.removeEventListener('close',close);
+      setBusy(control,false);
+    }
   },'ops-secondary');
   return control;
+}
+function eventCalendarDownload(event,panel,body){
+  const feedback=el('p',undefined,'ops-feedback');
+  info(feedback);
+  feedback.setAttribute('role','status');
+  body.prepend(feedback);
+  return calendarDownloadButton({label:'Baixar compromisso (.ics)',
+    path:'/api/calendar-events/'+encodeURIComponent(event.id)+'/export',filename:'compromisso.ics',panel,feedback});
 }
 function joinMeeting(event){const url=safeMeetingUrl(event.meetingUrl);if(!url)return;window.open(url,'_blank','noopener,noreferrer');}
 async function captureMeeting(event){if(!can('meetings.transcribe'))return;try{if(window.startMeetingCapture)await window.startMeetingCapture({event});else if(window.crmJoinMeeting)await window.crmJoinMeeting(event,{transcribe:true});else throw new Error('O recurso de captura não está disponível neste navegador. Use o envio de áudio ou o conector da reunião.');}catch(error){const panel=modal('Não foi possível iniciar a transcrição','Você pode tentar novamente ou enviar o áudio da reunião.');panel.append(notice(error.message));panel.showModal();}}
@@ -470,7 +478,14 @@ async function renderTranscripts(target,query,signal,force=false){
 async function openArchivedCalendars(){
   const panel=modal('Minhas agendas','Consulte agendas próprias e compartilhadas.');
   const body=el('div','Carregando agendas…','ops-dialog-body');
-  panel.append(body);
+  const feedback=el('p',undefined,'ops-feedback');
+  info(feedback);
+  feedback.setAttribute('role','status');
+  const range=calendarRange();
+  const period=el('p','Período da agenda: '+dateOnly(range.from)+' até '+dateOnly(Date.parse(range.to)-1),'ops-muted');
+  const downloads=el('div',undefined,'ops-dialog-body');
+  downloads.append(period,feedback);
+  panel.append(downloads,body);
   panel.showModal();
   let revision=0,signature;
   async function refresh(){
@@ -491,6 +506,13 @@ async function openArchivedCalendars(){
         if(calendar.archived)copy.append(el('small','Importada · consulta'));
         if(!calendar.active)copy.append(el('small','Inativa'));
         card.append(color,copy);
+        if(can('calendar.view')||can('calendar.view_team')){
+          const download=calendarDownloadButton({label:'Baixar período (.ics)',
+            path:'/api/calendars/'+encodeURIComponent(calendar.id)+'/export?'+new URLSearchParams(range),
+            filename:'agenda.ics',panel,feedback});
+          download.setAttribute('aria-label','Baixar período de '+calendar.name+' (.ics)');
+          card.append(download);
+        }
         if(canWriteAgenda()&&calendar.writable)card.append(button('Configurar',()=>{panel.close();void calendarEditor(calendar);},'ops-secondary'));
         body.append(card);
       }

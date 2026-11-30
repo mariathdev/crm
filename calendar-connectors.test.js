@@ -36,6 +36,15 @@ test('iCalendar preserves tentative status, literal backslashes and UTC years be
  assert.deepEqual(events,[{attendees:[],timezone:'America/Sao_Paulo',...event}]);
 });
 
+test('strict period export refuses a stored UID colliding with a generated UID',()=>{
+ const base={start:'2027-01-01T00:00:00.000Z',end:'2027-01-01T01:00:00.000Z'};
+ const events=[{...base,id:'native',title:'Primeiro'},{...base,icsUid:'native@followleadz-crm',title:'Segundo'}];
+ assert.throws(()=>eventsToIcs(events,{requirePortableUids:true}),{status:409,code:'duplicate_ics_uid'});
+ assert.throws(()=>eventsToIcs([{...base,title:'UID longo',icsUid:'a'.repeat(301)}],{requirePortableUids:true}),
+  {status:422,code:'invalid_ics_uid'});
+ assert.equal(parseIcs(eventsToIcs(events)).events.length,2);
+});
+
 test('iCalendar rejects normalized invalid dates and nonexistent DST times with one clear skipped event',()=>{
  const wrapper=value=>'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:bad\r\nSUMMARY:Invalid\r\n'+value+'\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
  const invalid=parseIcs(wrapper('DTSTART:20300231T120000Z\r\nDTEND:20300303T130000Z'));assert.equal(invalid.events.length,0);assert.equal(invalid.skipped,1);assert.match(invalid.errors[0],/inválida/);

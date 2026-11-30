@@ -458,6 +458,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
       if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path)
+        || /^\/api\/calendars\/[^/]{1,6144}\/export$/.test(path)
         || /^\/api\/calendar-events(?:\/[^/]{1,6144}(?:\/export)?)?$/.test(path))) return;
       if (method === 'POST' && path === '/api/calendars') return;
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendars\/[a-f0-9-]{36}$/.test(path)) return;
@@ -1135,6 +1136,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (writable.some(calendar => ids.has(calendar.id))) throw new RequestError(409, 'Os registros de agenda precisam ser conciliados.');
             return writable.concat(historical).sort((a,b) => a.name.localeCompare(b.name,'pt-BR') || a.id.localeCompare(b.id));
           });
+        },
+        readCalendarPeriodExport(calendarId, { from, to }, requireViewer) {
+          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+            const member = await requireViewer(tx);
+            const rights = calendarEventRights(tx, member);
+            const local = await rights.readCalendar(calendarId);
+            const archived = (await calendarArchive.listCalendarsInTransaction(tx, workspaceId, member)).find(item => item.id === calendarId);
+            if (local && archived) throw new RequestError(409, 'Os registros de agenda precisam ser conciliados.');
+            const calendar = local ?? archived;
+            if (!calendar) throw new RequestError(404, 'Agenda indisponível para este acesso.');
+            const query = { calendarId, from, to };
+            const events = local ? await calendarEvents.listInTransaction(tx, workspaceId, query, rights)
+              : await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid:true });
+            if (events.length > 500) throw new RequestError(422, 'O período tem mais de 500 compromissos visíveis. Escolha um período menor.');
+            return { name:calendar.name, events };
+          }, { readOnlySnapshot:true });
         },
         mutateCalendar(command, requireActor) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {

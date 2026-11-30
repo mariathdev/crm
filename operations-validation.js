@@ -21,7 +21,9 @@ export function operationInstant(value, label = 'Data') {
     throw new OperationsError(400, `${label}: informe uma data e hora com fuso.`);
   }
   const [year, month, day, hours, minutes, seconds] = parts.slice(1, 7).map(item => Number(item || 0));
-  const date = new Date(Date.UTC(year, month - 1, day, hours, minutes, seconds));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hours, minutes, seconds);
   if (date.getUTCFullYear() !== year || date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day
     || date.getUTCHours() !== hours || date.getUTCMinutes() !== minutes || date.getUTCSeconds() !== seconds) {
     throw new OperationsError(400, `${label}: informe uma data e hora válidas.`);
