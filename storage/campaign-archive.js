@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { applyImportBatchInTransaction, deterministicImportBatchId } from './import-batches.js';
 import { withWorkspaceTransaction } from './postgres.js';
 import { withBatchRecordEncryption, withPinnedImportKey } from './record-encryption.js';
+import { createCampaignArchiveAudience } from './campaign-archive-audience.js';
 
 const domain = 'campanhas-historicas';
 const batchFor = workspaceId => deterministicImportBatchId([domain, workspaceId, 1]);
@@ -41,7 +42,7 @@ function withManifestKey(keyProvider, workspaceId, batchId, stored, operation) {
     ['follow-leadz.crm.campaign-archive-manifest', 1, workspaceId, batchId], operation);
 }
 
-async function verifyArchive(tx, encryption, workspaceId, batchId, expected, authenticate) {
+async function verifyArchive(tx, encryption, workspaceId, batchId, expected, authenticate, audience) {
   const manifest = createHash('sha256');
   let after = { campaignId: '0', scheduleId: '0' };
   let count = 0;
@@ -58,29 +59,35 @@ async function verifyArchive(tx, encryption, workspaceId, batchId, expected, aut
       if (row.batchId !== batchId) throw mismatch();
       const record = await encryption.open(context(workspaceId, row), row);
       digestRow(manifest, authenticate, row, record);
+      await audience?.take(row, record);
       count += 1;
     }
     if (rows.length < 100) break;
     after = rows.at(-1);
   }
   if (count !== expected.record_count || !manifest.digest().equals(expected.manifest_sha256)) throw mismatch();
+  await audience?.finish();
   return { records: count, manifest: expected.manifest_sha256.toString('hex') };
 }
 
 export function createCampaignArchive({ pool, keyProvider }) {
+  const audiences = createCampaignArchiveAudience(keyProvider);
   return {
-    verify(workspaceId) {
+    list: audiences.list,
+    verify(workspaceId, expected) {
       const batchId = batchFor(workspaceId);
       return withBatchRecordEncryption(keyProvider, encryption => withWorkspaceTransaction(pool, workspaceId, async tx => {
         const accepted = await readAccepted(tx, workspaceId, batchId);
+        if (expected && (accepted?.record_count !== expected.records
+          || accepted?.manifest_sha256.toString('hex') !== expected.manifest)) throw mismatch();
         if (!accepted) {
           const { rowCount } = await tx.query(`SELECT 1 FROM crm.campaign_archive_pins WHERE workspace_id=$1 LIMIT 1`, [workspaceId]);
           if (rowCount) throw mismatch();
           return { records: 0, manifest: null };
         }
         return withManifestKey(keyProvider, workspaceId, batchId, accepted, ({ digest }) =>
-          verifyArchive(tx, encryption, workspaceId, batchId, accepted, digest));
-      }, { readOnlySnapshot: true }));
+          verifyArchive(tx, encryption, workspaceId, batchId, accepted, digest, expected && audiences.collector(tx, workspaceId)));
+      }, { readOnlySnapshot: !expected }));
     },
     async importSnapshot(workspaceId, snapshot, verifyContact) {
       const batchId = batchFor(workspaceId);
@@ -117,7 +124,8 @@ export function createCampaignArchive({ pool, keyProvider }) {
             return inserted;
           });
           const proof = await verifyArchive(tx, encryption, workspaceId, batchId,
-            { record_count: campaigns + steps, manifest_sha256: Buffer.from(manifestSha256, 'hex') }, digest);
+            { record_count: campaigns + steps, manifest_sha256: Buffer.from(manifestSha256, 'hex') }, digest,
+            audiences.collector(tx, workspaceId));
           return { campaigns, steps, replayed: batch.replayed, ...proof };
         });
       }));

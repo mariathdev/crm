@@ -869,3 +869,11 @@ SELECT NOT EXISTS (
   \ir 107-webauthn-vps-validation.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (107, 'webauthn-vps-validation');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 108
+) AS apply_108 \gset
+\if :apply_108
+  \ir 108-campaign-archive-audiences.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (108, 'campaign-archive-audiences');
+\endif

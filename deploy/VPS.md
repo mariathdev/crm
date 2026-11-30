@@ -123,6 +123,8 @@ node server.js --verify-demo-campaign-archive --campaign-archive-proof=/evidenci
 
 Se o verificador recusar a prova, mantenha o destino isolado e recupere a cópia que corresponda ao inventário e às chaves históricas. [Plano de migração](../.planning/phases/04-migracao/04-94-PLAN.md)
 
+Depois de aplicar a migração 108, use a opção `--materialize-campaign-audiences` no mesmo comando para disponibilizar os resumos de arquivos importados anteriormente. A opção exige a igualdade com a prova guardada fora do banco. As importações novas geram a projeção na própria transação.
+
 ### Transporte TLS do banco
 
 O perfil de ensaio aceita `CRM_REQUIRE_POSTGRES_TLS=1`. Forneça um hostname DNS que corresponda ao certificado do PostgreSQL e o caminho absoluto `tls.caFile` no arquivo privado de configuração do escritor. Monte o PEM da autoridade em modo somente leitura para a aplicação. Guarde a chave privada do servidor sob a identidade do PostgreSQL, em arquivo `0600`. Configure `ssl` no PostgreSQL e use entradas `hostssl` com SCRAM e recusa de transporte claro no `pg_hba.conf`. A rede do banco continua interna.

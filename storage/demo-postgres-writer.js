@@ -169,6 +169,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.operation_campaign_dispatches LIMIT 0');
     await holder.query('SELECT 1 FROM crm.campaign_archives LIMIT 0');
     await holder.query('SELECT 1 FROM crm.campaign_archive_steps LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.campaign_archive_audiences LIMIT 0');
     await holder.query('SELECT 1 FROM crm.campaign_archive_pins LIMIT 0');
     await holder.query('SELECT campaign_intent_id FROM crm.messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
@@ -1512,7 +1513,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return withCampaignAccess(assertMember, async (tx, member, readContact) => {
             const result = [];
             for (const item of await campaigns.list(tx, workspaceId, readContact)) result.push(await campaignDispatch.summary(tx, workspaceId, item));
-            return result;
+            return [...result, ...await campaignArchive.list(tx, workspaceId, readContact)];
           });
         },
         readCampaignDraft(id, assertMember) {

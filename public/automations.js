@@ -20,7 +20,7 @@ let campaignDraftMode = false;
 const activationAttempts = new Map();
 const campaignStatusLabels = {
   draft: 'Rascunho', active: 'Em andamento', finished: 'Concluída', cancelled: 'Cancelada',
-  paused: 'Pausada após restauro', uncertain: 'Envio sem confirmação', expired: 'Janela encerrada'
+  paused: 'Pausada após restauro', uncertain: 'Envio sem confirmação', expired: 'Janela encerrada', archived: 'Arquivada'
 };
 let configurationLoaded = false;
 let sessionDraft;
@@ -764,10 +764,11 @@ async function renderCampaigns(listing, epoch = campaignEpoch) {
     if (result.native || result.draftOnly) {
       const size = item.status === 'draft' ? `${item.total} destinatários` : `${item.sent}/${item.total} enviados`;
       row.append(el('span', `${item.title} · ${size} · ${campaignStatusLabels[item.status] || item.status}`
-        + (item.remaining ? ` · ${item.remaining} na fila` : '')
+        + (item.status === 'archived' ? ` · ${item.channel === 'demo' ? 'Demonstração' : 'WhatsApp'}` : '')
+        + (item.remaining ? ` · ${item.remaining} ${item.status === 'archived' ? 'em espera na origem' : 'na fila'}` : '')
         + (item.blocked ? ` · ${item.blocked} bloqueados` : '')
         + (item.uncertain && item.status !== 'uncertain' ? ` · ${item.uncertain} sem confirmação` : '')));
-      row.append(button('Abrir detalhes', () => openCampaignDetail(item, epoch)));
+      if (item.status !== 'archived') row.append(button('Abrir detalhes', () => openCampaignDetail(item, epoch)));
       if (result.canManage && result.canActivate && item.status === 'draft') row.append(button('Ativar demonstração', async event => {
         if (!confirm('Ativar o envio sintético apenas para os destinatários autorizados deste rascunho?')) return;
         const control = event.currentTarget;

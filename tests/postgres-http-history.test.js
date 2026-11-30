@@ -4167,11 +4167,27 @@ async function exerciseNativeCampaigns(api, pool, password, peer) {
   assert.equal(stopped.status, 201, stopped.body);
   assert.equal(JSON.parse((await api('/api/leads/' + suppressed, undefined, owner.cookie)).body).lead.optedOut, true);
   const resource = '/api/campaigns';
+  const archived = response => JSON.parse(response.body).campaigns.filter(item => item.status === 'archived');
+  assert.deepEqual(archived(await api(resource, undefined, owner.cookie)).map(item => [item.title, item.total, item.remaining]),
+    [['Campanha histórica protegida 105 0', 2, 2]]);
+  assert.deepEqual(archived(await api(resource, undefined, otherCompany.cookie)).map(item => item.title), ['Campanha histórica protegida 105 1']);
   const title = 'Rascunho sintético protegido 103', body = 'Mensagem privada de campanha 103.';
   const input = { title, body, leads: [two, one], interval: 60, duration: 3600, consent: true, acceptRisk: true };
   const command = randomUUID();
   const create = (change, cookie = owner.cookie, key = randomUUID()) => api(resource, { ...input, ...change }, cookie, { 'Idempotency-Key': key });
   assert.equal((await api(resource, undefined, unrelated.cookie)).status, 403);
+  const deniedMember = JSON.parse(unrelated.body).user;
+  const grantedCampaigns = await api('/api/team/' + deniedMember.id, { permissions: ['leads.view', 'campaigns.view'] },
+    owner.cookie, {}, 'PATCH');
+  assert.equal(grantedCampaigns.status, 200, grantedCampaigns.body);
+  try {
+    const restrictedCampaigns = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+    assert.equal((await api('/api/leads/2', undefined, restrictedCampaigns.cookie)).status, 404);
+    assert.deepEqual(archived(await api(resource, undefined, restrictedCampaigns.cookie)), []);
+  } finally {
+    const restored = await api('/api/team/' + deniedMember.id, { permissions: deniedMember.permissions }, owner.cookie, {}, 'PATCH');
+    assert.equal(restored.status, 200, restored.body);
+  }
   assert.equal((await create({}, limited.cookie)).status, 403);
   assert.equal((await create({ leads: [one, suppressed] })).status, 403);
   assert.equal((await create({ leads: [one, Number.MAX_SAFE_INTEGER] })).status, 403);
@@ -4203,7 +4219,7 @@ async function exerciseNativeCampaigns(api, pool, password, peer) {
   assert.deepEqual(result.contacts.map(lead => lead.name), ['Público sintético 1', 'Público sintético 2']);
   assert.equal((await api(item, undefined, limited.cookie)).status, 404);
   assert.equal((await api(item, undefined, otherCompany.cookie)).status, 404);
-  assert.deepEqual(JSON.parse((await api(resource, undefined, otherCompany.cookie)).body).campaigns, []);
+  assert.deepEqual(JSON.parse((await api(resource, undefined, otherCompany.cookie)).body).campaigns.filter(item => item.status !== 'archived'), []);
   assert.equal((await api(item, undefined, limited.cookie, {}, 'DELETE')).status, 404);
   const ownContact = await api('/api/demo/inbound', { name: 'Contato da carteira limitada',
     address: 'campanha-carteira-limitada-103', body: 'Entrada da carteira.' }, limited.cookie);
@@ -4401,7 +4417,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     assert.equal(missingEvidence.code, 1);
     assert.match(missingEvidence.stderr, /CAMPAIGN_ARCHIVE_EVIDENCE_MISMATCH/);
     const campaignArchive = await runConfiguredRollback(directory,
-      ['--verify-demo-campaign-archive', '--campaign-archive-proof=' + campaignArchiveProofFile], origin);
+      ['--verify-demo-campaign-archive', '--campaign-archive-proof=' + campaignArchiveProofFile, '--materialize-campaign-audiences'], origin);
     assert.equal(campaignArchive.code, 0, campaignArchive.stderr);
     const { proof, ...counts } = JSON.parse(campaignArchive.stdout);
     assert.deepEqual(counts, { workspaces: workspaces.length + 1, verified: 6 });
@@ -4445,6 +4461,10 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const restoredCampaignDraft = await api(campaignProof.path, undefined, signed.cookie, headers);
       assert.equal(restoredCampaignDraft.status, 200);
       assert.deepEqual(JSON.parse(restoredCampaignDraft.body).campaign, campaignProof.detail);
+      const archivedCampaigns = await api('/api/campaigns', undefined, signed.cookie, headers);
+      assert.equal(archivedCampaigns.status, 200);
+      assert.deepEqual(JSON.parse(archivedCampaigns.body).campaigns.filter(item => item.status === 'archived').map(item => item.title),
+        ['Campanha histórica protegida 105 0']);
       const restoredDispatch = await api(campaignDispatchProof.path, undefined, signed.cookie, headers);
       assert.equal(restoredDispatch.status, 200);
       assert.deepEqual(JSON.parse(restoredDispatch.body).campaign, { ...campaignDispatchProof.active, status: 'paused' });

@@ -2202,6 +2202,19 @@
       "priority": 171,
       "passes": true,
       "notes": "Plano 08-06. Revisão 551cd64, PostgreSQL 18.7 no esquema 107. CI 46396102405 com 12 verificações. Ativo em crm.followleadz.com.br para homologação sintética."
+    },
+    {
+      "id": "QA-20",
+      "title": "Consultar as campanhas históricas pela carteira atual",
+      "description": "Exibir resultado, canal e espera com audiência autenticada no PostgreSQL.",
+      "acceptanceCriteria": [
+        "Abrir o resumo somente quando todos os contatos permanecem na carteira do operador.",
+        "Recusar uma projeção divergente ou uma cópia sem o vínculo autenticado.",
+        "Distinguir espera de envio inconclusivo e manter a consulta em desktop e celular."
+      ],
+      "priority": 172,
+      "passes": true,
+      "notes": "Plano 05-20. PostgreSQL 108, 16 testes de corte e restauração, Chromium 1440/390 e 24 regressões independentes com sete sondagens."
     }
   ]
 }

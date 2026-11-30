@@ -84,6 +84,8 @@ const prepareDemoRecovery = process.argv.includes('--prepare-demo-auth-recovery'
 const prepareRestoredAuth = process.argv.includes('--prepare-restored-auth');
 const importDemoCampaigns = process.argv.includes('--import-demo-campaigns');
 const verifyDemoCampaigns = process.argv.includes('--verify-demo-campaign-archive');
+const prepareCampaignAudiences = process.argv.includes('--materialize-campaign-audiences');
+if (prepareCampaignAudiences && !verifyDemoCampaigns) throw campaignArchiveManifestError();
 const provisionVpsValidation = process.argv.includes('--provision-vps-validation');
 const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery,
   prepareRestoredAuth, importDemoCampaigns, verifyDemoCampaigns, provisionVpsValidation].filter(Boolean).length;
@@ -157,6 +159,9 @@ if(demoOperations) {
       if (!Array.isArray(proofFile.proof) || proofFile.proof.some(item => typeof item?.id !== 'string')
         || !isDeepStrictEqual(ordered(proofFile.proof), ordered(report.proof))) {
         throw campaignArchiveManifestError();
+      }
+      if (prepareCampaignAudiences) {
+        for (const witness of report.proof) await demoWriter.verifyCampaignArchive(witness.id, witness);
       }
     }
     else if (indexDemoMedia) {

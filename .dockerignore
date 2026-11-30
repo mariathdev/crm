@@ -188,6 +188,7 @@
 !storage/operation-campaigns.js
 !storage/operation-campaign-dispatch.js
 !storage/campaign-archive.js
+!storage/campaign-archive-audience.js
 !storage/legacy-campaign-source.js
 !storage/operation-company-profile.js
 !storage/operation-pipeline-routing.js
