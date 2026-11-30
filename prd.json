@@ -1301,7 +1301,7 @@
       ],
       "priority": 100,
       "passes": false,
-      "notes": "Planos 04-75 e 04-95. O escritor de demonstração passou as jornadas migradas com abertura SQLite bloqueada. O retorno da publicação deve preservar as escritas no PostgreSQL. A história permanece aberta para as demais filas, a troca do destino e o corte de homologação."
+      "notes": "Planos 04-75, 04-95 e 08-06. O escritor PostgreSQL passou com abertura SQLite bloqueada. O retorno em outro banco e o corte sintético na VPS foram verificados. O aceite mantém as demais filas e a homologação dos efeitos reais pendentes."
     },
     {
       "id": "QA-01",
@@ -2189,6 +2189,19 @@
       "priority": 170,
       "passes": true,
       "notes": "Plano 07-18. Ensaio PostgreSQL real por TLS, cinco recusas e revisão independente. O volume da VPS permanece isolado até a promoção."
+    },
+    {
+      "id": "REL-07",
+      "title": "Publicar a homologação PostgreSQL no domínio da VPS",
+      "description": "Promover a revisão conferida com volume dedicado, TLS PostgreSQL e WebAuthn canônico.",
+      "acceptanceCriteria": [
+        "Conferir CI, SHA-256 da distribuição, ID real da imagem e cópia anterior ao corte.",
+        "Confirmar a porta privada do banco, prontidão, autenticação de borda e WebAuthn na origem pública.",
+        "Preservar o volume anterior e a disponibilidade do site principal."
+      ],
+      "priority": 171,
+      "passes": true,
+      "notes": "Plano 08-06. Revisão 551cd64, PostgreSQL 18.7 no esquema 107. CI 46396102405 com 12 verificações. Ativo em crm.followleadz.com.br para homologação sintética."
     }
   ]
 }

@@ -1,14 +1,14 @@
 # Homologação do CRM na VPS
 
-A publicação de 28 de novembro de 2026 usa a versão `a44cb2470418046cedef552ff597048c928edad3`. O aplicativo e o Caddy rodam no projeto Docker Compose `followleadz-crm-vps`, em `/opt/followleadz-crm`. O projeto usa um volume exclusivo e a rede externa do conector Cloudflare da VPS. O Caddy escuta na rede do túnel e o Node escuta em loopback no mesmo namespace. O Compose não publica portas no host. [Compose da VPS](vps.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A homologação publicada usa a revisão `551cd6493d6ac12e926f0383af195f1d6877dbc0`, PostgreSQL 18.7 e esquema 107. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-O manifesto atualizado exige PostgreSQL e usa a sonda do banco no Compose. A versão publicada de 28 de novembro permanece até o aceite do escritor com a origem HTTPS da VPS. Aplicar o manifesto novo antes desse aceite encerraria o app no teste inicial de configuração. O escritor atual da prévia atende o ambiente sintético. [Corte integrado](../.planning/phases/04-migracao/04-75-PLAN.md)
+A imagem executada é `sha256:77f66344b9712d7f10d7b799018f42fddd025006370c0a15a643144fdd5917db`. O CI aprovou as 12 verificações da revisão e o SHA-256 da distribuição foi conferido nas duas máquinas. A publicação confirmou HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, inscrição WebAuthn no domínio e prontidão privada 204. A origem anterior tinha apenas o titular sintético sem senha ou chave e zero registros de CRM. Seu volume foi preservado. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46396102405/attempts/1) · [Promoção](../.planning/phases/08-lancamento/08-06-SUMMARY.md)
 
 ## Primeiro acesso
 
-O usuário do desafio do Caddy é `validacao`. Na estação Windows que provisionou a VPS, a senha está no arquivo `CRM VPS acesso.dpapi.txt` em `%LOCALAPPDATA%\FollowLeadz\Credenciais`. O e-mail inicial da homologação é `proprietario@example.test`. O link de configuração, guardado separadamente em `CRM VPS primeiro acesso.dpapi.txt`, vale 30 minutos a partir da emissão e é de uso único. O operador define a senha do aplicativo e cadastra seu próprio autenticador WebAuthn.
+O usuário do desafio do Caddy é `validacao`. A senha da borda está em `CRM VPS acesso.dpapi.txt` e a senha inicial de `proprietario@example.test` está em `CRM PostgreSQL VPS primeiro acesso.dpapi.txt`. Os arquivos ficam em `%LOCALAPPDATA%\FollowLeadz\Credenciais` no perfil Windows do operador. Abra a página de login, informe as duas credenciais na ordem solicitada e cadastre seu autenticador WebAuthn. [Login do CRM](https://crm.followleadz.com.br/login)
 
 Para recuperar a senha do gateway no PowerShell do mesmo usuário do Windows, use:
 
@@ -18,20 +18,19 @@ $crmSenhaProtegida = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'C
 ([pscredential]::new('validacao', $crmSenhaProtegida)).GetNetworkCredential().Password
 ```
 
-Para abrir o primeiro acesso pelo arquivo protegido, use o mesmo PowerShell:
+Para ler a credencial inicial do titular no perfil que a recebeu, use o mesmo PowerShell:
 
 ```powershell
 $crmCredenciais = Join-Path $env:LOCALAPPDATA 'FollowLeadz\Credenciais'
-$crmLinkProtegido = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM VPS primeiro acesso.dpapi.txt') | ConvertTo-SecureString
-$crmLink = ([pscredential]::new('validacao', $crmLinkProtegido)).GetNetworkCredential().Password
-if ($crmLink -cmatch '^https://crm\.followleadz\.com\.br/login#setup=[A-Za-z0-9_-]{43}$') {
-    Start-Process -FilePath explorer.exe -ArgumentList $crmLink
-}
+$crmSenhaInicial = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM PostgreSQL VPS primeiro acesso.dpapi.txt') | ConvertTo-SecureString
+([pscredential]::new('proprietario@example.test', $crmSenhaInicial)).GetNetworkCredential().Password
 ```
 
-Se o primeiro acesso vencer antes da inscrição, reinicie `app` e `gateway` no Compose da VPS e recupere o novo `setup-private/first-access.txt` do volume com um canal administrativo. Proteja a cópia na estação e confira o prazo novamente. O primeiro acesso é apagado do volume após o uso ou a expiração. Para uma conta já inicializada, siga o procedimento de recuperação documentado no README e a política de WebAuthn.
+O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chave na sessão dele. Após a inscrição, siga o procedimento de recuperação documentado no README e a política WebAuthn para trocar a senha.
 
 ## Atualização e reversão
+
+A configuração privada da publicação atual está em `/opt/followleadz-crm/pg-validation/release-551cd64.env`. Use os dois arquivos Compose da aplicação para operar essa distribuição. O banco e a custódia continuam na composição própria.
 
 Envie uma revisão específica do repositório privado. Gere o pacote com `git --no-replace-objects -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. Na estação do operador, use o verificador revisado e o GitHub CLI com leitura de Actions no repositório privado. Execute `python3 deploy/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar --verify-ci-run <id-da-execução> --trusted-ci-sha256 <hash-do-workflow-aprovado>` e preserve o manifesto. Obtenha o hash de `.github/workflows/ci.yml` do registro de revisão de lançamento independente. Calcule-o sobre o blob Git aprovado para evitar diferenças de quebra de linha do checkout. O campo `ci` identifica o workflow, a tentativa concluída e as etapas obrigatórias da execução na branch `main`.
 
