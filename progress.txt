@@ -955,3 +955,6 @@ O encaminhador preservou MIME e BCC temporário no ensaio PHP Linux sem rede. On
 
 2026-11-30 | Fase 7 em paralelo | OPS-13 aceito
 A prévia PostgreSQL isolada na porta 4237 atendeu 480 requisições da empresa principal e 60 da secundária em 13,526 s, sem erros. Os quadros mantiveram a carteira certa durante a carga. As assinaturas SSE reagiram só à própria escrita de controle e uma tentativa de trocar a empresa por cabeçalho recebeu 409. A sonda original de uma empresa também passou. O volume contratado continua no aceite da fase 7. Próxima ação. Relacionar a revisão do candidato à execução e às etapas do CI.
+
+2026-11-30 | Fase 8 em paralelo | REL-05 aceito
+O manifesto conferiu o TAR da revisão 5be5869 e as oito etapas da execução privada 46343895753. O verificador exige o hash do workflow revisado, rejeitou tentativas pendente, cancelada e de outro commit e ignorou a referência Git que substituía o objeto do commit. O TAR incorreto falhou. A revisão independente conferiu 20 casos. A promoção e os aceites externos continuam pendentes. Próxima ação. Indexar a forma canônica dos contatos históricos no PostgreSQL.

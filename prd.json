@@ -1669,6 +1669,19 @@
       "priority": 130,
       "passes": true,
       "notes": "Plano 07-10. 540 operações em 13,526 s e zero erros. Os limites comerciais de volume continuam pendentes."
+    },
+    {
+      "id": "REL-05",
+      "title": "Vincular a aprovação do CI ao manifesto de lançamento",
+      "description": "Verificar a tentativa da revisão no GitHub privado e a identidade do workflow aprovado.",
+      "acceptanceCriteria": [
+        "Combinar verificação do TAR com commit, workflow, tentativa, job e etapas aprovadas.",
+        "Recusar CI pendente, cancelado, de outro SHA ou de workflow divergente.",
+        "Gerar o pacote Git sem referências locais de substituição de objeto."
+      ],
+      "priority": 131,
+      "passes": true,
+      "notes": "Plano 08-04. Oito etapas verificadas em uma tentativa real. A revisão independente passou 20 verificações sintéticas."
     }
   ]
 }
