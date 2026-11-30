@@ -28,6 +28,14 @@ test('iCalendar export preserves imported UIDs and folds UTF8 text without data 
  const content=eventsToIcs([event],{now:()=>Date.parse('2030-01-01T00:00:00Z')});for(const line of content.split('\r\n'))assert.ok(Buffer.byteLength(line)<=75);const parsed=parseIcs(content);assert.equal(parsed.events[0].title,event.title);assert.equal(parsed.events[0].description,event.description);assert.equal(parsed.events[0].icsUid,event.icsUid);assert.equal(parseIcs(eventsToIcs(parsed.events)).events[0].icsUid,event.icsUid);
 });
 
+test('iCalendar preserves tentative status, literal backslashes and UTC years before 0100',()=>{
+ const event={icsUid:'path\\name@example.test',title:'Tarefa C:\\notes',
+  description:'Linha literal\\n e quebra\nreal',status:'tentative',start:'0005-01-02T03:04:05.000Z',end:'0005-01-02T03:04:06.000Z'};
+ const {events,errors}=parseIcs(eventsToIcs([event]));
+ assert.deepEqual(errors,[]);
+ assert.deepEqual(events,[{attendees:[],timezone:'America/Sao_Paulo',...event}]);
+});
+
 test('iCalendar rejects normalized invalid dates and nonexistent DST times with one clear skipped event',()=>{
  const wrapper=value=>'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:bad\r\nSUMMARY:Invalid\r\n'+value+'\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
  const invalid=parseIcs(wrapper('DTSTART:20300231T120000Z\r\nDTEND:20300303T130000Z'));assert.equal(invalid.events.length,0);assert.equal(invalid.skipped,1);assert.match(invalid.errors[0],/inválida/);

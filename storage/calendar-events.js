@@ -196,7 +196,7 @@ function readableMeetingUrl(value) {
   return '';
 }
 
-function publicEvent(data, calendar) {
+function publicEvent(data, calendar, includeIcsUid) {
   const { id, calendarId, ownerUserId, linkedLeadId, start, end, timezone, status, syncStatus, createdAt, updatedAt, payload } = data;
   const text = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
   const attendees = Array.isArray(payload.attendees) ? payload.attendees.slice(0, 50).flatMap(attendee =>
@@ -204,7 +204,8 @@ function publicEvent(data, calendar) {
   return { id, calendarId, ownerUserId, leadId: linkedLeadId, start, end, timezone: timezone ?? calendar.timezone,
     status, syncStatus, createdAt, updatedAt, title: text(payload.title, 200) || 'Compromisso arquivado',
     description: text(payload.description, 10000), location: text(payload.location, 500), attendees,
-    meetingUrl: readableMeetingUrl(text(payload.meetingUrl, 2048)), archived: true };
+    meetingUrl: readableMeetingUrl(text(payload.meetingUrl, 2048)), archived: true,
+    ...(includeIcsUid && typeof payload.icsUid === 'string' && { icsUid:payload.icsUid }) };
 }
 
 /** Offline persistence for appointments, with immutable paused synchronization. */
@@ -295,7 +296,7 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       eventsPlanSha256: legacyCalendarEventsPlanSha256(calendarPlanSha256) });
   }
 
-  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead, requestedOrdinals = null) {
+  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead, requestedOrdinals = null, includeIcsUid = false) {
     const references = new Map([...directoryEntries].filter(([, calendar]) => !filters.calendarId || calendar.id === filters.calendarId));
     if (!references.size) return new Map();
     const stored = await readPin(tx, scope);
@@ -337,7 +338,7 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
           for (const data of events) {
             if (data.leadIssue || (data.linkedLeadId && !leadAccess.get(data.linkedLeadId))) continue;
             if (filters.id && data.id !== filters.id) throw mismatch();
-            result.set(String(data.ordinal), publicEvent(data, references.get(data.calendarOrdinal)));
+            result.set(String(data.ordinal), publicEvent(data, references.get(data.calendarOrdinal), includeIcsUid));
           }
         }
       });
@@ -351,12 +352,12 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       const scope = await archivedScope(tx, workspaceId);
       return scope ? [...(await directory.listInTransaction(tx, scope, member)).values()] : [];
     },
-    async readArchivedInTransaction(tx, workspaceId, member, input, canReadLead) {
+    async readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, { includeIcsUid = false } = {}) {
       const filters = readFilters(input);
       if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
       const scope = await archivedScope(tx, workspaceId);
       if (!scope) return [];
-      const events = await readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead);
+      const events = await readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead, null, includeIcsUid);
       return [...events.values()];
     },
     async readArchiveReferences(tx, selection, member, { eventId = null, ordinals = null }, canReadLead) {

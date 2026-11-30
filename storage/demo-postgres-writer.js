@@ -457,7 +457,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method==='POST' && /^\/api\/email\/messages\/[a-f0-9-]{36}\/create-lead$/.test(path)) return;
       if (method === 'GET' && /^\/api\/tasks(?:\/[a-f0-9-]{36})?$/.test(path)) return;
       if (method === 'GET' && path === '/api/task-alerts') return;
-      if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path) || /^\/api\/calendar-events(?:\/[^/]{1,6144})?$/.test(path))) return;
+      if (method === 'GET' && (/^\/api\/calendars(?:\/[a-f0-9-]{36}(?:\/availability)?)?$/.test(path)
+        || /^\/api\/calendar-events(?:\/[^/]{1,6144}(?:\/export)?)?$/.test(path))) return;
       if (method === 'POST' && path === '/api/calendars') return;
       if (['PUT','PATCH','DELETE'].includes(method) && /^\/api\/calendars\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'POST' && path === '/api/calendar-events') return;
@@ -1105,7 +1106,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return meetingArchive.readArchiveInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member));
           });
         },
-        readCalendarArchive(query, requireViewer) {
+        readCalendarArchive(query, requireViewer, { includeIcsUid = false } = {}) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
             if (!query) return calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
@@ -1114,7 +1115,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights);
               if (event) return [event];
             }
-            const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead);
+            const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid });
             if (query.id) return historical;
             const native = await calendarEvents.listInTransaction(tx, workspaceId, query, rights);
             return native.concat(historical).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start)||a.id.localeCompare(b.id)).slice(0,1000);

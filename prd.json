@@ -2020,6 +2020,19 @@
       "priority": 157,
       "passes": true,
       "notes": "Plano 05-19. Seis provas PostgreSQL com restauro, Chromium com projeção da fixture em duas larguras e revisão independente."
+    },
+    {
+      "id": "PROV-05",
+      "title": "Homologar o download iCalendar de compromissos PostgreSQL",
+      "description": "Baixar a ficha autorizada no formato interoperável de agenda, mantendo a identidade do compromisso.",
+      "acceptanceCriteria": [
+        "Preservar UID histórico ou estável nativo, horários UTC, participantes e cancelamento.",
+        "Recusar exportação fora da empresa ou da carteira do contato e evitar cache dos bytes.",
+        "Baixar pelo teclado, conferir Unicode e ler o arquivo no importador local."
+      ],
+      "priority": 158,
+      "passes": true,
+      "notes": "Plano 06-05. Corte com 16 testes, Chromium 1440/390 e revisão independente com 48 testes."
     }
   ]
 }

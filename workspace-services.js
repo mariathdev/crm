@@ -5,6 +5,7 @@ import { RequestError,json,readJson as readRequestJson } from './server-utils.js
 import { serviceActor,requireCapability,requireServiceLead,visibleLinkedRecord,canReadMailbox,safeMailbox,canReadCalendar,canEditCalendar,safeCalendar,canReadTask,canEditTask } from './workspace-service-access.js';
 import { prepareCompanyFile } from './storage/company-file-uploads.js';
 import { routingFields } from './pipeline-routing.js';
+import { eventsToIcs } from './calendar-connectors.js';
 
 const uuid='([a-f0-9-]{36})';
 const match=(path,pattern)=>new RegExp('^'+pattern+'$').exec(path);
@@ -418,7 +419,8 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    return respond({calendar},creating?201:200);
   }
  }
- const calendarArchiveRoute=match(path,'/api/calendar-events(?:/([^/]{1,6144}))?');
+ const calendarExportRoute=match(path,'/api/calendar-events/([^/]{1,6144})/export');
+ const calendarArchiveRoute=calendarExportRoute??match(path,'/api/calendar-events(?:/([^/]{1,6144}))?');
  if(runtime.readCalendarArchive&&method==='GET'&&(path==='/api/calendars'||calendarArchiveRoute)){
   const version=runtime.leadAccessVersion();
   const calendarVersion=runtime.calendarAccessVersion?.();
@@ -430,13 +432,25 @@ export async function handleWorkspaceServices({runtime,user,path,method,params,r
    const member=await currentMember(request,tx);
    enforceRoutePermissions({user:member,path,method,params});
    return member;
-  });
+  },{includeIcsUid:Boolean(calendarExportRoute)});
   await currentMember();
   runtime.assertLeadAccessVersion(version);
   runtime.assertCalendarAccessVersion?.(calendarVersion);
   if(!calendarArchiveRoute)return respond({calendars:values,archiveOnly:true});
   if(!id)return respond({events:values,archiveOnly:!runtime.mutateCalendarEvent});
   if(!values.length)unavailable();
+  if(calendarExportRoute){
+   const event=values[0];
+   const start=new Date(event.start);
+   const end=new Date(Math.ceil(Date.parse(event.end)/1000)*1000);
+   if(start.getUTCFullYear()<0||end.getUTCFullYear()>9999)throw new RequestError(422,'O horário está fora do intervalo do iCalendar.');
+   const bytes=Buffer.from(eventsToIcs([{...event,end:end.toISOString()}]),'utf8');
+   if(bytes.length>128*1024)throw new RequestError(422,'O compromisso excede o limite de exportação.');
+   response.writeHead(200,{'Content-Type':'text/calendar; charset=utf-8','Cache-Control':'no-store',
+    'Content-Disposition':'attachment; filename="compromisso.ics"','Content-Length':bytes.length});
+   response.end(bytes);
+   return true;
+  }
   return respond({event:values[0],archiveOnly:!runtime.mutateCalendarEvent});
  }
  const nativeEventRoute=match(path,'/api/calendar-events(?:/'+uuid+')?');

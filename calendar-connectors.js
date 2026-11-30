@@ -88,7 +88,7 @@ export async function callCalendarConnector(config,operation,payload={}, {transp
 const escape=value=>String(value??'').replaceAll('\\','\\\\').replace(/\r\n|[\r\n]/g,'\\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').replaceAll(';','\\;').replaceAll(',','\\,');
 // Parameter values use RFC 6868 caret encoding, not the TEXT backslash rules.
 const parameter=value=>'"'+String(value??'').replaceAll('^','^^').replace(/\r\n|[\r\n]/g,'^n').replaceAll('"',"^'").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'')+'"';
-const unescape=value=>value.replace(/\\n/gi,'\n').replace(/\\([\\;,])/g,'$1');
+const unescape=value=>value.replace(/\\([nN\\;,])/g,(_,char)=>char==='n'||char==='N'?'\n':char);
 function separatorOutsideQuotes(value,separator){let quoted=false;for(let index=0;index<value.length;index++){if(value[index]==='"')quoted=!quoted;else if(!quoted&&value[index]===separator)return index;}return -1;}
 function parameterValue(property,name){let rest=property;for(let start=separatorOutsideQuotes(rest,';');start>=0;start=separatorOutsideQuotes(rest,';')){rest=rest.slice(start+1);const end=separatorOutsideQuotes(rest,';'),part=end<0?rest:rest.slice(0,end),equal=part.indexOf('=');if(equal>0&&part.slice(0,equal).toUpperCase()===name){let value=part.slice(equal+1);if(value.startsWith('"')&&value.endsWith('"'))value=value.slice(1,-1);return value.replace(/\^([nN'^])/g,(_,char)=>char==='^'?'^':char==="'"?'"':'\n');}}return undefined;}
 const dateStamp=value=>new Date(value).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
@@ -96,7 +96,8 @@ function fold(line){let result='',bytes=0;for(const char of line){const size=Buf
 export function eventsToIcs(events,{name='Follow Leadz CRM',now=Date.now}={}) {
   const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Follow Leadz//CRM//PT-BR','CALSCALE:GREGORIAN','X-WR-CALNAME:'+escape(name)];
   for(const event of events){
-    lines.push('BEGIN:VEVENT','UID:'+escape(event.icsUid||event.id+'@followleadz-crm'),'DTSTAMP:'+dateStamp(now()),'DTSTART:'+dateStamp(event.start),'DTEND:'+dateStamp(event.end),'SUMMARY:'+escape(event.title),'DESCRIPTION:'+escape(event.description||''),'STATUS:'+(event.status==='cancelled'?'CANCELLED':'CONFIRMED'));
+    const status = event.status==='cancelled'?'CANCELLED':event.status==='tentative'?'TENTATIVE':'CONFIRMED';
+    lines.push('BEGIN:VEVENT','UID:'+escape(event.icsUid||event.id+'@followleadz-crm'),'DTSTAMP:'+dateStamp(now()),'DTSTART:'+dateStamp(event.start),'DTEND:'+dateStamp(event.end),'SUMMARY:'+escape(event.title),'DESCRIPTION:'+escape(event.description||''),'STATUS:'+status);
     if(event.location)lines.push('LOCATION:'+escape(event.location));
     if(event.meetingUrl&&!/[\x00-\x20\x7f]/.test(event.meetingUrl)){try{const url=new URL(event.meetingUrl);if(url.protocol==='https:'&&!url.username&&!url.password)lines.push('URL:'+url.href);}catch{}}
     for(const attendee of event.attendees||[]){const email=String(attendee.email||'');if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||/[\x00-\x1f\x7f]/.test(email))continue;lines.push('ATTENDEE;CN='+parameter(attendee.name||email)+':mailto:'+email);}
@@ -104,16 +105,22 @@ export function eventsToIcs(events,{name='Follow Leadz CRM',now=Date.now}={}) {
   }
   return lines.concat('END:VCALENDAR').map(fold).join('\r\n')+'\r\n';
 }
+function utcMillis(year,month,day,hours,minutes,seconds) {
+  const date=new Date(0);
+  date.setUTCFullYear(year,month-1,day);
+  date.setUTCHours(hours,minutes,seconds);
+  return date.getTime();
+}
 function localDateTime(text,timezone) {
   const match=/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?)?(Z)?$/.exec(text);
   if(!match)throw new Error('Data iCalendar inválida.');
   const[y,m,d,h='00',mi='00',s='00',utc]=match.slice(1),parts=[y,m,d,h,mi,s].map(Number);
-  const target=Date.UTC(parts[0],parts[1]-1,parts[2],parts[3],parts[4],parts[5]),check=new Date(target);
+  const target=utcMillis(...parts),check=new Date(target);
   if([check.getUTCFullYear(),check.getUTCMonth()+1,check.getUTCDate(),check.getUTCHours(),check.getUTCMinutes(),check.getUTCSeconds()].some((value,index)=>value!==parts[index]))throw new Error('Data iCalendar inválida.');
   if(utc)return new Date(target).toISOString();
   const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   let guess=target;
-  for(let i=0;i<3;i++){const actual=Object.fromEntries(fmt.formatToParts(guess).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));const represented=Date.UTC(+actual.year,+actual.month-1,+actual.day,+actual.hour,+actual.minute,+actual.second);guess+=target-represented;}
+  for(let i=0;i<3;i++){const actual=Object.fromEntries(fmt.formatToParts(guess).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));const represented=utcMillis(+actual.year,+actual.month,+actual.day,+actual.hour,+actual.minute,+actual.second);guess+=target-represented;}
   const round=Object.fromEntries(fmt.formatToParts(guess).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
   if([+round.year,+round.month,+round.day,+round.hour,+round.minute,+round.second].some((value,index)=>value!==parts[index]))throw new Error('Horário inválido ou inexistente no fuso da agenda.');
   return new Date(guess).toISOString();
@@ -136,7 +143,7 @@ export function parseIcs(content,{timezone='America/Sao_Paulo'}={}) {
       else if(key==='DESCRIPTION')current.description=unescape(value).slice(0,10000);
       else if(key==='LOCATION')current.location=unescape(value).slice(0,500);
       else if(key==='URL')current.meetingUrl=value;
-      else if(key==='STATUS')current.status=value==='CANCELLED'?'cancelled':'scheduled';
+      else if(key==='STATUS')current.status=value==='CANCELLED'?'cancelled':value==='TENTATIVE'?'tentative':'scheduled';
       else if(key==='RRULE'||key==='RECURRENCE-ID')current.recurring=true;
       else if(key==='DTSTART'||key==='DTEND'){const zone=parameterValue(property,'TZID')||timezone;current[key==='DTSTART'?'start':'end']=localDateTime(value,zone);current.timezone=zone;}
       else if(key==='ATTENDEE'){const email=value.replace(/^mailto:/i,'').trim().toLowerCase();if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))current.attendees.push({name:parameterValue(property,'CN')||'',email});}

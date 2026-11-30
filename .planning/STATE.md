@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 149
-  completed_plans: 148
+  total_plans: 150
+  completed_plans: 149
   percent: 99
 ---
 
@@ -20,13 +20,13 @@ progress:
 Phase: 4 of 8 (Migração dos domínios e execução das filas)  
 Plan: 04-75 · ensaio integrado de migração e reversão
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-19, 06-01 a 06-04, 07-01 a 07-16 e 08-01 a 08-05 têm verificação local.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-19, 06-01 a 06-05, 07-01 a 07-16 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — Entregas históricas verificadas no PostgreSQL e na ficha do contato.
+Last activity: 2026-11-30 — Download iCalendar de compromisso nativo ou migrado verificado com Chromium e restauro PostgreSQL.
 
 ## Próxima sessão
 
-O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O editor também reutiliza texto da biblioteca. A fase 5 permite conferir a configuração histórica de conversões. A migração 097 preserva a origem e o valor da primeira venda por funil. A ficha mostra o comprovante e as entregas históricas a quem tem acesso ao contato. O próximo recorte homologa a exportação iCalendar de compromissos. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O editor também reutiliza texto da biblioteca. A fase 5 permite conferir a configuração histórica de conversões. A migração 097 preserva a origem e o valor da primeira venda por funil. A ficha mostra o comprovante e as entregas históricas a quem tem acesso ao contato. A fase 6 verificou o download iCalendar de um compromisso PostgreSQL. O próximo recorte exporta os compromissos visíveis de uma agenda por período. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

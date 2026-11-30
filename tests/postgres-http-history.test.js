@@ -20,6 +20,7 @@ import { hashAuthToken, readAuthCookie } from '../auth-session.js';
 import { openCrm } from '../crm.js';
 import { createEmailService } from '../email-service.js';
 import { createOperations } from '../operations.js';
+import { eventsToIcs, parseIcs } from '../calendar-connectors.js';
 import { createWorkflowEngine } from '../workflow.js';
 import { importLegacyWorkflowDefinitions } from '../storage/workflow-definitions.js';
 import { importLegacyWorkflowRuns } from '../storage/workflow-runs.js';
@@ -1963,9 +1964,12 @@ async function prepareHttpEmailArchive({ dataDirectory, pool, keyProvider, passw
   let task, calendar, company;
   try {
     calendar = operations.createCalendar({ name: 'Agenda sintética restaurada pelo PostgreSQL' }, archiveOwner);
-    calendar.event = await operations.createEvent({ calendarId: calendar.id, title: 'Compromisso sintético restaurado pelo PostgreSQL',
-      start: '2027-02-02T16:00:00.000Z', end: '2027-02-02T17:00:00.000Z', attendees: ['pessoa-agenda@example.test'],
-      description: 'Conteúdo do compromisso sintético de migração.' }, archiveOwner);
+    const sourceEvent={title:'Compromisso sintético restaurado pelo PostgreSQL',
+      start:'2027-02-02T16:00:00.000Z',end:'2027-02-02T17:00:00.000Z',attendees:[{email:'pessoa-agenda@example.test'}],
+      description:'Conteúdo do compromisso sintético de migração.',icsUid:'externo-agenda-fixture@example.test'};
+    const imported=operations.importIcs(calendar.id,eventsToIcs([sourceEvent]),archiveOwner);
+    assert.equal(imported.imported,1,imported.errors.join(', '));
+    [calendar.event]=imported.events;
     const transcript = operations.beginTranscriptSession(calendar.event.id, archiveOwner, {
       title: 'Transcrição sintética da agenda', requestId: randomUUID(), provider: 'manual'
     });
@@ -3041,6 +3045,28 @@ async function exerciseNativeCompanyProfile(api,pool,keyProvider,password,fixtur
   return current;
 }
 
+const eventExportPath = event => '/api/calendar-events/'+encodeURIComponent(event.id)+'/export';
+
+function verifyCalendarEventExport(response,event,uid=event.id+'@followleadz-crm') {
+  assert.equal(response.status,200,response.body);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.equal(response.headers.get('content-type'),'text/calendar; charset=utf-8');
+  assert.equal(response.headers.get('content-disposition'),'attachment; filename="compromisso.ics"');
+  assert.equal(Number(response.headers.get('content-length')),response.bytes.length);
+  assert.ok(response.body.split('\r\n').every(line=>Buffer.byteLength(line)<=75));
+  assert.doesNotMatch(response.body.replaceAll('\r\n',''),/[\r\n]/);
+  const {events,errors}=parseIcs(response.body);
+  assert.deepEqual(errors,[]);
+  assert.equal(events.length,1);
+  const [exported]=events;
+  assert.deepEqual([exported.title,exported.description,exported.start,exported.end,exported.status],
+    [event.title,event.description??'',new Date(Math.floor(Date.parse(event.start)/1000)*1000).toISOString(),
+      new Date(Math.ceil(Date.parse(event.end)/1000)*1000).toISOString(),event.status]);
+  assert.deepEqual(exported.attendees.map(({email,name})=>({email,name})),event.attendees.map(({email,name})=>({email,name:name||email})));
+  assert.equal(exported.icsUid,uid);
+  return exported.icsUid;
+}
+
 async function verifyHttpCalendarArchive(api, cookie, expected) {
   const directory = await api('/api/calendars', undefined, cookie);
   assert.equal(directory.status, 200, directory.body);
@@ -3057,6 +3083,8 @@ async function verifyHttpCalendarArchive(api, cookie, expected) {
   const detail = await api('/api/calendar-events/' + expected.event.id, undefined, cookie);
   assert.equal(detail.status, 200, detail.body);
   assert.deepEqual(JSON.parse(detail.body).event, payload.events[0]);
+  assert.equal(Object.hasOwn(payload.events[0],'icsUid'),false);
+  verifyCalendarEventExport(await api(eventExportPath(payload.events[0]),undefined,cookie),payload.events[0],expected.event.icsUid);
   const transcripts = await api('/api/transcripts?' + new URLSearchParams({ eventId: expected.event.id }), undefined, cookie);
   assert.equal(transcripts.status, 200, transcripts.body);
   const summaries = JSON.parse(transcripts.body);
@@ -3146,9 +3174,10 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
   const calendar=await command('/api/calendars',{name:'Agenda nativa de intervalos cifrados',shared:true});
   assert.equal(calendar.status,201,calendar.body);
   const calendarId=JSON.parse(calendar.body).calendar.id;
-  const draft={calendarId,leadId:'2',title:'Hora nativa protegida do CRM',description:'Pauta sintética protegida do compromisso.',
+  const draft={calendarId,leadId:'2',title:'Hora nativa protegida do CRM',
+    description:'Pauta sintética protegida do compromisso.\nDiscussão, revisão; com ' + 'acentuação '.repeat(12),
     timezone:'America/Sao_Paulo',start:'2027-03-02T15:00:00.000Z',end:'2027-03-02T16:00:00.000Z',
-    attendees:[{name:'Pessoa sintética',email:'agenda-nativa@example.test'}],meetingUrl:'https://meet.example.test/validacao'};
+    attendees:[{name:'Pessoa "sintética"; edição ^',email:'agenda-nativa@example.test'}],meetingUrl:'https://meet.example.test/validacao'};
   const keys=[randomUUID(),randomUUID()];
   const create=(input,key)=>command('/api/calendar-events',input,'POST',key);
   const simultaneous=await Promise.all(keys.map(key=>create(draft,key)));
@@ -3161,9 +3190,13 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
   assert.equal(event.version,1);
   assert.equal(event.leadId,2);
   assert.equal(event.writable,true);
+  const download=eventExportPath(event);
+  const exportedUid=verifyCalendarEventExport(await api(download,undefined,owner.cookie),event);
   const separate=await create({...draft,leadId:null,title:'Compromisso adjacente no PostgreSQL',
-    start:draft.end,end:'2027-03-02T17:00:00.000Z'});
+    start:'2027-03-02T16:00:00.200Z',end:'2027-03-02T16:00:00.700Z'});
   assert.equal(separate.status,201,separate.body);
+  const short=JSON.parse(separate.body).event;
+  verifyCalendarEventExport(await api(eventExportPath(short),undefined,owner.cookie),short);
   const eventPath='/api/calendar-events/'+event.id;
   const revised=await command(eventPath,{version:1,location:'Sala de validação PostgreSQL'},'PATCH');
   assert.equal(revised.status,200,revised.body);
@@ -3177,6 +3210,8 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
   const peer=await api('/api/auth/login',{email:ownerEmail,password,workspaceId:peerId});
   assert.equal(peer.status,200,peer.body);
   assert.equal((await api(eventPath,undefined,peer.cookie)).status,404);
+  assert.equal((await api(download,undefined,peer.cookie)).status,404);
+  assert.equal((await api(download,undefined,owner.cookie,{'X-Workspace-Id':peerId})).status,409);
   const team=JSON.parse((await api('/api/team',undefined,owner.cookie)).body).members;
   const reader=team.find(member=>member.email===readerEmail);
   const editPermissions=permissions=>api('/api/team/'+reader.id,{permissions},owner.cookie,{},'PATCH');
@@ -3186,6 +3221,7 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
     const restricted=await api('/api/auth/login',{email:readerEmail,password});
     assert.equal(restricted.status,200,restricted.body);
     assert.equal((await api(eventPath,undefined,restricted.cookie)).status,404);
+    assert.equal((await api(download,undefined,restricted.cookie)).status,404);
     const filtered=await api(listPath,undefined,restricted.cookie);
     assert.equal(filtered.status,200,filtered.body);
     assert.deepEqual(JSON.parse(filtered.body).events,[]);
@@ -3213,6 +3249,8 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
     const ownRead=await api('/api/calendar-events/'+ownId,undefined,viewing.cookie);
     assert.equal(ownRead.status,200,ownRead.body);
     assert.equal(JSON.parse(ownRead.body).event.writable,false);
+    const ownEvent=JSON.parse(ownRead.body).event;
+    verifyCalendarEventExport(await api(eventExportPath(ownEvent),undefined,viewing.cookie),ownEvent);
     const ownAvailability='/api/calendars/'+personalId+'/availability?'+new URLSearchParams({start:ownDraft.start,end:ownDraft.end,excludeId:ownId});
     assert.equal((await api(ownAvailability,undefined,viewing.cookie)).status,404);
   }finally{assert.equal((await editPermissions(reader.permissions)).status,200);}
@@ -3226,6 +3264,7 @@ async function exerciseNativeEventWrites(api, pool, password, peerId) {
   const saved=JSON.parse(cancelled.body).event;
   assert.equal(saved.status,'cancelled');
   assert.equal(saved.version,3);
+  assert.equal(verifyCalendarEventExport(await api(download,undefined,owner.cookie),saved),exportedUid);
   const free=await api(availability,undefined,owner.cookie);
   assert.deepEqual(JSON.parse(free.body),{available:true,conflicts:[]});
   await withWorkspaceTransaction(pool,'default',async tx=>{
@@ -4075,6 +4114,7 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const event = await api('/api/calendar-events/' + eventWrites.id, undefined, signed.cookie, headers);
       assert.equal(event.status,200,event.body);
       assert.deepEqual(JSON.parse(event.body).event,eventWrites);
+      verifyCalendarEventExport(await api(eventExportPath(eventWrites),undefined,signed.cookie,headers),eventWrites);
       for (const expected of taskWrites.tasks) {
         const opened = await api('/api/tasks/' + expected.id, undefined, signed.cookie, headers);
         assert.equal(opened.status, 200, opened.body);

@@ -321,8 +321,47 @@ async function eventDetails(event){
     }
   }
   const panel=modal(event.title,meetingDateTime(event.start,event.timezone)+' → '+meetingDateTime(event.end,event.timezone),'ops-meeting-dialog');const body=el('div',undefined,'ops-dialog-body'),meta=el('div',undefined,'ops-event-detail-meta');meta.append(badge(syncLabels[event.syncStatus]||'Agenda do CRM',event.syncStatus==='uncertain'?'amber':'blue'),el('span','Fuso do compromisso: '+(event.timezone||'Não informado')));body.append(meta);if(event.leadId)body.append(linkLead(event.leadId));if(event.description)body.append(el('p',event.description,'ops-event-description'));if(event.location)body.append(field('Local',el('span',event.location)));if(event.attendees?.length){const people=el('div',undefined,'ops-attendees');people.append(el('h3','Participantes'));for(const person of event.attendees)people.append(badge(person.name?person.name+' · '+person.email:person.email));body.append(people);}const controls=el('div',undefined,'ops-event-controls');if(safeMeetingUrl(event.meetingUrl)&&event.status!=='cancelled'){controls.append(action('Entrar na reunião','video',()=>joinMeeting(event),'ops-primary'));if(!context.calendarArchive&&can('meetings.transcribe'))controls.append(action('Entrar e transcrever','file',()=>captureMeeting(event),'ops-secondary'));}if(!event.archived&&canWriteCalendar()&&(event.version===undefined||event.writable)){const cancelKey=crypto.randomUUID();controls.append(button('Editar encontro',()=>{panel.close();void eventEditor(event);},'ops-secondary'));if(event.status!=='cancelled')controls.append(button('Cancelar reunião',async()=>{if(!confirm('Cancelar este compromisso? A integração, quando configurada, também receberá o cancelamento.'))return;try{const value=unwrap(await api('/calendar-events/'+encodeURIComponent(event.id),'PATCH',{status:'cancelled',...(event.version===undefined?{}:{version:event.version})},undefined,event.version===undefined?{}:{'Idempotency-Key':cancelKey}),'event');panel.close();await loadCalendar(true);await refreshLeadActivities();if(value.syncStatus==='uncertain')notify('calendar','O cancelamento precisa ser conferido na agenda externa.',true);}catch(error){body.prepend(notice(error.message));}},'ops-danger'));}body.append(controls);if(can('tasks.create')){const future=Date.parse(event.start)>Date.now(),due=future?new Date(Math.max(Date.now()+15*60000,Date.parse(event.start)-30*60000)):new Date(Date.now()+86400000);const suggestion=el('div',undefined,'ops-meeting-task-suggestion');suggestion.append(glyph('sparkles'),el('div'));suggestion.lastChild.append(el('strong',future?'Prepare a próxima conversa.':'Dê continuidade ao que foi conversado.'),el('p',future?'Reserve uma tarefa para revisar a pauta e o contexto do lead.':'Crie um follow-up com as decisões e os próximos passos da reunião.'));suggestion.append(button('Criar tarefa',()=>taskEditor(undefined,{title:(future?'Preparar reunião: ':'Follow-up da reunião: ')+event.title,description:future?'Revisar a pauta e o contexto para a reunião de '+dateTime(event.start):'Registrar e acompanhar os próximos passos combinados no encontro.',leadId:event.leadId||null,dueAt:due.toISOString(),suggestionKey:'meeting:'+event.id+':'+(future?'prepare':'followup')}),'ops-secondary'));body.append(suggestion);}
+  if(context.calendarArchive&&(can('calendar.view')||can('calendar.view_team'))) controls.append(eventCalendarDownload(event,panel,body));
   if(context.calendarArchive&&(!event.archived||!context.meetingArchive)){panel.append(body);panel.showModal();return;}
   if(!event.archived&&can('meetings.transcribe'))body.append(notice('Para capturar uma reunião pelo navegador, autorize o áudio da aba da chamada e o microfone. O CRM transcreve o áudio autorizado e salva o resultado neste encontro e no lead.','video'));const history=el('section',undefined,'ops-transcript-section');history.dataset.archivedMeeting=String(event.archived===true);history.append(el('h3','Transcrições e histórico'));body.append(history);if(!event.archived&&can('meetings.transcribe'))body.append(audioUpload(event,history));panel.append(body);const view={eventId:event.id,target:history};transcriptViews.add(view);panel.addEventListener('close',()=>transcriptViews.delete(view),{once:true});panel.showModal();await renderTranscripts(history,{eventId:event.id});}
+function eventCalendarDownload(event,panel,body){
+  const viewer=window.crmAccess?.user?.()||me;
+  const epoch=calendarState.permissionEpoch;
+  const controller=new AbortController();
+  panel.addEventListener('close',()=>controller.abort(),{once:true});
+  const feedback=el('p',undefined,'ops-feedback');
+  feedback.hidden=true;
+  feedback.setAttribute('role','status');
+  body.prepend(feedback);
+  const control=action('Baixar compromisso (.ics)','download',async()=>{
+    setBusy(control,true);
+    info(feedback);
+    try{
+      if(!viewer?.id||!viewer.workspaceId)throw new Error('Entre novamente para baixar o compromisso.');
+      const response=await fetch('/api/calendar-events/'+encodeURIComponent(event.id)+'/export',{
+        cache:'no-store',credentials:'same-origin',signal:controller.signal,
+        headers:{'X-User-Id':viewer.id,'X-Workspace-Id':viewer.workspaceId}
+      });
+      if(!response.ok){
+        const data=await response.json().catch(()=>({}));
+        throw new Error(data.error||'Não foi possível baixar o compromisso.');
+      }
+      if(!response.headers.get('Content-Type')?.startsWith('text/calendar;'))throw new Error('O download retornou um arquivo inválido.');
+      const blob=await response.blob();
+      if(controller.signal.aborted||!panel.open||calendarState.permissionEpoch!==epoch)return;
+      const url=URL.createObjectURL(blob),link=el('a');
+      link.href=url;
+      link.download='compromisso.ics';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(error){
+      if(!controller.signal.aborted&&panel.open)info(feedback,error.message,true);
+    }finally{setBusy(control,false);}
+  },'ops-secondary');
+  return control;
+}
 function joinMeeting(event){const url=safeMeetingUrl(event.meetingUrl);if(!url)return;window.open(url,'_blank','noopener,noreferrer');}
 async function captureMeeting(event){if(!can('meetings.transcribe'))return;try{if(window.startMeetingCapture)await window.startMeetingCapture({event});else if(window.crmJoinMeeting)await window.crmJoinMeeting(event,{transcribe:true});else throw new Error('O recurso de captura não está disponível neste navegador. Use o envio de áudio ou o conector da reunião.');}catch(error){const panel=modal('Não foi possível iniciar a transcrição','Você pode tentar novamente ou enviar o áudio da reunião.');panel.append(notice(error.message));panel.showModal();}}
 function audioUpload(event,history){const node=el('div',undefined,'ops-audio-upload'),file=input('file');file.accept='audio/*,video/webm';file.hidden=true;const status=el('p',undefined,'ops-feedback');status.hidden=true;const choose=action('Enviar áudio para transcrever','upload',()=>file.click(),'ops-secondary');file.onchange=async()=>{const selected=file.files[0];if(!selected)return;setBusy(choose,true);try{info(status,'Transcrevendo o áudio. Isso pode consumir créditos do provedor configurado.');await api('/meetings/'+encodeURIComponent(event.id)+'/transcribe','POST',{name:selected.name,mime:selected.type||'audio/webm',data:await fileData(selected),final:true});info(status,'Transcrição recebida e vinculada ao encontro.');await renderTranscripts(history,{eventId:event.id});await refreshLeadActivities();}catch(error){info(status,error.message,true);}finally{setBusy(choose,false);file.value='';}};node.append(choose,file,el('small','Áudio de até 8 MB. OpenAI ou Gemini precisa estar configurado para transcrever.'),status);return node;}
