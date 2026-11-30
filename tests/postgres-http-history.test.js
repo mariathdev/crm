@@ -965,11 +965,15 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       { id: 'default', name: 'Funil arquivado', description: '', color: '#2463F4',
         createdAt: timestamp, updatedAt: timestamp, active: false, isDefault: false },
       { id: 'postgres-default', name: 'Funil PostgreSQL', description: '', color: '#2463F4',
-        createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: true }
+        createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: true },
+      { id: 'postgres-followup', name: 'Acompanhamento comercial', description: '', color: '#2463F4',
+        createdAt: timestamp, updatedAt: timestamp, active: true, isDefault: false }
     ],
     stages: [
       { id: 'archived-stage', pipelineId: 'default', name: 'Etapa arquivada', position: 1, outcome: null },
-      { id: 'pgsql-test-stage', pipelineId: 'postgres-default', name: pipelineName, position: 1, outcome: null }
+      { id: 'pgsql-test-stage', pipelineId: 'postgres-default', name: pipelineName, position: 1, outcome: null },
+      { id: 'followup-start', pipelineId: 'postgres-followup', name: 'Em acompanhamento', position: 1, outcome: null },
+      { id: 'followup-won', pipelineId: 'postgres-followup', name: 'Ganho no acompanhamento', position: 2, outcome: 'won' }
     ]
   };
   const catalogPlanSha256 = legacyPipelinePlanSha256(frozen[0]);
@@ -2889,6 +2893,24 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     const completed = JSON.parse((await setOutcome(owner.cookie, newSale)).body);
     assert.equal(completed.stage, 'pgsql-test-stage');
     assert.equal(completed.outcome, 'won');
+    const transfer = (cookie, pipeline) => api('/api/leads/2', { pipeline }, cookie, {}, 'PATCH');
+    assert.equal((await transfer(reader.cookie, { id:'postgres-followup' })).status, 403);
+    assert.equal((await transfer(owner.cookie, { id:'default' })).status, 400);
+    assert.equal((await transfer(owner.cookie, { id:'postgres-followup', stageId:'pgsql-test-stage' })).status, 400);
+    const followup = { id:'postgres-followup' };
+    for (const result of await Promise.all([transfer(owner.cookie, followup), transfer(owner.cookie, followup)])) {
+      assert.equal(result.status, 200, result.body);
+      const lead = JSON.parse(result.body);
+      assert.deepEqual([lead.pipeline_id, lead.stage, lead.outcome, lead.value, lead.pipeline_pinned, lead.routed_rule_id],
+        ['postgres-followup','followup-start','open',value,true,null]);
+      assert.equal(lead.pipeline_routing_state, 'manual');
+    }
+    assert.equal((await move(owner.cookie, 'pgsql-test-stage')).status, 400);
+    assert.equal(JSON.parse((await move(owner.cookie, 'followup-won')).body).outcome, 'won');
+    const returned = await transfer(owner.cookie, { pipelineId:'postgres-default', stageId:'pgsql-test-stage' });
+    assert.equal(returned.status, 200, returned.body);
+    assert.equal(JSON.parse(returned.body).outcome, 'won');
+    assert.equal(JSON.parse(returned.body).value, value);
     const peer = await api('/api/accounts/switch', { workspaceId }, owner.cookie);
     assert.equal(peer.status, 200, peer.body);
     assert.equal((await api(endpoint, undefined, peer.cookie)).status, 404);
@@ -2904,6 +2926,7 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     const board = JSON.parse((await api('/api/board', undefined, owner.cookie)).body);
     assert.equal(board.leads.find(contact => contact.id === 2).outcome, 'won');
     assert.equal(JSON.parse(lead.body).lead.value, 1045.25);
+    assert.equal(JSON.parse(lead.body).lead.pipeline_pinned, true);
     assert.equal(board.leads.find(contact => contact.id === 2).value, 1045.25);
     assert.equal(existsSync(join(dataDirectory, 'auth.sqlite')), false);
     assert.equal(existsSync(join(dataDirectory, 'inbox.sqlite')), false);
@@ -2920,7 +2943,7 @@ async function exercisePipelineStageHistory({ dataDirectory, pool, password, lea
     assert.deepEqual(history.rows.map(row => row.revision), ['1', '2', '3', '4']);
     assert.ok(history.rows.every(row => !row.ciphertext.includes(updatedName)));
     const moves = await tx.query('SELECT revision,ciphertext FROM crm.inbox_contact_stage_moves ORDER BY revision');
-    assert.deepEqual(moves.rows.map(row => row.revision), ['1', '2', '3', '4', '5', '6', '7', '8', '9']);
+    assert.deepEqual(moves.rows.map(row => row.revision), Array.from({ length:12 }, (_,index) => String(index+1)));
     assert.ok(moves.rows.every(row => !row.ciphertext.includes(createdId) && !row.ciphertext.includes('Concorrente sintético escolhido')));
   });
 }
@@ -3470,6 +3493,13 @@ async function exerciseNativeDemoInbox({ dataDirectory, pool, password, peer }) 
     const stageMoved = await api(endpoint, { stage: 'pgsql-test-stage' }, owner.cookie, {}, 'PATCH');
     assert.equal(stageMoved.status, 200, stageMoved.body);
     assert.equal(JSON.parse(stageMoved.body).outcome, 'won');
+    const nativeTransfer = await api(endpoint, { pipeline:{ id:'postgres-followup' } }, owner.cookie, {}, 'PATCH');
+    assert.equal(nativeTransfer.status, 200, nativeTransfer.body);
+    assert.equal((await api(timing+'?pipelineId=postgres-followup', undefined, owner.cookie)).status, 409);
+    assert.deepEqual(JSON.parse((await api(timing+'?pipelineId=all', undefined, owner.cookie)).body), metrics);
+    const returnTransfer = await api(endpoint, { pipeline:{ id:'postgres-default',stageId:'pgsql-test-stage' } }, owner.cookie, {}, 'PATCH');
+    assert.equal(returnTransfer.status, 200, returnTransfer.body);
+    assert.equal((await api(timing+'?pipelineId=postgres-default', undefined, owner.cookie)).status, 409);
     const job = await api(endpoint + '/scheduled', { body: 'Agendamento revogado pelo destinatário',
       dueAt: new Date(Date.now() + 4000).toISOString() }, owner.cookie, { 'Idempotency-Key': randomUUID() });
     assert.equal(job.status, 201, job.body);

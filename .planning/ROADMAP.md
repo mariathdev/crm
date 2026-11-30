@@ -99,6 +99,8 @@ Os planos de [inventário do legado](phases/04-migracao/04-02-PLAN.md), [pontos 
 
 **Aceite** — Produto e Design aprovam a jornada por perfil e por tamanho de tela com evidência sintética. QA registra os critérios de acessibilidade, regressões e resultados da matriz. Os estados de erro informam ao atendente se uma ação foi aceita, recusada ou precisa de conferência.
 
+A [transferência entre funis](phases/05-qualidade/05-07-SUMMARY.md) registra a jornada PostgreSQL em desktop e celular. O [indicador da conversa](phases/05-qualidade/05-06-SUMMARY.md) verifica os períodos e as amostras de resposta humana preservados no destino.
+
 ### Phase 6: Homologação dos provedores
 
 **Goal**: Cada capacidade comercial anunciada tem evidência de ponta a ponta no provedor correspondente.  
@@ -124,6 +126,7 @@ Os planos de [inventário do legado](phases/04-migracao/04-02-PLAN.md), [pontos 
 **Aceite** — Operações entrega relatórios de carga e restauro, alertas recebidos, reconciliação sem repetição de efeitos e registro do exercício de incidente. Produto e responsável por privacidade aprovam finalidades, avisos, retenção, contratos e o caso de titular demonstrado.
 
 A [prévia PostgreSQL reproduzível](phases/07-operacao/07-03-SUMMARY.md) confirma a retenção de escritas e o retorno da prontidão após reiniciar o processo da aplicação em Compose.
+A [carga mista sintética](phases/07-operacao/07-06-SUMMARY.md) mede leitura, escrita, repetição de recibo e cálculo de resposta durante operações concorrentes.
 
 ### Phase 8: Avaliação independente e lançamento
 

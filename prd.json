@@ -1482,6 +1482,30 @@
       "priority": 115,
       "passes": true,
       "notes": "Plano 05-06 verificado no Chromium, no corte integrado e em revisão independente. Sessões e relatórios agregados seguem pendentes."
+    },
+    {
+      "id": "QA-07",
+      "title": "Transferir contatos entre funis PostgreSQL",
+      "description": "Aplicar destino e etapa no painel, preservando valor, origem do movimento e escolha manual.",
+      "acceptanceCriteria": [
+        "Rejeitar destino arquivado e etapa de outro funil, preservar o valor e atualizar o quadro.",
+        "Recuperar a transferência no PostgreSQL e impedir atribuição incorreta de métricas por funil."
+      ],
+      "priority": 116,
+      "passes": true,
+      "notes": "Plano 05-07 verificado em Chromium, corte integrado e revisão independente."
+    },
+    {
+      "id": "OPS-09",
+      "title": "Ensaiar leitura e escrita concorrentes na prévia PostgreSQL",
+      "description": "Medir carga sintética com recebimento, envio simulado, repetição idempotente e leitura de métricas.",
+      "acceptanceCriteria": [
+        "Executar 300 requisições em seis clientes e conferir os resultados e p95.",
+        "Conservar os recibos ao repetir e contar somente as respostas confirmadas nos indicadores."
+      ],
+      "priority": 117,
+      "passes": true,
+      "notes": "Plano 07-06 verificado com zero respostas inesperadas em 6,91 s na prévia local."
     }
   ]
 }

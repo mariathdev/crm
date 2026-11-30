@@ -19,6 +19,18 @@ function position({ stageId: stage, outcome, lostReason, value } = {}) {
   return { stageId: stage, outcome, lostReason, ...(value !== undefined && { value:value === 0 ? 0 : value }) };
 }
 
+function placement(input, fallbackPipelineId) {
+  const pipelineId = input?.pipelineId ?? fallbackPipelineId;
+  const manualPin = input?.manualPin ?? false;
+  const hasPipelineTransfers = input?.hasPipelineTransfers ?? false;
+  if (!stageId(pipelineId) || typeof manualPin !== 'boolean' || typeof hasPipelineTransfers !== 'boolean') throw invalid();
+  return { ...position(input), pipelineId, manualPin, hasPipelineTransfers };
+}
+
+function currentPlacement(frozen, { manualPin, ...state }) {
+  return { ...frozen, ...state, ...(manualPin && { pinned:true, routingState:'manual', routedRuleId:null }) };
+}
+
 export function createInboxContactStageMoves({ pool, keyProvider }) {
   const encryption = createRecordEncryption(keyProvider);
   async function latest(tx, workspaceId, id) {
@@ -28,41 +40,54 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     if (!row) return null;
     const { pipelineId, before, after, actorId, at, change } = await encryption.open(
       context(workspaceId, id, row.revision, row.pipeline_ordinal, row.catalog_revision), row);
-    const previous = position(before);
-    const current = position(after);
-    if (!stageId(pipelineId) || !operatorId(actorId) || !Number.isSafeInteger(at) || isDeepStrictEqual(previous, current)
-      || (change === undefined && previous.stageId === current.stageId)
-      || (change !== undefined && (change !== 'outcome' || current.value === undefined))) throw invalid();
-    return { pipelineId, position: current, revision: Number(row.revision) };
+    const previous = placement(before, pipelineId);
+    const current = placement(after, pipelineId);
+    if (pipelineId !== current.pipelineId || !operatorId(actorId) || !Number.isSafeInteger(at) || isDeepStrictEqual(previous, current)) throw invalid();
+    if (change === 'pipeline') {
+      if (!current.manualPin || current.hasPipelineTransfers !== (previous.hasPipelineTransfers || previous.pipelineId !== current.pipelineId)) {
+        throw invalid();
+      }
+    } else {
+      const stageChanged = change === undefined && previous.stageId !== current.stageId;
+      const outcomeChanged = change === 'outcome' && current.value !== undefined;
+      if ((!stageChanged && !outcomeChanged) || previous.pipelineId !== current.pipelineId
+        || previous.manualPin !== current.manualPin || previous.hasPipelineTransfers !== current.hasPipelineTransfers) throw invalid();
+    }
+    return { position:current, revision:Number(row.revision), ordinal:row.pipeline_ordinal };
+  }
+
+  function reconcilePlacement(current, frozen, catalog) {
+    const position = current?.position;
+    if (current && ((!position.manualPin && position.pipelineId !== frozen.pipelineId)
+      || catalog?.pipelines[current.ordinal - 1]?.id !== position.pipelineId
+      || !catalog.stages.some(stage => stage.id === position.stageId && stage.pipelineId === position.pipelineId))) throw invalid();
+    return placement({ ...frozen, ...position });
   }
 
   async function read(tx, workspaceId, frozen, catalog) {
     if (!frozen) return null;
     const current = await latest(tx, workspaceId, frozen.leadId);
-    if (!current) return frozen;
-    if (current.pipelineId !== frozen.pipelineId || !catalog?.stages.some(stage =>
-      stage.id === current.position.stageId && stage.pipelineId === current.pipelineId)) throw invalid();
-    return { ...frozen, ...current.position };
+    return current ? currentPlacement(frozen, reconcilePlacement(current, frozen, catalog)) : frozen;
   }
 
   async function changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, next, change) {
     const id = postgresRecordId(frozen.leadId);
     await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, id]);
     const current = await latest(tx, workspaceId, id);
-    if ((current && current.pipelineId !== frozen.pipelineId) || !operatorId(actorId)) throw invalid();
-    const before = position({ ...frozen, ...current?.position });
-    const after = position(next(before));
-    if (isDeepStrictEqual(before, after)) return { ...frozen, ...before };
+    if (!operatorId(actorId)) throw invalid();
+    const before = reconcilePlacement(current, frozen, catalog);
+    const after = placement(next(before));
+    if (isDeepStrictEqual(before, after)) return currentPlacement(frozen, before);
     const revision = (current?.revision ?? 0) + 1;
-    const ordinal = catalog.pipelines.findIndex(item => item.id === frozen.pipelineId) + 1;
-    const catalogRevision = revisions?.get(frozen.pipelineId)?.revision ?? null;
+    const ordinal = catalog.pipelines.findIndex(item => item.id === after.pipelineId) + 1;
+    const catalogRevision = revisions?.get(after.pipelineId)?.revision ?? null;
     const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(workspaceId, id, revision, ordinal, catalogRevision),
-      { pipelineId: frozen.pipelineId, actorId, at:Date.now(), before, after, ...(change && { change }) });
+      { pipelineId:after.pipelineId, actorId, at:Date.now(), before, after, ...(change && { change }) });
     await tx.query(`INSERT INTO crm.inbox_contact_stage_moves
       (workspace_id,contact_id,revision,pipeline_ordinal,catalog_revision,envelope_version,key_id,nonce,tag,ciphertext)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [workspaceId, id, revision, ordinal, catalogRevision, version, keyId, nonce, tag, ciphertext]);
-    return { ...frozen, ...after };
+    return currentPlacement(frozen, after);
   }
 
   return {
@@ -70,10 +95,11 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     async move(tx, workspaceId, frozen, destination, actorId, catalog, revisions) {
       if (!stageId(destination)) throw new RequestError(400, 'Informe uma etapa válida.');
       const stage = catalog?.stages.find(item => item.id === destination);
-      if (!frozen || !stage || stage.pipelineId !== frozen.pipelineId) {
+      if (!frozen || !stage) {
         throw new RequestError(400, 'A etapa precisa pertencer ao funil deste lead.');
       }
       return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, before => {
+        if (stage.pipelineId !== before.pipelineId) throw new RequestError(400, 'A etapa precisa pertencer ao funil deste lead.');
         if (before.stageId === destination) return before;
         const outcome = stage.outcome ?? (before.outcome === 'won' ? 'open' : before.outcome);
         const lostReason = stage.outcome === null && outcome === 'lost' ? before.lostReason : null;
@@ -83,9 +109,8 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
     async setOutcome(tx, workspaceId, frozen, input, actorId, catalog, revisions) {
       if (!frozen || !catalog) throw new RequestError(409, 'O contato precisa de um funil antes de registrar o resultado.');
       const { status, reason, value } = input;
-      const stages = catalog.stages.filter(stage => stage.pipelineId === frozen.pipelineId)
-        .sort((left, right) => left.position - right.position);
       return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, before => {
+        const stages = catalog.stages.filter(stage => stage.pipelineId === before.pipelineId).sort((left, right) => left.position - right.position);
         const current = stages.find(stage => stage.id === before.stageId);
         if (!current) throw invalid();
         const target = status !== 'open' ? stages.find(stage => stage.outcome === status)
@@ -93,6 +118,20 @@ export function createInboxContactStageMoves({ pool, keyProvider }) {
         return { ...before, stageId:target && current.outcome !== status ? target.id : before.stageId, outcome:status,
           lostReason:status === 'lost' ? reason : null, value:value === undefined ? before.value ?? null : value };
       }, 'outcome');
+    },
+    async transfer(tx, workspaceId, frozen, { pipelineId, stageId:destination }, actorId, catalog, revisions) {
+      if (!frozen || !catalog) throw new RequestError(409, 'Concilie o vínculo comercial do contato antes de transferir.');
+      const target = catalog.pipelines.find(pipeline => pipeline.id === pipelineId && pipeline.active);
+      if (!target) throw new RequestError(400, 'Escolha um funil ativo.');
+      const stages = catalog.stages.filter(stage => stage.pipelineId === pipelineId).sort((left, right) => left.position - right.position);
+      const stage = destination ? stages.find(item => item.id === destination) : stages[0];
+      if (!stage) throw new RequestError(400, 'A etapa de destino precisa pertencer ao funil escolhido.');
+      return changePosition(tx, workspaceId, frozen, actorId, catalog, revisions, before => {
+        const changed = before.pipelineId !== pipelineId;
+        return { ...before, pipelineId, stageId:stage.id, manualPin:true,
+          hasPipelineTransfers:before.hasPipelineTransfers || changed,
+          outcome:changed ? stage.outcome ?? 'open' : before.outcome, lostReason:changed ? null : before.lostReason };
+      }, 'pipeline');
     },
     hasMoves(workspaceId) {
       return withWorkspaceTransaction(pool, workspaceId, async tx =>

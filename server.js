@@ -1114,6 +1114,17 @@ const server=createServer(async(request,response)=>{
           } else if (data.stage !== undefined) {
             change = { stage: data.stage };
             capability = 'leads.edit';
+          } else if (data.pipeline !== undefined) {
+            const pipeline = data.pipeline;
+            if (!pipeline || typeof pipeline !== 'object' || Array.isArray(pipeline)
+              || Object.keys(pipeline).some(key => !['id','pipelineId','stageId'].includes(key))) {
+              throw new RequestError(400, 'Confira o funil e a etapa de destino.');
+            }
+            const id = requiredText(pipeline.id ?? pipeline.pipelineId, 100);
+            const stageId = pipeline.stageId == null || pipeline.stageId === '' ? undefined : requiredText(pipeline.stageId, 100);
+            if (!id.isWellFormed() || (stageId && !stageId.isWellFormed())) throw new RequestError(400, 'Confira o funil e a etapa de destino.');
+            change = { pipeline:{ pipelineId:id, stageId } };
+            capability = 'leads.edit';
           } else if (data.outcome !== undefined) {
             const outcome = data.outcome;
             if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)

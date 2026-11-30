@@ -913,3 +913,6 @@ npm start e Iniciar_Follow_Leadz.cmd agora iniciam a prévia Compose PostgreSQL.
 
 2026-11-29 | Fase 5 em paralelo e MIG-73 | QA-06 aceito
 O painel exibe primeira resposta, média e amostras de conversas nativas sintéticas. A query valida data e canal e recusa roteamento de histórico sem origem comprovada. Um papel pessoal mede seus próprios turnos. O SQL impõe o orçamento antes da abertura cifrada. Passaram Chromium 1440 e 390 px, 20 testes focados de revisão independente e o corte integrado. Sessões e indicadores agregados permanecem na fila. Próxima ação. Transferir contatos entre funis PostgreSQL com resultado e histórico preservados.
+
+2026-11-29 | Fases 5 e 7 em paralelo | QA-07 e OPS-09 aceitos
+A transferência conserva valor, catálogo de destino e escolha manual em revisões cifradas. Chromium 1440/390 passou em uma prévia nova com dois funis, junto de 45 testes de revisão independente e do corte integrado. A atribuição histórica por funil segue pendente, com a filtragem bloqueada após transferências. A prévia existente mantém seu catálogo. A carga mista teve 300 requisições em seis clientes, sem respostas inesperadas. O p95 do envio foi 395,07 ms e o das métricas 233,53 ms. Os recibos e as amostras permaneceram estáveis. Próxima ação. Persistir dados da origem comercial na conversa PostgreSQL.

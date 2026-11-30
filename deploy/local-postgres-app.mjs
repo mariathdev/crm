@@ -124,13 +124,22 @@ async function seed() {
         body:'Olá! Gostaria de saber mais sobre o atendimento comercial.',externalId:randomUUID(),createdAt:timestamp }});
     }
     const catalogs = createPipelineCatalogRepository({pool,keyProvider});
-    const plan = createHash('sha256').update('follow-leadz-local-postgres-preview').digest('hex');
+    const plan = createHash('sha256').update('follow-leadz-local-postgres-preview/catalog-v2').digest('hex');
     await catalogs.applyCatalogImport('default',plan,{
-      pipelines:[{id:'default',name:'Funil comercial',description:'Dados fictícios para validação local',
-        color:'#2463F4',createdAt:timestamp,updatedAt:timestamp,active:true,isDefault:true}],
-      stages:['Nova oportunidade','Em qualificação','Proposta','Ganho'].map((name,position)=>({
-        id:['novo','qualificacao','proposta','ganho'][position],pipelineId:'default',name,position,outcome:position===3?'won':null
-      }))
+      pipelines:[
+        {id:'default',name:'Funil comercial',description:'Dados fictícios para validação local',
+          color:'#2463F4',createdAt:timestamp,updatedAt:timestamp,active:true,isDefault:true},
+        {id:'pos-venda',name:'Pós-venda',description:'Acompanhamento sintético',
+          color:'#193CC5',createdAt:timestamp,updatedAt:timestamp,active:true,isDefault:false}
+      ],
+      stages:[
+        {id:'novo',pipelineId:'default',name:'Nova oportunidade',position:0,outcome:null},
+        {id:'qualificacao',pipelineId:'default',name:'Em qualificação',position:1,outcome:null},
+        {id:'proposta',pipelineId:'default',name:'Proposta',position:2,outcome:null},
+        {id:'ganho',pipelineId:'default',name:'Ganho',position:3,outcome:'won'},
+        {id:'pos-venda-inicio',pipelineId:'pos-venda',name:'Em acompanhamento',position:0,outcome:null},
+        {id:'pos-venda-concluido',pipelineId:'pos-venda',name:'Concluído',position:1,outcome:'won'}
+      ]
     });
     const inventory = await inventoryLegacyCopy(directory);
     await importLegacyMemberships(pool,await reconcileLegacyIdentity(directory,inventory),'default');

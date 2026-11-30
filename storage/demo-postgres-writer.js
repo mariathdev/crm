@@ -416,7 +416,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
-        forExport = false, maximumBytes } = {}) {
+        forExport = false, forMetrics = false, maximumBytes } = {}) {
         const numericId = Number(id);
         if (numericId < 1 || (!Number.isSafeInteger(numericId) && !forExport)) return null;
         const publicId = Number.isSafeInteger(numericId) ? numericId : String(id);
@@ -437,6 +437,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           assigned_user_name: access.assignedUserName,
           pipeline_id: link?.pipelineId ?? null, stage: link?.stageId ?? null, outcome: link?.outcome ?? null,
           canMoveWithinPipeline: Boolean(link), handoffResumesRules:false,
+          ...(forMetrics && {hasPipelineTransfers:link?.hasPipelineTransfers === true}),
           pipeline_pinned: link?.pinned ?? false, pipeline_routing_state: link?.routingState ?? null,
           routed_rule_id: link?.routedRuleId ?? null, lost_reason: link?.lostReason ?? null, value: link?.value ?? null,
           pipeline_source: link?.pipelineSource ?? null, pipeline_channel_id: link?.pipelineChannelId ?? null,
@@ -933,9 +934,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readLeadResponseHistory(id, { pipelineId, channelId, before }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
-            const lead = await loadLeadInTransaction(tx, id, { canRead:row => canAccessLead(member, row), commercial:true });
-            if (!lead || (pipelineId && pipelineId !== 'all' && lead.pipeline_id !== pipelineId)) {
-              throw new RequestError(404, 'Lead indisponível para este acesso.');
+            const lead = await loadLeadInTransaction(tx, id, { canRead:row => canAccessLead(member, row), commercial:true, forMetrics:true });
+            if (!lead) throw new RequestError(404, 'Lead indisponível para este acesso.');
+            if (pipelineId && pipelineId !== 'all') {
+              if (lead.hasPipelineTransfers) {
+                throw new RequestError(409, 'O histórico deste contato precisa de atribuição por funil para aplicar esse filtro.');
+              }
+              if (lead.pipeline_id !== pipelineId) throw new RequestError(404, 'Lead indisponível para este acesso.');
             }
             if (lead.channel !== 'demo' || !isNativeContactSource(lead.created_source)) {
               throw new RequestError(409, 'O histórico deste contato precisa ser conciliado para calcular o indicador.');
@@ -997,7 +1002,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { actor, contactId: Number(contactId), lead };
           });
         },
-        async editContact(id, { profile, label, assignment, stage, outcome, handoff }, requireEditor, canRead) {
+        async editContact(id, { profile, label, assignment, stage, outcome, handoff, pipeline }, requireEditor, canRead) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const editor = await requireEditor(tx);
             const lead = await loadLeadInTransaction(tx, id, { commercial: true, canRead: candidate => canRead(editor, candidate) });
@@ -1007,14 +1012,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const active = await display.setHandoff(tx, workspaceId, id, editor.id, handoff);
               return { ...lead, handoff:active, draft:null };
             }
-            if (stage !== undefined || outcome !== undefined) {
+            if (stage !== undefined || outcome !== undefined || pipeline !== undefined) {
               const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
               const catalog = operationalPipelineCatalog(baseline, history);
               const frozen = await initialLink(tx, id, catalog);
-              const moved = outcome !== undefined
-                ? await stageMoves.setOutcome(tx, workspaceId, frozen, outcome, editor.id, catalog, history)
-                : await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history);
-              return { ...lead, stage:moved.stageId, outcome:moved.outcome, lost_reason:moved.lostReason, value:moved.value };
+              let moved;
+              if (pipeline !== undefined) moved = await stageMoves.transfer(tx, workspaceId, frozen, pipeline, editor.id, catalog, history);
+              else if (outcome !== undefined) moved = await stageMoves.setOutcome(tx, workspaceId, frozen, outcome, editor.id, catalog, history);
+              else moved = await stageMoves.move(tx, workspaceId, frozen, stage, editor.id, catalog, history);
+              return { ...lead, pipeline_id:moved.pipelineId, stage:moved.stageId, outcome:moved.outcome,
+                lost_reason:moved.lostReason, value:moved.value, pipeline_pinned:moved.pinned,
+                pipeline_routing_state:moved.routingState, routed_rule_id:moved.routedRuleId };
             }
             if (assignment !== undefined) {
               const target = assignment.userId;
