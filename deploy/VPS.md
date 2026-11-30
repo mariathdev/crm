@@ -225,3 +225,15 @@ docker compose -f deploy/vps.postgres.compose.yaml exec -T --user postgres postg
 ### Exercício de recuperação na VPS
 
 O plano 07-34 restaurou as cópias lógicas 134 e 136 em um contêiner temporário sem rede ou portas. Verificou as associações cifradas, as políticas PostgreSQL e a revisão que seguiu em serviço. A cópia lógica conserva os envelopes do banco e deve ficar em armazenamento privado. O ensaio físico usa repositório cifrado e WAL com `docker compose run --rm --build postgres-encrypted-recovery` na distribuição publicada. [Medições do ensaio](../.planning/phases/07-operacao/07-34-SUMMARY.md)
+
+### Retorno do aplicativo 137 ao 136
+
+Pare a borda do CRM e todos os escritores antes da consulta no banco do esquema 137. Execute o SQL da distribuição candidata com o usuário administrativo do contêiner de banco. A consulta assume `crm_backup`, verifica a trava do escritor e exige visibilidade de todas as oposições. [Guarda de retorno](postgres-check-rollback-136.sql)
+
+```bash
+result=$(docker exec -i --user postgres followleadz-crm-postgres-postgres-1 \
+  psql -X -qAt --no-password -d crm -f - < deploy/postgres-check-rollback-136.sql) &&
+  test "$result" = t
+```
+
+Prossiga somente com saída bem-sucedida e resultado exato `t`. Mantenha a borda e os demais escritores parados até o aplicativo 136 assumir. O resultado `f` ou qualquer erro mantém a borda fechada. Com uma oposição gravada, recupere com um aplicativo compatível com a prova do 137. O ensaio em PostgreSQL descartável verificou banco vazio, oposição presente, trava concorrente e papel sem BYPASSRLS. [Plano 08-15](../.planning/phases/08-lancamento/08-15-PLAN.md)

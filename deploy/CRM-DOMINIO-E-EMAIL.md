@@ -26,6 +26,8 @@ As duas caixas têm cota inicial de 1024 MiB. O SMTP é `mail.followleadz.com.br
 
 A recuperação administrativa continua disponível pelo procedimento do README. O titular PostgreSQL também recupera a senha por e-mail no ensaio com relay STARTTLS, prazo de 30 minutos e confirmação da chave WebAuthn cadastrada. A troca consome o link, encerra as autorizações anteriores e preserva as credenciais WebAuthn. O envio para endereços reais depende do provisionamento da credencial `noreply` na VPS.
 
+As duas identidades responderam SMTP AUTH 235 com TLS 1.3 e certificado válido no reteste de 29/11. A autenticação foi conferida diretamente no servidor SMTP em 587. A aplicação da VPS opera com os emissores desativados.
+
 ## Homologação local de convites PostgreSQL
 
 Na prévia Docker, em **Equipe e permissões**, use um destinatário terminado em `.test`. A resposta de emissão mostra o ID do convite e o painel confirma a captura local. O link fica no volume privado da aplicação em `synthetic-invitations/<id>.txt`, com modo `0600`. O aceite e a revogação removem a captura. O convite expira após 48 horas e o reenvio invalida o link anterior.

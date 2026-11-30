@@ -458,7 +458,28 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                          stdout=subprocess.PIPE, text=True).stdout.strip()
         if restricted != "0":
             raise RuntimeError("O destino revelou uma oposição de outra empresa.")
-        print("PostgreSQL: oposição preservou um comprovante cifrado e RLS no destino.", flush=True)
+        guard = (ROOT / "deploy/postgres-check-rollback-136.sql").read_text(encoding="utf-8")
+        cases = (("crm_auth_before_recovery", b"f"), ("crm_opposition_empty", b"t"))
+        run(*psql, "-d", "postgres", "-c",
+            "CREATE DATABASE crm_opposition_empty TEMPLATE crm_auth_before_recovery")
+        run(*psql, "-d", "crm_opposition_empty", "-c", "TRUNCATE crm.inbox_contact_oppositions")
+        for database, allowed in cases:
+            result = run(*psql, "-d", database, "-qAt", "-f", "-", input=guard.encode(),
+                         stdout=subprocess.PIPE).stdout.strip()
+            if result != allowed:
+                raise RuntimeError("A guarda de retorno ao 136 divergiu da prova de oposição.")
+        run(*psql, "-d", "postgres", "-c", "ALTER ROLE crm_backup NOBYPASSRLS")
+        try:
+            run(*psql, "-d", "crm_opposition_empty", "-qAt", "-f", "-",
+                input=guard.encode(), capture_output=True)
+        except subprocess.CalledProcessError as denied:
+            if b"t" in denied.stdout.splitlines():
+                raise RuntimeError("A guarda reportou retorno seguro com papel de backup sem BYPASSRLS.") from None
+        else:
+            raise RuntimeError("A guarda aceitou um papel de backup sem BYPASSRLS.")
+        finally:
+            run(*psql, "-d", "postgres", "-c", "ALTER ROLE crm_backup BYPASSRLS")
+        print("PostgreSQL: oposição preservou a prova e bloqueou retorno ao 136.", flush=True)
 
     def verify_workflow_inbox_copy(database="crm_auth_before_recovery"):
         totals = run(*psql, "-d", database, "-qAt", "-c", """

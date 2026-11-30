@@ -1327,3 +1327,6 @@ A VPS restaurou as copias logicas 134 e 136 em um PostgreSQL sem rede ou portas.
 
 2026-11-29 | Fase 8 e REL-16 | CI hospedado sem execucao
 A revisao fc637e6 foi enviada ao repositorio privado. O CI 46506226822 terminou antes de qualquer etapa, com anotacao de cobranca ou limite da conta. A previa local verificou esquema 137 e prontidao 204. A VPS continua no 136 aprovado. O reteste do Compose local ganhou sub-redes somente na copia de ensaio devido ao esgotamento dos pools automaticos no Docker Desktop. Nenhuma alteracao em pagamento. Proxima acao. Concluir a regressao isolada e preparar o retorno seguro antes da abertura do candidato 137.
+
+2026-11-29 | Fases 6 e 8 | SMTP e guarda de retorno
+O SMTP das caixas noreply e crm respondeu 235 com STARTTLS, TLS 1.3 e certificado validado. A autenticacao foi feita sem envio. A guarda PostgreSQL do 08-15 verificou quatro resultados na VPS em um banco sintetico sem rede. Vazio permitiu retorno, oposicao presente e trava ativa recusaram, e papel sem BYPASSRLS terminou em erro. A borda e os escritores devem permanecer parados durante o retorno. A aprovacao da nova publicacao continua vinculada a um CI da revisao exata. O Docker Desktop local perdeu o acesso ao WSL durante a bateria ampla e a previa ficou indisponivel. A recuperacao reinicia somente o servico Docker, preservando os volumes.

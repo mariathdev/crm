@@ -6,7 +6,7 @@ progress:
   completed_phases: 4
   total_plans: 241
   completed_plans: 240
-  percent: 100
+  percent: 99
 ---
 
 # Estado do projeto
@@ -38,20 +38,12 @@ A homologação externa em `https://crm.followleadz.com.br` roda a revisão 368a
 |---|---|
 | Plano e diário no navegador | `uv run doc/acompanhar.py` e abrir [o roteiro local](http://localhost:4182/roteiro). |
 | Prévia local do escritor PostgreSQL | `npm start` ou `Iniciar_Follow_Leadz.cmd` no Windows. Abra o [CRM local na porta 4211](http://127.0.0.1:4211/login). O acesso sintético no Windows fica em `%LOCALAPPDATA%/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt`. |
-| Instalação histórica de caracterização | `docker compose --profile legacy-preview up -d --build legacy-preview` e abrir [a porta 4183](http://127.0.0.1:4183/login). Use o volume de teste separado. |
 | Suíte Node isolada | `docker compose --profile test run --rm --build test`. A imagem de testes não usa o volume da prévia. |
 | Teste integrado de Chromium em Linux | `docker compose --profile test run --rm --build test-browser`. O navegador e o servidor usam o loopback do contêiner, com a rede externa desativada. |
 | Teste integrado de Chromium em Windows | `python tests/crm-16-integration-smoke.py`, com Playwright e Chromium instalados. Para selecionar um binário, use `--chromium CAMINHO`. |
 | Pausar a prévia PostgreSQL mantendo os dados | `node deploy/local-postgres.mjs down`. |
 
-Na instalação Docker nova, o proprietário de teste é `proprietario@example.test`. Um volume de demonstração existente mantém o e-mail de sua instalação original. No PowerShell, o comando abaixo abre o link temporário para definir a senha sem imprimi-lo. Ele vale por 30 minutos. Se expirar, execute `docker compose restart preview`, aguarde o serviço ficar saudável e use o comando de novo. Após criar a senha, use o endereço normal de login.
-
-```powershell
-$linkDeAcesso = docker compose exec -T preview cat /tmp/follow-leadz-first-access
-if ($LASTEXITCODE -eq 0 -and $linkDeAcesso -cmatch '^http://127\.0\.0\.1:4183/login#setup=[A-Za-z0-9_-]{43}$') {
-    Start-Process -FilePath explorer.exe -ArgumentList $linkDeAcesso
-}
-```
+Na prévia PostgreSQL nova, o arquivo privado de acesso contém a conta `demonstracao@crm.example.test`. O volume PostgreSQL conserva as gravações ao pausar ou reiniciar a prévia. A caracterização histórica usa o perfil e os volumes isolados descritos no roteiro da migração. [Prévia local](../README.md#verificar-o-banco-de-destino-em-isolamento) · [Migração](phases/04-migracao/04-VERIFICATION.md)
 
 ## Decisões de planejamento
 
