@@ -12,6 +12,10 @@ export function normalizeContactPhone(value) {
   return phone;
 }
 
+export function isCanonicalWhatsAppPhoneAddress(value) {
+  return typeof value === 'string' && /^\d{8,15}@s\.whatsapp\.net$/.test(value);
+}
+
 export function normalizeContactEmail(value) {
   const email = String(value ?? '').trim().toLowerCase();
   if (email && (email.length > 254 || !/^\S+@[^\s@]+\.[^\s@]+$/.test(email))) {

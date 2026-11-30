@@ -1,10 +1,9 @@
 import { createHmac } from 'node:crypto';
-import { InvalidContactIdentifier, normalizeContactEmail, normalizeContactPhone } from '../contact-normalization.js';
+import { InvalidContactIdentifier, isCanonicalWhatsAppPhoneAddress, normalizeContactEmail, normalizeContactPhone } from '../contact-normalization.js';
 import { isPostgresWorkspaceId } from './postgres.js';
 
 export const contactLookupPurpose = 'contact-lookup';
 const phoneAddressSuffix = '@s.whatsapp.net';
-const phoneAddress = /^\d{8,15}@s\.whatsapp\.net$/;
 const keyIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const maxReadableVersions = 4;
 
@@ -14,7 +13,7 @@ export function normalizeContactIdentifier(kind, raw) {
   }
   if (kind === 'email') return normalizeContactEmail(raw);
   const trimmed = raw.trim();
-  const phone = phoneAddress.test(trimmed) ? trimmed.slice(0, -phoneAddressSuffix.length) : trimmed;
+  const phone = isCanonicalWhatsAppPhoneAddress(trimmed) ? trimmed.slice(0, -phoneAddressSuffix.length) : trimmed;
   const normalized = normalizeContactPhone(phone);
   if (!normalized) throw new InvalidContactIdentifier('Informe um telefone para a busca exata.');
   return normalized;
@@ -32,7 +31,7 @@ export function contactIdentifiers({ channel, address, email }) {
       if (!(error instanceof InvalidContactIdentifier)) throw error;
     }
   }
-  if (channel === 'whatsapp' && phoneAddress.test(address)) {
+  if (channel === 'whatsapp' && isCanonicalWhatsAppPhoneAddress(address)) {
     identities.push({ kind: 'phone', value: normalizeContactIdentifier('phone', address) });
   }
   return identities;

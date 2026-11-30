@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 194
-  completed_plans: 192
+  total_plans: 195
+  completed_plans: 193
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)
-Plan: 04-109 · destinatário cifrado na fila de WhatsApp
+Plan: 04-110 · confirmação no adaptador de WhatsApp
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-15, 07-01 a 07-21 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — O PostgreSQL 125 conferiu a concessão vinculada ao titular, o prazo e a remoção de tokens no preparo da cópia.
+Last activity: 2026-11-29 — A fila PostgreSQL comparou o destinatário cifrado na autorização e no recibo. O corte restaurou duas empresas.
 
 ## Próxima sessão
 

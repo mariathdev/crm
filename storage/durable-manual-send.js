@@ -38,16 +38,18 @@ export function createDurableManualSend({ workspaceId, pool, keyProvider, author
       if (dueAt && !legacyScheduleId && Date.parse(dueAt) <= Date.now()) {
         throw Object.assign(new Error('Escolha uma data e hora futuras.'), { code: 'SEND_SCHEDULE_TIME' });
       }
-      const { account: accountId, channelId: selectedChannel } = await resolveDelivery();
+      const { account: accountId, channelId: selectedChannel, whatsappRecipient } = await resolveDelivery();
       const bytes = upload?.prepareBytes ? await upload.prepareBytes() : upload?.bytes;
       // Immediate commands use a stable availability value so retries compare the exact payload.
       try {
         if (upload?.prepareBytes) media = describeSendMedia({ ...upload, bytes, sourceSha256: media.sourceSha256 });
         const queued = await repository.enqueue(workspaceId, { kind: 'manual-message', commandId, availableAt,
           actorId, leadId, channelId: selectedChannel, accountId, body, ...(media && { media }), ...(dueAt && { scheduled: true }),
-          ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }) }, async (tx, newJobId) => {
+          ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }),
+          ...(whatsappRecipient !== undefined && { whatsappRecipient }) }, async (tx, newJobId) => {
           await assertCurrent(tx);
-          const denied = await authorize({ tx, workspaceId, actorId, leadId, channelId: selectedChannel, accountId });
+          const denied = await authorize({ tx, workspaceId, actorId, leadId, channelId: selectedChannel, accountId,
+            ...(whatsappRecipient !== undefined && { whatsappRecipient }) });
           if (denied !== null) throw Object.assign(new Error('O envio perdeu a autorização.'), { code: 'SEND_NOT_AUTHORIZED' });
           if (dueAt) await repository.linkScheduleInTransaction(tx, workspaceId, leadId, newJobId, legacyScheduleId);
           if (media) {

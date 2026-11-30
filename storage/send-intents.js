@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isCanonicalWhatsAppPhoneAddress } from '../contact-normalization.js';
 import { isPostgresWorkspaceId, postgresRecordId, withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 import { sameSendMedia, validSendMediaDescriptor } from './send-media.js';
@@ -33,14 +34,15 @@ function isReference(value) {
 
 function parseCommand(command) {
   if (!command || typeof command !== 'object' || Object.keys(command).length
-    !== 8 + ['media', 'scheduled', 'legacyScheduleId', 'usedDraft', 'campaignId'].filter(field => Object.hasOwn(command, field)).length) {
+    !== 8 + ['media', 'scheduled', 'legacyScheduleId', 'usedDraft', 'campaignId', 'whatsappRecipient'].filter(field => Object.hasOwn(command, field)).length) {
     throw new TypeError('Informe o comando de envio manual completo.');
   }
-  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled, legacyScheduleId, usedDraft, campaignId } = command;
+  const { kind, commandId, availableAt, actorId, leadId, channelId, accountId, body, media, scheduled, legacyScheduleId, usedDraft, campaignId, whatsappRecipient } = command;
   const campaign = kind === 'campaign-message';
   if (!intentKinds.has(kind) || !isUuid(commandId) || !(actorId === 'owner' || isUuid(actorId))
     || !isReference(channelId) || !isReference(accountId)
     || (campaign ? !isUuid(campaignId) || media || scheduled || legacyScheduleId || usedDraft : Object.hasOwn(command, 'campaignId'))
+    || (Object.hasOwn(command, 'whatsappRecipient') && (campaign || !isCanonicalWhatsAppPhoneAddress(whatsappRecipient)))
     || (Object.hasOwn(command, 'media') && !validSendMediaDescriptor(media))
     || (Object.hasOwn(command, 'scheduled') && scheduled !== true)
     || (Object.hasOwn(command, 'legacyScheduleId') && (!scheduled || !validLegacyScheduleId(legacyScheduleId)))
@@ -56,7 +58,7 @@ function parseCommand(command) {
   if (BigInt(contact) < 1n) throw new TypeError('Informe um lead válido para o envio.');
   return { kind, commandId, availableAt, payload: { actorId, leadId: contact, channelId, accountId, body,
     ...(media && { media }), ...(scheduled && { scheduled }), ...(legacyScheduleId && { legacyScheduleId }), ...(usedDraft && { usedDraft }),
-    ...(campaign && { campaignId }) } };
+    ...(campaign && { campaignId }), ...(whatsappRecipient && { whatsappRecipient }) } };
 }
 
 function encryptionContext(workspaceId, { id, kind, commandId, availableAt }) {
@@ -84,14 +86,20 @@ function checkAttempt({ jobId, attemptId, leaseId }) {
   if (![jobId, attemptId, leaseId].every(isUuid)) throw new TypeError('Informe a intenção, a tentativa e a posse.');
 }
 
+function matchesSendDestination(payload, evidence) {
+  return payload.leadId === evidence.leadId && payload.channelId === evidence.channelId &&
+    payload.accountId === evidence.accountId && payload.whatsappRecipient === evidence.whatsappRecipient;
+}
+
 function parseReceipt(receipt) {
   if (receipt?.accepted !== true || !isReference(receipt.channelId) || !isReference(receipt.accountId)
     || typeof receipt.leadId !== 'string' || !/^[1-9]\d{0,18}$/.test(receipt.leadId)
     || typeof receipt.providerReference !== 'string' || !receipt.providerReference.trim()
     || receipt.providerReference.length > 256 || !receipt.providerReference.isWellFormed()
+    || (Object.hasOwn(receipt, 'whatsappRecipient') && !isCanonicalWhatsAppPhoneAddress(receipt.whatsappRecipient))
     || /[\u0000-\u001F\u007F]/.test(receipt.providerReference)) return null;
-  const { leadId, channelId, accountId, providerReference } = receipt;
-  return { leadId, channelId, accountId, providerReference };
+  const { leadId, channelId, accountId, providerReference, whatsappRecipient } = receipt;
+  return { leadId, channelId, accountId, providerReference, ...(whatsappRecipient && { whatsappRecipient }) };
 }
 
 /** Callers obtain the workspace and author from authenticated context and authorize the resource before enqueueing. */
@@ -309,7 +317,7 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
         const intent = describeIntent(held);
         const payload = await encryption.open(encryptionContext(workspaceId, intent), envelopeFrom(held));
         if (payload.historyRequired && !recordConfirmation) return null;
-        const { actorId, leadId, channelId, accountId, campaignId } = payload;
+        const { actorId, leadId, channelId, accountId, campaignId, whatsappRecipient } = payload;
         if (intent.kind === 'campaign-message' && (!isUuid(campaignId) || !recordCampaignStart)) return null;
         let reason = null;
         if (scheduledOnly || payload.scheduled) {
@@ -317,7 +325,8 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
             AND legacy_schedule_id IS NOT DISTINCT FROM $4::bigint`, [workspaceId, jobId, leadId, payload.legacyScheduleId ?? null]);
           if (!payload.scheduled || rowCount !== 1) reason = 'schedule_unverified';
         }
-        reason ??= await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId, ...(campaignId && { campaignId, jobId }) });
+        reason ??= await authorize({ tx, workspaceId, actorId, leadId, channelId, accountId, ...(campaignId && { campaignId, jobId }),
+          ...(whatsappRecipient && { whatsappRecipient }) });
         if (reason !== null) {
           if (!blockedReasons.has(reason)) throw new TypeError('A autorização deve devolver um motivo conhecido ou null.');
           const blocked = await tx.query(`
@@ -345,7 +354,8 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
           throw new CampaignAttemptDeferred();
         }
         return { jobId, attemptId, startedAt: attempt.started_at.toISOString(),
-          job: Object.freeze({ jobId, actorId, leadId, channelId, accountId, body: payload.body, ...(payload.media && { media: payload.media }) }) };
+          job: Object.freeze({ jobId, actorId, leadId, channelId, accountId, body: payload.body, ...(payload.media && { media: payload.media }),
+            ...(whatsappRecipient && { whatsappRecipient }) }) };
       }).catch(error => {
         if (error instanceof CampaignAttemptDeferred) return null;
         throw error;
@@ -408,13 +418,11 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
       if (row?.state !== 'confirmed') return row ? { state: row.restored_hold ? 'paused' : row.state } : null;
       const identity = { jobId, attemptId: row.attempt_id, leaseId: row.lease_id };
       const receipt = await encryption.open(receiptContext(workspaceId, identity), receiptEnvelope(row));
+      const payload = await encryption.open(encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
+      if (!matchesSendDestination(payload, receipt)) throw new Error('O recibo diverge do comando de envio.');
       const result = { state: row.state, externalId: receipt.providerReference };
       if (!includeMessage) return result;
-      const { leadId, actorId, accountId, channelId, body, media, legacyScheduleId, scheduled } = await encryption.open(
-        encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
-      if (leadId !== receipt.leadId || channelId !== receipt.channelId || accountId !== receipt.accountId) {
-        throw new Error('O recibo diverge do comando de envio.');
-      }
+      const { leadId, actorId, accountId, channelId, body, media, legacyScheduleId, scheduled } = payload;
       return { ...result, leadId, actorId, accountId, channelId, body, ...(media && { media }), ...(scheduled && { scheduled }),
         ...(legacyScheduleId && { legacyScheduleId }) };
     },
@@ -437,12 +445,11 @@ export function createSendIntentRepository({ pool, keyProvider, recordConfirmati
           FOR UPDATE OF job, a
         `, [workspaceId, jobId, leaseId, attemptId]);
         if (!row) return false;
+        const payload = await encryption.open(encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
+        if (!matchesSendDestination(payload, evidence)) return false;
         if (row.state === 'confirmed') {
           return isDeepStrictEqual(await encryption.open(context, receiptEnvelope(row)), evidence);
         }
-        const payload = await encryption.open(encryptionContext(workspaceId, describeIntent(row)), envelopeFrom(row));
-        if (payload.leadId !== evidence.leadId || payload.channelId !== evidence.channelId
-            || payload.accountId !== evidence.accountId) return false;
         if (payload.historyRequired) {
           if (!recordConfirmation) return false;
           const { actorId, leadId, channelId, accountId, body, media, usedDraft, campaignId } = payload;

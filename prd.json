@@ -2603,8 +2603,21 @@
         "Conservar os comandos históricos e impedir a repetição de um envio confirmado."
       ],
       "priority": 202,
+      "passes": true,
+      "notes": "Plano 04-109. Envelopes vinculados, destinatário alterado bloqueado, recibo conferido e teste copiado de duas empresas no PostgreSQL."
+    },
+    {
+      "id": "MIG-108",
+      "title": "Confirmar envio de texto pelo adaptador com sessão PostgreSQL",
+      "description": "Comparar a conta pareada no armazenamento e no socket, relacionando o ACK ao destinatário da fila.",
+      "acceptanceCriteria": [
+        "Verificar conta, titularidade da sessão, destino e identificador do ACK.",
+        "Recusar falha, resposta ausente e perda da sessão antes de confirmar.",
+        "Conservar a prova de entrada e o transporte histórico."
+      ],
+      "priority": 203,
       "passes": false,
-      "notes": "Plano 04-109 em verificação com transporte controlado."
+      "notes": "Plano 04-110 em verificação com socket simulado."
     }
   ]
 }

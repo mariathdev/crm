@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
+import { createDurableManualSend } from '../storage/durable-manual-send.js';
 import { createContactMessageRepository } from '../storage/contact-messages.js';
 import { createManualSendAuthorization, createManualSendWorker } from '../storage/manual-send-worker.js';
 import { withWorkspaceTransaction } from '../storage/postgres.js';
@@ -123,6 +124,68 @@ test('autoriza o efeito e reconcilia a mesma tentativa com PostgreSQL', {
       assert.equal(await run(workspace), null);
     }
     assert.equal(calls, 0);
+  });
+
+  await t.test('conserva o destinatário WhatsApp cifrado entre aceite, tentativa e recibo', async () => {
+    const recipient = '19995550110@s.whatsapp.net';
+    const changed = '19995550111@s.whatsapp.net';
+    const policyForWhatsApp = createManualSendAuthorization({
+      findActor: ({ actorId }) => ({ id: actorId, active: true, permissions: ['inbox.view', 'inbox.reply'] }),
+      async findLead(scope) {
+        const address = await hasFixtureRecord(scope, 'whatsapp-fixed') ? recipient : changed;
+        return { id: scope.leadId, assignedUserId: 'owner', channel: 'whatsapp', address };
+      },
+      findDestination: ({ channelId, accountId }) => ({ channelId, accountId, ready: true }),
+      isSuppressed: () => false
+    });
+    const enqueueTo = whatsappRecipient => repo.enqueue(workspace, {
+      ...commandData, commandId: randomUUID(), ...(whatsappRecipient && { whatsappRecipient })
+    }, async () => {});
+    async function setRecipient(fixed) {
+      await withWorkspaceTransaction(pool, workspace, tx => fixed
+        ? tx.query("INSERT INTO crm.workspace_records (workspace_id,record_id) VALUES ($1,'whatsapp-fixed')", [workspace])
+        : tx.query("DELETE FROM crm.workspace_records WHERE workspace_id=$1 AND record_id='whatsapp-fixed'", [workspace]));
+    }
+    await assert.rejects(enqueueTo('19995550110@lid'), TypeError);
+    await assert.rejects(enqueueTo('19995550110:2@s.whatsapp.net'), TypeError);
+    await setRecipient(true);
+    const noRecipient = await enqueueTo();
+    let calls = 0;
+    const run = createManualSendWorker({ repository: other, authorize: policyForWhatsApp, async send(job) {
+      calls++;
+      assert.equal(job.whatsappRecipient, recipient);
+      return receipt({ whatsappRecipient: changed });
+    } });
+    assert.equal((await run(workspace, { jobId: noRecipient.jobId })).reason, 'destination_unavailable');
+    const outdated = await enqueueTo(recipient);
+    await setRecipient(false);
+    assert.equal((await run(workspace, { jobId: outdated.jobId })).reason, 'destination_unavailable');
+    assert.equal((await storedIntent(outdated.jobId)).attempt_id, null);
+    assert.equal(calls, 0);
+
+    await setRecipient(true);
+    const pending = await enqueueTo(recipient);
+    const claimed = await run(workspace, { jobId: pending.jobId });
+    assert.equal(claimed.state, 'uncertain');
+    assert.equal(await run(workspace, { jobId: pending.jobId }), null);
+    assert.equal(calls, 1);
+    const identity = { jobId: pending.jobId, attemptId: claimed.attemptId, leaseId: (await storedIntent(pending.jobId)).lease_id };
+    assert.equal(await repo.confirmReceipt(workspace, identity, receipt()), false);
+    const verified = receipt({ whatsappRecipient: recipient });
+    assert.equal(await repo.confirmReceipt(workspace, identity, verified), true);
+    assert.equal(await repo.confirmReceipt(workspace, identity, verified), true);
+    assert.equal(await repo.confirmReceipt(workspace, identity, receipt({ whatsappRecipient: changed })), false);
+    const publicResult = await repo.result(workspace, pending.jobId, { includeMessage: true });
+    assert.equal(publicResult.state, 'confirmed');
+    assert.equal(Object.hasOwn(publicResult, 'whatsappRecipient'), false);
+
+    await withWorkspaceTransaction(pool, workspace, async tx => {
+      const { rows: [encrypted] } = await tx.query(
+        'SELECT ciphertext FROM crm.send_intents WHERE workspace_id=$1 AND id=$2', [workspace, pending.jobId]);
+      const { receipt_ciphertext: ciphertext } = await storedIntent(pending.jobId);
+      for (const bytes of [encrypted.ciphertext, ciphertext]) assert.equal(bytes.includes(Buffer.from(recipient)), false);
+    });
+    await setRecipient(false);
   });
 
   await t.test('reserva perdida sem início pode ser retomada e a posse antiga não envia', async () => {
@@ -275,6 +338,37 @@ test('autoriza o efeito e reconcilia a mesma tentativa com PostgreSQL', {
     assert.equal((await storedIntent(jobId)).state, 'confirmed');
     assert.equal(writes, 2);
     assert.equal(calls, 1);
+  });
+
+  await t.test('aceite manual usa o destinatário resolvido pelo servidor e repete um envio confirmado', async () => {
+    const history = createContactMessageRepository({ pool, keyProvider });
+    const whatsappRecipient = '5511980000027@s.whatsapp.net';
+    const { actorId, leadId, channelId, accountId, body } = commandData;
+    const command = { commandId: randomUUID(), actorId, leadId, channelId, body,
+      assertCurrent: () => {}, resolveDelivery: () => ({ account: accountId, channelId, whatsappRecipient }) };
+    const authorize = createManualSendAuthorization({
+      findActor: ({ actorId }) => ({ id: actorId, active: true, permissions: ['inbox.view', 'inbox.reply'] }),
+      findLead: ({ leadId }) => ({ id: leadId, assignedUserId: 'owner', channel: 'whatsapp', address: whatsappRecipient }),
+      findDestination: ({ channelId, accountId }) => ({ channelId, accountId, ready: true }),
+      isSuppressed: () => false
+    });
+    let calls = 0;
+    const service = createDurableManualSend({ workspaceId: workspace, pool, keyProvider, authorize,
+      async send(job) {
+        calls++;
+        assert.equal(job.whatsappRecipient, whatsappRecipient);
+        return receipt({ whatsappRecipient, providerReference: 'CRM_SYNTHETIC_WHATSAPP_BOUND' });
+      },
+      recordConfirmation: ({ tx, workspaceId, message }) => history.addMessageInTransaction(tx, workspaceId, leadId, {
+        id: '2031', direction: 'out', createdAt: commandData.availableAt, body: message.body, externalId: message.providerReference
+      })
+    });
+    const result = await service.accept(command);
+    assert.deepEqual(result, { state: 'confirmed', externalId: 'CRM_SYNTHETIC_WHATSAPP_BOUND' });
+    const replay = await service.accept({ ...command, resolveDelivery() { assert.fail('O replay não resolve outro destino.'); } });
+    assert.deepEqual(replay, result);
+    assert.equal(calls, 1);
+    assert.equal((await history.getContactWithMessage(workspace, { contactId: leadId, messageId: '2031' })).message.body, body);
   });
 
   await t.test('interrupção após persistir a tentativa não libera outra chamada ao transporte', async () => {
