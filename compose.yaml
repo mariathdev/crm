@@ -118,7 +118,9 @@ services:
   postgres-fixture:
     profiles: [test-postgres]
     image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
-    networks: [postgres-fixture]
+    networks:
+      postgres-fixture:
+        aliases: [postgres-fixture-wrong-name]
     environment:
       POSTGRES_DB: crm_fixture
       POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
@@ -135,6 +137,7 @@ services:
       - ./storage/migrations/provision-transit-key-custodian.sql:/docker-entrypoint-initdb.d/12-crm-transit-custodian.sql:ro
       - ./tests/postgres-isolation.sh:/fixtures/postgres-isolation.sh:ro
       - ./tests/postgres-isolation.sql:/fixtures/postgres-isolation.sql:ro
+      - ./tests/postgres-transport-fixture.sh:/fixtures/postgres-transport-fixture.sh:ro
     tmpfs:
       - /var/lib/postgresql:rw,nosuid,nodev
     security_opt: [no-new-privileges:true]

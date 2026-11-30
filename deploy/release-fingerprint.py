@@ -24,6 +24,7 @@ CI_STEPS = (
     "PostgreSQL e migração",
     "Recuperação pontual PostgreSQL",
     "Repositório cifrado PostgreSQL",
+    "Transporte TLS do PostgreSQL",
     "Prévia PostgreSQL persistente no Compose",
     "Rotação de chaves OpenBao",
     "Preparar Chromium",

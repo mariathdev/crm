@@ -29,6 +29,7 @@ COPY tests/legacy-oauth-fixture.js ./tests/
 COPY tests/legacy-email-fixture.js tests/legacy-workflow-fixture.js ./tests/
 COPY tests/legacy-ai-action-history-fixture.js ./tests/
 COPY tests/postgres-context-check.mjs tests/postgres-attachment-check.mjs ./tests/
+COPY tests/postgres-transport-check.mjs tests/postgres-webauthn-browser-seed.mjs ./tests/
 CMD ["node", "--test"]
 
 FROM node-base AS browser-tools

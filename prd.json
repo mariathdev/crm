@@ -1955,6 +1955,19 @@
       "priority": 152,
       "passes": false,
       "notes": "Plano 04-87. Conversa de demonstração PostgreSQL."
+    },
+    {
+      "id": "OPS-19",
+      "title": "Conferir TLS entre o CRM e o PostgreSQL",
+      "description": "Exigir a autoridade privada do banco no perfil habilitado e verificar o nome do servidor.",
+      "acceptanceCriteria": [
+        "Confirmar TLS nos pools de escrita, identidade e relatório.",
+        "Recusar TCP claro, hostname divergente e autoridade incorreta.",
+        "Exigir a etapa no CI e registrar a guarda dos certificados."
+      ],
+      "priority": 153,
+      "passes": true,
+      "notes": "Plano 07-16. PostgreSQL 18.7 real em Compose interno, inspeção de pg_stat_ssl e revisão independente."
     }
   ]
 }

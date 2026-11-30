@@ -36,6 +36,8 @@ jobs:
         run: docker compose run --rm postgres-recovery
       - name: Repositório cifrado PostgreSQL
         run: docker compose run --rm --build postgres-encrypted-recovery
+      - name: Transporte TLS do PostgreSQL
+        run: python3 tests/postgres-context-smoke.py --transport-only
       - name: Prévia PostgreSQL persistente no Compose
         env:
           XDG_STATE_HOME: ${{ runner.temp }}/crm-preview-state

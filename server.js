@@ -40,8 +40,10 @@ const mfaSetting=process.env.CRM_REQUIRE_PRIVILEGED_MFA??'0';
 if(!['0','1'].includes(mfaSetting))throw new Error('CRM_REQUIRE_PRIVILEGED_MFA deve ser 0 ou 1.');
 const postgresRequired = process.env.CRM_REQUIRE_POSTGRES ?? '0';
 const postgresSetting = process.env.CRM_DEMO_POSTGRES;
+const postgresTlsRequired = process.env.CRM_REQUIRE_POSTGRES_TLS ?? '0';
 if (!['0','1'].includes(postgresRequired)) throw new Error('CRM_REQUIRE_POSTGRES deve ser 0 ou 1.');
-if (postgresRequired === '1' && postgresSetting !== '1') {
+if (!['0','1'].includes(postgresTlsRequired)) throw new Error('CRM_REQUIRE_POSTGRES_TLS deve ser 0 ou 1.');
+if ((postgresRequired === '1' || postgresTlsRequired === '1') && postgresSetting !== '1') {
   throw new Error('O perfil exige um escritor PostgreSQL configurado.');
 }
 if (postgresSetting === '1' && process.platform !== 'linux') {
@@ -51,7 +53,7 @@ const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoMfaOrigin=postgresSetting==='1' ? configureMfaOrigin(mfaSetting==='1',originPolicy.origin) : null;
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
-  publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL});
+  publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,requireTls:postgresTlsRequired==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');

@@ -8,6 +8,7 @@ import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
 import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
 import { renderLocalWorkflowMessage } from '../workflow.js';
+import { postgresTransport } from './postgres-transport.js';
 import { createContactMessageRepository } from './contact-messages.js';
 import { createInboxContactAuthority } from './inbox-contact-authority.js';
 import { createInboxContactStageMoves } from './inbox-contact-stage-moves.js';
@@ -77,7 +78,8 @@ function archivedCounterparties(message) {
   return addresses;
 }
 
-export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail }) {
+export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
+  requireTls = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
   const file = await lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
@@ -103,13 +105,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     } finally { await handle.close(); }
   }
   catch { throw new Error('Configuração inválida do escritor de demonstração.'); }
-  const { host, port, database, password, secret, keyId, objectDirectory, webAuthnEnrollment } = configuration ?? {};
+  const { host, port, database, password, secret, keyId, objectDirectory, webAuthnEnrollment, tls } = configuration ?? {};
   if (![host, database, keyId].every(value => typeof value === 'string' && idPattern.test(value))
     || !Number.isInteger(port) || port < 1 || port > 65535 || typeof password !== 'string' || !password
     || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(secret)
     || (webAuthnEnrollment !== undefined && webAuthnEnrollment !== 'synthetic')) {
     throw new Error('Configuração inválida do escritor de demonstração.');
   }
+  const transport = await postgresTransport(host, tls, requireTls);
   let store, stagingStore;
   if (objectDirectory !== undefined) {
     if (typeof objectDirectory !== 'string' || !isAbsolute(objectDirectory)) throw new Error('Informe o volume privado de objetos.');
@@ -119,7 +122,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     stagingStore = await createFilesystemAttachmentStore(stagingDirectory);
   }
 
-  const connection = { host, port, database, user: 'crm_runtime', password, connectionTimeoutMillis: 5000, statement_timeout: 15000 };
+  const connection = { host, port, database, user: 'crm_runtime', password, connectionTimeoutMillis: 5000, statement_timeout: 15000,
+    ...transport };
   const pool = new pg.Pool({ ...connection, max: 1, application_name: 'follow-leadz-demo-writer' });
   let holder;
   try {

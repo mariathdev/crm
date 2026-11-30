@@ -131,6 +131,7 @@ A [prévia PostgreSQL reproduzível](phases/07-operacao/07-03-SUMMARY.md) confir
 A [carga mista sintética](phases/07-operacao/07-06-SUMMARY.md) mede leitura, escrita, repetição de recibo e cálculo de resposta durante operações concorrentes.
 O [ensaio de recuperação pontual](phases/07-operacao/07-14-SUMMARY.md) valida a cópia física, o arquivo WAL e a recuperação do cluster PostgreSQL até um ponto nomeado.
 O [repositório cifrado de ensaio](phases/07-operacao/07-15-SUMMARY.md) repete o restauro pontual a partir da base e do WAL cifrados com pgBackRest.
+A [verificação de transporte PostgreSQL](phases/07-operacao/07-16-SUMMARY.md) confirma TLS e identidade DNS nas conexões de escrita, autenticação e relatórios.
 
 ### Phase 8: Avaliação independente e lançamento
 

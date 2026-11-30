@@ -2,6 +2,7 @@
 """Check scoped encryption, legacy import and attachment restore in an internal Compose project."""
 
 import argparse
+import base64
 import os
 import re
 import secrets
@@ -56,7 +57,7 @@ AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA 
 
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
-           whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False):
+           whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -1494,6 +1495,18 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         if webauthn_browser_only:
             run("run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD", "postgres-webauthn-browser", env=environment)
             return
+        if transport_only:
+            fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")
+            run(*fixture, "/bin/bash", "/fixtures/postgres-transport-fixture.sh")
+            tls_environment = {}
+            for filename, variable in (("ca.crt", "CRM_TEST_PG_TLS_CA"), ("wrong.crt", "CRM_TEST_PG_TLS_OTHER_CA")):
+                certificate = run(*fixture, "cat", f"/tmp/crm-postgres-transport-fixture/{filename}", stdout=subprocess.PIPE).stdout
+                tls_environment[variable] = base64.b64encode(certificate).decode("ascii")
+            run("run", "-T", "--rm", "--build", "-e", "CRM_TEST_PG_PASSWORD",
+                *(argument for variable in tls_environment for argument in ("-e", variable)),
+                "postgres-context-check", "node", "tests/postgres-transport-check.mjs",
+                env={**environment, **tls_environment})
+            return
         if ai_action_run_only:
             prepare_ai_action_run_archive()
             run_ai_action_run_archive(build=True)
@@ -2034,10 +2047,11 @@ if __name__ == "__main__":
     profile.add_argument("--whatsapp-catalog-only", action="store_true", help="executa a carga e o restauro do catálogo de WhatsApp")
     profile.add_argument("--selective-restore-only", action="store_true", help="executa a prova de restauro conjunto e seletivo")
     profile.add_argument("--webauthn-browser-only", action="store_true", help="executa a jornada HTTPS de WebAuthn no PostgreSQL")
+    profile.add_argument("--transport-only", action="store_true", help="executa a verificação do TLS do PostgreSQL")
     args = parser.parse_args()
     verify(cutover_only=args.cutover_only, ai_action_run_only=args.ai_action_run_only,
            email_mailbox_only=args.email_mailbox_only, task_archive_only=args.task_archive_only,
            calendar_archive_only=args.calendar_archive_only, meeting_archive_only=args.meeting_archive_only,
            company_archive_only=args.company_archive_only, workflow_archive_only=args.workflow_archive_only,
            whatsapp_catalog_only=args.whatsapp_catalog_only, selective_restore_only=args.selective_restore_only,
-           webauthn_browser_only=args.webauthn_browser_only)
+           webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only)

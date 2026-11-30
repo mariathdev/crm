@@ -2,4 +2,5 @@
 deploy/local-postgres-init.sh text eol=lf
 tests/postgres-point-in-time.sh text eol=lf
 tests/postgres-encrypted-repository.sh text eol=lf
+tests/postgres-transport-fixture.sh text eol=lf
 Iniciar_Follow_Leadz.cmd text eol=crlf

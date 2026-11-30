@@ -5,9 +5,10 @@ import pg from 'pg';
 import { passwordHash } from '../auth.js';
 import { allPermissions } from '../permissions.js';
 import { createDemoAuthIdentity } from '../storage/demo-auth-identity.js';
+import { postgresTransport } from '../storage/postgres-transport.js';
 
 const [directory] = process.argv.slice(2);
-const { email, ownerPassword } = JSON.parse(readFileSync(0, 'utf8'));
+const { email, ownerPassword, caFile } = JSON.parse(readFileSync(0, 'utf8'));
 const password = process.env.CRM_TEST_PG_PASSWORD;
 if (!directory || !/^[a-f0-9]{64}$/.test(password ?? '') || !email?.endsWith('.test')
   || !/^[A-Za-z0-9_-]{32}$/.test(ownerPassword ?? '')) {
@@ -16,7 +17,9 @@ if (!directory || !/^[a-f0-9]{64}$/.test(password ?? '') || !email?.endsWith('.t
 const keyId = 'browser-fixture-v1';
 const secret = randomBytes(32);
 const config = { host: 'postgres-fixture', port: 5432, database: 'crm_fixture', password };
-const pool = new pg.Pool({ ...config, user: 'crm_runtime', connectionTimeoutMillis: 5000 });
+const tls = caFile === undefined ? undefined : { caFile };
+const transport = await postgresTransport(config.host, tls, false);
+const pool = new pg.Pool({ ...config, ...transport, user: 'crm_runtime', connectionTimeoutMillis: 5000 });
 const keyFor = ({ workspaceId, purpose }) => createHmac('sha256', secret).update(workspaceId + '/' + purpose).digest();
 const keyProvider = { getActiveKey: scope => ({ id: keyId, key: keyFor(scope) }),
   getKey: scope => scope.keyId === keyId ? keyFor(scope) : undefined };
@@ -33,7 +36,7 @@ try {
   });
   if (result.replayed) throw new Error('O ensaio exige um banco descartável vazio.');
   writeFileSync(join(directory, 'postgres-demo-writer.json'), JSON.stringify({ ...config,
-    secret: secret.toString('base64url'), keyId, webAuthnEnrollment: 'synthetic' }), { mode: 0o600, flag: 'wx' });
+    ...(tls && { tls }), secret: secret.toString('base64url'), keyId, webAuthnEnrollment: 'synthetic' }), { mode: 0o600, flag: 'wx' });
 } finally {
   secret.fill(0);
   await pool.end();
