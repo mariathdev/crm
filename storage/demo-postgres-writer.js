@@ -116,7 +116,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -127,7 +127,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, vpsValidation });
   if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
     throw new TypeError('Informe o registro de sockets de validação.');
   }
@@ -142,6 +142,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (workflowValidationRelay !== undefined && (typeof workflowValidationRelay !== 'function' || !workflowValidationTarget)) {
     throw new TypeError('O receptor da automação exige um destino de validação.');
+  }
+  if (provisionedOutbound !== undefined && (!imapValidation || !mfaOrigin?.hostname?.endsWith('.test') ||
+    provisionedOutbound?.workspaceId!==imapValidation.workspaceId || provisionedOutbound?.accountId!==imapValidation.mailbox.id ||
+    !/^[a-f0-9]{64}$/.test(provisionedOutbound?.revision??'') || typeof provisionedOutbound?.send!=='function')) {
+    throw new TypeError('O relay provisionado exige a mesma caixa IMAP e o perfil de validação.');
   }
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
@@ -191,6 +196,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
     await holder.query('SELECT email_origin_batch_id, initial_attribution_command_id FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_canonical_contact_emails LIMIT 0');
+    await holder.query('SELECT mailbox_account_id FROM crm.email_outbound_attempts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
     await holder.query('SELECT reserved_at FROM crm.email_outbound_attempts LIMIT 0');
@@ -325,7 +331,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const contactAddresses = createInboxContactAddresses(keyProvider);
   const emailDirectory = createEmailMailboxDirectory(keyProvider);
   const archivedEmail = createArchivedEmailReader(keyProvider);
-  const outboundEmail = createEmailOutbound({ pool: writerPool, keyProvider, relay: outboundRelay });
+  const dispatchOutbound = outboundRelay || provisionedOutbound ? (command,beforeSmtp) => {
+    if(command.accountId===syntheticEmailMailbox.id && command.mailboxRevision===undefined && outboundRelay) return outboundRelay(command);
+    if(command.workspaceId===provisionedOutbound?.workspaceId && command.accountId===provisionedOutbound.accountId &&
+      command.mailboxRevision===provisionedOutbound.revision) return provisionedOutbound.send(command,beforeSmtp);
+    throw new Error('O relay da caixa foi alterado.');
+  } : undefined;
+  const outboundEmail = createEmailOutbound({ pool: writerPool, keyProvider, relay: dispatchOutbound });
   const inboundEmail = createEmailImapInbound({ pool: writerPool, keyProvider });
   const whatsappConfiguration = createWhatsAppChannelConfiguration(keyProvider);
   const oauthAuthorization = createPostgresOAuthAuthorizationState({ pool: writerPool, keyProvider });
@@ -566,7 +578,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           workflowAttemptsUncertain += workflowCopy.uncertain;
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
-          outboundHeld += await outboundEmail.prepareRestore(tx, id);
+          outboundHeld += await outboundEmail.prepareRestore(tx, id, imapHistory.readMailbox);
           await conversionDispatch.prepareRestore(tx, id);
           await tx.query(`INSERT INTO crm.manual_send_restore_holds (workspace_id,intent_id)
             SELECT workspace_id,id FROM crm.send_intents
@@ -719,7 +731,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         || method === 'POST' && path === '/api/pipeline-routing/draft/preview') return;
       if (['GET', 'PUT'].includes(method) && path === '/api/pipeline-routing/activation') return;
       if (method === 'GET' && /^\/api\/email\/(?:accounts|messages)(?:\/[a-f0-9-]{36})?$/.test(path)) return;
-      if (outboundRelay && method === 'POST' && path === '/api/email/messages/send') return;
+      if (dispatchOutbound && method === 'POST' && path === '/api/email/messages/send') return;
       if (imapValidation && method === 'POST' && path === `/api/email/accounts/${validationImapAccountId}/sync`) return;
       if (method === 'GET' && /^\/api\/email\/attachments\/[a-f0-9-]{36}$/.test(path)) return;
       if (method === 'GET' && /^\/api\/channels\/(?:primary|[a-f0-9-]{36})$/.test(path)) return;
@@ -1059,7 +1071,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         const mailbox = saved ?? configured;
         if (!mailbox || await emailDirectory.hasMailboxId(tx, workspaceId, validationImapAccountId)) return null;
         const active = isDeepStrictEqual(mailbox, configured);
-        return { ...mailbox, active, verified: active, syncEnabled: active, busy: active && imapSyncBusy };
+        return { ...mailbox, active, verified: active, syncEnabled: active, busy: active && imapSyncBusy,
+          ...(saved && active && provisionedOutbound?.workspaceId===workspaceId && {syntheticOutbound:true}) };
       }
       async function requireImapSync(tx, requireViewer) {
         const member = await requireViewer(tx);
@@ -1070,12 +1083,21 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         return member;
       }
-      async function authorizeOutbound(tx, member, { accountId, leadId, to }) {
-        if (!hasPermission(member, 'email.send') || accountId !== syntheticEmailMailbox.id
-          || await emailDirectory.hasMailboxId(tx, workspaceId, accountId)) return null;
-        const lead = await loadLeadInTransaction(tx, leadId, { lock: true, commercial: true, includeDisplay: false,
-          canRead: scope => canAccessLead(member, scope) });
-        return leadEmail(lead) === to ? lead : null;
+      async function authorizeOutbound(tx, member, { accountId,leadId,to }) {
+        if (!hasPermission(member,'email.send')) return null;
+        let mailbox,mailboxRevision;
+        if (accountId===syntheticEmailMailbox.id && outboundRelay &&
+          !await emailDirectory.hasMailboxId(tx,workspaceId,accountId)) {
+          mailbox=syntheticEmailMailbox;
+        } else if (accountId===provisionedOutbound?.accountId && workspaceId===provisionedOutbound.workspaceId) {
+          mailbox=await imapMailbox(tx);
+          if(!mailbox?.syntheticOutbound || !canReadMailbox(member,mailbox) ||
+            (mailbox.ownerUserId!==member.id && !await auth.workspaceUser(workspaceId,mailbox.ownerUserId,tx))) return null;
+          mailboxRevision=provisionedOutbound.revision;
+        } else return null;
+        const lead=await loadLeadInTransaction(tx,leadId,{lock:true,commercial:true,includeDisplay:false,
+          canRead:scope=>canAccessLead(member,scope)});
+        return leadEmail(lead)===to ? {lead,fromAddress:mailbox.email,mailboxRevision} : null;
       }
       async function authorizeCalendarPublication(tx, _workspaceId, proof) {
         const member = await auth.workspaceUser(workspaceId,proof.actorId,tx);
@@ -1781,15 +1803,22 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
                   catch { throw new RequestError(400, 'O filtro de contato é inválido.'); }
                   if (!await canReadLead(leadId)) throw new RequestError(404, 'Contato indisponível.');
                 }
-                if (query.id && query.direction !== 'out') {
-                  const message = await imapHistory.detail(tx, workspaceId, imap, member, query.id, canReadLead);
-                  const unmatched = [true,'1','true'].includes(query.unmatched);
-                  if (message && (leadId === null || String(message.leadId) === leadId) && (!unmatched || message.leadId === null)) return { message };
+                const unmatched=[true,'1','true'].includes(query.unmatched);
+                if (query.id && query.direction!=='out') {
+                  const message=await imapHistory.detail(tx,workspaceId,imap,member,query.id,canReadLead);
+                  if(message && (leadId===null || String(message.leadId)===leadId) && (!unmatched || message.leadId===null)) return {message};
                 }
-                if (query.accountId === validationImapAccountId) {
-                  if (query.id) return null;
-                  if (query.direction === 'out') return pageEmailHistory([], query.page, query.limit);
-                  return imapHistory.page(tx, workspaceId, imap, member, query, canReadLead);
+                const sent=query.direction==='in' || unmatched ? null : await outboundEmail.read(tx,workspaceId,
+                  {...query,accountId:imap.id,leadId},canReadLead);
+                if(query.id && sent)return {message:sent};
+                if(query.accountId===validationImapAccountId){
+                  if(query.id)return null;
+                  if(query.direction==='out')return {...pageEmailHistory(sent||[],query.page,query.limit),
+                    syntheticOutbound:Boolean(imap.syntheticOutbound)};
+                  if(!sent?.length)return imapHistory.page(tx,workspaceId,imap,member,query,canReadLead);
+                  const {messages}=await imapHistory.page(tx,workspaceId,imap,member,query,canReadLead,{complete:true});
+                  return {...pageEmailHistory(messages.concat(sent),query.page,query.limit),
+                    syntheticOutbound:Boolean(imap.syntheticOutbound)};
                 }
               } else if (query.accountId === validationImapAccountId && imap) {
                 return null;
@@ -1810,20 +1839,24 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const attempt = await outboundEmail.read(tx, workspaceId, { ...query, accountId }, canReadLead);
               if (attempt) return { message: attempt };
             }
-            const extra = !query.accountId ? async ({ selectedLead, includeLinked, direction }) => {
-              const combined = eligible && includeLinked && direction !== 'in'
-                ? await outboundEmail.read(tx, workspaceId, { ...query, accountId, leadId: selectedLead }, canReadLead) : [];
-              if (direction !== 'out') {
-                const imap = await imapMailbox(tx);
-                if (canReadMailbox(member, imap)) {
-                  const inbound = await imapHistory.page(tx, workspaceId, imap, member, query, canReadLead, { complete: true });
-                  combined.push(...inbound.messages);
-                }
+            const imap=!query.accountId ? await imapMailbox(tx) : null;
+            const visibleImap=canReadMailbox(member,imap);
+            const extra=!query.accountId ? async ({selectedLead,includeLinked,direction})=>{
+              const combined=eligible && includeLinked && direction!=='in'
+                ? await outboundEmail.read(tx,workspaceId,{...query,accountId,leadId:selectedLead},canReadLead) : [];
+              if(visibleImap && direction!=='out'){
+                const inbound=await imapHistory.page(tx,workspaceId,imap,member,query,canReadLead,{complete:true});
+                combined.push(...inbound.messages);
+              }
+              if(visibleImap && includeLinked && direction!=='in' && ![true,'1','true'].includes(query.unmatched)){
+                const sent=await outboundEmail.read(tx,workspaceId,{...query,accountId:imap.id,leadId:selectedLead},canReadLead);
+                combined.push(...sent);
               }
               return combined;
             } : undefined;
-            const result = await readEmailArchive(tx, member, query, null, extra);
-            return result && { ...result, ...(outboundRelay && hasValidation && { syntheticOutbound: true }) };
+            const result=await readEmailArchive(tx,member,query,null,extra);
+            const canSend=outboundRelay && hasValidation || !query.accountId && visibleImap && imap.syntheticOutbound;
+            return result && {...result,...(canSend && {syntheticOutbound:true})};
           });
         },
         ...(imapValidation?.workspaceId === workspaceId && {
@@ -1855,15 +1888,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return { imported: result.imported, remainingBackfill: result.remainingBackfill ? 1 : 0 };
           }
         }),
-        ...(outboundRelay && {
+        ...(dispatchOutbound && {
           async sendOutboundEmail(input, commandId, requireSender) {
             const command = validateEmailOutbound(input, commandId);
             return outboundEmail.enqueue(workspaceId, command, async tx => {
               const member = await requireSender(tx);
-              const lead = await authorizeOutbound(tx, member, command);
-              if (!lead) throw new RequestError(404, 'Caixa ou destinatário indisponível para este acesso.');
-              if (lead.optedOut) throw new RequestError(409, 'O contato não autoriza o envio de mensagens.');
-              return { actorId: member.id, fromAddress: syntheticEmailMailbox.email };
+              const authorized = await authorizeOutbound(tx, member, command);
+              if (!authorized) throw new RequestError(404, 'Caixa ou destinatário indisponível para este acesso.');
+              if (authorized.lead.optedOut) throw new RequestError(409, 'O contato não autoriza o envio de mensagens.');
+              return { actorId:member.id,fromAddress:authorized.fromAddress,mailboxRevision:authorized.mailboxRevision };
             });
           },
           async tickOutbound() {
@@ -1874,10 +1907,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               reconciled = Boolean(recovery.rowCount);
             }
             const changed = await outboundEmail.dispatch(workspaceId, async (tx, pending) => {
-              if (pending.fromAddress !== syntheticEmailMailbox.email) return false;
-              const member = await auth.workspaceUser(workspaceId, pending.actorId, tx);
-              const lead = await authorizeOutbound(tx, member, pending);
-              return Boolean(lead && !lead.optedOut);
+              const member=await auth.workspaceUser(workspaceId,pending.actorId,tx);
+              const authorized=await authorizeOutbound(tx,member,pending);
+              return Boolean(authorized && !authorized.lead.optedOut && authorized.fromAddress===pending.fromAddress &&
+                authorized.mailboxRevision===pending.mailboxRevision);
             });
             if (changed || reconciled) {
               archiveMailEpoch = randomUUID();

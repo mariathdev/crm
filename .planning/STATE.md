@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 208
-  completed_plans: 206
+  total_plans: 211
+  completed_plans: 208
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 4 of 8 (Migração dos domínios e execução das filas)
-Plan: 04-117 · saída SMTP vinculada à caixa provisionada
+Plan: 04-75 · restauro e reabertura do escritor na cópia conjunta
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-24, 06-01 a 06-18, 07-01 a 07-22 e 08-01 a 08-10 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-24, 06-01 a 06-19, 07-01 a 07-22 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — O estúdio confirmou o sinal pelo receptor HTTPS de validação e preservou incerteza sem reenvio.
+Last activity: 2026-11-29 — O PostgreSQL 130 restaurou o vínculo da caixa de saída, e o Chromium verificou STARTTLS com o mesmo cadastro IMAP.
 
 ## Próxima sessão
 

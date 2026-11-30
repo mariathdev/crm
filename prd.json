@@ -2785,8 +2785,47 @@
         "Restaurar a fila com o vínculo exigido e a incerteza preservada."
       ],
       "priority": 216,
+      "passes": true,
+      "notes": "Plano 04-117. PostgreSQL 130, caixa e tentativas vinculadas, cópia e reautorização verificados."
+    },
+    {
+      "id": "PROV-19",
+      "title": "Validar IMAP e SMTP na mesma caixa",
+      "description": "Usar o cadastro provisionado para receber e enviar em TLS controlado.",
+      "acceptanceCriteria": [
+        "Confirmar o remetente da caixa pelo teclado.",
+        "Reautorizar após STARTTLS e impedir MAIL FROM na revogação.",
+        "Conservar a incerteza e restaurar a caixa com as tentativas."
+      ],
+      "priority": 217,
+      "passes": true,
+      "notes": "Plano 06-19. Chromium integrado e restauro SQL passaram no esquema 130."
+    },
+    {
+      "id": "OPS-26",
+      "title": "Medir as filas de agenda e automação HTTPS",
+      "description": "Distinguir publicação na fila, reserva, incerteza e pausa em consulta local.",
+      "acceptanceCriteria": [
+        "Preservar papel somente leitura.",
+        "Conferir os estados antes e depois do preparo.",
+        "Devolver somente agregados."
+      ],
+      "priority": 218,
       "passes": false,
-      "notes": "Plano 04-117 em execução para o esquema 130."
+      "notes": "Plano 07-23 em verificação no ensaio conjunto."
+    },
+    {
+      "id": "PROV-20",
+      "title": "Responder na mesma caixa provisionada",
+      "description": "Usar o comprovante IMAP e conservar a conversa no SMTP.",
+      "acceptanceCriteria": [
+        "Confirmar caixa, contato e remetente original.",
+        "Cifrar o vínculo da mensagem na fila.",
+        "Preservar o cabeçalho de resposta e bloquear a revogação."
+      ],
+      "priority": 219,
+      "passes": false,
+      "notes": "Plano 06-20 com perfil local, após o envio provisionado."
     }
   ]
 }

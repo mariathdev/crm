@@ -6,10 +6,13 @@ import { withWorkspaceTransaction } from './postgres.js';
 import { createRecordEncryption } from './record-encryption.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const coordinates = 'id,command_id,contact_id,account_id,state,started_at';
+const coordinates = 'id,command_id,contact_id,account_id,mailbox_account_id,state,started_at';
 const envelope = 'envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
 const context = (workspaceId, row) => ({ workspaceId, purpose: 'email-outbound',
-  recordId: JSON.stringify([row.id, row.command_id, String(row.contact_id), row.account_id]) });
+  recordId: JSON.stringify([row.id, row.command_id, String(row.contact_id), row.account_id,
+    ...(row.mailbox_account_id ? [row.mailbox_account_id] : [])]) });
+const validRevision=value=>typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
+const invalidMailbox = () => Object.assign(new Error('O envio diverge da caixa provisionada.'), {code:'EMAIL_OUTBOUND_MAILBOX_INVALID'});
 const messageId = id => '<' + id + '@crm.example.test>';
 const badMessage = () => new RequestError(400, 'Confira a caixa, o contato, o assunto e o texto do e-mail.');
 const unavailable = () => new RequestError(404, 'E-mail ou caixa indisponível para este acesso.');
@@ -49,14 +52,23 @@ const unavailableMessage = { subject: 'Conteúdo do e-mail indisponível', text:
 export function createEmailOutbound({ pool, keyProvider, relay }) {
   const encryption = createRecordEncryption(keyProvider);
   const transaction = (workspaceId, operation) => withWorkspaceTransaction(pool, workspaceId, operation);
-  const decrypt = (workspaceId, row) => encryption.open(context(workspaceId, row), row);
+  const decrypt = async (workspaceId, row) => {
+    const record=await encryption.open(context(workspaceId, row), row);
+    if (row.mailbox_account_id ? !validRevision(record?.mailboxRevision) : Object.hasOwn(record,'mailboxRevision')) {
+      throw invalidMailbox();
+    }
+    return record;
+  };
   async function openPresentEnvelope(workspaceId, row) {
     try { return await decrypt(workspaceId, row); }
     catch (error) {
-      if (error?.code !== 'RECORD_ENVELOPE_INVALID') throw error;
+      if (!['RECORD_ENVELOPE_INVALID','EMAIL_OUTBOUND_MAILBOX_INVALID'].includes(error?.code)) throw error;
       return null;
     }
   }
+
+  const authorizationInput=(row,record)=>({ accountId:row.account_id,leadId:Number(row.contact_id),
+    to:record.to,fromAddress:record.fromAddress,actorId:record.actorId,mailboxRevision:record.mailboxRevision });
 
   return {
     async hasHistory(tx, workspaceId, accountId) {
@@ -68,8 +80,9 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       if (!relay) throw unavailable();
       const { accountId, leadId, commandId, ...payload } = command;
       return transaction(workspaceId, async tx => {
-        const { actorId, fromAddress } = await authorize(tx, command);
-        const record = { actorId, fromAddress, ...payload };
+        const { actorId, fromAddress, mailboxRevision } = await authorize(tx, command);
+        if (mailboxRevision !== undefined && !validRevision(mailboxRevision)) throw invalidMailbox();
+        const record = { actorId, fromAddress, ...payload, ...(mailboxRevision && {mailboxRevision}) };
         const { rows: [prior] } = await tx.query(`SELECT ${coordinates},${envelope} FROM crm.email_outbound_attempts
           WHERE workspace_id=$1 AND command_id=$2`, [workspaceId, commandId]);
         if (prior) {
@@ -79,12 +92,12 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
           }
           return { message: present(prior, record, true), replayed: true };
         }
-        const row = { id: randomUUID(), command_id: commandId, contact_id: leadId, account_id: accountId };
+        const row = { id: randomUUID(), command_id: commandId, contact_id: leadId, account_id: accountId, mailbox_account_id: mailboxRevision ? accountId : null };
         const { version, keyId, nonce, tag, ciphertext } = await encryption.seal(context(workspaceId, row), record);
         const { rows: [created] } = await tx.query(`INSERT INTO crm.email_outbound_attempts
-          (workspace_id,id,command_id,contact_id,account_id,state,envelope_version,key_id,nonce,tag,ciphertext)
-          VALUES ($1,$2,$3,$4,$5,'queued',$6,$7,$8,$9,$10) RETURNING id,contact_id,account_id,state,started_at`,
-        [workspaceId, row.id, commandId, leadId, accountId, version, keyId, nonce, tag, ciphertext]);
+          (workspace_id,id,command_id,contact_id,account_id,mailbox_account_id,state,envelope_version,key_id,nonce,tag,ciphertext)
+          VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11) RETURNING id,contact_id,account_id,state,started_at`,
+        [workspaceId, row.id, commandId, leadId, accountId, row.mailbox_account_id, version, keyId, nonce, tag, ciphertext]);
         return { message: present(created, record, true), replayed: false };
       });
     },
@@ -96,25 +109,41 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
           WHERE workspace_id=$1 AND state='queued' ORDER BY started_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`, [workspaceId]);
         if (!row) return null;
         const record = await openPresentEnvelope(workspaceId, row);
-        const allowed = record && await authorize(tx, { accountId: row.account_id, leadId: Number(row.contact_id),
-          to: record.to, fromAddress: record.fromAddress, actorId: record.actorId });
+        const allowed = record && await authorize(tx, authorizationInput(row,record));
         const { rowCount } = await tx.query(allowed
           ? `UPDATE crm.email_outbound_attempts SET state='started',
               reserved_at=GREATEST(started_at,pg_catalog.clock_timestamp()) WHERE workspace_id=$1 AND id=$2 AND state='queued'`
           : `UPDATE crm.email_outbound_attempts SET state=$3,
               ended_at=GREATEST(started_at,pg_catalog.clock_timestamp()) WHERE workspace_id=$1 AND id=$2 AND state='queued'`,
         allowed ? [workspaceId, row.id] : [workspaceId, row.id, record ? 'blocked' : 'invalid']);
-        return rowCount === 1 ? { id: row.id, record: allowed ? record : null } : null;
+        return rowCount === 1 ? { id: row.id, accountId:row.account_id, record: allowed ? record : null } : null;
       });
       if (!pending) return false;
       if (!pending.record) return true;
       const { fromAddress, to, subject, text } = pending.record;
       const expectedId = messageId(pending.id);
-      let state = 'uncertain';
+      let state='uncertain',checked=false,approved=false,denied=false;
+      const provisioned=Boolean(pending.record.mailboxRevision);
+      const beforeSmtp=async()=>{
+        if(!provisioned || checked)return false;
+        checked=true;
+        approved=await transaction(workspaceId,async tx=>{
+          const {rows:[row]}=await tx.query(`SELECT ${coordinates},${envelope} FROM crm.email_outbound_attempts
+            WHERE workspace_id=$1 AND id=$2 AND state='started' AND reserved_at>=clock_timestamp()-interval '25 seconds'`,
+            [workspaceId,pending.id]);
+          if(!row)return false;
+          const proof=await decrypt(workspaceId,row);
+          return isDeepStrictEqual(proof,pending.record) && await authorize(tx,authorizationInput(row,proof));
+        });
+        denied=!approved;
+        return approved;
+      };
       try {
-        const result = await relay({ fromAddress, to, subject, text, messageId: expectedId });
-        if (result?.accepted === true && result.messageId === expectedId) state = 'accepted';
-      } catch { /* SMTP may have accepted the message before the connection failed. */ }
+        const result=await relay({workspaceId,accountId:pending.accountId,fromAddress,to,subject,text,messageId:expectedId,
+          mailboxRevision:pending.record.mailboxRevision},beforeSmtp);
+        if((!provisioned || approved) && result?.accepted===true && result.messageId===expectedId)state='accepted';
+      } catch { /* O SMTP pode aceitar a mensagem antes de perder a confirmação. */ }
+      if(denied)state='blocked';
       await transaction(workspaceId, tx => tx.query(`UPDATE crm.email_outbound_attempts
         SET state=$3,ended_at=GREATEST(reserved_at,pg_catalog.clock_timestamp())
         WHERE workspace_id=$1 AND id=$2 AND state='started'`, [workspaceId, pending.id, state]));
@@ -173,7 +202,20 @@ export function createEmailOutbound({ pool, keyProvider, relay }) {
       [workspaceId, startup]));
     },
 
-    async prepareRestore(tx, workspaceId) {
+    async prepareRestore(tx, workspaceId, readMailbox) {
+      let cursor=null;
+      for (;;) {
+        const {rows}=await tx.query(`SELECT ${coordinates},${envelope} FROM crm.email_outbound_attempts
+          WHERE workspace_id=$1 AND mailbox_account_id IS NOT NULL AND ($2::uuid IS NULL OR id>$2)
+          ORDER BY id LIMIT 32`,[workspaceId,cursor]);
+        for(const row of rows){
+          const mailbox=await readMailbox(tx,workspaceId,row.mailbox_account_id);
+          const record=await decrypt(workspaceId,row);
+          if(!mailbox || mailbox.id!==row.account_id || mailbox.email!==record.fromAddress)throw invalidMailbox();
+        }
+        if(rows.length<32)break;
+        cursor=rows.at(-1).id;
+      }
       const { rowCount } = await tx.query(`UPDATE crm.email_outbound_attempts
         SET state=CASE WHEN state='queued' THEN 'paused' ELSE 'uncertain' END,
           ended_at=GREATEST(COALESCE(reserved_at,started_at),pg_catalog.clock_timestamp())

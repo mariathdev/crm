@@ -60,7 +60,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
            whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False,
            imap_inbound_only=False, oauth_authorization_only=False, queue_pulse_only=False, calendar_effects_only=False,
-           workflow_http_effects_only=False):
+           workflow_http_effects_only=False, provisioned_email_only=False):
     project = f"follow-leadz-pg-context-{secrets.token_hex(4)}"
     compose = ["docker", "compose", "-p", project, "--profile", "test-postgres"]
     password = secrets.token_hex(32)
@@ -118,8 +118,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
     def restore_outbound_mail():
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",
                    "--username=postgres", "--role=crm_backup", "--dbname=crm_fixture", "--data-only", "--inserts",
-                   "--table=crm.contacts", "--table=crm.email_outbound_attempts", stdout=subprocess.PIPE).stdout
-        markers = (b"lead-saida@example.test", b"email_outbound_prova_cifrada", b"crm@crm.example.test",
+                   "--table=crm.contacts", "--table=crm.email_imap_mailboxes", "--table=crm.email_outbound_attempts", stdout=subprocess.PIPE).stdout
+        markers = (b"lead-saida@example.test", b"email_outbound_prova_cifrada", b"crm@crm.example.test", b"provisioned-browser-recipient@example.test", b"PROVISIONED_BROWSER_SYNTHETIC",
                    "Saída pelo Chromium".encode("utf-8"))
         if any(marker.lower() in dump.lower() or marker.hex().encode("ascii") in dump.lower() for marker in markers):
             raise RuntimeError("A cópia lógica do e-mail de saída expôs dados protegidos.")
@@ -128,7 +128,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         counts = run(*psql, "-d", target, "-At", "-c",
                      "SELECT state,count(*) FROM crm.email_outbound_attempts GROUP BY state ORDER BY state",
                      stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if counts != ["accepted|3", "blocked|1", "uncertain|2"]:
+        if counts != ["accepted|4", "blocked|2", "uncertain|3"]:
             raise RuntimeError("A cópia restaurada divergiu dos estados de envio PostgreSQL.")
         visible = run(*psql, "-d", target, "-At", "-c",
                       "SET ROLE crm_runtime; SELECT count(*) FROM crm.email_outbound_attempts;",
@@ -145,7 +145,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                            stdout=subprocess.PIPE, text=True).stdout.splitlines()
         if quarantined != ["accepted|3", "blocked|1", "invalid|1", "uncertain|2"]:
             raise RuntimeError("O envelope inválido interrompeu a fila ou perdeu seu registro de quarentena.")
-        print("SMTP de saída PostgreSQL: seis tentativas restauradas, pausa no destino e RLS verificados.", flush=True)
+        print("SMTP de saída PostgreSQL: nove tentativas e a caixa provisionada restauradas, pausa no destino e RLS verificados.", flush=True)
 
     def copy_outbound_before_ack():
         target = "crm_outbound_before_ack"
@@ -1775,7 +1775,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         source, target = "crm_workflow_http_fixture", "crm_workflow_http_restore"
         for database in (source, target):
             run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
-            run(*psql, "-d", database, "-c", "TRUNCATE crm.auth_workspace_catalog, crm.auth_identity CASCADE",
+            run(*psql, "-d", database, "-c", "TRUNCATE crm.auth_workspace_catalog, crm.auth_identity, crm.contacts CASCADE",
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             run(*psql, "-d", "postgres", "-c",
                 f"REVOKE ALL ON DATABASE {database} FROM PUBLIC; GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
@@ -1792,7 +1792,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                        b"https://workflow-validation.example.org/event")
             if counts != [2, 1, 2, 2, 2, 2, 2, 2, 7, 7] or any(
                     marker in dump or marker.hex().encode() in dump.lower() for marker in markers):
-                raise RuntimeError("A copia precisa preservar sete intencoes cifradas e seus vinculos.")
+                raise RuntimeError(f"A copia precisa preservar sete intencoes cifradas e seus vinculos. Contagens: {counts}")
             missing = b"".join(line for line in dump.splitlines(keepends=True)
                                if not line.startswith(b"INSERT INTO crm.workflow_http_outbox "))
             try:
@@ -1809,6 +1809,44 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
                            "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-workflow-http-outbox.test.js"],
                           "PostgreSQL: efeito de automacao pronto para copia.", restore_effects)
+
+    def run_provisioned_mail_effects(*, build=False):
+        source, target = "crm_provisioned_mail_fixture", "crm_provisioned_mail_restore"
+        for database in (source, target):
+            run(*psql, "-d", "postgres", "-c", f"CREATE DATABASE {database} TEMPLATE crm_fixture")
+            run(*psql, "-d", database, "-c", "TRUNCATE crm.auth_workspace_catalog, crm.auth_identity, crm.contacts CASCADE",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            run(*psql, "-d", "postgres", "-c",
+                f"REVOKE ALL ON DATABASE {database} FROM PUBLIC; GRANT CONNECT ON DATABASE {database} TO crm_runtime, crm_backup")
+
+        def restore_effects():
+            tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership", "contacts",
+                      "email_imap_mailboxes", "email_outbound_attempts")
+            dump = run("exec", "-T", "--user", "postgres", "postgres-fixture",
+                       "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", f"--dbname={source}",
+                       "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
+            counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
+            markers = (b"PROVISIONED_EMAIL_SYNTHETIC_", b"provisioned-email-fixture@example.test",
+                       b"provisioned-recipient@example.test")
+            if counts != [2, 1, 2, 2, 2, 6] or any(
+                    marker in dump or marker.hex().encode() in dump.lower() for marker in markers):
+                raise RuntimeError(f"A copia precisa preservar seis tentativas e suas caixas cifradas. Contagens: {counts}")
+            missing = b"".join(line for line in dump.splitlines(keepends=True)
+                               if not line.startswith(b"INSERT INTO crm.email_imap_mailboxes "))
+            try:
+                run(*psql, "-d", target, "--single-transaction", "-f", "-", input=missing, capture_output=True)
+            except subprocess.CalledProcessError as failure:
+                if b"email_outbound_provisioned_mailbox_fk" not in failure.stderr:
+                    raise
+            else:
+                raise RuntimeError("A copia omitiu a caixa provisionada.")
+            run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
+            print("PostgreSQL: seis tentativas SMTP vinculadas reabriram em duas empresas.", flush=True)
+            run(*psql, "-d", target, "-c", "NOTIFY crm_provisioned_mail_copy_complete")
+
+        run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",
+                           "postgres-context-check", "node", "--test", "--test-reporter=spec", "tests/postgres-provisioned-email-outbound.test.js"],
+                          "PostgreSQL: caixa provisionada pronta para copia.", restore_effects)
 
     def restore_ai_agent_archive():
         dump = run(
@@ -2132,6 +2170,9 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             return
         if oauth_authorization_only:
             run_oauth_authorization(build=True)
+            return
+        if provisioned_email_only:
+            run_provisioned_mail_effects(build=True)
             return
         if workflow_http_effects_only:
             run_workflow_http_effects(build=True)
@@ -2618,6 +2659,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         run_oauth_authorization()
         run_calendar_effects()
         run_workflow_http_effects()
+        run_provisioned_mail_effects()
         run_restore_check(["run", "-T", "--rm", "-e", "CRM_TEST_PG_PASSWORD", "-e", "CRM_TEST_PG_BACKUP_PASSWORD", "postgres-context-check",
                            "node", "--test", "--test-reporter=spec", "tests/postgres-ai-agent-archive.test.js"],
                           AI_AGENT_ARCHIVE_RESTORE_READY, restore_ai_agent_archive,
@@ -2649,6 +2691,8 @@ if __name__ == "__main__":
     profile.add_argument("--workflow-archive-only", action="store_true", help="executa a carga e o restauro de definições e execuções de automação")
     profile.add_argument("--oauth-authorization-only", action="store_true", help="executa a prova do estado OAuth do PostgreSQL")
     profile.add_argument("--queue-pulse-only", action="store_true", help="executa a conciliação de envio e a consulta operacional")
+    profile.add_argument("--provisioned-email-only", action="store_true",
+                         help="verifica o envio SMTP vinculado a uma caixa PostgreSQL")
     profile.add_argument("--workflow-http-effects-only", action="store_true",
                          help="executa a prova da fila PostgreSQL de automacao HTTPS")
     profile.add_argument("--calendar-effects-only", action="store_true", help="executa a prova da fila PostgreSQL de compromissos")
@@ -2666,4 +2710,5 @@ if __name__ == "__main__":
            webauthn_browser_only=args.webauthn_browser_only, transport_only=args.transport_only,
            imap_inbound_only=args.imap_inbound_only, oauth_authorization_only=args.oauth_authorization_only,
            queue_pulse_only=args.queue_pulse_only, calendar_effects_only=args.calendar_effects_only,
-           workflow_http_effects_only=args.workflow_http_effects_only)
+           workflow_http_effects_only=args.workflow_http_effects_only,
+           provisioned_email_only=args.provisioned_email_only)

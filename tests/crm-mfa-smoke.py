@@ -128,7 +128,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -145,6 +145,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
         env.update({'CRM_DEMO_AD_CONVERSION_RELAY_PORT': str(ads_port), 'CRM_DEMO_AD_CONVERSION_RELAY_CERT': str(ads_ca)})
     if imap_profile:
         env['CRM_DEMO_IMAP_VALIDATION_FILE'] = str(imap_profile)
+    if mailbox_smtp:
+        env['CRM_DEMO_MAILBOX_SMTP_VALIDATION_FILE'] = str(mailbox_smtp)
     if oauth_provider:
         oauth_port, oauth_ca = oauth_provider
         env.update({'CRM_DEMO_OAUTH_VALIDATION_PORT': str(oauth_port), 'CRM_DEMO_OAUTH_VALIDATION_CERT': str(oauth_ca)})
@@ -260,6 +262,7 @@ def invitation_relay(directory):
                     '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     key.chmod(0o600)
+    certificate.chmod(0o600)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certificate, key)
     with SmtpSink(tls) as sink:
@@ -272,13 +275,13 @@ def invitation_relay(directory):
             worker.join()
 
 
-def smtp_message(sink, address):
+def smtp_message(sink, address, expected_from='noreply@crm.example.test'):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         with sink.lock:
             message = next((item for item in reversed(sink.messages) if str(item['To']) == address), None)
         if message is not None:
-            assert 'noreply@crm.example.test' in str(message['From'])
+            assert message['From'].addresses[0].addr_spec == expected_from
             assert len(message.get_all('To')) == 1 and message['Bcc'] is None
             return message
         time.sleep(.025)
@@ -550,6 +553,97 @@ def check_postgres_ad_conversion_intents(origin, directory, backend, owner, page
     print('Conversões PostgreSQL: HTTPS, payloads originais, recibo divergente e reinício sem repetição verificados.')
 
 
+def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace, imap_profile, sink, ca):
+    settings_file = imap_profile.parent / 'private-smtp.json'
+    settings_file.write_text(json.dumps({'certificateFile':str(ca),'port':sink.server_address[1]}),encoding='utf-8')
+    settings_file.chmod(0o600)
+    settings = dict(postgres=True,imap_profile=imap_profile,mailbox_smtp=settings_file)
+    subject = 'Envio pela caixa provisionada'
+    address = 'provisioned-browser-recipient@example.test'
+    recipient_path = '/email/messages/send'
+    baseline = len(sink.messages)
+    envelope_baseline = sink.mail_from_count
+
+    def wait_status(id, state):
+        until = time.monotonic() + 8
+        while True:
+            observed = api(owner, origin, '/email/messages/' + id + criteria)['message']
+            if observed['status'] == state:
+                return observed
+            assert time.monotonic() < until and observed['status'] in ('queued','sending'), (observed['status'],state)
+            time.sleep(.05)
+
+    with crm(directory,backend,origin,**settings), closing(owner.new_page()) as page:
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        accounts = api(owner,origin,'/email/accounts')['accounts']
+        mailbox = next(item for item in accounts if item.get('syntheticInbound'))
+        assert mailbox['syntheticOutbound'] and mailbox['syncEnabled']
+        criteria = '?accountId=' + mailbox['id']
+        contact = api(owner,origin,'/contact-tools',data={'rows':[{'nome':'Contato do SMTP provisionado','email':address}]})['results'][0]
+        assert contact['status'] == 'criado'
+        lead = contact['id']
+        page.set_viewport_size({'width':390,'height':844})
+        page.goto(origin+'/',wait_until='commit')
+        wait_for_browser_export(page,'openEmailCenter')
+        page.evaluate('async () => { await window.crmAccessReady; return window.openEmailCenter(); }')
+        page.get_by_role('button',name='Novo e-mail',exact=True).press('Enter')
+        page.locator('#email-compose-lead').select_option(str(lead))
+        expect(page.locator('#email-compose-to')).to_have_value(address)
+        page.locator('#email-compose-subject').fill(subject)
+        page.locator('#email-compose-text').fill('PROVISIONED_BROWSER_SYNTHETIC')
+        with page.expect_response(lambda r:r.url.endswith('/api'+recipient_path) and r.request.method=='POST') as delivered:
+            page.locator('#email-send').press('Enter')
+        assert delivered.value.status == 202
+        first = delivered.value.json()['message']
+        assert first['accountId'] == mailbox['id']
+        verified = wait_status(first['id'],'accepted')
+        command = delivered.value.request.headers['idempotency-key']
+        sent_body = delivered.value.request.post_data_json
+        replay = api(owner,origin,recipient_path,data=sent_body,command_id=command)['message']
+        assert replay['id'] == verified['id']
+        mime = smtp_message(sink,address,expected_from=mailbox['email'])
+        assert mime['Subject'] == '[CRM] ' + subject and mime['Message-ID'] == verified['messageId']
+        assert mime['From'].addresses[0].addr_spec == mailbox['email'] and mime['Bcc'] is None
+        assert api(owner,origin,'/email/messages'+criteria+'&direction=out')['total'] == 1
+        assert api(owner,origin,'/email/messages'+criteria)['total'] > 1
+
+        gate = threading.Event()
+        sink.starttls_gate = gate
+        try:
+            blocked = api(owner,origin,recipient_path,202,data={**sent_body,'subject':'Alterado durante STARTTLS'},
+                          command_id=str(uuid4()))['message']
+            assert sink.starttls_started.wait(5)
+            api(owner,origin,'/leads/'+str(lead),data={'profile':{'email':'provisioned-changed@example.test'}},method='PATCH')
+        finally:
+            sink.starttls_gate = None
+            gate.set()
+        assert sink.starttls_complete.wait(5)
+        wait_status(blocked['id'],'blocked')
+        with sink.lock:
+            assert len(sink.messages) == baseline+1 and sink.mail_from_count == envelope_baseline+1
+        api(owner,origin,'/leads/'+str(lead),data={'profile':{'email':address}},method='PATCH')
+        sink.drop_ack = True
+        lost_command = str(uuid4())
+        lost_body = {**sent_body,'subject':'Confirma??o perdida na caixa provisionada'}
+        try:
+            lost = api(owner,origin,recipient_path,202,data=lost_body,command_id=lost_command)['message']
+            wait_status(lost['id'],'uncertain')
+        finally:
+            sink.drop_ack = False
+        old_company = 'default'
+        api(owner,origin,'/accounts/switch',data={'workspaceId':old_company})
+        api(owner,origin,'/email/messages/'+lost['id']+criteria,404)
+        api(owner,origin,recipient_path,404,data=lost_body,command_id=lost_command)
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+
+    with crm(directory,backend,origin,**settings):
+        wait_status(lost['id'],'uncertain')
+        assert api(owner,origin,recipient_path,data=lost_body,command_id=lost_command)['message']['id'] == lost['id']
+        with sink.lock:
+            assert len(sink.messages) == baseline+2 and sink.mail_from_count == envelope_baseline+2
+    print('Caixa provisionada PostgreSQL: IMAP, SMTP pinado, revogação após STARTTLS e ACK perdido verificados.')
+
+
 def check_postgres_imap_inbox(origin, directory, backend, owner, page):
     with crm(directory, backend, origin, postgres=True):
         workspace = api(owner, origin, '/accounts', 201, data={'name': 'Validação de recepção IMAP'})['workspace']['id']
@@ -789,6 +883,7 @@ def check_postgres_imap_inbox(origin, directory, backend, owner, page):
                     page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
                     assert page.evaluate('window.crmOpenedLate !== true')
                     page.unroute(pending_url)
+                check_provisioned_mailbox_send(directory,backend,origin,owner,workspace,profile,sink,ca)
                 with crm(directory, backend, origin, postgres=True):
                     current = api(owner, origin, '/email/accounts/' + mailbox['id'])['account']
                     assert not current['syncEnabled'] and not current['active']
@@ -904,14 +999,14 @@ def check_postgres_whatsapp_configuration(origin, directory, backend, owner, pag
     print('WhatsApp PostgreSQL: cadastro, repetição concorrente, padrão, pausa, arquivo e duas empresas verificados.')
 
 
-def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer):
+def check_postgres_whatsapp_outbox(origin, directory, backend, owner, peer):
     channel_id = '35d9a699-69a4-4542-a222-0d6dc4268c2c'
     channel = '/channels/' + channel_id
     body = 'Mensagem de validação pelo Inbox'
     pending = 'Mensagem de validação sem confirmação'
     contact = {'nome': 'Contato sintético de WhatsApp', 'telefone': '19995550131'}
 
-    def open_conversation(lead_id):
+    def open_conversation(page, lead_id):
         page.goto(origin + '/', wait_until='commit')
         wait_for_browser_export(page, 'crmOpenLead')
         page.evaluate('async id => { await window.crmAccessReady; return window.crmOpenLead(id); }', lead_id)
@@ -923,7 +1018,7 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
 
     with crm(directory, backend, origin, postgres=True):
         workspace = api(owner, origin, '/accounts', 201, data={'name': 'Envio de WhatsApp de valida??o'})['workspace']['id']
-    with crm(directory, backend, origin, postgres=True, whatsapp_fixture=workspace):
+    with crm(directory, backend, origin, postgres=True, whatsapp_fixture=workspace), closing(owner.new_page()) as page:
         api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
         channel_item = api(owner, origin, '/channels', 201, data={'name': 'WhatsApp de validação'}, command_id=channel_id)
         assert channel_item['id'] == channel_id
@@ -932,7 +1027,7 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
         lead = create_contact()
         route = f'/leads/{lead}'
         page.set_viewport_size({'width': 390, 'height': 844})
-        open_conversation(lead)
+        open_conversation(page, lead)
         expect(page.locator('#reply-channel')).to_have_value(channel_id)
         send = page.get_by_role('button', name='Enviar pelo WhatsApp')
         expect(send).to_be_enabled()
@@ -945,7 +1040,7 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
         assert replay == sent.value.json()
         history = page.locator('#history')
         expect(history.get_by_text(body, exact=True)).to_have_count(1)
-        open_conversation(lead)
+        open_conversation(page, lead)
         expect(history.get_by_text(body, exact=True)).to_have_count(1)
         page.evaluate("() => window.openAccountCenter('channels')")
         card = page.locator(f'#account-center [data-channel-id="{channel_id}"]')
@@ -956,10 +1051,10 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
         data = {'body': pending, 'channelId': channel_id}
         api(owner, origin, route, 502, data=data, command_id=command_id)
         api(owner, origin, route, 502, data=data, command_id=command_id)
-        open_conversation(lead)
+        open_conversation(page, lead)
         expect(history.get_by_text(pending, exact=True)).to_have_count(0)
         api(owner, origin, channel, data={'paused': True}, method='PATCH')
-        open_conversation(lead)
+        open_conversation(page, lead)
         expect(page.get_by_role('button', name='Escolha um WhatsApp conectado')).to_be_disabled()
         api(owner, origin, route, 409, data=data, command_id=str(uuid4()))
         api(owner, origin, channel, data={'paused': False}, method='PATCH')
@@ -970,8 +1065,9 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
         assert isolated['state'] == 'offline' and 'validation' not in isolated
         peer_lead = create_contact()
         api(owner, origin, f'/leads/{peer_lead}', 409, data=data, command_id=str(uuid4()))
-        open_conversation(peer_lead)
-        expect(history.get_by_text(body, exact=True)).to_have_count(0)
+        with closing(owner.new_page()) as peer_page:
+            open_conversation(peer_page, peer_lead)
+            expect(peer_page.locator('#history').get_by_text(body, exact=True)).to_have_count(0)
         api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
     print('WhatsApp PostgreSQL: o Inbox confirmou texto com teclado, recarga, pausa e isolamento entre empresas.')
 
@@ -2166,7 +2262,7 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_ad_conversion_intents(origin, directory, backend, owner, page)
         imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
         check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, imap_link[0], certificate)
-        check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, imap_link[0])
+        check_postgres_whatsapp_outbox(origin, directory, backend, owner, imap_link[0])
         check_postgres_oauth_validation(origin, directory, backend, owner, imap_link[0], certificate)
         check_postgres_calendar_validation(origin, directory, backend, owner, imap_link[0], certificate)
         check_postgres_workflow_https(origin, directory, backend, owner, imap_link[0])

@@ -30,6 +30,7 @@ import { createPublicOriginPolicy } from './public-origin.js';
 import { createPrivateBootstrapDelivery } from './bootstrap-delivery.js';
 import { createSyntheticAuthRelay } from './mailer.js';
 import { createSyntheticAdConversionRelay } from './storage/ad-conversion-relay.js';
+import { readEmailSmtpValidationProfile } from './storage/email-smtp-validation-profile.js';
 import { readEmailImapValidationProfile } from './storage/email-imap-validation-profile.js';
 import { ensureCalendarActions,requireNativeCalendarActionBinding } from './calendar-ai-actions.js';
 import { hasPermission,canAccessLead } from './permissions.js';
@@ -58,6 +59,7 @@ const conversionCurrency = process.env.CRM_DEMO_AD_CONVERSION_CURRENCY;
 const conversionRelayPort = process.env.CRM_DEMO_AD_CONVERSION_RELAY_PORT;
 const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT;
 const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
+const mailboxSmtpValidationFile = process.env.CRM_DEMO_MAILBOX_SMTP_VALIDATION_FILE;
 const calendarValidationFile = process.env.CRM_DEMO_CALENDAR_VALIDATION_FILE;
 const workflowValidationFile = process.env.CRM_DEMO_WORKFLOW_VALIDATION_FILE;
 const oauthValidationPort = process.env.CRM_DEMO_OAUTH_VALIDATION_PORT;
@@ -91,6 +93,10 @@ if (imapValidationFile !== undefined && (!imapValidationFile || postgresSetting 
   || mfaSetting !== '1' || !originPolicy.origin)) {
   throw new Error('A caixa IMAP de validação exige PostgreSQL local e WebAuthn.');
 }
+if (mailboxSmtpValidationFile !== undefined && (!mailboxSmtpValidationFile || !imapValidationFile || postgresSetting !== '1'
+  || vpsValidation === '1' || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
+  throw new Error('O SMTP da caixa provisionada exige IMAP, PostgreSQL local, WebAuthn e domínio de teste.');
+}
 if (calendarValidationFile !== undefined && (postgresSetting !== '1' || vpsValidation === '1'
   || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
   throw new Error('A publicação de agenda de validação exige PostgreSQL local, WebAuthn e um domínio de teste.');
@@ -119,6 +125,8 @@ const outboundRelay=outboundRelayPort === undefined ? undefined
 const conversionRelay=conversionRelayPort === undefined ? undefined
   : createSyntheticAdConversionRelay(Number(conversionRelayPort), await readFile(conversionRelayCertificate));
 const imapValidation = imapValidationFile === undefined ? undefined : await readEmailImapValidationProfile(imapValidationFile);
+const provisionedOutbound = mailboxSmtpValidationFile === undefined ? undefined :
+  await readEmailSmtpValidationProfile(mailboxSmtpValidationFile,imapValidation);
 const calendarValidation = calendarValidationFile === undefined ? undefined : await readCalendarValidationProfile(calendarValidationFile);
 const workflowValidation = workflowValidationFile === undefined ? undefined : await readWorkflowHttpValidationProfile(workflowValidationFile);
 const oauthValidation = usesOAuthValidation ? createSyntheticOAuthProvider({
@@ -127,7 +135,7 @@ const oauthValidation = usesOAuthValidation ? createSyntheticOAuthProvider({
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
+  recoveryRelay:authRelay?.recovery,outboundRelay,provisionedOutbound,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
   calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,
   workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
@@ -1597,7 +1605,7 @@ server.listen(port,bindAddress,()=>{
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickScheduled().catch(()=>console.error('Falha ao processar um agendamento de demonstração.'));},1000).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickTaskAlerts().catch(()=>console.error('Falha ao conciliar alertas de tarefas.'));},1500).unref();
    setInterval(()=>{for(const runtime of runtimes.values())void runtime.tickWorkflowWaits();},1000).unref();
-   if (outboundRelay) startValidationWorkerLoop(runtime=>runtime.tickOutbound(),'Falha ao conciliar uma tentativa de e-mail.');
+   if (outboundRelay || provisionedOutbound) startValidationWorkerLoop(runtime=>runtime.tickOutbound(),'Falha ao conciliar uma tentativa de e-mail.');
    if (conversionRelay) startValidationWorkerLoop(runtime=>runtime.tickAdConversion(),'Falha ao conciliar uma tentativa de conversão.');
    if(auth.tickRecovery)setInterval(()=>{void auth.tickRecovery().catch(()=>console.error('Falha ao processar o aviso de recuperação.'));},1000).unref();
    setInterval(()=>{void demoWriter.purgeExpiredAuthState(auth.allWorkspaces()).catch(()=>console.error('Falha ao limpar o estado de autenticação expirado.'));},60000).unref();
