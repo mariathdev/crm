@@ -2694,8 +2694,21 @@
         "Verificar restauração, resposta incerta e permissão removida no perfil de validação."
       ],
       "priority": 209,
+      "passes": true,
+      "notes": "Plano 04-114. PostgreSQL 127, sete intenções e seis tentativas, confirmação, revogação e prazo verificados."
+    },
+    {
+      "id": "PROV-17",
+      "title": "Homologar escrita de calendário através do receptor HTTPS",
+      "description": "Ligar a agenda e o titular de validação ao receptor pinado, preservando a referência remota no PostgreSQL.",
+      "acceptanceCriteria": [
+        "Confirmar criação, edição e cancelamento com a referência do mesmo compromisso.",
+        "Registrar o efeito somente após a autenticação do receptor e a autorização do titular.",
+        "Confirmar isolamento de empresas, payload mínimo, prazo e repetição segura."
+      ],
+      "priority": 210,
       "passes": false,
-      "notes": "Plano 04-114 em execução. PostgreSQL 127 e executor com prazo de transporte."
+      "notes": "Plano 06-17 em execução com perfil local e HTTPS controlado."
     }
   ]
 }

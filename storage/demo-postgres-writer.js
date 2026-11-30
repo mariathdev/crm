@@ -50,6 +50,7 @@ import { createOperationTaskNotifications } from './operation-task-notifications
 import { createCalendarEventRepository } from './calendar-events.js';
 import { createMeetingTranscriptRepository } from './meeting-transcripts.js';
 import { createOperationCalendarRecords } from './operation-calendar-records.js';
+import { createCalendarEffectDispatch } from './calendar-effect-dispatch.js';
 import { createCalendarEffectOutbox } from './calendar-effect-outbox.js';
 import { createOperationCalendarEvents } from './operation-calendar-events.js';
 import { createCompanyArchive } from './company-archive.js';
@@ -113,7 +114,7 @@ function archivedCounterparties(message) {
 }
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -130,6 +131,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (calendarValidationDestination !== undefined && typeof calendarValidationDestination !== 'function') {
     throw new TypeError('Informe o destino de agenda de validação.');
+  }
+  if (calendarValidationRelay !== undefined && (typeof calendarValidationRelay !== 'function' || !calendarValidationDestination)) {
+    throw new TypeError('Informe o transporte e o destino de agenda de validação.');
   }
   if (!file?.isFile() || file.nlink !== 1 || file.size > 8192 || (process.platform !== 'win32'
     && (file.uid !== process.getuid() || (file.mode & 0o077)))) throw new Error('Provisione o arquivo privado do escritor de demonstração.');
@@ -195,6 +199,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT grant_id FROM crm.oauth_exchange_attempts LIMIT 0');
     await holder.query('SELECT publication_id FROM crm.operation_calendar_event_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.calendar_effect_outbox LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.calendar_effect_attempts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.oauth_validation_grants LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_attachment_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_task_records LIMIT 0');
@@ -326,6 +331,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const calendarRecords = createOperationCalendarRecords(keyProvider);
   const calendarPublication = createCalendarEffectOutbox(keyProvider);
   const calendarEvents = createOperationCalendarEvents(keyProvider, calendarPublication);
+  const calendarDispatch = createCalendarEffectDispatch({ pool:writerPool,keyProvider,outbox:calendarPublication });
   const workflowDrafts = createOperationWorkflowDrafts(keyProvider);
   const pipelineRouting = createOperationPipelineRouting(keyProvider);
   const pipelineActivation = createOperationPipelineActivation(keyProvider);
@@ -521,9 +527,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async prepareRestoredAuth() {
       const identity = await authIdentity.openRuntime();
       const invitations = createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
-      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused } = await withPostgresTransaction(writerPool, async tx => {
+      const { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused } = await withPostgresTransaction(writerPool, async tx => {
         const revoked = await invitations.revokeRestoredPending(tx);
-        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0, whatsappReceipts = 0, oauthCancelled = 0, exchangesPaused = 0, grantsPaused = 0, calendarPublicationsPaused = 0;
+        let outboundHeld = 0, whatsappCatalogs = 0, whatsappSessions = 0, whatsappReceipts = 0, oauthCancelled = 0, exchangesPaused = 0, grantsPaused = 0, calendarPublicationsPaused = 0, calendarAttemptsPaused = 0;
         const imap = { verifiedGenerations: 0, partialGenerations: 0, earlierGenerations: 0, verifiedMessages: 0 };
         const imapEncryption = createRecordEncryption(keyProvider);
         for (const { id } of identity.allWorkspaces()) {
@@ -536,6 +542,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           exchangesPaused += await oauthExchanges.prepareRestore(tx, id);
           grantsPaused += await oauthGrants.pauseRestored(tx, id);
           await calendarEvents.verifyRestoredRevisions(tx,id);
+          calendarAttemptsPaused += await calendarDispatch.reconcile(tx,id,true);
           calendarPublicationsPaused += await calendarPublication.pauseRestored(tx, id, calendarEvents.verifyPublicationRevision);
           for (const key of Object.keys(imap)) imap[key] += imapProof[key];
           await campaignDispatch.pauseRestored(tx, id);
@@ -559,14 +566,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
-        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused };
+        return { cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
       return { emailRequestsCancelled: Number(cancelled), invitationsRevoked: revoked.length, outboundHeld, authenticationPrepared: true,
         ...(imap.verifiedGenerations || imap.partialGenerations || imap.earlierGenerations ? { imap } : {}),
         ...(whatsappCatalogs ? { whatsappCatalogs } : {}), ...(whatsappSessions ? { whatsappSessions } : {}),
         ...(whatsappReceipts ? { whatsappReceipts } : {}), ...(oauthCancelled ? { oauthCancelled } : {}), ...(exchangesPaused ? { exchangesPaused } : {}),
-        ...(grantsPaused ? { grantsPaused } : {}), ...(calendarPublicationsPaused ? { calendarPublicationsPaused } : {}) };
+        ...(grantsPaused ? { grantsPaused } : {}), ...(calendarPublicationsPaused ? { calendarPublicationsPaused } : {}), ...(calendarAttemptsPaused ? { calendarAttemptsPaused } : {}) };
     },
     async indexInboxMedia(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');
@@ -1049,6 +1056,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           canRead: scope => canAccessLead(member, scope) });
         return leadEmail(lead) === to ? lead : null;
       }
+      async function authorizeCalendarPublication(tx, _workspaceId, proof) {
+        const member = await auth.workspaceUser(workspaceId,proof.actorId,tx);
+        if (member?.id!==proof.actorId || !hasPermission(member,'calendar.manage')) return null;
+        const event=await calendarEvents.readPublicationForDispatch(tx,workspaceId,proof,calendarEventRights(tx,member));
+        if (!event) return null;
+        const destination=await calendarValidationDestination({ tx,workspaceId,eventId:proof.eventId,calendarId:proof.calendarId,
+          actorId:proof.actorId,status:proof.eventStatus });
+        return { event,destination };
+      }
       function calendarEventRights(tx, member) {
         return {
           readCalendar: id => calendarRecords.readInTransaction(tx, workspaceId, member, id),
@@ -1151,7 +1167,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           }
         },resume);
       }
-      let ticking = false, pendingUpdate;
+      let ticking = false, pendingUpdate, lastCalendarFailureAt = 0;
       let tickingWorkflowWaits=false,lastWorkflowFailure=0;
       function reportWaitFailure() {
         if(Date.now()-lastWorkflowFailure>=60000) {
@@ -2254,6 +2270,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           if (ticking) return;
           ticking = true;
           try {
+            if (calendarValidationRelay) {
+              try {
+                const reconcile = await withWorkspaceTransaction(writerPool,workspaceId,tx=>calendarDispatch.reconcile(tx,workspaceId));
+                if (await calendarDispatch.dispatch(workspaceId,authorizeCalendarPublication,calendarValidationRelay) || reconcile) publishUpdate();
+              } catch {
+                if(Date.now()-lastCalendarFailureAt>=60000){
+                  lastCalendarFailureAt=Date.now();
+                  console.error('Falha ao processar a publicação de agenda.');
+                }
+              }
+            }
             if (await durable.dispatchScheduled()) publishUpdate();
             const campaignJob = await campaignDispatch.next(workspaceId);
             if (campaignJob && await durable.dispatchCampaign(campaignJob)) publishUpdate();

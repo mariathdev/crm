@@ -4,11 +4,11 @@ import { withBatchRecordEncryption } from './record-encryption.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const columns = `id,event_id AS "eventId",event_revision::text AS revision,actor_id AS "actorId",calendar_id AS "calendarId",
-  event_status AS "eventStatus",state,created_at AS "createdAt",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
+  event_status AS "eventStatus",attempt_id AS "attemptId",state,created_at AS "createdAt",envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext`;
 const invalid = () => Object.assign(new Error('A intenção de agenda diverge do comprovante.'), { code: 'CALENDAR_EFFECT_INVALID' });
 const unavailable = () => new RequestError(409, 'A publicação vinculada está indisponível.');
 const context = (workspaceId, row) => ({ workspaceId, purpose: 'calendar-publication-intent',
-  recordId: JSON.stringify([row.id,row.eventId,row.revision,row.actorId,row.calendarId,row.eventStatus,row.state,row.createdAt.toISOString()]) });
+  recordId: JSON.stringify([row.id,row.eventId,row.revision,row.actorId,row.calendarId,row.eventStatus,row.state,row.createdAt.toISOString(),...(row.attemptId?[row.attemptId]:[])]) });
 const envelope = sealed => [sealed.version,sealed.keyId,sealed.nonce,sealed.tag,sealed.ciphertext];
 
 export function checkedCalendarEffectDestination(input) {
@@ -45,6 +45,33 @@ export function createCalendarEffectOutbox(keyProvider) {
     if (row.state!=='queued' || !isDeepStrictEqual(target,destination)) throw unavailable();
   }
 
+  async function readForDispatch(tx, workspaceId, id, authorize) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.calendar_effect_outbox
+      WHERE workspace_id=$1 AND id=$2 AND state='queued'`, [workspaceId,id]);
+    if (!row) return null;
+    const { id:publicationId,eventId,revision,actorId,calendarId,eventStatus } = row;
+    const scope = Object.freeze({ id:publicationId,eventId,revision,actorId,calendarId,eventStatus });
+    const allowed = await authorize(tx,workspaceId,scope);
+    if (!allowed?.event || !allowed.destination) return null;
+    const destination = checkedCalendarEffectDestination(allowed.destination);
+    const target = await withBatchRecordEncryption(keyProvider, encryption => open(encryption,workspaceId,row));
+    return isDeepStrictEqual(target,destination) ? { ...scope, target, event:allowed.event } : null;
+  }
+
+  async function pinAttempt(tx, workspaceId, id, attemptId) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.calendar_effect_outbox
+      WHERE workspace_id=$1 AND id=$2 AND state='queued' AND attempt_id IS NULL FOR UPDATE`, [workspaceId,id]);
+    if (!row) return false;
+    return withBatchRecordEncryption(keyProvider, async encryption => {
+      const target = await open(encryption,workspaceId,row);
+      const sealed = await encryption.seal(context(workspaceId,{...row,attemptId}),target);
+      const change = await tx.query(`UPDATE crm.calendar_effect_outbox SET
+        attempt_id=$3,envelope_version=$4,key_id=$5,nonce=$6,tag=$7,ciphertext=$8
+        WHERE workspace_id=$1 AND id=$2 AND attempt_id IS NULL AND state='queued'`, [workspaceId,id,attemptId,...envelope(sealed)]);
+      return change.rowCount===1;
+    });
+  }
+
   async function pauseRestored(tx, workspaceId, verifyRevision) {
     return withBatchRecordEncryption(keyProvider, async encryption => {
       let after = null, paused = 0;
@@ -54,6 +81,12 @@ export function createCalendarEffectOutbox(keyProvider) {
         for (const row of rows) {
           const target = await open(encryption,workspaceId,row);
           await verifyRevision(tx,workspaceId,row);
+          if (row.attemptId) {
+            const attempt = await tx.query('SELECT 1 FROM crm.calendar_effect_attempts WHERE workspace_id=$1 AND publication_id=$2 AND id=$3',
+              [workspaceId,row.id,row.attemptId]);
+            if (attempt.rowCount!==1) throw invalid();
+            continue;
+          }
           if (row.state === 'paused') continue;
           const sealed = await encryption.seal(context(workspaceId,{...row,state:'paused'}),target);
           const changed = await tx.query(`UPDATE crm.calendar_effect_outbox
@@ -68,5 +101,5 @@ export function createCalendarEffectOutbox(keyProvider) {
     });
   }
 
-  return { enqueue, requireSameDestination, pauseRestored };
+  return { enqueue, requireSameDestination, readForDispatch, pinAttempt, pauseRestored };
 }

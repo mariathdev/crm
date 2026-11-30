@@ -1738,16 +1738,17 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
 
         def restore_effects():
             tables = ("auth_workspace_catalog", "auth_identity", "auth_workspace_membership", "operation_calendars",
-                      "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions", "calendar_effect_outbox")
+                      "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions",
+                      "calendar_effect_outbox", "calendar_effect_attempts")
             dump = run("exec", "-T", "--user", "postgres", "postgres-fixture",
                        "pg_dump", "--no-password", "--username=postgres", "--role=crm_backup", f"--dbname={source}",
                        "--data-only", "--inserts", *(f"--table=crm.{table}" for table in tables), stdout=subprocess.PIPE).stdout
             counts = [dump.count(f"INSERT INTO crm.{table} ".encode()) for table in tables]
             marker = b"CALENDAR_EFFECT_SYNTHETIC_"
-            if counts != [2, 1, 2, 2, 2, 3, 5, 4] or marker in dump or marker.hex().encode() in dump.lower():
-                raise RuntimeError("A cópia não preservou quatro publicações de agenda cifradas.")
+            if counts != [2, 1, 2, 2, 2, 6, 8, 7, 6] or marker in dump or marker.hex().encode() in dump.lower():
+                raise RuntimeError("A cópia não preservou sete publicações de agenda cifradas e seis tentativas.")
             missing = b"".join(line for line in dump.splitlines(keepends=True)
-                               if not line.startswith(b"INSERT INTO crm.calendar_effect_outbox "))
+                               if not line.startswith((b"INSERT INTO crm.calendar_effect_outbox ", b"INSERT INTO crm.calendar_effect_attempts ")))
             try:
                 run(*psql, "-d", target, "--single-transaction", "-f", "-", input=missing, capture_output=True)
             except subprocess.CalledProcessError as failure:
@@ -1755,8 +1756,17 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     raise
             else:
                 raise RuntimeError("A cópia omitiu o comprovante de publicação.")
+            missing_attempt = b"".join(line for line in dump.splitlines(keepends=True)
+                                      if not line.startswith(b"INSERT INTO crm.calendar_effect_attempts "))
+            try:
+                run(*psql, "-d", target, "--single-transaction", "-f", "-", input=missing_attempt, capture_output=True)
+            except subprocess.CalledProcessError as failure:
+                if b"calendar_publication_required_attempt_fk" not in failure.stderr:
+                    raise
+            else:
+                raise RuntimeError("A cópia omitiu uma tentativa de agenda vinculada.")
             run(*psql, "-d", target, "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
-            print("PostgreSQL: quatro publicações de agenda cifradas reabriram em duas empresas.", flush=True)
+            print("PostgreSQL: sete publicações e seis tentativas de agenda reabriram em duas empresas.", flush=True)
             run(*psql, "-d", target, "-c", "NOTIFY crm_calendar_effect_copy_complete")
 
         run_restore_check(["run", "-T", "--rm", *(["--build"] if build else []), "-e", "CRM_TEST_PG_PASSWORD",

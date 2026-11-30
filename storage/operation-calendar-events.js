@@ -127,6 +127,14 @@ export function createOperationCalendarEvents(keyProvider, publication) {
     WHERE e.workspace_id=$1 AND e.id=$2`, [workspaceId,id])).rows[0];
   const decode = async (workspaceId,row,includeIcsUid) => publicEvent(row,await open(workspaceId,row),includeIcsUid);
 
+  async function readPublication(tx,workspaceId,proof) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} ${joined}
+      WHERE e.workspace_id=$1 AND e.id=$2 AND r.revision=$3`, [workspaceId,proof.eventId,proof.revision]);
+    if (!row || row.publicationId!==proof.id || row.calendarId!==proof.calendarId ||
+      row.actorId!==proof.actorId || row.status!==proof.eventStatus) throw invalid();
+    return row;
+  }
+
   async function authorize(row, rights, edit = false) {
     if (!row || (row.leadId && !await rights.canReadLead(row.leadId))) return null;
     const calendar = await rights.readCalendar(row.calendarId);
@@ -175,11 +183,14 @@ export function createOperationCalendarEvents(keyProvider, publication) {
       });
     },
     async verifyPublicationRevision(tx,workspaceId,proof) {
-      const { rows: [row] } = await tx.query(`SELECT ${columns} ${joined}
-        WHERE e.workspace_id=$1 AND e.id=$2 AND r.revision=$3`, [workspaceId,proof.eventId,proof.revision]);
-      if (!row || row.publicationId!==proof.id || row.calendarId!==proof.calendarId ||
-        row.actorId!==proof.actorId || row.status!==proof.eventStatus) throw invalid();
-      await open(workspaceId,row);
+      await open(workspaceId,await readPublication(tx,workspaceId,proof));
+    },
+    async readPublicationForDispatch(tx,workspaceId,proof,rights) {
+      const row = await readPublication(tx,workspaceId,proof);
+      const currentRow = await read(tx,workspaceId,proof.eventId);
+      const calendar = await authorize(currentRow,rights,true);
+      if (!calendar || (!calendar.active && proof.eventStatus!=='cancelled') || !await authorize(row,rights,true)) return null;
+      return decode(workspaceId,row);
     },
     async availabilityInTransaction(tx,workspaceId,calendarId,{ start,end,excludeId = null },rights) {
       if (!uuid.test(calendarId)||!await rights.readCalendar(calendarId)) throw unavailable();
