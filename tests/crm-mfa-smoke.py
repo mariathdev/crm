@@ -943,6 +943,13 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                     assert api(owner, origin, route, data={})['imported'] == 3
                     listing = api(owner, origin, '/email/messages' + criteria)
                     assert listing['total'] == 4
+                    paginated_ids = []
+                    for number in range(1, 5):
+                        part = api(owner, origin, '/email/messages' + criteria + f'&page={number}&limit=1')
+                        assert (part['total'], part['page'], part['limit'], part['hasMore']) == (4, number, 1, number < 4)
+                        assert len(part['messages']) == 1
+                        paginated_ids.append(part['messages'][0]['id'])
+                    assert paginated_ids == [item['id'] for item in listing['messages']]
                     oversized = next(item for item in listing['messages'] if item.get('importStatus') == 'oversized')
                     oversized_detail = api(owner, origin, '/email/messages/' + oversized['id'] + criteria)['message']
                     assert oversized_detail['remoteSize'] == 1100000 and oversized_detail['attachments'] == []
@@ -1043,6 +1050,11 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         api(operator,origin,'/leads/'+str(contact['id']),403,method='PATCH',data={'opposition':True})
                         assert [row['lead_id'] for row in private_mailbox['rows']]==[contact['id']]
                         assert private_mailbox['rows'][0]['historico']==[]
+                        for number in (1, 2):
+                            pagination = f'page={number}&limit=1'
+                            api(operator, origin, '/email/messages' + criteria + '&' + pagination, 404)
+                            permitted = api(operator, origin, '/email/messages?' + pagination)
+                            assert permitted['messages'] == [] and permitted['total'] == 0 and not permitted['hasMore']
                         assert 'tarefas' not in private_mailbox['rows'][0]
                         api(owner,origin,'/team/'+member['id'],method='PATCH',
                             data={'permissions':permissions+['leads.view_all','tasks.view']})

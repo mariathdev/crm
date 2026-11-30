@@ -3335,6 +3335,19 @@
       "notes": "Plano 05-37. Chromium a 1440 e 390 px, com alertas e calendário do PostgreSQL 137."
     },
     {
+      "id": "QA-38",
+      "title": "Exportar integralmente uma conversa longa",
+      "description": "Comparar história paginada, dados da ficha e limites de carteira sobre PostgreSQL.",
+      "acceptanceCriteria": [
+        "Preservar ordem, acentos, linha em branco, anexo e IDs únicos em 84 mensagens.",
+        "Conferir a exportação individual e a geral.",
+        "Conferir 403 de permissão e 404 de carteira."
+      ],
+      "priority": 259,
+      "passes": true,
+      "notes": "Plano 05-38. Verificação HTTP PostgreSQL e revisão independente."
+    },
+    {
       "id": "QA-39",
       "title": "Aplicar favicon ICO conforme o manual",
       "description": "Verificar a marca do acesso e das abas em desktop e celular.",
@@ -3346,6 +3359,19 @@
       "priority": 260,
       "passes": true,
       "notes": "Plano 05-39. Chromium com prévia PostgreSQL 137."
+    },
+    {
+      "id": "QA-40",
+      "title": "Preservar privacidade da caixa durante a paginação",
+      "description": "Conferir o escopo do titular e do operador ao paginar e exportar.",
+      "acceptanceCriteria": [
+        "Comparar quatro páginas com a listagem completa.",
+        "Impedir contagem e dados da caixa privada fora do escopo.",
+        "Exportar a ficha sem mensagens privadas para o operador."
+      ],
+      "priority": 261,
+      "passes": true,
+      "notes": "Plano 05-40. Chromium HTTPS e PostgreSQL 137 com IMAP controlado."
     }
   ]
 }

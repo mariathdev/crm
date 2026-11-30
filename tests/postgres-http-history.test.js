@@ -377,7 +377,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
           assert.equal(archivedWhatsApp.id, 4);
           crm.assignLead(archivedWhatsApp.id, { id: 'owner', name: 'Dono sintético' });
           for (let message = 1; message <= 82; message += 1) {
-            crm.recordOutbound(archivedWhatsApp.id, 'historico-whatsapp-' + message, 'Mensagem arquivada ' + message, false,
+            crm.recordOutbound(archivedWhatsApp.id, 'historico-whatsapp-' + message, archivedWhatsAppBody(message), false,
               null, 'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 1000 * message).toISOString(),
                 userId: 'owner', userName: 'Dono sintético', senderKind: 'human' });
           }
@@ -5244,6 +5244,10 @@ async function exerciseArchivedChannelAccess(api, { pool, owner, reader, leadsOn
   assert.equal((await api('/api/email/messages/' + randomUUID(), undefined, owner.cookie)).status, 404);
 }
 
+function archivedWhatsAppBody(index) {
+  return index === 2 ? 'Ação em São Luís.\n\nPróximo passo: revisão. 👋' : 'Mensagem arquivada ' + index;
+}
+
 async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, password }) {
   const endpoint = '/api/contact-tools';
   const exported = await api(endpoint, undefined, owner.cookie);
@@ -5255,10 +5259,21 @@ async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, pa
   const email = rows.find(row => row.lead_id === 1);
   assert.deepEqual(email.historico, []);
   assert.equal(whatsapp.telefone, '551155550200');
-  assert.equal(whatsapp.historico.length, 84);
-  assert.equal(whatsapp.historico[0].texto, 'Entrada WhatsApp arquivada Empresa 1');
+  assert.deepEqual(whatsapp.historico.map(message => message.texto), [
+    'Entrada WhatsApp arquivada Empresa 1',
+    ...Array.from({ length: 82 }, (_, index) => archivedWhatsAppBody(index + 1)),
+    'Documento WhatsApp arquivado'
+  ]);
+  assert.equal(new Set(whatsapp.historico.map(message => message.id)).size, whatsapp.historico.length);
+  const single = await api(endpoint + '?leadId=4', undefined, owner.cookie);
+  assert.equal(single.status, 200, single.body);
+  const individual = JSON.parse(single.body);
+  assert.equal(individual.includesHistory, true);
+  assert.equal(individual.rows.length, 1);
+  const { lead_id, nome, telefone, email: address, historico } = individual.rows[0];
+  assert.deepEqual({ lead_id, nome, telefone, email: address, historico }, whatsapp);
+  assert.equal((await api(endpoint + '?leadId=4', undefined, reader.cookie)).status, 403);
   assert.equal(whatsapp.historico[1].autor, 'Dono sintético');
-  assert.equal(whatsapp.historico.at(-1).texto, 'Documento WhatsApp arquivado');
   assert.deepEqual(whatsapp.historico.at(-1).anexos, [{ nome: 'WhatsApp.pdf', tipo: 'document', mime: 'application/pdf' }]);
   assert.equal((await api(endpoint, undefined, leadsOnly.cookie)).status, 403);
   const exportRights = ['dashboard.view', 'dashboard.export'];
@@ -5270,7 +5285,7 @@ async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, pa
       const session = await api('/api/auth/login', { email: address, password });
       const reply = await api(endpoint, undefined, session.cookie);
       assert.equal(reply.status, 200, reply.body);
-      expected(JSON.parse(reply.body));
+      await expected(JSON.parse(reply.body), session.cookie);
     } finally {
       assert.equal((await change(permissions)).status, 200);
     }
@@ -5280,7 +5295,11 @@ async function exercisePostgresContactExport(api, { owner, reader, leadsOnly, pa
     assert.deepEqual(result.rows.map(row => row.lead_id).sort(), [1, 4]);
     assert.ok(result.rows.every(row => !Object.hasOwn(row, 'historico')));
   });
-  await exportWith(reader, readerEmail, ['inbox.view', 'leads.view'], result => assert.deepEqual(result.rows, []));
+  await exportWith(reader, readerEmail, ['inbox.view', 'leads.view'], async (result, cookie) => {
+    assert.deepEqual(result.rows, []);
+    assert.equal((await api(endpoint + '?leadId=4', undefined, cookie)).status, 404);
+  });
+  console.log('PostgreSQL: exportação individual e geral preservaram as 84 mensagens e o escopo da carteira.');
 }
 
 async function exerciseLargeContactExport({ dataDirectory, pool, password, repository, keyProvider, workspaceId }) {

@@ -11,7 +11,7 @@ scope: homologacao-sintetica
 |---|---|
 | Atendimento, comercial e gerência em desktop e celular | Permissões de rota, navegação, biblioteca e paginação a 1440 e 390 px. [05-02](05-02-SUMMARY.md) · [Reteste 05-37](05-37-SUMMARY.md) |
 | Inbox, funil e atribuição | Histórico, primeira resposta humana, transferência e atribuição histórica. [05-05](05-05-SUMMARY.md) · [05-06](05-06-SUMMARY.md) · [05-07](05-07-SUMMARY.md) · [05-20](05-20-SUMMARY.md) |
-| Portabilidade e arquivos | Exportação verificada com o mesmo escopo do negócio. [05-13](05-13-SUMMARY.md) |
+| Portabilidade e arquivos | Exportações individual e geral comparadas em 84 mensagens, com acentos, linha em branco e o anexo. Caixa privada preserva a fronteira de acesso na paginação e na exportação. [05-13](05-13-SUMMARY.md) · [05-38](05-38-SUMMARY.md) · [05-40](05-40-SUMMARY.md) |
 | Efeitos assíncronos | Teclado, foco e estados de confirmação e incerteza. [05-21](05-21-SUMMARY.md) · [05-23](05-23-SUMMARY.md) · [05-24](05-24-SUMMARY.md) |
 | Manual e navegação | Tipografia, paleta, assinatura, símbolo e contraste medidos no Chromium sobre a prévia PostgreSQL. [05-25](05-25-SUMMARY.md) |
 | Leitura de e-mail após uma resposta bloqueada | O assunto recebido e o estado de bloqueio permanecem localizáveis por teclado a 390 px. [05-26](05-26-SUMMARY.md) |
@@ -28,4 +28,16 @@ scope: homologacao-sintetica
 | Tarefa delegada, alerta e reunião | Atendimento vê o atraso, gestão reagenda, atendimento conclui e reunião vinculada é agendada e aberta no CRM. Interface e API conferidas em 1440 e 390 px. [05-37](05-37-SUMMARY.md) |
 | Login, convite e favicon | Assinatura oficial SVG com no mínimo 220 px em login e convite a 1440 e 390 px. O ICO é o favicon de abas. [05-39](05-39-SUMMARY.md) |
 
-O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)
+## Critérios do roteiro
+
+| Critério | Evidência para revisão |
+|---|---|
+| Entrada e operação comercial | Duas campanhas com UTMs distintas, seleção pela primeira regra compatível, destino padrão e origem tardia preservada. Mudança de etapa e transferência humana por teclado conferidas em 1440 e 390 px. Handoff, anexo, tarefa, reunião, ganho e histórico foram conferidos no PostgreSQL. Os receptores de WhatsApp da homologação usam mídia e canais sintéticos. [Distribuição](../04-migracao/04-83-SUMMARY.md) · [Origem inicial](../04-migracao/04-84-SUMMARY.md) · [WhatsApp controlado](../06-provedores/06-19-SUMMARY.md) · [Anexo](05-03-SUMMARY.md) · [Ganho](05-04-SUMMARY.md) · [Handoff](05-05-SUMMARY.md) · [Tarefa e reunião](05-37-SUMMARY.md) |
+| Indicadores e portabilidade | Três leads com resultados, conversão, origem e primeira resposta conhecidos. Filtros e exportações de indicadores sobre o escopo atual. A conversa longa preservou ordem, caracteres e anexos. A caixa privada foi testada por página e no JSON por contato. [Indicadores](05-10-SUMMARY.md) · [PDF](05-36-SUMMARY.md) · [Conversa longa](05-38-SUMMARY.md) · [Caixa privada](05-40-SUMMARY.md) |
+| Marca, acesso e recuperação | Login, convite, caixa, pipeline e relatório conferidos com o manual. Teclado, foco, contraste, alteração de etapa sem arrastar, recusa, indisponibilidade e recuperação de confirmação. A prova de refluxo mede 320 e 640 pixels CSS. [Manual](../../../manual_da_marca_crm.pdf) · [Foco](05-33-SUMMARY.md) · [Refluxo](05-34-SUMMARY.md) · [Rede](05-35-SUMMARY.md) · [Marca](05-39-SUMMARY.md) |
+
+A prévia principal está disponível em `http://127.0.0.1:4211/login` com PostgreSQL 18.7, esquema 137. As provas usaram dados sintéticos, Chromium em 1440 e 390 px e Docker Compose.
+
+## Aceite da fase
+
+O roteiro exige aprovação registrada de Produto e de Design sobre a jornada por perfil e largura. As duas aprovações estão pendentes. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca) · [PRD](../../../prd_crm.pdf)
