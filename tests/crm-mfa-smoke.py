@@ -807,14 +807,37 @@ def check_postgres_whatsapp_configuration(origin, directory, backend, owner, pag
         form.get_by_role('button', name='Adicionar número').press('Enter')
         card = modal.locator('.ac-channel-card').filter(has_text='WA_DATABASE_SYNTHETIC_ALPHA')
         expect(card).to_be_visible()
+        status = modal.locator('.ac-feedback')
+        expect(status).to_have_text('Canal cadastrado.')
+        expect(card.get_by_role('button', name='Renomear')).to_be_focused()
         expect(card.get_by_role('button', name='Conectar', exact=True)).to_have_count(0)
+        card.get_by_role('button', name='Pausar canal').press('Enter')
+        expect(card.get_by_role('button', name='Retomar canal')).to_be_focused()
+        expect(status).to_have_text('Canal pausado.')
+        card.get_by_role('button', name='Retomar canal').press('Enter')
+        expect(card.get_by_role('button', name='Pausar canal')).to_be_focused()
+        expect(status).to_have_text('Canal retomado.')
+        card.get_by_role('button', name='Renomear').press('Enter')
+        page.get_by_role('textbox', name='Nome do WhatsApp').fill('WA_DATABASE_SYNTHETIC_EDITED')
+        page.get_by_role('button', name='Salvar nome').press('Enter')
+        card = modal.locator('.ac-channel-card').filter(has_text='WA_DATABASE_SYNTHETIC_EDITED')
+        expect(card.get_by_role('button', name='Renomear')).to_be_focused()
+        expect(status).to_have_text('Nome atualizado.')
         card.get_by_role('button', name='Renomear').press('Enter')
         rename = page.get_by_role('dialog', name='Como identificar este número?')
-        expect(rename.get_by_role('textbox')).to_have_value('WA_DATABASE_SYNTHETIC_ALPHA')
+        expect(rename.get_by_role('textbox')).to_have_value('WA_DATABASE_SYNTHETIC_EDITED')
         page.evaluate("document.dispatchEvent(new Event('crm:permissions-changed'))")
         expect(rename).to_have_count(0)
         expect(card).to_be_visible()
         alpha = next(item['id'] for item in api(owner, origin, '/channels')['channels'] if item.get('native'))
+        form.get_by_role('textbox').fill('WA_DATABASE_SYNTHETIC_ARCHIVE_UI')
+        form.get_by_role('button', name='Adicionar número').press('Enter')
+        staged_for_archive = modal.locator('.ac-channel-card').filter(has_text='WA_DATABASE_SYNTHETIC_ARCHIVE_UI')
+        page.once('dialog', lambda dialog: dialog.accept())
+        staged_for_archive.get_by_role('button', name='Arquivar').press('Enter')
+        expect(staged_for_archive.get_by_text('Arquivado', exact=True)).to_be_visible()
+        expect(form.get_by_role('textbox')).to_be_focused()
+        expect(status).to_have_text('Número arquivado.')
         second = str(uuid4())
         beta = '/channels/' + second
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -1180,7 +1203,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                 restored_channels = api(owner, origin, '/channels?includeArchived=1')
                 restored_native = {item['name']: item for item in restored_channels['channels'] if item.get('native')}
                 assert restored_native['WA_DATABASE_SYNTHETIC_RENAMED']['archived']
-                assert restored_native['WA_DATABASE_SYNTHETIC_ALPHA']['isDefault']
+                assert restored_native['WA_DATABASE_SYNTHETIC_EDITED']['isDefault']
                 assert restored_channels['archiveOnly']
                 workspace, detail_path, attachment_path, contact_id, created_id = imap_link
                 api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})

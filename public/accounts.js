@@ -16,7 +16,7 @@ function roleLabel(person){return person.roleLabel||({atendente:'Atendente',sdr:
 async function api(path,method='GET',data,headers){const r=await fetch('/api'+path,{method,credentials:'same-origin',cache:'no-store',...(data!==undefined?{headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(data)}:{})});const result=await r.json();if(!r.ok)throw Object.assign(new Error(result.error||'Não foi possível concluir esta ação.'),{code:result.code});return result;}
 function report(message='',error=false){feedback.textContent=message;feedback.hidden=!message;feedback.dataset.error=String(error);}
 function init(){if(dialog)return;dialog=make('dialog',undefined,'account-center');dialog.id='account-center';dialog.setAttribute('aria-labelledby','account-center-title');const heading=make('div',undefined,'ac-heading');const text=make('div');text.append(make('p','SEU CRM, DO SEU JEITO','ac-eyebrow'));title=make('h2');title.id='account-center-title';description=make('p',undefined,'ac-description');text.append(title,description);const close=button('',()=>dialog.close(),'ac-close');close.append(icon('x'));close.setAttribute('aria-label','Fechar central de contas');heading.append(text,close);const nav=make('div',undefined,'ac-tabs');nav.setAttribute('role','group');nav.setAttribute('aria-label','Seções da central de contas');for(const [id,label]of [['workspaces','Contas de trabalho'],['users','Usuários'],['channels','WhatsApp'],['team','Equipe e permissões'],['tracking','UTMs e origem']]){const b=button(label,()=>openAccountCenter(id));b.dataset.accountTab=id;if(id==='channels')b.dataset.permissionAny=channelRead.replaceAll('|',' ');else if(tabPermissions[id])permitted(b,tabPermissions[id]);nav.append(b);}feedback=make('p',undefined,'ac-feedback');feedback.setAttribute('role','status');feedback.hidden=true;body=make('div',undefined,'ac-body');dialog.append(heading,nav,feedback,body);document.body.append(dialog);dialog.addEventListener('close',()=>{if(dialog.open)return;epoch++;clearInterval(poll);renameDialog?.close();body.querySelectorAll('input[type=password]').forEach(e=>e.value='');});}
-async function load(){const request=++epoch;body.setAttribute('aria-busy','true');report();try{const {user}=await api('/auth/me');if(request!==epoch||!dialog.open)return;state.me=user;if(tabPermissions[tab]&&!can(tabPermissions[tab]))tab='workspaces';if(tab==='workspaces')state.accounts=await api('/accounts');if(tab==='users'){state.connected=await api('/auth/connected');state.mfa=state.connected.mfaAvailable?await api('/auth/mfa/credentials'):null;}if(tab==='channels'){const catalog=await api('/channels?includeArchived=1');if(request!==epoch||!dialog.open)return;state.channelData=catalog;}if(tab==='tracking')state.tracking=await api('/tracking');if(request!==epoch||!dialog.open)return;render();}catch(error){if(request===epoch){report(error.message,true);body.replaceChildren(button('Tentar novamente',load,'ac-secondary'));}}finally{if(request===epoch)body.removeAttribute('aria-busy');}}
+async function load(){const request=++epoch;body.setAttribute('aria-busy','true');report();try{const {user}=await api('/auth/me');if(request!==epoch||!dialog.open)return;state.me=user;if(tabPermissions[tab]&&!can(tabPermissions[tab]))tab='workspaces';if(tab==='workspaces')state.accounts=await api('/accounts');if(tab==='users'){state.connected=await api('/auth/connected');state.mfa=state.connected.mfaAvailable?await api('/auth/mfa/credentials'):null;}if(tab==='channels'){const catalog=await api('/channels?includeArchived=1');if(request!==epoch||!dialog.open)return;state.channelData=catalog;}if(tab==='tracking')state.tracking=await api('/tracking');if(request!==epoch||!dialog.open)return;render();return true;}catch(error){if(request===epoch){report(error.message,true);body.replaceChildren(button('Tentar novamente',load,'ac-secondary'));}}finally{if(request===epoch)body.removeAttribute('aria-busy');}}
 function render(){title.textContent=titles[tab][0];description.textContent=titles[tab][1];for(const b of dialog.querySelectorAll('[data-account-tab]')){b.setAttribute('aria-pressed',String(b.dataset.accountTab===tab));b.hidden=Boolean(tabPermissions[b.dataset.accountTab])&&!can(tabPermissions[b.dataset.accountTab]);}body.replaceChildren();({workspaces:renderWorkspaces,users:renderUsers,channels:renderChannels,tracking:renderTracking})[tab]();}
 function identitySymbol(name){const e=make('span',String(name||'FL').split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase(),'ac-avatar');return e;}
 function row(titleText,subtitle,{active=false,kind=''}={}){const e=make('article',undefined,'ac-row');e.dataset.active=String(active);const details=make('div',undefined,'ac-row-details');details.append(make('strong',titleText),make('small',subtitle));e.append(kind?icon(kind):identitySymbol(titleText),details);return e;}
@@ -153,11 +153,27 @@ async function signOut(all){await mutate(async()=>{await api(all?'/auth/logout-a
 const channelStates={online:'Conectado',offline:'Desconectado',demo:'Canal desabilitado',pairing:'Leia o QR Code',connecting:'Conectando',reconnecting:'Reconectando',conflict:'Número já conectado',archived:'Arquivado'};
 function channels(){const data=state.channelData;const items=Array.isArray(data)?data:data?.channels||[];
  return data?.archiveOnly?items:items.filter(channel=>!channel.archived);}
+function channelAction(label, action, handler, variant) {
+ const control=button(label,handler,variant);
+ control.dataset.channelAction=action;
+ return control;
+}
+async function refreshChannels({id,action,message}){
+ if(!dialog.open||tab!=='channels')return;
+ const loaded=load(),request=epoch;
+ if(!await loaded||request!==epoch||!dialog.open||tab!=='channels')return;
+ const target=id&&body.querySelector(`[data-channel-id="${CSS.escape(id)}"]`);
+ const control=target?.querySelector(`[data-channel-action="${action}"]`)
+  ||target?.querySelector('[data-channel-action="rename"]')||body.querySelector('.ac-channel-create input');
+ control?.focus();
+ report(message);
+ window.dispatchEvent(new Event('crm:channels-changed'));
+}
 function renderChannels(){
  const data=state.channelData,list=make('div',undefined,'ac-channel-grid'),historical=data?.archiveOnly===true;
  const manage=can('channels.manage')&&(!historical||data.canConfigure===true);
  for(const channel of channels()){
-  const e=make('article',undefined,'ac-channel-card');e.dataset.state=channel.state;
+  const e=make('article',undefined,'ac-channel-card');e.dataset.state=channel.state;e.dataset.channelId=channel.id;
   const top=make('div',undefined,'ac-channel-top'),symbol=make('span',undefined,'ac-channel-symbol');symbol.append(icon('whatsapp'));
   top.append(symbol,make('span',channel.native&&channel.paused&&!channel.archived?'Pausado':historical&&!channel.native&&channel.state==='offline'?'Pausado para migração':channelStates[channel.state]||channel.state,'ac-channel-status'));
   e.append(top,make('h3',channel.name||'WhatsApp Business'),make('p',channel.number?'+'+String(channel.number).replace(/^\+/,'')
@@ -167,15 +183,24 @@ function renderChannels(){
   if(manage&&!channel.archived&&(!historical||channel.native)){
    const buttons=permitted(make('div',undefined,'ac-channel-actions'),'channels.manage');
    if(!historical)buttons.append(button(channel.state==='online'?'Ver conexão':'Conectar',()=>pairChannel(channel.id),'primary'));
-   buttons.append(button('Renomear',()=>renameChannel(channel),'ac-text'));
-   if(channel.native)buttons.append(button(channel.paused?'Retomar canal':'Pausar canal',async event=>{
-    if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{paused:!channel.paused}),channel.paused?'Canal retomado.':'Canal pausado.',event.currentTarget)){
-     await load();window.dispatchEvent(new Event('crm:channels-changed'));
+   buttons.append(channelAction('Renomear','rename',()=>renameChannel(channel),'ac-text'));
+   if(channel.native)buttons.append(channelAction(channel.paused?'Retomar canal':'Pausar canal','pause',async event=>{
+    if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{paused:!channel.paused}),'',event.currentTarget)){
+     await refreshChannels({id:channel.id,action:'pause',message:channel.paused?'Canal retomado.':'Canal pausado.'});
     }
    },'ac-text'));
    if(channel.state==='online'||['connecting','pairing','reconnecting'].includes(channel.state))buttons.append(button('Desconectar',async event=>{if(await mutate(()=>api('/channels/'+channel.id+'/disconnect','POST',{}),'Número desconectado. O histórico foi preservado.',event.currentTarget)){await load();window.dispatchEvent(new Event('crm:channels-changed'));}},'ac-text'));
-   if(!isDefault&&!channel.paused)buttons.append(button('Usar como padrão',async event=>{if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{isDefault:true}),'Número definido como saída padrão.',event.currentTarget)){await load();window.dispatchEvent(new Event('crm:channels-changed'));}},'ac-text'));
-   buttons.append(button('Arquivar',async event=>{if(!confirm('Arquivar este número? Ele deixa de enviar e receber, mas o histórico e os leads ficam preservados.'))return;if(await mutate(()=>api('/channels/'+channel.id,'DELETE'),'Número arquivado.',event.currentTarget)){await load();window.dispatchEvent(new Event('crm:channels-changed'));}},'ac-danger'));
+   if(!isDefault&&!channel.paused)buttons.append(channelAction('Usar como padrão','default',async event=>{
+    if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{isDefault:true}),'',event.currentTarget)){
+     await refreshChannels({id:channel.id,action:'default',message:'Número definido como saída padrão.'});
+    }
+   },'ac-text'));
+   buttons.append(channelAction('Arquivar','archive',async event=>{
+    if(!confirm('Arquivar este número? Ele deixa de enviar e receber, mas o histórico e os leads ficam preservados.'))return;
+    if(await mutate(()=>api('/channels/'+channel.id,'DELETE'),'',event.currentTarget)){
+     await refreshChannels({id:channel.id,action:'archive',message:'Número arquivado.'});
+    }
+   },'ac-danger'));
    e.append(buttons);
   }
   list.append(e);
@@ -192,8 +217,12 @@ function renderChannels(){
    if(historical&&(!command||submittedName!==currentName)){command=crypto.randomUUID();submittedName=currentName;}
    let created;const ok=await mutate(async()=>{
     created=await api('/channels','POST',{name:currentName},command&&{'Idempotency-Key':command});
-   },historical?'Canal cadastrado.':'',submit);
-   if(ok){await load();window.dispatchEvent(new Event('crm:channels-changed'));if(!historical)await pairChannel(created.channel?.id||created.id);}
+   },'',submit);
+   if(ok){
+    const id=created.channel?.id||created.id;
+    if(historical)await refreshChannels({id,action:'rename',message:'Canal cadastrado.'});
+    else{await load();window.dispatchEvent(new Event('crm:channels-changed'));await pairChannel(id);}
+   }
   };
   body.append(form);
  }
@@ -223,8 +252,9 @@ function renameChannel(channel){
  form.onsubmit=async event=>{
   event.preventDefault();
   if(!panel.open||!can('channels.manage'))return;
-  if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{name:name.value.trim()}),'Nome atualizado.',save)&&panel.open){
-   panel.close();await load();window.dispatchEvent(new Event('crm:channels-changed'));
+  if(await mutate(()=>api('/channels/'+channel.id,'PATCH',{name:name.value.trim()}),'',save)&&panel.open){
+   panel.close();
+   await refreshChannels({id:channel.id,action:'rename',message:'Nome atualizado.'});
   }
  };
  panel.showModal();name.select();

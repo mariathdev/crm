@@ -2512,8 +2512,21 @@
         "Recolher diálogo anterior e redirecionar o foco ao arquivar."
       ],
       "priority": 195,
+      "passes": true,
+      "notes": "Plano 05-22. Chromium a 390 px aprovou cinco ações, foco após atualizar, mudança de permissões e restauro PostgreSQL."
+    },
+    {
+      "id": "MIG-106",
+      "title": "Projetar recebimento durável de WhatsApp no Inbox",
+      "description": "Consumir o recibo cifrado na conversa correspondente e conservar a prova de origem e a carteira.",
+      "acceptanceCriteria": [
+        "Vincular um endereço exato uma vez ao contato e mensagem correspondentes.",
+        "Conservar pendências e origem histórica sem efeitos indevidos.",
+        "Validar carteira, isolamento e referências na recuperação."
+      ],
+      "priority": 196,
       "passes": false,
-      "notes": "Plano 05-22 em execução no Chromium móvel."
+      "notes": "Plano 04-108 em execução. O pareamento comercial segue suspenso."
     }
   ]
 }
