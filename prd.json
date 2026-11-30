@@ -2826,6 +2826,32 @@
       "priority": 219,
       "passes": false,
       "notes": "Plano 06-20 com perfil local, após o envio provisionado."
+    },
+    {
+      "id": "OPS-27",
+      "title": "Recuperar incidentes após reinício do observador PostgreSQL",
+      "description": "Conservar o alerta e a recuperação em um diário Linux privado.",
+      "acceptanceCriteria": [
+        "Recuperar o mesmo incidente após reiniciar o processo.",
+        "Garantir um escritor por porta, escrita durável e permissões privadas.",
+        "Conservar somente eventos operacionais sanitizados."
+      ],
+      "priority": 220,
+      "passes": true,
+      "notes": "Plano 07-24. Reinício entre HTTP 503 e 204 verificado em Docker."
+    },
+    {
+      "id": "QA-25",
+      "title": "Verificar marca e navegação da prévia PostgreSQL",
+      "description": "Conferir tipografia, paleta, assinatura, contraste e teclado.",
+      "acceptanceCriteria": [
+        "Executar a prova de marca no Chromium a 1440 e 390 px.",
+        "Registrar contraste e foco com os ativos reais.",
+        "Reproduzir a verificação com a prévia em leitura."
+      ],
+      "priority": 221,
+      "passes": true,
+      "notes": "Plano 05-25. Evidência para revisão de Produto e Design registrada em 05-VERIFICATION.md."
     }
   ]
 }

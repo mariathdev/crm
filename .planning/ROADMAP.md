@@ -102,6 +102,7 @@ A [verificação da fase](phases/04-migracao/04-VERIFICATION.md) registra a reab
 **Aceite** — Produto e Design aprovam a jornada por perfil e por tamanho de tela com evidência sintética. QA registra os critérios de acessibilidade, regressões e resultados da matriz. Os estados de erro informam ao atendente se uma ação foi aceita, recusada ou precisa de conferência.
 
 A [transferência entre funis](phases/05-qualidade/05-07-SUMMARY.md) registra a jornada PostgreSQL em desktop e celular. O [indicador da conversa](phases/05-qualidade/05-06-SUMMARY.md) verifica os períodos e as amostras de resposta humana preservados no destino.
+O [relatório de qualidade](phases/05-qualidade/05-VERIFICATION.md) reúne a evidência técnica para a revisão de Produto e Design.
 
 ### Phase 6: Homologação dos provedores
 
@@ -134,6 +135,7 @@ A [carga mista sintética](phases/07-operacao/07-06-SUMMARY.md) mede leitura, es
 O [ensaio de recuperação pontual](phases/07-operacao/07-14-SUMMARY.md) valida a cópia física, o arquivo WAL e a recuperação do cluster PostgreSQL até um ponto nomeado.
 O [repositório cifrado de ensaio](phases/07-operacao/07-15-SUMMARY.md) repete o restauro pontual a partir da base e do WAL cifrados com pgBackRest.
 A [verificação de transporte PostgreSQL](phases/07-operacao/07-16-SUMMARY.md) confirma TLS e identidade DNS nas conexões de escrita, autenticação e relatórios.
+O [diário do observador](phases/07-operacao/07-24-SUMMARY.md) preserva a identidade do incidente quando o processo reinicia.
 
 ### Phase 8: Avaliação independente e lançamento
 

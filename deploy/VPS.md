@@ -195,7 +195,7 @@ O comando grava identidade, permissões, funil, inventários iniciais e comprova
 
 ## Eventos de prontidão
 
-No host da prévia, `node deploy/postgres-health-observer.mjs` acompanha a porta local 4211. Use `CRM_PREVIEW_PORT` para selecionar outra porta de loopback que exponha a sonda `/health/postgres`. Três falhas consecutivas geram `postgres_unready`. Duas respostas 204 consecutivas geram `postgres_recovered` com o mesmo identificador e a duração observada. A saída JSON por linha contém somente horário, severidade, motivo e correlação operacional. Finalize com `SIGINT` ou `SIGTERM` no Linux. O coletor e o destinatário de plantão fazem parte do aceite de operação da VPS.
+No host da prévia, `node deploy/postgres-health-observer.mjs` acompanha a porta local 4211. Use `CRM_PREVIEW_PORT` para selecionar outra porta de loopback que exponha a sonda `/health/postgres`. Três falhas consecutivas geram `postgres_unready`. Duas respostas 204 consecutivas geram `postgres_recovered` com o mesmo identificador e a duração observada. A saída JSON por linha contém somente horário, severidade, motivo e correlação operacional. Finalize com `SIGINT` ou `SIGTERM` no Linux. Em Linux, configure `CRM_HEALTH_JOURNAL_DIRECTORY` com um diretório absoluto existente, de propriedade da conta do observador e com escrita restrita. O arquivo privado `postgres-observer-4211/events.jsonl` recebe o evento antes do anúncio e preserva a correlação no reinício. Uma trava exclusiva protege o diário quando outro observador tenta usá-lo. O coletor e o destinatário de plantão fazem parte do aceite de operação da VPS.
 
 ### Filas pendentes e conciliação
 

@@ -1,0 +1,18 @@
+---
+phase: 05-qualidade
+status: human_needed
+verified: 2026-11-29
+scope: homologacao-sintetica
+---
+
+# Fase 5 · Evidências de qualidade para Produto e Design
+
+| Jornada | Evidência verificada |
+|---|---|
+| Atendimento, comercial e gerência em desktop e celular | Permissões de rota, navegação, biblioteca e paginação a 1440 e 390 px. [05-02](05-02-SUMMARY.md) |
+| Inbox, funil e atribuição | Histórico, primeira resposta humana, transferência e atribuição histórica. [05-05](05-05-SUMMARY.md) · [05-06](05-06-SUMMARY.md) · [05-07](05-07-SUMMARY.md) · [05-20](05-20-SUMMARY.md) |
+| Portabilidade e arquivos | Exportação verificada com o mesmo escopo do negócio. [05-13](05-13-SUMMARY.md) |
+| Efeitos assíncronos | Teclado, foco e estados de confirmação e incerteza. [05-21](05-21-SUMMARY.md) · [05-23](05-23-SUMMARY.md) · [05-24](05-24-SUMMARY.md) |
+| Manual e navegação | Tipografia, paleta, assinatura, símbolo e contraste medidos no Chromium sobre a prévia PostgreSQL. [05-25](05-25-SUMMARY.md) |
+
+O aceite formal exige que Produto e Design revisem a jornada completa por perfil e largura. Esta matriz reúne os recortes para essa revisão. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca)

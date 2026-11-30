@@ -38,6 +38,65 @@ def open_page(context, origin):
     return page
 
 
+def contrast(first, second):
+    def luminance(color):
+        rgb = [int(channel) / 255 for channel in re.fullmatch(r"rgb\((\d+), (\d+), (\d+)\)", color).groups()]
+        linear = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in rgb]
+        return sum(channel * weight for channel, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+    dark, light = sorted((luminance(first), luminance(second)))
+    return (light + 0.05) / (dark + 0.05)
+
+
+def check_brand(page):
+    width = page.viewport_size["width"]
+    brand = page.get_by_role("link", name="Follow Leadz CRM, in\u00edcio")
+    full, mark = brand.locator(".brand-full"), brand.locator(".brand-mark")
+    expect(brand).to_be_visible()
+    if width >= 1200:
+        expect(full).to_be_visible()
+        expect(mark).to_be_hidden()
+        assert full.bounding_box()["width"] >= 220
+    else:
+        expect(full).to_be_hidden()
+        expect(mark).to_be_visible()
+        assert mark.bounding_box()["width"] >= 36
+    selected_asset = full if width >= 1200 else mark
+    assert selected_asset.evaluate("(image) => image.complete && image.naturalWidth > 0")
+    assert page.locator('link[rel="icon"]').get_attribute("href") == "/brand/crm-mark.svg"
+
+    skip = page.get_by_role("link", name="Ir para o conte\u00fado")
+    skip.focus()
+    page.keyboard.press("Tab")
+    expect(brand).to_be_focused()
+    styles = page.evaluate("""async () => {
+        await document.fonts.ready;
+        const body = getComputedStyle(document.body);
+        const root = getComputedStyle(document.documentElement);
+        const sidebar = getComputedStyle(document.querySelector('.sidebar'));
+        const focused = getComputedStyle(document.activeElement);
+        const active = getComputedStyle(document.querySelector('.nav-item[aria-current="page"]'));
+        return {
+          palette: ['navy', 'primary', 'sky', 'pale'].map(name => root.getPropertyValue('--fl-' + name).trim()),
+          type: body.fontFamily,
+          fontLoaded: [...document.fonts].some(font => font.family === 'Noto Sans' && font.status === 'loaded'),
+          overflow: document.documentElement.scrollWidth > innerWidth + 1,
+          background: sidebar.backgroundColor,
+          outline: focused.outlineColor,
+          outlineWidth: parseFloat(focused.outlineWidth),
+          text: active.color,
+          button: active.backgroundColor
+        };
+    }""")
+    assert styles["palette"] == ["#0c1738", "#2463f4", "#a6d8ff", "#d7e9ff"]
+    assert "Noto Sans" in styles["type"] and styles["fontLoaded"]
+    assert not styles["overflow"]
+    focus_ratio = contrast(styles["outline"], styles["background"])
+    text_ratio = contrast(styles["text"], styles["button"])
+    assert styles["outlineWidth"] >= 2 and focus_ratio >= 3, focus_ratio
+    assert text_ratio >= 4.5, text_ratio
+    print(f"Marca PostgreSQL {width}px. Foco {focus_ratio:.2f}:1. Texto do item ativo {text_ratio:.2f}:1.")
+
+
 def message_library(page, expected, writable):
     if writable:
         page.locator("#nav-resources").press("Enter")
@@ -177,6 +236,7 @@ def main():
     parser.add_argument("--login-file", required=True, type=Path)
     parser.add_argument("--chromium")
     parser.add_argument("--roles-file", type=Path)
+    parser.add_argument("--brand-only", action="store_true", help="verifica marca e foco sem alterar dados")
     parser.add_argument("--send-synthetic-attachment", action="store_true")
     args = parser.parse_args()
     origin, email, password = credentials(args.login_file)
@@ -193,6 +253,10 @@ def main():
         for width, height in [(1440, 900), (390, 844)]:
             with browser.new_context(viewport={"width": width, "height": height}, accept_downloads=True) as context:
                 api(context, origin, "/auth/login", "POST", {"email": email, "password": password})
+                page = open_page(context, origin)
+                check_brand(page)
+                if args.brand_only:
+                    continue
                 library = api(context, origin, "/quick-replies")
                 assert library["archiveOnly"] is True and len(library["replies"]) == 50
                 first = library["replies"][0]
@@ -205,7 +269,6 @@ def main():
                     ]},
                 }, status=201)["flow"]
                 try:
-                    page = open_page(context, origin)
                     message_library(page, expected, library.get("writable", False))
                     workflow_preview(page, title, first["body"])
                     saved = api(context, origin, f"/workflows/{draft['id']}?drafts=1")["flow"]
@@ -215,6 +278,8 @@ def main():
                         send_library_attachment(inbox_page, context, origin, expected)
                 finally:
                     api(context, origin, f"/workflows/{draft['id']}?drafts=1", "DELETE", {"version": 1})
+        if args.brand_only:
+            return
         if args.roles_file:
             role_journeys(browser, origin, args.roles_file, expected)
             print("Atendimento, comercial e gerência passaram pelas permissões em desktop e celular.")

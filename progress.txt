@@ -1225,3 +1225,9 @@ O mesmo dump no PostgreSQL 130 incluiu legado e objetos de duas empresas, identi
 
 2026-11-29 | Fase 7 e OPS-01 | OPS-26 aceito
 O pulso consulta a agenda e a automação HTTPS no papel de backup. No ensaio conjunto, mudou de duas intenções na fila para duas pausadas em cada categoria; a incerteza permaneceu e a idade ficou vazia sem reserva ativa. O SMTP apresentou a mesma transição. A saída ficou restrita a agregados. O CI 46470087738 iniciou para da2697b. Próxima ação. Ligar a resposta SMTP ao ID autenticado da mensagem e preservar o acesso do contato.
+
+2026-11-29 | Fase 5 e marca | QA-25 aceito
+O Chromium a 1440 e 390 px confirmou a tipografia e as assinaturas do manual, contraste de foco de 11,62:1, texto ativo de 5,04:1 e navegação por teclado. A prova completa passou biblioteca, paginação, download e prévia de automação. O relatório da fase reúne matriz de papéis, jornada, acessibilidade e exportação para revisão de Produto e Design. Próxima ação. Preservar a prova de teclado e isolamento na resposta da caixa provisionada.
+
+2026-11-29 | Fase 7 e OPS-01 | OPS-27 aceito
+O diário opcional do observador grava somente eventos operacionais e usa a trava de escrita Linux. O ensaio em Docker encerrou a primeira instância durante um HTTP 503 e a segunda publicou a recuperação HTTP 204 com o mesmo identificador. O arquivo confirmou dois eventos e os testes cobriram concorrência, permissões e cauda interrompida. A revisão independente passou após a validação do formato e do bloqueio. A escala e o destino externo continuam pendentes. O CI 46470087738 passou da2697b e 46473880968 começou para 639dc1f. Próxima ação. Terminar a prova de restauro e a abertura da conversa no 06-20.

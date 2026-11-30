@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPostgresHealthEvents, probePostgresHealth } from '../deploy/postgres-health-observer.mjs';
+import { appendFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPostgresHealthEvents, openPostgresHealthJournal, probePostgresHealth } from '../deploy/postgres-health-observer.mjs';
 
 test('emite um incidente e uma recuperação após oscilações da prontidão', () => {
   const emitted = [];
@@ -44,4 +47,52 @@ test('descarta corpos e detalhes da sonda e recusa expansão de destino', async 
   assert.deepEqual(await probePostgresHealth(4211, signal, async () => { throw new Error('dados do transporte'); }),
     { ready: false, reason: 'transport' });
   await assert.rejects(probePostgresHealth(-1, signal), { name: 'TypeError' });
+});
+
+
+test('reabre o alerta PostgreSQL no diário privado após reiniciar o observador', {
+  skip:process.platform!=='linux' && 'O registro persistente usa a trava Linux.'
+}, async () => {
+  const directory=await mkdtemp(join(tmpdir(),'crm-health-journal-'));
+  const file=join(directory,'postgres-observer-4211','events.jsonl');
+  let journal;
+  try{
+    journal=openPostgresHealthJournal(directory);
+    assert.equal(journal.active,null);
+    assert.throws(()=>openPostgresHealthJournal(directory),/Já existe um processo/);
+    const observe=createPostgresHealthEvents(journal.append,journal.active);
+    for(const time of [1100,2300,3400])observe(false,'transport',time);
+    const first=JSON.parse((await readFile(file,'utf8')).trim());
+    assert.equal(first.event.event,'postgres_unready');
+    assert.equal(first.active.firstFailure,1100);
+    assert.equal((await stat(file)).mode&0o077,0);
+    assert.throws(()=>journal.append({...first.event,private:'synthetic'},first.active),/diverge/);
+    journal.close();
+    await appendFile(file,'{"version":1,"event":{"event":');
+    journal=openPostgresHealthJournal(directory);
+    assert.deepEqual(journal.active,first.active);
+    const anotherPort=openPostgresHealthJournal(directory,4212);
+    try{assert.equal(anotherPort.active,null);}finally{anotherPort.close();}
+    const invalidRecovery={event:'postgres_recovered',severity:'info',incident:'00000000-0000-4000-a000-000000000000',
+      observedAt:'1970-01-01T00:00:08.900Z',observedDurationMs:7800};
+    assert.throws(()=>journal.append(invalidRecovery,null),/diverge/);
+    const restarted=createPostgresHealthEvents(journal.append,journal.active);
+    for(const time of [4500,5600,6700])restarted(false,'unready',time);
+    restarted(true,undefined,7800);
+    restarted(true,undefined,8900);
+    const rows=(await readFile(file,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    assert.equal(rows.length,2);
+    assert.equal(rows[1].event.event,'postgres_recovered');
+    assert.equal(rows[1].event.incident,first.event.incident);
+    assert.equal(rows[1].event.observedDurationMs,7800);
+    journal.close();
+    journal=openPostgresHealthJournal(directory);
+    assert.equal(journal.active,null);
+    journal.close();
+    await appendFile(file,'{}\n');
+    assert.throws(()=>openPostgresHealthJournal(directory),/diverge/);
+  }finally{
+    journal?.close();
+    await rm(directory,{recursive:true,force:true});
+  }
 });
