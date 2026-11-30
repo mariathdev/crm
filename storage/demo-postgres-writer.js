@@ -39,6 +39,9 @@ import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
 import { createOperationCampaigns } from './operation-campaigns.js';
 import { createOperationCampaignDispatch } from './operation-campaign-dispatch.js';
+import { createCampaignArchive } from './campaign-archive.js';
+import { readLegacyCampaignSnapshot } from './legacy-campaign-source.js';
+import { inspectAcceptedLegacyInbox } from './legacy-inventory.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxContactAttribution } from './inbox-contact-attribution.js';
@@ -162,6 +165,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.auth_recovery_requests LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_dispatches LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.campaign_archives LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.campaign_archive_steps LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.campaign_archive_pins LIMIT 0');
     await holder.query('SELECT campaign_intent_id FROM crm.messages LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
@@ -221,6 +227,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
   const campaigns = createOperationCampaigns({ keyProvider });
   const campaignDispatch = createOperationCampaignDispatch({ pool: writerPool, keyProvider });
+  const campaignArchive = createCampaignArchive({ pool: writerPool, keyProvider });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const canonicalEmails = createInboxCanonicalEmailIndex({ keyProvider, readLookupKeyIds:() => [keyId],
     readContact:repository.readContactInTransaction });
@@ -422,6 +429,25 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           return contact?.channel === 'demo' && contact.address === address;
         });
       } finally { source?.close(); }
+    },
+    verifyCampaignArchive: campaignArchive.verify,
+    async campaignArchiveWorkspaces() {
+      return (await authIdentity.openRuntime()).allWorkspaces();
+    },
+    importCampaignArchive(workspaceId, acceptedInbox, allowMissing) {
+      return inspectAcceptedLegacyInbox(directory, workspaceId, acceptedInbox, async source => {
+        const snapshot = readLegacyCampaignSnapshot(source);
+        if (!snapshot) {
+          if ((await campaignArchive.verify(workspaceId)).manifest !== null) {
+            throw Object.assign(new Error('A origem do arquivo de campanhas não está disponível.'), { code: 'CAMPAIGN_ARCHIVE_SOURCE_MISSING' });
+          }
+          return { campaigns: 0, steps: 0, replayed: false, records: 0, manifest: null };
+        }
+        return campaignArchive.importSnapshot(workspaceId, snapshot, async (tx, contactId, address, channel) => {
+          const contact = await repository.readContactInTransaction(tx, workspaceId, contactId, { lock: true });
+          return contact?.channel === channel && contact.address === address;
+        });
+      }, { allowMissing });
     },
     async importLeadAuthority(workspaceId, workspaceDirectory) {
       const filename = join(workspaceDirectory, 'inbox.sqlite');

@@ -876,6 +876,27 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   const legacyBody = 'Agendamento legado com anexo';
   const legacyAttachment = '%PDF-documento-agendado-na-origem';
   const cancelledAttachment = '%PDF-documento-agendado-no-destino';
+  const historicalCampaign = 'Campanha histórica protegida 105';
+  const historicalCampaignBody = 'Mensagem da campanha histórica 105';
+  const campaignManifestFile = join(dataDirectory, 'accepted-campaign-source.json');
+  const campaignArchiveProofFile = join(dataDirectory, 'campaign-archive-proof.json');
+  const importCampaign = ['--import-demo-campaigns', '--campaign-source-manifest=' + campaignManifestFile];
+  const captureCampaignManifest = () => {
+    const accepted = workspaces.map(({ id, directory }) => {
+      const filename = join(directory, 'inbox.sqlite');
+      const frozen = new DatabaseSync(filename);
+      try {
+        assert.equal(frozen.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy, 0);
+      } finally { frozen.close(); }
+      assert.equal(existsSync(filename + '-shm'), false, 'A origem do ensaio deve estar fechada.');
+      const source = readFileSync(filename);
+      return { id, provisioned: true, databases: [{
+        file: id === 'default' ? 'inbox.sqlite' : 'workspaces/' + id + '/inbox.sqlite', status: 'present',
+        bytes: String(source.length), sha256: createHash('sha256').update(source).digest('hex')
+      }] };
+    });
+    writeFileSync(campaignManifestFile, JSON.stringify({ formatVersion: 1, workspaces: accepted }), { mode: 0o600 });
+  };
   const legacyIds = [];
   let scheduled, blocked, ownerCookie, schedulerCookie, scheduleInput, cancelledScheduleId, peerNativeId;
   const sourceDigests = () => workspaces.map(({ directory }) =>
@@ -902,6 +923,10 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const scheduled = crm.addSchedule(2, new Date(Date.now() + (index ? 3600000 : 12000)).toISOString(),
         legacyBody, media, 'demo', { userId: 'owner', channelId: 'demo' });
       legacyIds.push(scheduled.id);
+      crm.startCampaign('demo', historicalCampaign + ' ' + index, [2], [
+        { body: historicalCampaignBody + ' ' + index, audio_id: null, delay: 0 },
+        { body: 'Segunda etapa histórica', audio_id: null, delay: 120 }
+      ], 60, 3600, Date.now() + 86_400_000);
     } finally { crm.close(); }
   }
   const defaultInbox = join(workspaces[0].directory, 'inbox.sqlite');
@@ -977,15 +1002,48 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     });
   } finally { accounts.close(); }
   const sourceAddress = editDefault(db => db.prepare('SELECT address FROM leads WHERE id=2').get().address);
+  await captureCampaignManifest();
   editDefault(db => db.prepare('UPDATE leads SET address=? WHERE id=2').run('contato-de-uma-copia-divergente'));
   try {
+    const staleCampaignManifest = await runConfiguredRollback(dataDirectory, importCampaign);
+    assert.equal(staleCampaignManifest.code, 1);
+    assert.match(staleCampaignManifest.stderr, /LEGACY_COPY_CHANGED/);
+    await captureCampaignManifest();
+    const rejectedArchive = await runConfiguredRollback(dataDirectory, importCampaign);
+    assert.equal(rejectedArchive.code, 1);
+    assert.match(rejectedArchive.stderr, /CAMPAIGN_ARCHIVE_MISMATCH/);
     const rejectedHistory = await runConfiguredRollback(dataDirectory, '--import-demo-schedules');
     assert.equal(rejectedHistory.code, 1);
     assert.ok(rejectedHistory.stderr.includes('INBOX_SCHEDULE_HISTORY_MISMATCH'));
     await withWorkspaceTransaction(pool, 'default', async tx => {
       assert.equal((await tx.query('SELECT 1 FROM crm.inbox_schedule_history')).rowCount, 0);
+      assert.equal((await tx.query('SELECT 1 FROM crm.campaign_archives')).rowCount, 0);
     });
   } finally { editDefault(db => db.prepare('UPDATE leads SET address=? WHERE id=2').run(sourceAddress)); }
+  await captureCampaignManifest();
+  const beforeCampaignImport = sourceDigests();
+  let firstProof;
+  for (const replayedWorkspaces of [0, 2]) {
+    const archive = await runConfiguredRollback(dataDirectory, importCampaign);
+    assert.equal(archive.code, 0, archive.stderr);
+    const { proof, ...counts } = JSON.parse(archive.stdout);
+    assert.deepEqual(counts, { workspaces: 2, campaigns: 2, steps: 4, replayedWorkspaces });
+    assert.deepEqual(proof.map(item => [item.id, item.records]), workspaces.map(item => [item.id, 3]));
+    assert.ok(proof.every(item => /^[a-f0-9]{64}$/.test(item.manifest)));
+    if (firstProof) assert.deepEqual(proof, firstProof);
+    firstProof = proof;
+    assert.deepEqual(sourceDigests(), beforeCampaignImport);
+  }
+  writeFileSync(campaignArchiveProofFile, JSON.stringify({ proof: firstProof }), { mode: 0o600, flag: 'wx' });
+  for (const workspace of workspaces) {
+    await withWorkspaceTransaction(pool, workspace.id, async tx => {
+      const { rows } = await tx.query(`SELECT archive.ciphertext, steps.ciphertext AS step
+        FROM crm.campaign_archives archive JOIN crm.campaign_archive_steps steps USING (workspace_id,campaign_id,batch_id)`);
+      assert.equal(rows.length, 2);
+      assert.ok(rows.every(row => !row.ciphertext.includes(historicalCampaign) && !row.step.includes(historicalCampaignBody)));
+      assert.equal((await tx.query("SELECT 1 FROM crm.send_intents WHERE kind='campaign-message'")).rowCount, 0);
+    });
+  }
   const invalidRestoredIntent = randomUUID();
   editDefault(db => db.prepare('INSERT INTO recovered_manual_sends (intent_id,schedule_id) VALUES (?,?)')
     .run(invalidRestoredIntent, legacyIds[0]));
@@ -1910,7 +1968,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
       inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
-      routing, routingDraft, firstSaleLead, icsWrites, campaignProof, campaignDispatchProof });
+      routing, routingDraft, firstSaleLead, icsWrites, campaignProof, campaignDispatchProof, campaignArchiveProofFile, firstProof });
   }
 }
 
@@ -4223,7 +4281,7 @@ async function exerciseCampaignDispatch(api, pool, password, peer, dataDirectory
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
   eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof,
-  campaignProof, campaignDispatchProof }) {
+  campaignProof, campaignDispatchProof, campaignArchiveProofFile, firstProof }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -4285,6 +4343,18 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
     assert.equal(expectedIndex.flat().length-staleIndex.flat().length,expectedExtraIndex);
     const prepared = await runConfiguredRollback(directory, '--prepare-restored-auth', origin);
     assert.equal(prepared.code, 0, prepared.stderr);
+    const wrongEvidence = join(directory, 'empty-campaign-proof.json');
+    writeFileSync(wrongEvidence, JSON.stringify({ proof: [] }), { mode: 0o600, flag: 'wx' });
+    const missingEvidence = await runConfiguredRollback(directory,
+      ['--verify-demo-campaign-archive', '--campaign-archive-proof=' + wrongEvidence], origin);
+    assert.equal(missingEvidence.code, 1);
+    assert.match(missingEvidence.stderr, /CAMPAIGN_ARCHIVE_EVIDENCE_MISMATCH/);
+    const campaignArchive = await runConfiguredRollback(directory,
+      ['--verify-demo-campaign-archive', '--campaign-archive-proof=' + campaignArchiveProofFile], origin);
+    assert.equal(campaignArchive.code, 0, campaignArchive.stderr);
+    const { proof, ...counts } = JSON.parse(campaignArchive.stdout);
+    assert.deepEqual(counts, { workspaces: workspaces.length + 1, verified: 6 });
+    assert.deepEqual(proof.map(item => item.manifest).sort(), firstProof.map(item => item.manifest).sort());
     await withServer(directory, null, async api => {
       assert.deepEqual(await indexContents(recovered),expectedIndex);
       assert.equal((await api('/api/auth/me', undefined, sourceCookie, headers)).status, 401);
@@ -4891,7 +4961,7 @@ function mfaEnvironment(origin) {
 }
 
 async function runConfiguredRollback(directory, operation = '--revert-demo-postgres', origin, script = serverModule) {
-  const child = spawn(process.execPath, [fileURLToPath(script), operation], {
+  const child = spawn(process.execPath, [fileURLToPath(script), ...(Array.isArray(operation) ? operation : [operation])], {
     env: { PATH: process.env.PATH, DATA_DIR: directory, WHATSAPP_ENABLED: '0', ...demoEnvironment(), ...mfaEnvironment(origin) },
     stdio: ['ignore', 'pipe', 'pipe']
   });

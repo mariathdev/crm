@@ -2137,6 +2137,19 @@
       "priority": 166,
       "passes": true,
       "notes": "Plano 04-93. PostgreSQL 104, corte e restauro com 16 testes, Chromium 1440/390 e 35 regressões independentes com 12 sondagens adicionais."
+    },
+    {
+      "id": "MIG-92",
+      "title": "Arquivar campanhas históricas no PostgreSQL",
+      "description": "Preservar os passos, destinatários, histórico e estados da origem congelada.",
+      "acceptanceCriteria": [
+        "Conferir o inventário por empresa, a identidade do destinatário e o manifesto autenticado.",
+        "Repetir a carga sem duplicar registros e confirmar o restauro com prova externa.",
+        "Guardar os estados históricos, sem transformar passos arquivados em intenções de envio."
+      ],
+      "priority": 167,
+      "passes": true,
+      "notes": "Plano 04-94. PostgreSQL 105, corte e restauro de duas empresas com 16 testes. Revisão independente com 24 testes Node, 15 casos de codificação e sondagens adicionais."
     }
   ]
 }

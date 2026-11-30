@@ -330,8 +330,10 @@ export function inspectAcceptedLegacyEmail(directory, workspaceId, accepted, ins
 }
 
 /** Open a verified inbox snapshot for contact-link evidence. */
-export function inspectAcceptedLegacyInbox(directory, workspaceId, accepted, inspect) {
-  return inspectAcceptedSources(directory, workspaceId, [[inboxSource, accepted]], inspect, { primary: inboxSource });
+export function inspectAcceptedLegacyInbox(directory, workspaceId, accepted, inspect, { allowMissing = false } = {}) {
+  return inspectAcceptedSources(directory, workspaceId, [[inboxSource, accepted]], inspect, {
+    primary: inboxSource, recheckSources: allowMissing
+  });
 }
 
 /** Compare workflow references against only the accepted inbox and channel files of that workspace. */

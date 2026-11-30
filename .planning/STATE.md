@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 158
-  completed_plans: 157
+  total_plans: 159
+  completed_plans: 158
   percent: 99
 ---
 
@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-19, 06-01 a 06-07, 07-01 a 07-17 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — Ativação de campanhas PostgreSQL 104 conferida na fila, no restauro e no Chromium.
+Last activity: 2026-11-30 — Arquivo de campanhas PostgreSQL 105 conciliado com duas empresas e prova externa.
 
 ## Próxima sessão
 
-O plano 04-94 preserva as campanhas históricas no PostgreSQL com seus estados originais e sem ativar a fila. O plano 04-95 prepara o retorno de publicação para uma cópia PostgreSQL que preserve as escritas posteriores ao corte.
+O plano 04-94 preservou as campanhas históricas no PostgreSQL com seus estados originais e sem ativar a fila. O plano 04-95 ensaia o retorno de publicação para uma cópia PostgreSQL com escritas posteriores ao corte e pausas das filas recuperadas.
 
 O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O editor também reutiliza texto da biblioteca. A fase 5 permite conferir a configuração histórica de conversões. A migração 097 preserva a origem e o valor da primeira venda por funil. A ficha mostra o comprovante e as entregas históricas a quem tem acesso ao contato. A fase 6 verificou o download iCalendar de um compromisso PostgreSQL. O arquivo da agenda PostgreSQL segue o período exibido e o acesso ao contato. A migração 098 importa iCalendar em uma transação nativa e preserva o UID. A migração 099 grava e consome convites de equipe com a sessão ou o desafio WebAuthn na mesma transação. O plano 06-07 confirmou STARTTLS, preservou tentativas após reinício e reabriu a cópia cifrada no PostgreSQL. A migração 101 recupera a senha do titular após confirmação SMTP e chave WebAuthn. A migração 102 prepara uma cópia anterior ao aceite e preserva a chave WebAuthn e o histórico dos convites. O próximo recorte grava rascunhos de campanha por empresa e carteira. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 

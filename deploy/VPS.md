@@ -97,6 +97,25 @@ O comando exige a conexão exclusiva do escritor. Ele elimina sessões, desafios
 
 A liberação do gateway também depende de conferir o estado das demais filas restauradas. [Plano operacional](../.planning/phases/07-operacao/07-17-PLAN.md)
 
+### Arquivo histórico de campanhas
+
+Mantenha a origem sem escrita e o aplicativo PostgreSQL parado. Use o inventário aprovado do corte com o tamanho e SHA-256 de cada `inbox.sqlite` por empresa. O importador abre uma cópia temporária conferida. Use um diretório temporário privado em armazenamento cifrado para executar a carga.
+
+```bash
+umask 077
+node server.js --import-demo-campaigns --campaign-source-manifest=/corte/inventario.json > /evidencias/campanhas.json
+```
+
+A saída conserva contagens e um manifesto autenticado por empresa. Guarde a evidência aceita fora do volume e do banco que serão restaurados. A carga guarda os estados originais, incluindo entregas em espera e inconclusivas, em tabelas de arquivo. Confira as referências a anexos com o inventário de mídia da mesma instalação antes do aceite.
+
+Com o banco restaurado e o aplicativo ainda parado, compare a cópia com a evidência aceita.
+
+```bash
+node server.js --verify-demo-campaign-archive --campaign-archive-proof=/evidencias/campanhas.json
+```
+
+Se o verificador recusar a prova, mantenha o destino isolado e recupere a cópia que corresponda ao inventário e às chaves históricas. [Plano de migração](../.planning/phases/04-migracao/04-94-PLAN.md)
+
 ### Transporte TLS do banco
 
 O perfil de ensaio aceita `CRM_REQUIRE_POSTGRES_TLS=1`. Forneça um hostname DNS que corresponda ao certificado do PostgreSQL e o caminho absoluto `tls.caFile` no arquivo privado de configuração do escritor. Monte o PEM da autoridade em modo somente leitura para a aplicação. Guarde a chave privada do servidor sob a identidade do PostgreSQL, em arquivo `0600`. Configure `ssl` no PostgreSQL e use entradas `hostssl` com SCRAM e recusa de transporte claro no `pg_hba.conf`. A rede do banco continua interna.

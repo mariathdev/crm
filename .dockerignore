@@ -185,6 +185,8 @@
 !storage/operation-company-materials.js
 !storage/operation-campaigns.js
 !storage/operation-campaign-dispatch.js
+!storage/campaign-archive.js
+!storage/legacy-campaign-source.js
 !storage/operation-company-profile.js
 !storage/operation-pipeline-routing.js
 !storage/operation-pipeline-activation.js

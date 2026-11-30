@@ -845,3 +845,11 @@ SELECT NOT EXISTS (
   \ir 104-operation-campaign-dispatch.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (104, 'operation-campaign-dispatch');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 105
+) AS apply_105 \gset
+\if :apply_105
+  \ir 105-operation-campaign-archive.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (105, 'operation-campaign-archive');
+\endif

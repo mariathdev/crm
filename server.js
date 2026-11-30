@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createPlatformOAuthApps } from './platform-oauth-apps.js';
 import { createAuth } from './auth.js';
 import { configureMfaOrigin } from './auth-mfa.js';
@@ -76,12 +77,16 @@ const importDemoAuthority = process.argv.includes('--import-demo-inbox-authority
 const indexDemoMedia = process.argv.includes('--index-demo-inbox-media');
 const prepareDemoRecovery = process.argv.includes('--prepare-demo-auth-recovery');
 const prepareRestoredAuth = process.argv.includes('--prepare-restored-auth');
-const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery, prepareRestoredAuth].filter(Boolean).length;
+const importDemoCampaigns = process.argv.includes('--import-demo-campaigns');
+const verifyDemoCampaigns = process.argv.includes('--verify-demo-campaign-archive');
+const demoOperations = [revertDemo, importDemoIdentity, importDemoSchedules, importDemoAuthority, indexDemoMedia, prepareDemoRecovery,
+  prepareRestoredAuth, importDemoCampaigns, verifyDemoCampaigns].filter(Boolean).length;
 if(demoOperations) {
   if (!demoWriter || demoOperations !== 1) throw new Error('Informe uma operação em modo de demonstração.');
   const opened = new Map();
   try {
-    const identity = importDemoIdentity || prepareRestoredAuth ? null : await demoWriter.openAuth();
+    const archiveOperation = importDemoCampaigns || verifyDemoCampaigns;
+    const identity = importDemoIdentity || prepareRestoredAuth || archiveOperation ? null : await demoWriter.openAuth();
     const workspaces = identity?.allWorkspaces().map(({ id }) => ({ id, directory: identity.workspaceDirectory(id) }));
     const runtimeFor = workspaceId => {
       if (!opened.has(workspaceId)) opened.set(workspaceId, demoWriter.attach({ workspaceId, auth: identity }));
@@ -111,6 +116,38 @@ if(demoOperations) {
       }
       report = await importDemoLegacySchedules(workspaces, runtimeFor);
     }
+    else if (importDemoCampaigns) {
+      const actual = new Set((await demoWriter.campaignArchiveWorkspaces()).map(item => item.id));
+      const manifest = await readCampaignArchiveFile('--campaign-source-manifest=');
+      if (manifest.formatVersion !== 1 || !Array.isArray(manifest.workspaces) || !manifest.workspaces.length
+        || manifest.workspaces.some(item => !actual.has(item?.id) || !Array.isArray(item.databases))
+        || new Set(manifest.workspaces.map(item => item.id)).size !== manifest.workspaces.length) throw campaignArchiveManifestError();
+      report = { workspaces: manifest.workspaces.length, campaigns: 0, steps: 0, replayedWorkspaces: 0, proof: [] };
+      for (const { id, databases, provisioned } of manifest.workspaces) {
+        const file = id === 'default' ? 'inbox.sqlite' : 'workspaces/' + id + '/inbox.sqlite';
+        const accepted = databases.find(source => source.file === file);
+        const counts = await demoWriter.importCampaignArchive(id, accepted, provisioned === false);
+        report.campaigns += counts.campaigns;
+        report.steps += counts.steps;
+        report.replayedWorkspaces += Number(counts.replayed);
+        if (counts.manifest) report.proof.push({ id, records: counts.records, manifest: counts.manifest });
+      }
+    }
+    else if (verifyDemoCampaigns) {
+      const archiveWorkspaces = await demoWriter.campaignArchiveWorkspaces();
+      const proofFile = await readCampaignArchiveFile('--campaign-archive-proof=');
+      report = { workspaces: archiveWorkspaces.length, verified: 0, proof: [] };
+      for (const { id } of archiveWorkspaces) {
+        const proof = await demoWriter.verifyCampaignArchive(id);
+        report.verified += proof.records;
+        if (proof.manifest) report.proof.push({ id, ...proof });
+      }
+      const ordered = proof => [...proof].sort((left, right) => left.id.localeCompare(right.id));
+      if (!Array.isArray(proofFile.proof) || proofFile.proof.some(item => typeof item?.id !== 'string')
+        || !isDeepStrictEqual(ordered(proofFile.proof), ordered(report.proof))) {
+        throw campaignArchiveManifestError();
+      }
+    }
     else if (indexDemoMedia) {
       report = { workspaces: workspaces.length, indexed: 0, replayed: 0, unindexed: 0 };
       for (const { id, directory: workspaceDirectory } of workspaces) {
@@ -137,6 +174,20 @@ if(demoOperations) {
     releaseRuntimeWriter();
   }
   process.exit(process.exitCode ?? 0);
+}
+
+function campaignArchiveManifestError() {
+  return Object.assign(new Error('A evidência do arquivo de campanha não confere.'), { code: 'CAMPAIGN_ARCHIVE_EVIDENCE_MISMATCH' });
+}
+
+async function readCampaignArchiveFile(prefix) {
+  const options = process.argv.slice(2).filter(argument => argument.startsWith(prefix));
+  if (options.length !== 1 || !options[0].slice(prefix.length)) throw campaignArchiveManifestError();
+  let value;
+  try { value = JSON.parse(await readFile(resolve(options[0].slice(prefix.length)), 'utf8')); }
+  catch { throw campaignArchiveManifestError(); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw campaignArchiveManifestError();
+  return value;
 }
 const auth=demoWriter ? await demoWriter.openAuth() : createAuth(authOptions);
 if (demoWriter) {
