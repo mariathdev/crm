@@ -57,6 +57,9 @@
 !workspace-services.js
 !storage/
 !storage/postgres.js
+!storage/calendar-validation-profile.js
+!storage/local-pinned-https.js
+!storage/private-validation-settings.js
 !storage/postgres-transport.js
 !storage/postgres-deployment-profile.js
 !storage/postgres-validation-provision.js
@@ -236,6 +239,7 @@
 !tests/imap-fixture.mjs
 !tests/team-invitations-smoke.py
 !tests/smtp_fixture.py
+!tests/calendar_validation_fixture.py
 !tests/ad_conversion_relay_fixture.py
 !tests/postgres-context-check.mjs
 !tests/postgres-attachment-check.mjs

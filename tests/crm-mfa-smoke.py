@@ -28,6 +28,7 @@ from uuid import uuid4
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 from ad_conversion_relay_fixture import conversion_relay
 from smtp_fixture import SmtpSink
+from calendar_validation_fixture import calendar_validation_receiver
 from oauth_validation_fixture import oauth_validation_provider
 
 
@@ -124,7 +125,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -150,6 +151,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
                     'NODE_EXTRA_CA_CERTS': str(certificate)})
         if outbound:
             env['CRM_DEMO_OUTBOUND_SMTP_PORT'] = str(port)
+    if calendar_profile:
+        env['CRM_DEMO_CALENDAR_VALIDATION_FILE'] = str(calendar_profile)
     if whatsapp_fixture:
         env['CRM_TEST_WHATSAPP_WORKSPACE'] = whatsapp_fixture
     with TemporaryDirectory(prefix='crm-mfa-log-') as temp:
@@ -893,7 +896,8 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
     contact = {'nome': 'Contato sintético de WhatsApp', 'telefone': '19995550131'}
 
     def open_conversation(lead_id):
-        page.goto(origin + '/', wait_until='domcontentloaded')
+        page.goto(origin + '/', wait_until='commit')
+        page.wait_for_function('typeof window.crmOpenLead === "function"')
         page.evaluate('async id => { await window.crmAccessReady; return window.crmOpenLead(id); }', lead_id)
 
     def create_contact():
@@ -956,14 +960,177 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, peer
     print('WhatsApp PostgreSQL: o Inbox confirmou texto com teclado, recarga, pausa e isolamento entre empresas.')
 
 
-def check_postgres_oauth_validation(origin, directory, backend, owner, page, peer, crm_certificate):
+def check_postgres_calendar_validation(origin, directory, backend, owner, peer, crm_certificate):
+    resource = 'calendar-validation-resource'
+    title = 'Reunião de validação pelo CRM'
+    event_path = '/calendar-events'
+    with crm(directory, backend, origin, postgres=True):
+        workspace = api(owner, origin, '/accounts', 201, data={'name': 'Publicação HTTPS de agenda'})['workspace']['id']
+        api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+        calendar = api(owner, origin, '/calendars', 201, data={'name': 'Agenda HTTPS de validação'},
+                       command_id=str(uuid4()))['calendar']
+        historical = api(owner, origin, '/calendar-events', 201, command_id=str(uuid4()),
+                         data={'calendarId':calendar['id'], 'title':title + ' local',
+                               'start':'2031-02-01T12:00:00.000Z', 'end':'2031-02-01T13:00:00.000Z'})['event']
+    with calendar_validation_receiver(directory, workspace, resource) as (port, certificate, records, drop_reply, wait_count, controls):
+        pause_tls, tls_started, resume_tls, tls_ready, receiver_calls = controls
+        profile = directory / 'calendar-validation.json'
+        profile.write_text(json.dumps({'calendarId': calendar['id'], 'certificateFile': str(certificate),
+                                      'ownerUserId': 'owner', 'port': port, 'resourceId': resource,
+                                      'workspaceId': workspace}), encoding='utf-8')
+        profile.chmod(0o600)
+        with crm(directory, backend, origin, postgres=True, calendar_profile=profile), \
+                closing(owner.new_page()) as page:
+            api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+            historical_command = str(uuid4())
+            local_event=api(owner, origin, '/calendar-events/' + historical['id'], method='PATCH', command_id=historical_command,
+                data={'version':historical['version'], 'title':title + ' local revisada'})['event']
+            assert 'publication' not in local_event
+            page.set_viewport_size({'width':390,'height':844})
+            page.goto(origin + '/', wait_until='domcontentloaded')
+            page.evaluate('async () => { await window.crmAccessReady; return window.openCalendarCenter(); }')
+            page.get_by_role('button', name='Nova reunião', exact=True).press('Enter')
+            panel = page.locator('.ops-event-dialog')
+            expect(panel).to_be_visible()
+            panel.locator('#event-calendar').select_option(calendar['id'])
+            panel.locator('#event-title').fill(title)
+            today=page.evaluate("() => new Date().toISOString().slice(0,10)")
+            panel.locator('#event-start').fill(today+'T14:00')
+            panel.locator('#event-end').fill(today+'T15:00')
+            panel.locator('#event-description').fill('PAUTA_PRIVADA_DA_FIXTURE')
+            panel.locator('#event-attendees').fill('participante-privado@example.test')
+            with page.expect_response(lambda response: response.url.endswith('/api' + event_path)
+                                      and response.request.method == 'POST') as submitted:
+                panel.get_by_role('button', name='Agendar reunião', exact=True).press('Enter')
+            assert submitted.value.status == 201
+            event = submitted.value.json()['event']
+            assert event['publication'] == {'state':'queued'}
+            assert wait_count(1)
+            staged = submitted.value.request
+            body = staged.post_data.encode('utf-8')
+            command_id = staged.headers['idempotency-key']
+            cookies = '; '.join(f"{item['name']}={item['value']}" for item in owner.cookies(origin))
+            endpoint = urlsplit(origin)
+            trusted = ssl.create_default_context(cadata=crm_certificate)
+
+            def replay():
+                with closing(HTTPSConnection(endpoint.hostname,endpoint.port,context=trusted,timeout=10)) as client:
+                    client.request('POST','/api' + event_path,body,
+                                   {'Origin':origin,'Cookie':cookies,'Content-Type':'application/json','Idempotency-Key':command_id})
+                    response=client.getresponse()
+                    result=json.loads(response.read())
+                    assert response.status==201,result.get('error','O replay do compromisso falhou.')
+                    return response.status,result['event']['id']
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                copies=[executor.submit(replay) for _ in range(2)]
+                assert [future.result(timeout=12) for future in copies] == [(201,event['id'])]*2
+            assert receiver_calls == [command_id] and historical_command not in receiver_calls
+            first, reference = records[0]
+            assert first['eventId'] == event['id'] and first['revision'] == '1' and first['title'] == title
+            assert 'PAUTA_PRIVADA_DA_FIXTURE' not in json.dumps(first) and 'participante-privado' not in json.dumps(first)
+            def show_publication(event, name, state, copy):
+                route = event_path + '/' + event['id']
+                page.wait_for_function('''async ({route,state}) => {
+                    const response=await fetch('/api'+route,{cache:'no-store'});
+                    return response.ok && (await response.json()).event.publication?.state===state;
+                }''', arg={'route':route,'state':state},timeout=12000)
+                page.evaluate('() => window.openCalendarCenter()')
+                page.locator('.ops-event-row').get_by_role('button',name=name,exact=True).press('Enter')
+                dialog=page.get_by_role('dialog',name=name,exact=True)
+                section=dialog.get_by_role('region',name='Publicação de agenda')
+                expect(section.get_by_role('status')).to_have_text(copy)
+                refresh=section.get_by_role('button',name='Atualizar publicação')
+                with page.expect_response(lambda response: response.url.endswith('/api'+route)) as updated:
+                    refresh.press('Enter')
+                assert updated.value.json()['event']['publication']=={'state':state}
+                expect(refresh).to_be_focused()
+                page.keyboard.press('Escape')
+                expect(dialog).to_have_count(0)
+
+            show_publication(event,title,'confirmed','Publicação confirmada na agenda externa.')
+            route = event_path + '/' + event['id']
+            page.locator('.ops-event-row').get_by_role('button',name=title,exact=True).press('Enter')
+            outdated=page.get_by_role('dialog',name=title,exact=True)
+            expect(outdated).to_be_visible()
+            edit = api(owner, origin, route, data={'version': event['version'], 'title': title + ' editada'},
+                       method='PATCH', command_id=str(uuid4()))['event']
+            outdated.get_by_role('button',name='Atualizar publicação').press('Enter')
+            expect(outdated.get_by_role('region',name='Publicação de agenda').get_by_role('status')).to_have_text(
+                'O compromisso mudou. Reabra para conferir a revisão atual.')
+            page.keyboard.press('Escape')
+            assert wait_count(2)
+            api(owner, origin, route, data={'version': edit['version'], 'status': 'cancelled'},
+                method='PATCH', command_id=str(uuid4()))
+            assert wait_count(3)
+            assert [(entry['revision'], entry['status'], entry['previousReference'], remote)
+                    for entry, remote in records] == [('1','scheduled',None,reference),
+                        ('2','scheduled',reference,reference),('3','cancelled',reference,reference)]
+            assert not {'title','start','end','timezone'} & set(records[2][0])
+
+            revoked = str(uuid4())
+            pause_tls.set()
+            staged_data = {'calendarId':calendar['id'], 'title':title + ' revogada',
+                           'start':'2031-02-02T12:00:00.000Z','end':'2031-02-02T13:00:00.000Z'}
+            revoked_event = api(owner, origin, event_path, 201, data=staged_data, command_id=revoked)['event']
+            try:
+                assert tls_started.wait(5), 'O receptor não observou o handshake da publicação.'
+                inactive=api(owner,origin,'/calendars/'+calendar['id'],method='PATCH',command_id=str(uuid4()),
+                             data={'version':calendar['version'],'active':False})['calendar']
+            finally:
+                resume_tls.set()
+            assert tls_ready.wait(5), "O handshake pinado não terminou."
+            revoked_route = event_path + '/' + revoked_event['id']
+            deadline = time.monotonic() + 3
+            while True:
+                status = api(owner, origin, revoked_route)['event']['publication']['state']
+                if status == 'cancelled':
+                    break
+                assert status in ('queued', 'started') and time.monotonic() < deadline, status
+                time.sleep(0.05)
+            assert revoked not in receiver_calls and not wait_count(4, timeout=0)
+            api(owner,origin,'/calendars/'+calendar['id'],method='PATCH',command_id=str(uuid4()),
+                data={'version':inactive['version'],'active':True})
+
+            api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
+            api(owner, origin, route, 404)
+            api(owner, origin, event_path, 404, command_id=str(uuid4()),
+                data={'calendarId': calendar['id'], 'title': title, 'start': event['start'], 'end': event['end']})
+            api(owner, origin, '/accounts/switch', data={'workspaceId': workspace})
+
+            command = str(uuid4())
+            data = {'calendarId': calendar['id'], 'title': title + ' com resposta interrompida',
+                    'start': event['start'], 'end': event['end']}
+            drop_reply.set()
+            unanswered = api(owner, origin, event_path, 201, data=data, command_id=command)['event']
+            assert wait_count(4) and records[3][0]['eventId'] == unanswered['id']
+            repeated = api(owner, origin, event_path, 201, data=data, command_id=command)['event']
+            assert repeated['id'] == unanswered['id']
+            page.goto(origin+'/',wait_until='domcontentloaded')
+            page.evaluate('async () => { await window.crmAccessReady; return window.openCalendarCenter(); }')
+            show_publication(unanswered,data['title'],'uncertain','Confira o compromisso na agenda externa antes de tentar novamente.')
+            revised_title=data['title'] + ' revisada'
+            revised=api(owner,origin,event_path+'/'+unanswered['id'],method='PATCH',command_id=str(uuid4()),
+                data={'version':unanswered['version'],'title':revised_title})['event']
+            assert revised['publication']=={'state':'uncertain'}
+            show_publication(revised,revised_title,'uncertain','Confira o compromisso na agenda externa antes de tentar novamente.')
+        with crm(directory, backend, origin, postgres=True, calendar_profile=profile):
+            assert api(owner, origin, event_path + '/' + unanswered['id'])['event']['id'] == unanswered['id']
+            assert not wait_count(5, timeout=3)
+            assert len(receiver_calls)==4 and receiver_calls.count(command)==1 and revoked not in receiver_calls
+            api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
+    print('Agenda PostgreSQL: criação por teclado, revisões HTTPS, dados mínimos e resposta incerta verificados.')
+
+
+def check_postgres_oauth_validation(origin, directory, backend, owner, peer, crm_certificate):
     authorize = '/integration-oauth/authorize'
     finalize = '/integration-oauth/finalize'
     data = {'provider': 'google', 'service': 'calendar'}
     with oauth_validation_provider(directory, origin) as (port, certificate, exchanges, handshake_controls, calendar_controls):
         calendar_requests, pause_calendar, received_calendar, resume_calendar, invalid_calendar = calendar_controls
         trusted = ssl.create_default_context(cafile=certificate)
-        with crm(directory, backend, origin, postgres=True, oauth_provider=(port, certificate)):
+        with crm(directory, backend, origin, postgres=True, oauth_provider=(port, certificate)), \
+                closing(owner.new_page()) as page:
             def start():
                 issued = api(owner, origin, authorize, data=data)
                 assert set(issued) == {'url'}
@@ -992,7 +1159,6 @@ def check_postgres_oauth_validation(origin, directory, backend, owner, page, pee
             assert malformed.status == 400
             staged = owner.request.get(callback, max_redirects=0, ignore_https_errors=True)
             assert staged.status == 303 and staged.headers['location'].startswith('/oauth-complete#ticket=')
-            page.goto('about:blank', wait_until='domcontentloaded')
             page.goto(origin + staged.headers['location'], wait_until='domcontentloaded')
             expect(page.locator('#oauth-result')).to_have_text('O emissor de teste confirmou a autorização da agenda.')
             assert page.url == origin + '/oauth-complete' and exchanges == [True]
@@ -1452,7 +1618,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                                                   'authenticationPrepared': True, 'whatsappCatalogs': 3,
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
                                                            'earlierGenerations': 0, 'verifiedMessages': 4},
-                                                  **({'oauthCancelled': 1, 'grantsPaused': 1} if expected else {})}, json.loads(result.stdout)
+                                                  **({'oauthCancelled': 1, 'grantsPaused': 1, 'calendarPublicationsPaused': 1} if expected else {})}, json.loads(result.stdout)
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
@@ -1866,7 +2032,8 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         imap_link = check_postgres_imap_inbox(origin, directory, backend, owner, page)
         check_postgres_whatsapp_configuration(origin, directory, backend, owner, page, imap_link[0], certificate)
         check_postgres_whatsapp_outbox(origin, directory, backend, owner, page, imap_link[0])
-        check_postgres_oauth_validation(origin, directory, backend, owner, page, imap_link[0], certificate)
+        check_postgres_oauth_validation(origin, directory, backend, owner, imap_link[0], certificate)
+        check_postgres_calendar_validation(origin, directory, backend, owner, imap_link[0], certificate)
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
     finally:

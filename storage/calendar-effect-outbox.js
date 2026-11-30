@@ -58,6 +58,26 @@ export function createCalendarEffectOutbox(keyProvider) {
     return isDeepStrictEqual(target,destination) ? { ...scope, target, event:allowed.event } : null;
   }
 
+  async function readStatus(tx,workspaceId,id) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.calendar_effect_outbox
+      WHERE workspace_id=$1 AND id=$2`, [workspaceId,id]);
+    if (!row) throw invalid();
+    await withBatchRecordEncryption(keyProvider,encryption=>open(encryption,workspaceId,row));
+    return { state:row.state,attemptId:row.attemptId };
+  }
+
+  async function readBlockingPublication(tx,workspaceId,id) {
+    const { rows:[prior] }=await tx.query(`SELECT prior.id
+      FROM crm.calendar_effect_outbox head
+      JOIN crm.calendar_effect_outbox prior ON prior.workspace_id=head.workspace_id AND prior.event_id=head.event_id
+        AND prior.event_revision<head.event_revision
+      LEFT JOIN crm.calendar_effect_attempts attempt ON attempt.workspace_id=prior.workspace_id
+        AND attempt.publication_id=prior.id AND attempt.id=prior.attempt_id
+      WHERE head.workspace_id=$1 AND head.id=$2 AND attempt.state IS DISTINCT FROM 'confirmed'
+      ORDER BY prior.event_revision LIMIT 1`,[workspaceId,id]);
+    return prior?.id;
+  }
+
   async function pinAttempt(tx, workspaceId, id, attemptId) {
     const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.calendar_effect_outbox
       WHERE workspace_id=$1 AND id=$2 AND state='queued' AND attempt_id IS NULL FOR UPDATE`, [workspaceId,id]);
@@ -101,5 +121,5 @@ export function createCalendarEffectOutbox(keyProvider) {
     });
   }
 
-  return { enqueue, requireSameDestination, readForDispatch, pinAttempt, pauseRestored };
+  return { enqueue, requireSameDestination, readForDispatch, readStatus, readBlockingPublication, pinAttempt, pauseRestored };
 }

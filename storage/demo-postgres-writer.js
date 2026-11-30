@@ -1065,6 +1065,17 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           actorId:proof.actorId,status:proof.eventStatus });
         return { event,destination };
       }
+      async function readCalendarPublicationState(tx,id) {
+        const receipt=await calendarPublication.readStatus(tx,workspaceId,id);
+        if(receipt.attemptId)return calendarDispatch.readState(tx,workspaceId,id,receipt.attemptId);
+        if(receipt.state==='paused')return receipt.state;
+        const blocker=await calendarPublication.readBlockingPublication(tx,workspaceId,id);
+        if(!blocker)return receipt.state;
+        const prior=await calendarPublication.readStatus(tx,workspaceId,blocker);
+        if(!prior.attemptId)return prior.state==='paused'?'paused':'queued';
+        const state=await calendarDispatch.readState(tx,workspaceId,blocker,prior.attemptId);
+        return state==='cancelled'?'blocked':state==='confirmed'?'queued':state;
+      }
       function calendarEventRights(tx, member) {
         return {
           readCalendar: id => calendarRecords.readInTransaction(tx, workspaceId, member, id),
@@ -1553,7 +1564,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (!query) return calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
             const rights = calendarEventRights(tx, member);
             if (query.id) {
-              const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights, { includeIcsUid });
+              const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights, { includeIcsUid, readPublicationState:includeIcsUid?undefined:readCalendarPublicationState });
               if (event) return [event];
             }
             const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid });
@@ -1615,9 +1626,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             if (calendarValidationDestination) rights.selectPublication = ({ id, calendarId, actorId, status }) =>
               calendarValidationDestination({ tx, workspaceId, eventId:id, calendarId, actorId, status });
             const { event, visibilityChanged } = await calendarEvents.mutateInTransaction(tx, workspaceId, member, command, rights);
-            if (calendarValidationDestination) await requireActor(tx);
             if (visibilityChanged) calendarAccessVersion += 1;
-            return event;
+            if (!calendarValidationDestination) return event;
+            const current=await requireActor(tx);
+            const reopened=await calendarEvents.readInTransaction(tx,workspaceId,event.id,calendarEventRights(tx,current),{
+              readPublicationState:readCalendarPublicationState
+            });
+            if(!reopened)throw new RequestError(404,'Compromisso indisponível para este acesso.');
+            return reopened;
           });
         },
         readCalendarAvailability(id, query, requireViewer) {

@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 3
-  total_plans: 202
-  completed_plans: 200
+  total_plans: 204
+  completed_plans: 202
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-17 · receptor HTTPS de escrita da agenda
+Phase: 4 of 8 (Migração dos domínios e execução das filas)
+Plan: 04-115 · intenção HTTPS da automação
 
-Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-22, 06-01 a 06-16, 07-01 a 07-22 e 08-01 a 08-10 têm verificação registrada.
+Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente para as demais filas e efeitos reais. Os recortes 05-01 a 05-23, 06-01 a 06-17, 07-01 a 07-22 e 08-01 a 08-10 têm verificação registrada.
 
-Last activity: 2026-11-29 — O PostgreSQL 127 preservou o recibo da agenda, impediu a confirmação fora do prazo e conciliou a cópia.
+Last activity: 2026-11-29 — A agenda confirmou criação, edição e cancelamento por HTTPS no PostgreSQL 127 e o painel exibiu o estado da revisão.
 
 ## Próxima sessão
 

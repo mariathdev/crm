@@ -1,6 +1,5 @@
 import { X509Certificate, createHash } from 'node:crypto';
-import { request } from 'node:https';
-import { checkServerIdentity } from 'node:tls';
+import { createPinnedLoopbackJson } from './local-pinned-https.js';
 import { RequestError } from '../server-utils.js';
 
 const clientId = 'follow-leadz-local-validation';
@@ -17,60 +16,7 @@ export function createSyntheticOAuthProvider({ port, certificate, origin }) {
   const registrationDigest = createHash('sha256').update(JSON.stringify([issuer, redirectUri, trusted.fingerprint256])).digest('hex');
   const registrationRevision = registrationDigest.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
   const registration = Object.freeze({ issuer, redirectUri, provider, registrationRevision });
-  const verifyIssuer = (host, peer) => checkServerIdentity(host, peer)
-    ?? (peer.fingerprint256 === trusted.fingerprint256 ? undefined : unavailable());
-
-  function requestJson({ path, payload, limit = 1024, rejectResponse = unavailable }, authorizeTransport) {
-    return new Promise((resolve, reject) => {
-      const outgoing = request({ hostname: '127.0.0.1', port, path, method: payload ? 'POST' : 'GET',
-        signal: AbortSignal.timeout(5000), minVersion: 'TLSv1.2', rejectUnauthorized: true, ca: trusted.toString(),
-        checkServerIdentity: verifyIssuer, agent: false, headers: payload ? {
-          'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': String(payload.length)
-        } : { Accept: 'application/json' }
-      }, response => {
-        if (response.statusCode !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers['content-type'] ?? '')) {
-          response.destroy();
-          return reject(rejectResponse());
-        }
-        const chunks = [];
-        let size = 0;
-        response.on('data', chunk => {
-          size += chunk.length;
-          if (size > limit) {
-            response.destroy();
-            reject(rejectResponse());
-          } else chunks.push(chunk);
-        });
-        response.once('close', () => { for (const chunk of chunks) chunk.fill(0); });
-        response.once('error', () => reject(rejectResponse()));
-        response.once('aborted', () => reject(rejectResponse()));
-        response.once('end', () => {
-          const bytes = Buffer.concat(chunks);
-          try { resolve(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
-          catch { reject(rejectResponse()); }
-          finally {
-            bytes.fill(0);
-          }
-        });
-      });
-      outgoing.once('error', () => reject(rejectResponse()));
-      outgoing.once('close', () => payload?.fill(0));
-      outgoing.once('socket', socket => {
-        socket.once('secureConnect', () => {
-          void (async () => {
-            if (!socket.authorized) throw rejectResponse();
-            const authorization = await authorizeTransport();
-            if (outgoing.destroyed || socket.destroyed) throw rejectResponse();
-            if (authorization) outgoing.setHeader('Authorization', authorization);
-            outgoing.end(payload, () => payload?.fill(0));
-          })().catch(error => {
-            reject(error);
-            outgoing.destroy();
-          });
-        });
-      });
-    });
-  }
+  const requestJson = createPinnedLoopbackJson({ port,trusted,unavailable });
 
   return {
     registration,

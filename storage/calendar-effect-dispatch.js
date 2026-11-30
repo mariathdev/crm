@@ -133,6 +133,14 @@ export function createCalendarEffectDispatch({ pool,keyProvider,outbox,transport
     return changed ? { publicationId:row.publicationId,state } : null;
   }
 
+  async function readState(tx,workspaceId,publicationId,attemptId) {
+    const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.calendar_effect_attempts
+      WHERE workspace_id=$1 AND publication_id=$2 AND id=$3`,[workspaceId,publicationId,attemptId]);
+    if (!row) throw invalid();
+    await withBatchRecordEncryption(keyProvider,encryption=>openAttempt(encryption,workspaceId,row));
+    return row.state;
+  }
+
   async function reconcile(tx, workspaceId, restored = false) {
     return withBatchRecordEncryption(keyProvider,async encryption => {
       let after=null, reconciled=0;
@@ -151,5 +159,5 @@ export function createCalendarEffectDispatch({ pool,keyProvider,outbox,transport
     });
   }
 
-  return { dispatch,reconcile };
+  return { dispatch,readState,reconcile };
 }

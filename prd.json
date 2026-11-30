@@ -2707,8 +2707,34 @@
         "Confirmar isolamento de empresas, payload mínimo, prazo e repetição segura."
       ],
       "priority": 210,
+      "passes": true,
+      "notes": "Plano 06-17. Três revisões por HTTPS, cancelamento durante o handshake, resposta incerta e cópia verificados."
+    },
+    {
+      "id": "QA-23",
+      "title": "Exibir o estado autenticado da publicação da agenda",
+      "description": "Consultar a tentativa correspondente à revisão aberta e mostrar a incerteza das antecessoras.",
+      "acceptanceCriteria": [
+        "Mostrar confirmação e incerteza na agenda a 390 px.",
+        "Preservar foco da atualização e detectar detalhe desatualizado.",
+        "Manter o exportador iCalendar com seu contrato anterior."
+      ],
+      "priority": 211,
+      "passes": true,
+      "notes": "Plano 05-23. Chromium, revisão independente e consulta mínima no PostgreSQL."
+    },
+    {
+      "id": "MIG-113",
+      "title": "Vincular a intenção HTTPS à execução da automação no PostgreSQL",
+      "description": "Admitir uma publicação sintética e preservar o vínculo entre a versão aprovada e seu comprovante.",
+      "acceptanceCriteria": [
+        "Validar seleção explícita, permissão atual e contato autorizado.",
+        "Gravar um efeito por comando com o destino cifrado e vínculo recíproco.",
+        "Confirmar a pausa da cópia e recusar vínculo ausente."
+      ],
+      "priority": 212,
       "passes": false,
-      "notes": "Plano 06-17 em execução com perfil local e HTTPS controlado."
+      "notes": "Plano 04-115. Serviço de fila em verificação com PostgreSQL 128."
     }
   ]
 }

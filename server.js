@@ -18,6 +18,7 @@ import { acquireRuntimeWriterLock } from './storage/runtime-writer-lock.js';
 import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes, requireIntegrationServices } from './integration-oauth-routes.js';
+import { readCalendarValidationProfile } from './storage/calendar-validation-profile.js';
 import { createSyntheticOAuthProvider, syntheticOAuthCalendarsPath } from './storage/oauth-validation-provider.js';
 import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
 import { handleCampaignDraftRoutes } from './campaign-draft-routes.js';
@@ -56,6 +57,7 @@ const conversionCurrency = process.env.CRM_DEMO_AD_CONVERSION_CURRENCY;
 const conversionRelayPort = process.env.CRM_DEMO_AD_CONVERSION_RELAY_PORT;
 const conversionRelayCertificate = process.env.CRM_DEMO_AD_CONVERSION_RELAY_CERT;
 const imapValidationFile = process.env.CRM_DEMO_IMAP_VALIDATION_FILE;
+const calendarValidationFile = process.env.CRM_DEMO_CALENDAR_VALIDATION_FILE;
 const oauthValidationPort = process.env.CRM_DEMO_OAUTH_VALIDATION_PORT;
 const oauthValidationCertificate = process.env.CRM_DEMO_OAUTH_VALIDATION_CERT;
 const usesOAuthValidation = oauthValidationPort !== undefined || oauthValidationCertificate !== undefined;
@@ -87,6 +89,10 @@ if (imapValidationFile !== undefined && (!imapValidationFile || postgresSetting 
   || mfaSetting !== '1' || !originPolicy.origin)) {
   throw new Error('A caixa IMAP de validação exige PostgreSQL local e WebAuthn.');
 }
+if (calendarValidationFile !== undefined && (postgresSetting !== '1' || vpsValidation === '1'
+  || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
+  throw new Error('A publicação de agenda de validação exige PostgreSQL local, WebAuthn e um domínio de teste.');
+}
 if (usesOAuthValidation && (!oauthValidationPort || !oauthValidationCertificate || postgresSetting !== '1'
   || vpsValidation === '1' || mfaSetting !== '1' || !originPolicy.origin || !new URL(originPolicy.origin).hostname.endsWith('.test'))) {
   throw new Error('A validação OAuth exige PostgreSQL local, WebAuthn e um domínio de teste.');
@@ -107,13 +113,15 @@ const outboundRelay=outboundRelayPort === undefined ? undefined
 const conversionRelay=conversionRelayPort === undefined ? undefined
   : createSyntheticAdConversionRelay(Number(conversionRelayPort), await readFile(conversionRelayCertificate));
 const imapValidation = imapValidationFile === undefined ? undefined : await readEmailImapValidationProfile(imapValidationFile);
+const calendarValidation = calendarValidationFile === undefined ? undefined : await readCalendarValidationProfile(calendarValidationFile);
 const oauthValidation = usesOAuthValidation ? createSyntheticOAuthProvider({
   port: Number(oauthValidationPort), certificate: await readFile(oauthValidationCertificate), origin: originPolicy.origin
 }) : undefined;
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,oauthValidation,vpsValidation:vpsValidation==='1'});
+  recoveryRelay:authRelay?.recovery,outboundRelay,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
+  calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
 const revertDemo = process.argv.includes('--revert-demo-postgres');
 const importDemoIdentity = process.argv.includes('--import-demo-auth-identity');

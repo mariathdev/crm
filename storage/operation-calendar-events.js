@@ -215,11 +215,14 @@ export function createOperationCalendarEvents(keyProvider, publication) {
       }
       return { available:conflicts.length===0,conflicts };
     },
-    async readInTransaction(tx,workspaceId,id,rights,{ includeIcsUid = false } = {}) {
+    async readInTransaction(tx,workspaceId,id,rights,{ includeIcsUid = false,readPublicationState } = {}) {
       if (!uuid.test(id)) return null;
       const row = await read(tx,workspaceId,id);
       const calendar = await authorize(row,rights);
-      return calendar ? { ...await decode(workspaceId,row,includeIcsUid), writable: rights.canEditEvent(calendar,row) } : null;
+      if (!calendar) return null;
+      const event = await decode(workspaceId,row,includeIcsUid);
+      const publication = row.publicationId && readPublicationState && { state:await readPublicationState(tx,row.publicationId) };
+      return { ...event, writable:rights.canEditEvent(calendar,row), ...(publication && { publication }) };
     },
     async listInTransaction(tx,workspaceId,{ calendarId, leadId, from, to, status },rights,{ includeIcsUid = false } = {}) {
       const lead = leadKey(leadId);
@@ -297,7 +300,9 @@ export function createOperationCalendarEvents(keyProvider, publication) {
         revision:String(revision),commandId,actorId:member.id,...draft.row,icsKeyId:icsSource?.keyId??null };
       if (row.leadId && !await rights.canReadLead(row.leadId)) throw unavailable();
       if (await hasOverlap(tx,workspaceId,row)) throw conflict();
-      const selected = await rights.selectPublication?.(Object.freeze({ id:row.id,calendarId:row.calendarId,actorId:row.actorId,status:row.status }));
+      const mayPublish = previous ? Boolean(previous.publicationId) : row.status!=='cancelled';
+      const selected = mayPublish
+        ? await rights.selectPublication?.(Object.freeze({ id:row.id,calendarId:row.calendarId,actorId:row.actorId,status:row.status })) : null;
       const destination = selected ? checkedCalendarEffectDestination(selected) : null;
       if (previous?.publicationId) await publication.requireSameDestination(tx, workspaceId, previous.publicationId, destination);
       if (destination) row.publicationId=commandId;
