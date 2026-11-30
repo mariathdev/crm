@@ -1300,3 +1300,6 @@ O CI 46494525626 passou testes Node, migração, recuperação pontual, reposit�
 
 2026-11-29 | Fase 7, PRI-01 e TAR-01 | OPS-32 aceito
 O JSON individual trouxe tarefas atuais do contato sem as da outra ficha. O operador sem carteira recebeu 404; depois de autorizado, viu as tarefas somente com o perfil adequado e recebeu a delegada. O leitor arquivado repetiu a mesma seleção após restauro. Chromium e PostgreSQL terminaram com código zero. O workflow revisado com 30 minutos subiu em 223bcbb e o 46498609573 iniciou. Próxima ação. Incluir compromissos das agendas visíveis e acompanhar o CI da VPS.
+
+2026-11-29 | Fase 7, PRI-01 e AGE-01 | OPS-33 aceito
+O JSON individual incluiu a agenda atual e arquivada. A revisão apontou a possibilidade de mudar a visibilidade durante a exportação. O reteste passou com a versão da agenda revalidada e confirmou que o operador perdeu o compromisso imediatamente após tornar a agenda privada. Chromium e a cópia PostgreSQL passaram. Próxima ação. Verificar o índice de transcrições arquivadas e acompanhar 46498609573 antes da VPS.

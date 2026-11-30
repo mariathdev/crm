@@ -254,8 +254,8 @@ test('carrega e restaura compromissos cifrados por agenda, autor e lead', {
     const viewer = { id: 'reader', permissions: ['calendar.view'] };
     const list = (member, workspace = 'default') => withWorkspaceTransaction(db, workspace, tx =>
       repo.listCalendarsInTransaction(tx, workspace, member));
-    const read = (member, filters, allowed, workspace = 'default') => withWorkspaceTransaction(db, workspace, tx =>
-      repo.readArchivedInTransaction(tx, workspace, member, filters, async id => allowed.has(id)));
+    const read = (member, filters, allowed, workspace = 'default', options) => withWorkspaceTransaction(db, workspace, tx =>
+      repo.readArchivedInTransaction(tx, workspace, member, filters, async id => allowed.has(id), options));
     const calendars = await list(owner);
     assert.equal(calendars.length, 4);
     assert.equal(calendars.find(item => item.id === sameCalendar).name, marker);
@@ -273,6 +273,9 @@ test('carrega e restaura compromissos cifrados por agenda, autor e lead', {
     assert.deepEqual(await read(owner, { id: sameEvent }, new Set()), []);
     assert.deepEqual(await read(viewer, { id: sameEvent }, allowed), []);
     assert.deepEqual(await read(owner, { calendarId: sameCalendar, from: at(9), to: at(11), status: 'scheduled' }, allowed), [first]);
+    const contactSelection={calendarId:sameCalendar,leadId:'1',from:at(9),to:at(11),status:'scheduled'};
+    assert.deepEqual(await read(owner, contactSelection, allowed, 'default', {complete:true}), [first]);
+    assert.deepEqual(await read(viewer, contactSelection, allowed, 'default', {complete:true}), []);
     assert.deepEqual(await read(owner, { id: root.confirmed.id }, allowed), []);
     assert.deepEqual(await list(viewer, peer), []);
     assert.equal((await read(owner, { id: sameEvent }, allowed, peer))[0].id, sameEvent);

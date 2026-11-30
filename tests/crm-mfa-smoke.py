@@ -921,6 +921,21 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         'title':'Rever retorno solicitado','description':'Acompanhamento fictício','leadId':contact['id'],'dueAt':due})['task']
                     other_task=api(owner,origin,'/tasks',201,command_id=str(uuid4()),data={
                         'title':'Tarefa de outro contato','leadId':other['id'],'dueAt':due})['task']
+                    shared_calendar=api(owner,origin,'/calendars',201,command_id=str(uuid4()),data={
+                        'name':'Agenda compartilhada da solicitação','shared':True})['calendar']
+                    private_calendar=api(owner,origin,'/calendars',201,command_id=str(uuid4()),data={
+                        'name':'Agenda privada da solicitação','shared':False})['calendar']
+
+                    def schedule(calendar,lead,hour,title):
+                        return api(owner,origin,'/calendar-events',201,command_id=str(uuid4()),data={
+                            'calendarId':calendar['id'],'leadId':lead['id'],'title':title,
+                            'start':f'2031-02-01T{hour:02}:00:00Z','end':f'2031-02-01T{hour:02}:30:00Z',
+                            'description':'Compromisso fictício','meetingUrl':'https://meet.example.test/private-appointment'
+                        })['event']
+
+                    shared_event=schedule(shared_calendar,contact,12,'Compromisso compartilhado')
+                    private_event=schedule(private_calendar,contact,13,'Compromisso privado')
+                    other_event=schedule(shared_calendar,other,14,'Compromisso de outro contato')
                     portable=api(owner,origin,portability_path)
                     assert portable['includesHistory'] and [row['lead_id'] for row in portable['rows']]==[contact['id']]
                     assert [row['id'] for row in portable['rows'][0]['historico']]==[message_id]
@@ -932,8 +947,13 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         'estado':own_task['status'],'prazo':own_task['dueAt'],'criada_em':own_task['createdAt'],'concluida_em':None}]
                     other_export=api(owner,origin,'/contact-tools?leadId='+str(other['id']))['rows'][0]
                     assert [task['id'] for task in other_export['tarefas']]==[other_task['id']]
+                    appointments=portable['rows'][0]['compromissos']
+                    assert [event['id'] for event in appointments]==[shared_event['id'],private_event['id']]
+                    assert appointments[0]['inicio']==shared_event['start'] and appointments[0]['titulo']==shared_event['title']
+                    assert 'private-appointment' not in json.dumps(appointments)
+                    assert [event['id'] for event in other_export['compromissos']]==[other_event['id']]
                     general=api(owner,origin,'/contact-tools')['rows']
-                    assert all('tarefas' not in row for row in general)
+                    assert all('tarefas' not in row and 'compromissos' not in row for row in general)
                     assert {contact['id'],other['id']}<={row['lead_id'] for row in general}
                     api(owner,origin,portability_path+'&leadId='+str(other['id']),400)
                     api(owner,origin,'/contact-tools?leadId=9007199254740992',400)
@@ -960,6 +980,14 @@ def check_postgres_imap_inbox(origin, directory, backend, owner):
                         assigned=api(owner,origin,'/tasks',201,command_id=str(uuid4()),data={
                             'title':'Tarefa delegada para acompanhamento','leadId':contact['id'],'dueAt':due,'assigneeId':member['id']})['task']
                         assert [task['id'] for task in api(operator,origin,portability_path)['rows'][0]['tarefas']]==[assigned['id']]
+                        assert 'compromissos' not in api(operator,origin,portability_path)['rows'][0]
+                        api(owner,origin,'/team/'+member['id'],method='PATCH',
+                            data={'permissions':permissions+['leads.view_all','tasks.view','calendar.view']})
+                        api(operator,origin,'/auth/login',data={'email':operator_email,'password':password,'workspaceId':workspace})
+                        assert [event['id'] for event in api(operator,origin,portability_path)['rows'][0]['compromissos']]==[shared_event['id']]
+                        api(owner,origin,'/calendars/'+shared_calendar['id'],method='PATCH',command_id=str(uuid4()),
+                            data={'version':shared_calendar['version'],'shared':False})
+                        assert api(operator,origin,portability_path)['rows'][0]['compromissos']==[]
                     second_id = next(item['id'] for item in listing['messages'] if item['subject'] == 'Recepcao de validacao 2')
                     reused = api(owner, origin, '/email/messages/' + second_id + '/create-lead',
                                  data={'name': 'Contato existente', 'email': 'cliente@example.test'})

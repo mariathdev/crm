@@ -3136,8 +3136,21 @@
         "Aplicar limite de tamanho e recusar recorte incompleto."
       ],
       "priority": 243,
+      "passes": true,
+      "notes": "Plano 07-30. Compromissos de agenda privada e compartilhada, outro contato, retirada de visibilidade e mesmo arquivo PostgreSQL restaurado verificados."
+    },
+    {
+      "id": "OPS-34",
+      "title": "Identificar transcrições arquivadas no recorte do contato",
+      "description": "Usar o vínculo do compromisso e retornar o índice autorizado por perfil e empresa.",
+      "acceptanceCriteria": [
+        "Listar somente transcrições arquivadas com vínculo autorizado.",
+        "Omitir integrações e texto do índice.",
+        "Recusar truncamento e preservar a leitura após restaurar."
+      ],
+      "priority": 244,
       "passes": false,
-      "notes": "Plano 07-30. Prova com agendas privada e compartilhada em implementação."
+      "notes": "Plano 07-31. Ensaio de índice de transcrições em implementação."
     }
   ]
 }

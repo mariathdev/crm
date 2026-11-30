@@ -224,7 +224,7 @@ export function createOperationCalendarEvents(keyProvider, publication) {
       const publication = row.publicationId && readPublicationState && { state:await readPublicationState(tx,row.publicationId) };
       return { ...event, writable:rights.canEditEvent(calendar,row), ...(publication && { publication }) };
     },
-    async listInTransaction(tx,workspaceId,{ calendarId, leadId, from, to, status },rights,{ includeIcsUid = false } = {}) {
+    async listInTransaction(tx,workspaceId,{ calendarId, leadId, from, to, status },rights,{ includeIcsUid = false, complete = false } = {}) {
       const lead = leadKey(leadId);
       if (lead && !await rights.canReadLead(lead)) throw unavailable();
       const start = from ? Date.parse(from) : null,end = to ? Date.parse(to) : null;
@@ -251,7 +251,8 @@ export function createOperationCalendarEvents(keyProvider, publication) {
         bytes += row.bytes;
         if (bytes>8*1024*1024) throw archiveLimit();
         authorized.push(row);
-        if (authorized.length===1000) break;
+        if (complete && authorized.length>1000) throw archiveLimit();
+        if (!complete && authorized.length===1000) break;
       }
       if (!authorized.length) return [];
       const { rows: records } = await tx.query(`SELECT ${columns} ${current}

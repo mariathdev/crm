@@ -650,20 +650,25 @@ const server=createServer(async(request,response)=>{
       const leadAccessVersion = runtime.leadAccessVersion();
       const includeEmail = Boolean(runtime.readContactEmailHistory && hasPermission(member, 'email.view'));
       const archiveMailVersion = includeEmail ? runtime.archiveMailVersion() : null;
+      const includeTasks = leadId && runtime.readOperationalTasks
+        && ['tasks.view','tasks.view_team','tasks.manage'].some(capability => hasPermission(member,capability));
+      const includeAppointments = leadId && runtime.readCalendarArchive
+        && ['calendar.view','calendar.view_team'].some(capability => hasPermission(member,capability));
+      const calendarVersion = includeAppointments ? runtime.calendarAccessVersion() : null;
       const checkAccess = async tx => {
         const viewer = await currentMember(request, tx);
         runtime.assertLeadAccessVersion(leadAccessVersion);
         if (includeEmail) runtime.assertArchiveMailVersion(archiveMailVersion);
+        if (includeAppointments) runtime.assertCalendarAccessVersion(calendarVersion);
         return viewer;
       };
-      const includeTasks = leadId && runtime.readOperationalTasks
-        && ['tasks.view','tasks.view_team','tasks.manage'].some(capability => hasPermission(member,capability));
       const exported = await exportInboxContacts({
         readLeads: remainingBytes => runtime.exportableContacts({ leadId, checkAccess, remainingBytes }),
         includeWhatsAppHistory: hasPermission(member, 'inbox.view'),
         readPage: (id, before, maximumBytes) => runtime.readContactHistoryPage(id, before, maximumBytes, checkAccess),
         readEmail: includeEmail ? (ids, bytes) => runtime.readContactEmailHistory(ids, bytes, checkAccess, leadId) : undefined,
         readTasks: includeTasks ? id => runtime.readOperationalTasks({ leadId:id }, checkAccess, { complete:true }) : undefined,
+        readAppointments: includeAppointments ? id => runtime.readCalendarArchive({ leadId:id }, checkAccess, { complete:true }) : undefined,
         checkAccess
       });
       response.setHeader('Cache-Control','no-store');

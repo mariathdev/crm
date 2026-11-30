@@ -296,7 +296,7 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       eventsPlanSha256: legacyCalendarEventsPlanSha256(calendarPlanSha256) });
   }
 
-  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead, requestedOrdinals = null, includeIcsUid = false) {
+  async function readAuthorizedEvents(tx, scope, directoryEntries, filters, canReadLead, requestedOrdinals = null, { includeIcsUid = false, complete = false } = {}) {
     const references = new Map([...directoryEntries].filter(([, calendar]) => !filters.calendarId || calendar.id === filters.calendarId));
     if (!references.size) return new Map();
     const stored = await readPin(tx, scope);
@@ -342,6 +342,7 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
           }
         }
       });
+      if (complete && result.size > 1000) throw new RequestError(422, 'Os compromissos arquivados excedem o limite da exportação.');
       return new Map(rows.filter(({ ordinal }) => result.has(ordinal)).slice(0,1000)
         .map(({ ordinal }) => [Number(ordinal), result.get(ordinal)]));
     });
@@ -352,12 +353,12 @@ export function createCalendarEventRepository({ pool, keyProvider }) {
       const scope = await archivedScope(tx, workspaceId);
       return scope ? [...(await directory.listInTransaction(tx, scope, member)).values()] : [];
     },
-    async readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, { includeIcsUid = false } = {}) {
+    async readArchivedInTransaction(tx, workspaceId, member, input, canReadLead, { includeIcsUid = false, complete = false } = {}) {
       const filters = readFilters(input);
       if (filters.lead && !await canReadLead(filters.lead)) throw new RequestError(404, 'Lead indisponível para este acesso.');
       const scope = await archivedScope(tx, workspaceId);
       if (!scope) return [];
-      const events = await readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead, null, includeIcsUid);
+      const events = await readAuthorizedEvents(tx, scope, await directory.listInTransaction(tx, scope, member), filters, canReadLead, null, { includeIcsUid, complete });
       return [...events.values()];
     },
     async readArchiveReferences(tx, selection, member, { eventId = null, ordinals = null }, canReadLead) {

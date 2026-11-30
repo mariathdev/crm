@@ -1734,7 +1734,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             return meetingArchive.readArchiveInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member));
           });
         },
-        readCalendarArchive(query, requireViewer, { includeIcsUid = false } = {}) {
+        readCalendarArchive(query, requireViewer, { includeIcsUid = false, complete = false } = {}) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
             if (!query) return calendarArchive.listCalendarsInTransaction(tx, workspaceId, member);
@@ -1743,10 +1743,12 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const event = await calendarEvents.readInTransaction(tx, workspaceId, query.id, rights, { includeIcsUid, readPublicationState:includeIcsUid?undefined:readCalendarPublicationState });
               if (event) return [event];
             }
-            const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid });
+            const historical = await calendarArchive.readArchivedInTransaction(tx, workspaceId, member, query, rights.canReadLead, { includeIcsUid, complete });
             if (query.id) return historical;
-            const native = await calendarEvents.listInTransaction(tx, workspaceId, query, rights);
-            return native.concat(historical).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start)||a.id.localeCompare(b.id)).slice(0,1000);
+            const native = await calendarEvents.listInTransaction(tx, workspaceId, query, rights, { complete });
+            const events = native.concat(historical);
+            if (complete && events.length > 1000) throw new RequestError(422, 'Os compromissos excedem o limite da exportação.');
+            return events.sort((a,b)=>Date.parse(a.start)-Date.parse(b.start)||a.id.localeCompare(b.id)).slice(0,1000);
           });
         },
         readCalendarCatalog(id, requireViewer) {
