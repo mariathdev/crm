@@ -2993,8 +2993,21 @@
         "Registrar uma saída para a geração confirmada."
       ],
       "priority": 232,
+      "passes": true,
+      "notes": "Plano 05-27. Chromium em 390 px, resposta antiga descartada, controles bloqueados durante a confirmação e foco retornado à consulta."
+    },
+    {
+      "id": "PROV-26",
+      "title": "Aguardar efeitos de um webhook assinado",
+      "description": "Admitir uma entrega HTTPS na fila nativa e conferir o escopo no executor.",
+      "acceptanceCriteria": [
+        "Persistir uma espera cifrada quando a entrega se repetir.",
+        "Aplicar uma vez após reiniciar e bloquear sem o perfil.",
+        "Preservar a pausa e o vínculo na cópia PostgreSQL."
+      ],
+      "priority": 233,
       "passes": false,
-      "notes": "Plano 05-27. Prova Chromium da interface pendente."
+      "notes": "Plano 06-26. Ensaio de fila HTTPS e restauro em implementação."
     }
   ]
 }

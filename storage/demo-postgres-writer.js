@@ -9,6 +9,7 @@ import { RequestError, writeAuthorizedInboxEvent } from '../server-utils.js';
 import { InvalidContactIdentifier } from '../contact-normalization.js';
 import { canAccessLead, hasPermission } from '../permissions.js';
 import { renderLocalWorkflowMessage } from '../workflow.js';
+import { localWorkflowPlan } from '../public/workflow-local-plan.js';
 import { postgresTransport } from './postgres-transport.js';
 import { assertSyntheticWriterProfile } from './postgres-deployment-profile.js';
 import { assertEmptyValidationWorkspace, confirmValidationProvision, vpsValidationIdentity } from './postgres-validation-provision.js';
@@ -1536,8 +1537,13 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         readWorkflowDrafts({ id, after }, requireViewer) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const member = await requireViewer(tx);
-            return id ? workflowDrafts.readInTransaction(tx, workspaceId, member, id, workflowValidationTarget)
-              : workflowDrafts.listInTransaction(tx, workspaceId, after);
+            if (!id) return workflowDrafts.listInTransaction(tx, workspaceId, after);
+            const flow = await workflowDrafts.readInTransaction(tx, workspaceId, member, id, workflowValidationTarget);
+            if (!flow || !hasPermission(member, 'automations.manage')
+              || !inboxFlowConfigured(member.id, flow.id, flow.version, flow.trigger.type)) return flow;
+            const plan = localWorkflowPlan(flow.graph);
+            return plan?.fieldsComplete && plan.connected && plan.delay !== null
+              ? { ...flow, validationInboxWait: true } : flow;
           });
         },
         mutateWorkflowDraft(command, requireEditor) {

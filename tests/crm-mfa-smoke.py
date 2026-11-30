@@ -1950,6 +1950,9 @@ def check_postgres_inbox_wait_resume(origin,directory,backend,owner,page,environ
         pending=api(owner,origin,inbox)['receipt']
         assert pending['waiting'] and 'paused' not in pending
         assert api(owner,origin,plain)['receipt'] is None
+        keyboard_lead=api(owner,origin,'/demo/inbound',201,command_id=str(uuid4()),data={
+            'address':'inbox-wait-keyboard','name':'Conversa para teclado','body':'Entrada de validação'})['id']
+        keyboard_inbox=base+'?'+urlencode({'leadId':keyboard_lead,'version':flow['version'],'inboxWait':'1'})
 
     session=owner.cookies(origin)
     with TemporaryDirectory(prefix='crm-inbox-wait-resume-') as temporary:
@@ -1993,6 +1996,53 @@ def check_postgres_inbox_wait_resume(origin,directory,backend,owner,page,environ
                 time.sleep(.1)
             assert completed.get('messageId')
             assert [row['id'] for row in api(owner,origin,'/leads/'+str(lead))['messages'] if row['body']==marker]==[completed['messageId']]
+            keyboard=api(owner,origin,keyboard_inbox)['receipt']
+            assert keyboard['paused']
+            viewport=page.viewport_size
+            page.set_viewport_size({'width':390,'height':844})
+            page.evaluate('async () => { await window.crmAccessReady; return window.openWorkflowStudio(); }')
+            page.get_by_role('button',name='Rascunhos',exact=True).press('Enter')
+            page.get_by_role('button',name=name,exact=True).press('Enter')
+            page.locator('.wf-trigger-title').press('Enter')
+            select=page.get_by_label('Conversa de demonstração')
+            resume=page.get_by_role('button',name='Retomar espera',exact=True)
+            run=page.get_by_role('button',name='Conferir execução',exact=True)
+            pending_reads=[]
+            first_receipt_url=origin+'/api'+base+'?'+urlencode(
+                {'leadId':keyboard_lead,'version':flow['version'],'inboxWait':'1'})
+            page.route(first_receipt_url,lambda route:pending_reads.append(route),times=1)
+            with page.expect_request(first_receipt_url):
+                select.select_option(str(keyboard_lead))
+            with page.expect_response(lambda response: response.url.endswith(inbox)):
+                select.select_option(str(lead))
+            select.select_option(str(keyboard_lead))
+            expect(resume).to_be_visible()
+            pending_reads[0].fulfill(json={'receipt':{**keyboard,'restoreGeneration':'42'}})
+            expect(page.get_by_role('button',name='Agendar automação',exact=True)).to_have_count(0)
+            confirmations=[]
+            patch_url=origin+'/api'+base
+            page.route(patch_url,lambda route:confirmations.append(route),times=1)
+            with page.expect_request(lambda request:request.url==patch_url and request.method=='PATCH'):
+                resume.press('Enter')
+            expect(run).to_be_disabled()
+            expect(select).to_be_disabled()
+            with page.expect_response(lambda response: response.url==patch_url and response.request.method=='PATCH') as resumed:
+                confirmations[0].continue_()
+            assert resumed.value.status==200
+            assert resumed.value.request.post_data_json=={'leadId':keyboard_lead,'version':flow['version'],
+                'commandId':keyboard['commandId'],'restoreGeneration':keyboard['restoreGeneration'],'inboxWait':True}
+            expect(run).to_be_focused()
+            expect(resume).to_be_hidden()
+            deadline=time.monotonic()+15
+            while time.monotonic()<deadline:
+                keyboard_effect=api(owner,origin,keyboard_inbox)['receipt']
+                if keyboard_effect.get('messageId'):
+                    break
+                time.sleep(.1)
+            assert keyboard_effect.get('messageId')
+            assert [row['id'] for row in api(owner,origin,'/leads/'+str(keyboard_lead))['messages']
+                    if row['body']==marker]==[keyboard_effect['messageId']]
+            page.set_viewport_size(viewport)
         with crm(restored,backend,origin,**settings):
             assert api(owner,origin,inbox)['receipt']==completed
             api(owner,origin,base,409,data=query,command_id=waiting['commandId'])

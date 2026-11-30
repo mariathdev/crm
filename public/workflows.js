@@ -438,12 +438,20 @@ async function saveFlow() {
   if(request!==renderRequest||!flow)return false;
   const saved=result.flow||result;
   const changedWhileSaving=flow.nativeDraft&&previousState!==JSON.stringify(flow);
-  if(changedWhileSaving){flow.version=saved.version;dirty=true;}
+  if(changedWhileSaving){
+   flow.version=saved.version;
+   delete flow.validationInboxWait;
+   dirty=true;
+  }
   else{flow=saved;dirty=false;}
   const index=flows.findIndex(item=>item.id===saved.id);
   if(index>=0)flows[index]=deep(saved);
   else flows.unshift(deep(saved));
-  if(changedWhileSaving){notify('A versão foi salva. Há novas alterações neste rascunho.');return true;}
+  if(changedWhileSaving){
+   renderInspector();
+   notify('A versão foi salva. Há novas alterações neste rascunho.');
+   return true;
+  }
   notify(flow.enabled?'Fluxo salvo e ativo.':'Rascunho salvo. Nenhum gatilho automático está ativo.');
   drawScene();renderInspector();return true;
  }
@@ -762,9 +770,10 @@ function renderTrigger() {
   const canEffect=capability=>Boolean(window.crmAccess?.can(capability)??window.crmSessionUser?.()?.permissions?.includes(capability));
   const canRunPath=({tags, stage, message})=>(!tags||canEffect('tags.manage')) && (!stage||canEffect('leads.edit'))
     && (!message || (canEffect('inbox.view') && canEffect('inbox.reply')));
-  if (canEditFlow() && flow.trigger.type==='manual' && plan?.connected && plan.fieldsComplete
+  const inboxWait = Boolean(flow.validationInboxWait && ['first', 'keyword'].includes(flow.trigger.type) && plan?.delay != null);
+  if (canEditFlow() && (flow.trigger.type==='manual' || inboxWait) && plan?.connected && plan.fieldsComplete
     && plan.paths.some(canRunPath)) {
-   renderLocalRun(plan,plan.paths.every(canRunPath));
+   renderLocalRun(plan,plan.paths.every(canRunPath),inboxWait);
   } else if (canEditFlow() && canEffect('integrations.manage') && flow.validationHttp) {
    renderHttpValidationRun();
   } else {
@@ -864,8 +873,10 @@ function renderHttpValidationRun() {
  setBusy(false);
  inspector.append(field('Conversa de demonstração',lead),run,status);
 }
-function renderLocalRun({paths, condition, delay},canSchedule) {
+function renderLocalRun({paths, condition, delay},canSchedule,inboxWait) {
  const runFlow = flow;
+ const {version} = runFlow;
+ const owner = window.crmSessionUser?.();
  const eligible = leads.filter(item => item.channel === 'demo' && item.created_source === 'postgres:demo');
  if (!eligible.length) {
   inspector.append(make('p', 'Crie uma conversa de demonstração para executar este fluxo.', 'wf-inspector-help'));
@@ -873,28 +884,44 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
  }
  const lead = selectInput([['', 'Escolha uma conversa'], ...eligible.map(item => [String(item.id), item.name])], '');
  const hasWait=delay!==null;
- const receiptOnly=hasWait&&!canSchedule;
+ const receiptOnly=inboxWait || (hasWait&&!canSchedule);
  const startLabel=receiptOnly?'Conferir execução':hasWait?'Agendar automação':condition||paths[0].stage||paths[0].message?'Executar fluxo':'Executar etiquetas';
  const endpoint='/workflows/'+runFlow.id+'/run';
- const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({leadId,version:runFlow.version}))).receipt;
+ const readReceipt=async leadId=>(await api(endpoint+'?'+new URLSearchParams({
+  leadId,version,...(inboxWait && {inboxWait:'1'})
+ }))).receipt;
  let checking=false;
+ let request=0;
+ const belongs=selected=>{
+  const session=window.crmSessionUser?.();
+  return lead.isConnected && flow===runFlow && flow.version===version && lead.value===selected &&
+   session?.id===owner?.id && session?.workspaceId===owner?.workspaceId;
+ };
+ function setBusy(busy){
+  run.disabled=busy;
+  lead.disabled=busy;
+  resume.disabled=busy;
+ }
  let pausedReceipt=null;
  const resume=button('Retomar espera',async()=>{
-  if(!pausedReceipt||!lead.value||dirty)return;
+  if(!pausedReceipt||!lead.value||!belongs(lead.value))return;
+  if(dirty)return notify('Salve as altera\u00e7\u00f5es antes de retomar a espera.',true);
   const selected=lead.value;
   const {commandId,restoreGeneration}=pausedReceipt;
-  resume.disabled=true;
-  lead.disabled=true;
+  const ticket=++request;
+  const current=()=>ticket===request && belongs(selected);
+  setBusy(true);
   try {
-   await api(endpoint,'PATCH',{leadId:Number(selected),version:runFlow.version,commandId,restoreGeneration});
-   if(flow!==runFlow||lead.value!==selected)return;
+   await api(endpoint,'PATCH',{leadId:Number(selected),version,commandId,restoreGeneration,...(inboxWait && {inboxWait:true})});
+   if(!current())return;
+   setBusy(false);
    setPausedReceipt(null);
+   run.focus();
    notify('Retomada confirmada. Consulte a execução para acompanhar o resultado.');
   } catch(error) {
-   if(flow===runFlow&&lead.value===selected)notify(error.message,true);
+   if(current())notify(error.message,true);
   } finally {
-   lead.disabled=false;
-   resume.disabled=false;
+   if(current())setBusy(false);
   }
  },'wf-outline-button');
  function setPausedReceipt(receipt){
@@ -903,60 +930,66 @@ function renderLocalRun({paths, condition, delay},canSchedule) {
  }
  setPausedReceipt(null);
  const run = button(startLabel, async () => {
-  if (!lead.value) return notify('Selecione uma conversa.', true);
+  const selected=lead.value;
+  if(!belongs(selected))return;
+  if(!selected)return notify('Selecione uma conversa.',true);
   if (dirty&&!checking&&!receiptOnly) return notify('Salve as alterações antes de executar o fluxo.', true);
-  run.disabled = true;
-  lead.disabled = true;
+  const ticket=++request;
+  const current=()=>ticket===request && belongs(selected);
+  setBusy(true);
   try {
-   const result=checking||receiptOnly ? await readReceipt(lead.value)
-     : await writeDraft(endpoint,'POST',{leadId:Number(lead.value),version:runFlow.version});
+   const result=checking||receiptOnly ? await readReceipt(selected)
+     : await writeDraft(endpoint,'POST',{leadId:Number(selected),version});
+   if(!current())return;
    setPausedReceipt(result);
    const {tagSteps,stageChanged,messageId,waiting,blocked,paused,dueAt}=result??{};
    if(waiting){
     checking=true;
     const date=new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(dueAt));
     run.textContent='Conferir execução';
-    if(flow===runFlow)notify(paused?'A espera foi pausada no restauro. Confira a execução antes de retomar.':'A automação está agendada para '+date+'.',paused);
+    notify(paused?'A espera foi pausada no restauro. Confira a execução antes de retomar.':'A automação está agendada para '+date+'.',paused);
     return;
    }
    checking=false;
    run.textContent=startLabel;
    if(!result){
-    if(flow===runFlow)notify('Nenhuma execução desta revisão foi encontrada.',true);
+    notify('Nenhuma execução desta revisão foi encontrada.',true);
     return;
    }
    if(blocked){
-    if(flow===runFlow)notify('A espera terminou sem aplicar os efeitos. Confira o rascunho e a carteira.',true);
+    notify('A espera terminou sem aplicar os efeitos. Confira o rascunho e a carteira.',true);
     return;
    }
    const labels=tagSteps===1?'Um passo de etiqueta concluído.':`${tagSteps} passos de etiqueta concluídos.`;
    const movement=stageChanged===true?'A etapa foi atualizada.':'A conversa já estava na etapa escolhida.';
    const details=[typeof stageChanged==='boolean'&&movement,tagSteps>0&&labels,messageId&&'Mensagem registrada na conversa de demonstração.'];
-   if(flow===runFlow)notify(details.filter(Boolean).join(' '));
+   notify(details.filter(Boolean).join(' '));
   } catch (error) {
-   if (flow === runFlow) notify(error.message, true);
+   if(current())notify(error.message,true);
   } finally {
-   run.disabled = false;
-   lead.disabled = false;
+   if(current())setBusy(false);
   }
  }, 'wf-outline-button');
  lead.onchange=async()=>{
+  const selected=lead.value;
+  if(!belongs(selected))return;
+  const ticket=++request;
+  const current=()=>ticket===request && belongs(selected);
   checking=false;
   setPausedReceipt(null);
   run.textContent=startLabel;
-  const selected=lead.value;
   if(!hasWait||!selected){run.disabled=false;return;}
   run.disabled=true;
   try {
    const receipt=await readReceipt(selected);
-   if(flow!==runFlow||lead.value!==selected)return;
+   if(!current())return;
    setPausedReceipt(receipt);
    checking=Boolean(receipt);
    if(checking)run.textContent='Conferir execução';
   } catch(error) {
-   if(flow===runFlow&&lead.value===selected)notify(error.message,true);
+   if(current())notify(error.message,true);
   } finally {
-   if(lead.value===selected)run.disabled=false;
+   if(current())run.disabled=false;
   }
  };
  inspector.append(field('Conversa de demonstração', lead), run, resume);

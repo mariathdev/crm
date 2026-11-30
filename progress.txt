@@ -1264,3 +1264,6 @@ A revisão confirmou a leitura de autoridade com cardinalidade de um registro e 
 
 2026-11-29 | Fase 6 e AUTO-01 | PROV-25 aceito
 A retomada confirmou a geração 1 em uma cópia com WebAuthn, após recusar a geração 2 e outra empresa. Duas requisições simultâneas deram uma confirmação e uma repetição. O revisor encontrou resposta 500 ao reutilizar manualmente uma chave aplicada. O ajuste autentica o recibo antes de recusar o modo divergente com 409. Revisão final e Chromium passaram, com a mesma mensagem após reiniciar. Próxima ação. Exibir e confirmar a espera da caixa no editor usando teclado.
+
+2026-11-29 | Fase 5 e MAR-01 | QA-27 aceito
+O Chromium a 390 px abriu a geração pausada, alternou as conversas A, B e A, rejeitou um GET antigo com geração 42, aguardou o PATCH com os controles bloqueados e devolveu o foco para Conferir execução. O PostgreSQL registrou uma mensagem. A revisão pediu invalidação do inspetor quando o salvamento concorrente avança a revisão. O ajuste foi verificado na revisão final. A prévia c57687a do esquema 135 respondeu 204. O CI 46486644822 aprovou 28b7d80 e o 46489320825 acompanha c57687a. Próxima ação. Exercitar a fila do webhook 06-26 e publicar a próxima revisão aprovada na VPS.
