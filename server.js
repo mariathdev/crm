@@ -398,11 +398,14 @@ const server=createServer(async(request,response)=>{
       for (const [index, row] of rows.entries()) {
         try {
           const input = normalizeContact(row, { strict: true });
-          const result = await runtime.captureContact(input, source, authorize);
+          const origin = Object.fromEntries(trafficKeys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]));
+          origin.landingUrl = row.landingUrl ?? row.landingurl;
+          const traffic = normalizeLeadTraffic(origin, { canonical: true });
+          const result = await runtime.captureContact(input, source, authorize, traffic);
           results.push(result);
           if (result.status === 'criado') publishUpdate();
         } catch (error) {
-          if (![400, 404, 409].includes(error.status)) throw error;
+          if (![400, 404, 409, 413].includes(error.status) && error.code !== 'CONTACT_ORIGIN_DENIED') throw error;
           results.push({ linha: index + 1, erro: error.status === 404 ? 'Contato indisponível.' : error.message });
         }
       }

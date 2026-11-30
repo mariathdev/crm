@@ -314,7 +314,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro aceitou dados sem as respectivas referências.")
         origin_batches = [match[1] for line in dump.splitlines()
                           if line.startswith(b"INSERT INTO crm.inbox_contact_addresses ")
-                          if (match := re.search(rb", ('[0-9a-f-]{36}'), NULL, NULL\);$", line))]
+                          if (match := re.search(rb", ('[0-9a-f-]{36}'), NULL, NULL, NULL(?:, DEFAULT)?\);$", line))]
         if len(origin_batches) != 2:
             raise RuntimeError("A cópia deve registrar as mensagens que originaram os contatos.")
         batch = origin_batches[0]
@@ -461,17 +461,35 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("O restauro aceitou a falta de uma intervenção do contato.")
         attribution_entries = [line for line in dump.splitlines(keepends=True)
                                if line.startswith(b"INSERT INTO crm.inbox_contact_attribution_entries ")]
+        attribution_histories = {}
+        for entry in attribution_entries:
+            company, contact, revision, _ = entry.split(b" VALUES (", 1)[1].split(b", ", 3)
+            attribution_histories.setdefault((company, contact), {})[revision] = entry
+        if sorted(sorted(history) for history in attribution_histories.values()) != [[b"1"], [b"1", b"2"], [b"1", b"2"]]:
+            raise RuntimeError("A cópia deve conter as três origens sintéticas e as duas revisões tardias.")
+        original_history = next(history for history in attribution_histories.values() if b"2" in history)
         for revision, constraint in ((b"1", b"inbox_attribution_previous_fk"), (b"2", b"inbox_attribution_current_fk")):
-            missing = [line for line in attribution_entries if line.split(b", ", 3)[2] == revision]
-            if len(missing) != 1:
-                raise RuntimeError("A cópia deve conter cada registro de origem sintético.")
             try:
-                run(*restore, input=dump.replace(missing[0], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                run(*restore, input=dump.replace(original_history[revision], b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except subprocess.CalledProcessError as failure:
                 if constraint not in failure.stderr:
                     raise RuntimeError("O restauro parcial falhou antes de validar o histórico de origem.") from failure
             else:
                 raise RuntimeError("O restauro aceitou a falta de uma revisão de origem.")
+        [(scope, initial_only)] = [(key, history[b"1"]) for key, history in attribution_histories.items() if len(history) == 1]
+        initial_state = [line for line in dump.splitlines(keepends=True)
+                         if line.startswith(b"INSERT INTO crm.inbox_contact_attribution_state ")
+                         and tuple(line.split(b" VALUES (", 1)[1].split(b", ", 2)[:2]) == scope]
+        if len(initial_state) != 1:
+            raise RuntimeError("O restauro precisa do estado da origem vinculada ao contato.")
+        try:
+            run(*restore, input=dump.replace(initial_only, b"", 1).replace(initial_state[0], b"", 1),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as failure:
+            if b"inbox_capture_initial_attribution_fk" not in failure.stderr:
+                raise RuntimeError("O restauro parcial falhou antes de validar a primeira origem.") from failure
+        else:
+            raise RuntimeError("O restauro aceitou um contato sem a primeira origem vinculada.")
         archived_removals = [ll for ll in dump.splitlines(keepends=True)
                              if ll.startswith(b"INSERT INTO crm.operation_company_material_removals ")
                              and ll.split(b", ", 4)[3] == b"NULL"]

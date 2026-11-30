@@ -131,7 +131,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.inbox_contact_authority LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_assignments LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_stage_moves LIMIT 0');
-    await holder.query('SELECT email_origin_batch_id FROM crm.inbox_contact_addresses LIMIT 0');
+    await holder.query('SELECT email_origin_batch_id, initial_attribution_command_id FROM crm.inbox_contact_addresses LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_canonical_contact_emails LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_mailbox_directory LIMIT 0');
     await holder.query('SELECT 1 FROM crm.email_messages LIMIT 0');
@@ -548,7 +548,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         }
         return moved;
       }
-      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId, route = true } = {}) {
+      async function createInboxContact(tx, actor, input, source, receivedAt, { emailAccountId, emailOriginBatchId, route = true, traffic } = {}) {
         const history = await catalogs.readStageHistoryInTransaction(tx, workspaceId, baseline);
         const catalog = operationalPipelineCatalog(baseline, history);
         const activation = route ? await pipelineActivation.readCurrentInTransaction(tx, workspaceId) : null;
@@ -557,7 +557,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           const draft = await pipelineRouting.readRevisionInTransaction(tx, workspaceId, baseline?.batchId, activation.draftRevision);
           const destinations = routingDestinations(catalog);
           const rules = checkedRoutingRules(draft.rules, destinations);
-          selection = previewRouting(rules, { channel: input.channel, source: source.slice('postgres:'.length),
+          selection = previewRouting(rules, { channel: input.channel, source: source.slice('postgres:'.length), traffic,
             ...(input.channel === 'demo' && { channelId: 'demo' }) }, destinations);
         }
         const ordinal = (catalog?.pipelines.findIndex(item => item.active
@@ -583,9 +583,11 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         await display.importInTransaction(tx, workspaceId, contactId, {
           created_at: receivedAt.toISOString(), created_source: source, handoff: false, draft: null, labels: []
         });
+        const initialAttributionCommandId = traffic ? randomUUID() : null;
+        if (initialAttributionCommandId) await attribution.append(tx, workspaceId, contactId, actor.id, initialAttributionCommandId, traffic);
         await contactAddresses.insert(tx, workspaceId, contactId, input.channel, input.address, {
           ordinal, catalogRevision: history?.get(pipelineId)?.revision ?? null, pipelineId, stageId: stage.id, actorId: actor.id,
-          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId,
+          createdAt: receivedAt.getTime(), source, emailAccountId, emailOriginBatchId, initialAttributionCommandId,
           ...(selection && { activation, routedRuleId: selection.ruleId })
         });
         return contactId;
@@ -898,8 +900,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               const draft = await pipelineRouting.readInTransaction(tx, workspaceId, frozen?.batchId);
               if (!draft || String(draft.version) !== revision) throw new RequestError(409, 'Salve e confira a revisão mais recente.');
               const rules = checkedRoutingRules(draft.rules, destinations);
-              if (rules.some(rule => rule.enabled && rule.conditions.some(({ field }) => !['channel', 'channelId', 'source'].includes(field)))) {
-                throw new RequestError(400, 'A ativação aceita canal, identificador do canal e fonte. Desative as regras que usam outros campos.');
+              if (rules.some(rule => rule.enabled && rule.conditions.some(({ field }) => field === 'emailAccountId'))) {
+                throw new RequestError(400, 'Desative as regras por caixa de e-mail antes de ativar a distribuição.');
               }
               previewRouting(rules, {}, destinations);
             });
@@ -1382,12 +1384,16 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             throw new RequestError(409, 'Os responsáveis foram alterados. Atualize o painel.');
           }
         },
-        async captureContact(input, source, authorizeActor) {
+        async captureContact(input, source, authorizeActor, traffic = null) {
           return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
             const actor = await authorizeActor(tx);
+            if (traffic && !hasPermission(actor, 'tracking.manage')) {
+              throw Object.assign(new RequestError(403, 'Seu acesso não permite registrar a origem do contato.'),
+                { code: 'CONTACT_ORIGIN_DENIED' });
+            }
             const existing = await contactAddresses.find(tx, workspaceId, input.channel, input.address);
             if (!existing) {
-              const id = await createInboxContact(tx, actor, input, source, new Date());
+              const id = await createInboxContact(tx, actor, input, source, new Date(), { traffic });
               return { id: Number(id), status: 'criado' };
             }
             const visible = await loadLeadInTransaction(tx, existing, { canRead: lead => canAccessLead(actor, lead) });

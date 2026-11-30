@@ -3347,6 +3347,12 @@ async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
     conditions: [{ field: 'channel', operator: 'equals', value: 'demo' }] };
   const emailRule = { ...rule, id: 'roteamento-email-nativo', name: 'Destino de e-mail avulso',
     conditions: [{ field: 'channel', operator: 'equals', value: 'email' }] };
+  const campaigns = [
+    { ...rule, id: 'campanha-corporativa', name: 'Captação corporativa',
+      conditions: [{ field: 'utm_campaign', operator: 'equals', value: 'corporativo' }] },
+    { ...rule, id: 'campanha-autonomos', name: 'Captação de autônomos', pipelineId: 'postgres-default', stageId: 'pgsql-test-stage',
+      conditions: [{ field: 'utm_campaign', operator: 'equals', value: 'autonomos' }] }
+  ];
   const input = { version: 0, rules: [rule] }, commandId = randomUUID();
   const save = (data, key = randomUUID(), active = cookie) =>
     api(path, data, active, { 'Idempotency-Key': key }, 'PUT');
@@ -3361,7 +3367,7 @@ async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
   assert.deepEqual(JSON.parse(same[1].body), original);
   assert.equal(original.draft.version, 1);
   const race = await Promise.all(['Proposta A', 'Proposta B'].map(name =>
-    save({ version: 1, rules: [{ ...rule, name }, emailRule] })));
+    save({ version: 1, rules: [{ ...rule, name }, emailRule, ...campaigns] })));
   assert.deepEqual(race.map(response => response.status).sort(), [200, 409]);
   const current = JSON.parse(race.find(response => response.status === 200).body);
   assert.equal(current.draft.version, 2);
@@ -3426,6 +3432,7 @@ async function exerciseRoutingActivation(api, cookie, password, draft, peer, arc
   assert.equal(fallback.status, 200, fallback.body);
   const { lead: unmatched } = JSON.parse(fallback.body);
   assert.deepEqual([unmatched.pipeline_id, unmatched.routed_rule_id, unmatched.pipeline_routing_state], ['postgres-default', null, 'attributed']);
+  const campaignContacts = await exerciseCaptureRouting(api, cookie, password, reader.cookie);
 
   const other = await api('/api/auth/login', { email: ownerEmail, password });
   const switched = await api('/api/accounts/switch', { workspaceId: peer }, other.cookie);
@@ -3448,7 +3455,7 @@ async function exerciseRoutingActivation(api, cookie, password, draft, peer, arc
 
   const newer = await api(draft.path, { version: 2, rules: [{ ...expectedRule, name: 'Proposta posterior à ativação',
     pipelineId: 'postgres-default', stageId: 'pgsql-test-stage',
-    conditions: [{ field: 'utm_campaign', operator: 'contains', value: 'campanha-sintetica' }]
+    conditions: [{ field: 'emailAccountId', operator: 'equals', value: 'caixa-sintetica' }]
   }] }, cookie, { 'Idempotency-Key': randomUUID() }, 'PUT');
   assert.equal(newer.status, 200, newer.body);
   const next = await incoming('depois-da-edicao');
@@ -3469,7 +3476,80 @@ async function exerciseRoutingActivation(api, cookie, password, draft, peer, arc
   // The earlier receipt stays readable, and the restored GET must open the newer draft.
   draft.current = JSON.parse(newer.body);
   return { path, commandId, started, receipt, paused: JSON.parse(paused.body), leadId: routed.id,
-    ruleId: expectedRule.id, pipelineId: expectedRule.pipelineId, stageId: expectedRule.stageId };
+    ruleId: expectedRule.id, pipelineId: expectedRule.pipelineId, stageId: expectedRule.stageId, campaignContacts };
+}
+
+async function exerciseCaptureRouting(api, cookie, password, restrictedCookie) {
+  const capture = async (rows, active = cookie) => {
+    const response = await api('/api/contact-tools', { rows }, active);
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body).results;
+  };
+  const lead = async (id, active = cookie) => {
+    const response = await api('/api/leads/' + id, undefined, active);
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body).lead;
+  };
+  const corporate = { nome: 'Interesse corporativo', telefone: '551155540094',
+    landing_url: 'https://captacao.example.test/empresas?utm_campaign=corporativo&gclid=clique-sintetico-rota' };
+  const independent = { nome: 'Interesse independente', telefone: '551155540095',
+    landingUrl: 'https://captacao.example.test/autonomos?utm_campaign=autonomos' };
+  const invalid = { nome: 'Origem inválida', telefone: '551155540096', landing_url: 'file:///app/arquivo' };
+  const [first, second, invalidRow] = await capture([corporate, independent, invalid]);
+  assert.deepEqual([first.status, second.status], ['criado', 'criado']);
+  assert.equal(invalidRow.linha, 3);
+  assert.match(invalidRow.erro, /HTTP ou HTTPS/);
+  const initial = await lead(first.id);
+  const alternative = await lead(second.id);
+  assert.deepEqual([initial.pipeline_id, initial.stage, initial.routed_rule_id],
+    ['postgres-followup', 'followup-start', 'campanha-corporativa']);
+  assert.deepEqual([alternative.pipeline_id, alternative.stage, alternative.routed_rule_id],
+    ['postgres-default', 'pgsql-test-stage', 'campanha-autonomos']);
+  assert.equal(initial.attribution.firstTouch.utm_campaign, 'corporativo');
+  assert.equal(initial.attribution.firstTouch.gclid, 'clique-sintetico-rota');
+  assert.deepEqual(initial.attribution.firstTouch, initial.attribution.lastTouch);
+  assert.equal(alternative.attribution.firstTouch.utm_campaign, 'autonomos');
+
+  const [existing] = await capture([{ ...corporate, landing_url: undefined, utm_campaign: 'autonomos' }]);
+  assert.deepEqual(existing, { id: first.id, status: 'existente' });
+  assert.deepEqual((await lead(first.id)).attribution, initial.attribution);
+  const late = await api('/api/leads/' + first.id, { traffic: { utm_campaign: 'autonomos' } }, cookie,
+    { 'Idempotency-Key': randomUUID() }, 'PATCH');
+  assert.equal(late.status, 200, late.body);
+  const retained = await lead(first.id);
+  assert.deepEqual([retained.pipeline_id, retained.stage, retained.routed_rule_id],
+    [initial.pipeline_id, initial.stage, initial.routed_rule_id]);
+  assert.deepEqual(retained.attribution.firstTouch, initial.attribution.firstTouch);
+  assert.equal(retained.attribution.lastTouch.utm_campaign, 'autonomos');
+
+  const escaped = '\0'.repeat(500);
+  const oversized = { nome: 'Origem excessiva', telefone: '551155540097', utm_source: escaped, utm_medium: escaped,
+    utm_campaign: escaped, utm_content: escaped, utm_term: escaped, utm_id: escaped, gclid: escaped, gbraid: escaped,
+    wbraid: escaped, fbclid: escaped, fbc: escaped, fbp: escaped, wa_ad_id: escaped, wa_ad_title: escaped, ctwa_clid: escaped,
+    referrer: escaped.repeat(4), landing_url: 'https://captacao.example.test/' + escaped.repeat(4) };
+  const [rolledBack] = await capture([oversized]);
+  assert.match(rolledBack.erro, /excedem o limite/);
+  const [afterFailure] = await capture([{ nome: oversized.nome, telefone: oversized.telefone }]);
+  assert.equal(afterFailure.status, 'criado');
+
+  const me = await api('/api/auth/me', undefined, restrictedCookie);
+  assert.equal(me.status, 200, me.body);
+  const { user } = JSON.parse(me.body);
+  const grant = permissions => api('/api/team/' + user.id, { permissions }, cookie, {}, 'PATCH');
+  assert.equal((await grant([...user.permissions, 'leads.create'])).status, 200);
+  try {
+    const operator = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+    assert.equal(operator.status, 200, operator.body);
+    const hidden = await lead(first.id, operator.cookie);
+    assert.equal(hidden.pipeline_id, initial.pipeline_id);
+    assert.equal(Object.hasOwn(hidden, 'attribution'), false);
+    assert.equal(Object.hasOwn(hidden, 'routed_rule_id'), false);
+    const [denied] = await capture([{ ...independent, telefone: invalid.telefone }], operator.cookie);
+    assert.match(denied.erro, /não permite registrar a origem/);
+    const [permitted] = await capture([{ nome: 'Entrada sem origem', telefone: invalid.telefone }], operator.cookie);
+    assert.equal(permitted.status, 'criado');
+  } finally { assert.equal((await grant(user.permissions)).status, 200); }
+  return { id: first.id, rule: retained.routed_rule_id, attribution: retained.attribution };
 }
 
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
@@ -3564,6 +3644,11 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const { lead: routed } = JSON.parse(routedContact.body);
       assert.deepEqual([routed.pipeline_id, routed.stage, routed.routed_rule_id],
         [routingActivation.pipelineId, routingActivation.stageId, routingActivation.ruleId]);
+      const retainedCampaign = await api('/api/leads/' + routingActivation.campaignContacts.id, undefined, signed.cookie, headers);
+      assert.equal(retainedCampaign.status, 200, retainedCampaign.body);
+      const { lead: restoredCampaign } = JSON.parse(retainedCampaign.body);
+      assert.equal(restoredCampaign.routed_rule_id, routingActivation.campaignContacts.rule);
+      assert.deepEqual(restoredCampaign.attribution, routingActivation.campaignContacts.attribution);
       const {id,leadId,name,email}=emailArchive.createdContact;
       const createdMail=await api('/api/email/messages/'+id,undefined,signed.cookie,headers);
       assert.equal(createdMail.status,200,createdMail.body);

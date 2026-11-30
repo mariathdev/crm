@@ -12,7 +12,9 @@ export function visibleLead(user, lead) {
   if (!hasPermission(user, 'inbox.view')) {
     delete result.last_message; delete result.draft; delete result.last_activity;
   }
-  if (!hasPermission(user, 'tracking.view')) delete result.attribution;
+  if (!hasPermission(user, 'tracking.view')) {
+    delete result.attribution; delete result.routed_rule_id;
+  }
   return result;
 }
 

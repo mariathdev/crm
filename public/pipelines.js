@@ -185,7 +185,7 @@ function activationControls(writable){
  }
  if(active)actions.append(button('Pausar distribuição',()=>change(null),'pc-button'));
  if(actions.childElementCount)panel.append(actions);
- if(actions.childElementCount)panel.append(make('p','A ativação usa canal, identificador do canal e fonte.','pc-muted'));
+ if(actions.childElementCount)panel.append(make('p','Na Central de leads, importe campos de origem como utm_campaign ou landing_url. Regras por caixa de e-mail ficam na simulação.','pc-muted'));
  return panel;
 
  async function change(draftVersion){

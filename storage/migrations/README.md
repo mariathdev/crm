@@ -603,6 +603,8 @@ A migração 083 cifra origem, UTMs, identificadores de clique, autoria e horár
 
 Restaure `crm.inbox_contact_attribution_state` e `crm.inbox_contact_attribution_entries` junto da apresentação dos contatos e das chaves. As restrições exigem o estado, a revisão referenciada e os predecessores. O procedimento de retorno exige conciliar as escritas de origem. [Migração](083-inbox-contact-attribution.sql) · [Ensaio HTTP](../../tests/postgres-http-history.test.js)
 
+A migração 094 vincula a primeira origem registrada na Central à revisão 1 e ao contato da mesma empresa. Uma restauração que inclua a criação deve incluir `crm.inbox_contact_addresses`, o estado e todo o histórico de origem do contato. O identificador do comando integra os dados autenticados do envelope de criação. A leitura de registros anteriores preserva seus contextos originais. [Vínculo da primeira origem](094-inbox-capture-attribution.sql)
+
 ### 084 · Catálogo de chaves Transit por empresa
 
 Execute `provision-transit-key-custodian.sql` como administrador PostgreSQL antes de `apply.sql`, inclusive ao atualizar um volume existente. O catálogo consulta envelopes e ponteiros pelo `crm_runtime`, sob o contexto da empresa. Use um pool dedicado com prazos de aquisição e consulta. Um login operacional restrito pode assumir `crm_transit_key_custodian` para publicar uma nova versão após conferir a abertura do envelope no Transit para o contexto exato. Separe esse login da credencial Transit de leitura. O papel de backup lê envelopes e ponteiros, e a abertura dos registros restaurados exige acesso ao Transit correspondente. A prévia continua com custódia sintética local até o aceite da integração operacional do OpenBao.

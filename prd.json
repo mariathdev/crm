@@ -1888,8 +1888,8 @@
         "Revalidar permissões de gravação e leitura e conferir o restauro."
       ],
       "priority": 147,
-      "passes": false,
-      "notes": "Plano 04-84. Efeitos externos seguem na matriz de homologação."
+      "passes": true,
+      "notes": "Plano 04-84, migração 094, corte integrado 15, Chromium 1440/390 com upload e 55 testes na revisão independente."
     }
   ]
 }
