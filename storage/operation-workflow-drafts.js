@@ -195,6 +195,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       return httpOutbox.readLatest(tx,workspaceId,{id,leadId:postgresRecordId(leadId),revision:String(version),actorId:member.id});
     },
     async verifyRestoredRuns(tx,workspaceId) {
+      await waits.verifyRestored(tx,workspaceId);
       return withBatchRecordEncryption(keyProvider,async records=>{
         let after=null;
         for(;;){
@@ -206,7 +207,11 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
             ORDER BY command_id LIMIT 64`,[workspaceId,after]);
           for(const row of rows){
             if(!row.publicationPresent)throw invalid();
-            await openRun(records,workspaceId,row);
+            const {inbound}=await openRun(records,workspaceId,row);
+            if(row.waitCommandId){
+              const wait=await waits.read(tx,workspaceId,row.waitCommandId);
+              if(wait?.state!=='applied' || !isDeepStrictEqual(wait.inbound,inbound))throw invalid();
+            }
           }
           if(rows.length<64)return;
           after=rows.at(-1).commandId;
@@ -251,7 +256,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       await tx.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))',
         [JSON.stringify(['operation-workflow-local-run', workspaceId, commandId])]);
       const wait = await waits.read(tx, workspaceId, commandId);
-      if (!wait || wait.id !== id || wait.leadId !== postgresRecordId(leadId) || wait.actorId !== member.id) throw unavailable();
+      if (!wait || wait.inbound || wait.id !== id || wait.leadId !== postgresRecordId(leadId) || wait.actorId !== member.id) throw unavailable();
       if (wait.revision !== version) throw new RequestError(409, 'A revisão desta espera mudou. Confira o histórico.');
       requireLocalEffects(member, wait);
       await tx.query('SELECT 1 FROM crm.operation_workflow_drafts WHERE workspace_id=$1 AND id=$2 FOR SHARE', [workspaceId,id]);
@@ -289,6 +294,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         if(saved.waitCommandId){
           const evidence=await waits.read(tx,workspaceId,saved.waitCommandId);
           if(evidence?.state!=='applied'||Object.keys(requested).some(key=>evidence[key]!==requested[key])
+            ||!isDeepStrictEqual(evidence.inbound,inbound)
             ||!waitCoversEffects(evidence,{tags:saved.labelRevision!==null,stage:saved.stageStep,message:saved.messageId!==null}))throw invalid();
         }
         const receipt = await openRun(encryption,workspaceId,saved);
@@ -298,7 +304,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       const waiting=pending??await waits.read(tx,workspaceId,commandId);
       if(waiting){
         if(Object.keys(requested).some(key=>waiting[key]!==requested[key]))throw conflict();
-        if(webhook||inbound)throw conflict();
+        if(webhook||!isDeepStrictEqual(waiting.inbound,inbound))throw conflict();
         if(!pending)requireLocalEffects(member,waiting);
         if(waiting.state==='blocked'&&!pending)return {commandId,blocked:true,completedAt:new Date(Number(waiting.closedAt)).toISOString()};
         if(waiting.state!=='pending')throw invalid();
@@ -320,12 +326,12 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
       validateGraph(draft.graph);
       if (!plan.fieldsComplete) throw new RequestError(400, 'Confira os campos dos blocos do fluxo.');
       const { condition, delay, paths } = plan;
-      if ((webhook || inbound) && delay !== null) throw new RequestError(409, 'O gatilho de validação usa somente etapas imediatas.');
+      if (webhook && delay !== null) throw new RequestError(409, 'O gatilho de validação usa somente etapas imediatas.');
       const queueRights = { tags: paths.some(path => path.tags), stage: paths.some(path => path.stage),
         message: paths.some(path => path.message) };
       if(delay!==null&&!pending){
         requireLocalEffects(member,queueRights);
-        const wait=await waits.enqueue(tx,workspaceId,requested,{...queueRights,branching:Boolean(condition),seconds:delay},Date.now());
+        const wait=await waits.enqueue(tx,workspaceId,requested,{...queueRights,branching:Boolean(condition),seconds:delay,inbound},Date.now());
         return waitResult(wait);
       }
       if(pending&&(delay===null||pending.branching!==Boolean(condition)||pending.tags!==queueRights.tags||pending.stage!==queueRights.stage
@@ -379,7 +385,7 @@ export function createOperationWorkflowDrafts(keyProvider,httpOutbox) {
         pending=await waits.open(workspaceId,reserved);
         await waits.assertResume(tx,workspaceId,pending);
         await run({id:pending.id,leadId:Number(pending.leadId),version:pending.revision,commandId:pending.commandId},
-          pending.actorId,{pending});
+          pending.actorId,{pending,inbound:pending.inbound});
         await waits.resolve(tx,workspaceId,pending,'applied',Math.max(now,Date.now()));
         await tx.query('SET CONSTRAINTS ALL IMMEDIATE');
         decision='applied';

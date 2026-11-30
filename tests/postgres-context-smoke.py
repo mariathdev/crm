@@ -414,13 +414,14 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
           FROM crm.operation_workflow_local_runs run
           JOIN crm.inbox_postgres_inbound source ON source.workspace_id=run.workspace_id
             AND source.message_id=run.inbound_message_id AND source.contact_id=run.contact_id
+          WHERE run.wait_command_id IS NULL
         """, stdout=subprocess.PIPE, text=True).stdout.strip()
         if totals != "3|1|2|2":
             raise RuntimeError("A cópia da automação perdeu entradas ou misturou empresas.")
         change = """
           WITH target AS (
             SELECT workspace_id,command_id,contact_id FROM crm.operation_workflow_local_runs
-            WHERE inbound_message_id IS NOT NULL ORDER BY command_id LIMIT 1
+            WHERE inbound_message_id IS NOT NULL AND wait_command_id IS NULL ORDER BY command_id LIMIT 1
           ), alternative AS (
             SELECT source.message_id FROM target
             JOIN crm.inbox_postgres_inbound source ON source.workspace_id=target.workspace_id AND source.contact_id<>target.contact_id
@@ -440,6 +441,32 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         else:
             raise RuntimeError("A automação aceitou vincular uma mensagem de outro contato.")
         print("Automação PostgreSQL: três execuções vinculadas e troca de contato recusada.", flush=True)
+
+    def verify_workflow_inbox_waits(database="crm_auth_before_recovery", *, restored=True):
+        evidence = run(*psql, "-d", database, "-qAt", "-c", """
+          SET ROLE crm_backup;
+          SELECT wait.state,count(*),count(held.command_id),count(result.command_id)
+          FROM crm.operation_workflow_local_waits wait
+          JOIN crm.inbox_postgres_inbound source ON source.workspace_id=wait.workspace_id
+            AND source.message_id=wait.inbound_message_id AND source.contact_id=wait.contact_id
+          LEFT JOIN crm.workflow_wait_restore_holds held ON held.workspace_id=wait.workspace_id AND held.command_id=wait.command_id
+          LEFT JOIN crm.operation_workflow_local_runs result ON result.workspace_id=wait.workspace_id
+            AND result.wait_command_id=wait.command_id AND result.inbound_message_id=wait.inbound_message_id
+          GROUP BY wait.state ORDER BY wait.state
+        """, stdout=subprocess.PIPE, text=True).stdout.splitlines()
+        if evidence != ["applied|1|0|1", "blocked|2|0|0", f"pending|1|{int(restored)}|0"]:
+            raise RuntimeError("O estado da fila de inbox diverge da admissão e da pausa esperadas.")
+        try:
+            run(*psql, "-d", database, "--single-transaction", "-f", "-", input=b"""
+              UPDATE crm.operation_workflow_local_runs SET inbound_message_id=NULL
+              WHERE wait_command_id IS NOT NULL AND inbound_message_id IS NOT NULL;
+            """, capture_output=True)
+        except subprocess.CalledProcessError as failure:
+            if b"operation_workflow_inbound_wait_result_fk" not in failure.stderr:
+                raise
+        else:
+            raise RuntimeError("O resultado aceitou apagar a origem da espera.")
+        print("PostgreSQL: uma espera aplicada e duas bloqueadas, com a pendência preservada.", flush=True)
 
     def restore_tables():
         dump = run(
@@ -2254,6 +2281,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             verify_conversion_intent_copy()
             verify_imap_history_copy()
             verify_workflow_inbox_copy()
+            verify_workflow_inbox_waits()
             return
         if transport_only:
             fixture = ("exec", "-T", "--user", "postgres", "postgres-fixture")

@@ -62,9 +62,12 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     recordId: JSON.stringify([postgresRecordId(id), String(revision)]) });
   async function readFrozen(tx, workspaceId, id) {
     const scope = context(workspaceId, id);
-    const { rows: [row] } = await tx.query(`SELECT envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
-      FROM crm.inbox_contact_authority WHERE workspace_id=$1 AND contact_id=$2`, [workspaceId, scope.recordId]);
-    return row ? validate(await encryption.open(scope, row)) : null;
+    const { rows: [row] } = await tx.query(`SELECT authority.envelope_version AS version,authority.key_id AS "keyId",
+      authority.nonce,authority.tag,authority.ciphertext,restored.contact_id IS NOT NULL AS "hasRestoredSuppression"
+      FROM crm.inbox_contact_authority authority
+      LEFT JOIN crm.inbox_restore_suppressions restored USING (workspace_id,contact_id)
+      WHERE authority.workspace_id=$1 AND authority.contact_id=$2`, [workspaceId, scope.recordId]);
+    return row ? { record:validate(await encryption.open(scope, row)), hasRestoredSuppression:row.hasRestoredSuppression } : null;
   }
   async function latestAssignment(tx, workspaceId, id) {
     const { rows: [row] } = await tx.query(`SELECT revision,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext
@@ -91,9 +94,9 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const frozen = await readFrozen(tx, workspaceId, id);
     if (!frozen) return null;
     const current = await latestAssignment(tx, workspaceId, id);
-    const suppressed = frozen.suppressed || await isSuppressedByInbound(tx, workspaceId, id)
-      || await restoredSuppressions.active(tx, workspaceId, id);
-    return { ...frozen, ...current?.assignment, suppressed };
+    const suppressed = frozen.record.suppressed || await isSuppressedByInbound(tx, workspaceId, id)
+      || (frozen.hasRestoredSuppression && await restoredSuppressions.active(tx, workspaceId, id));
+    return { ...frozen.record, ...current?.assignment, suppressed };
   }
   async function registerInTransaction(tx, workspaceId, id, value) {
     const scope = context(workspaceId, id);
@@ -101,7 +104,7 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     const result = await tx.query(`INSERT INTO crm.inbox_contact_authority(workspace_id,contact_id,envelope_version,key_id,nonce,tag,ciphertext)
       VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,contact_id) DO NOTHING`,
     [workspaceId, scope.recordId, version, keyId, nonce, tag, ciphertext]);
-    const stored = await readFrozen(tx, workspaceId, scope.recordId);
+    const stored = (await readFrozen(tx, workspaceId, scope.recordId))?.record;
     if (!isDeepStrictEqual(stored, value)) throw invalid();
     return result.rowCount === 1;
   }
@@ -165,7 +168,7 @@ export function createInboxContactAuthority({ pool, keyProvider }) {
     async assignInTransaction(tx, workspaceId, id, actorId, assignee, at = Date.now()) {
       const contactId = postgresRecordId(id);
       await tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspaceId, contactId]);
-      const frozen = await readFrozen(tx, workspaceId, id);
+      const frozen = (await readFrozen(tx, workspaceId, id))?.record;
       if (!frozen || typeof actorId !== 'string' || !userId.test(actorId)) throw invalid();
       const latest = await latestAssignment(tx, workspaceId, id);
       const current = latest?.assignment ?? frozen;

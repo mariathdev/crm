@@ -1087,3 +1087,11 @@ SELECT NOT EXISTS (
   \ir 134-inbox-inbound-commands.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (134, 'inbox-inbound-commands');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT 1 FROM crm.schema_migrations WHERE version = 135
+) AS apply_135 \gset
+\if :apply_135
+  \ir 135-workflow-inbox-waits.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (135, 'workflow-inbox-waits');
+\endif

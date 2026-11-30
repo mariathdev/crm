@@ -2954,8 +2954,34 @@
         "Autenticar e pausar a espera na cópia."
       ],
       "priority": 229,
+      "passes": true,
+      "notes": "Plano 06-24. Espera, saída única, bloqueios, cópia e pausa após prazo verificados."
+    },
+    {
+      "id": "PROV-25",
+      "title": "Retomar a espera restaurada com confirmação explícita",
+      "description": "Usar a geração da pausa e preservar o vínculo da entrada e do ator.",
+      "acceptanceCriteria": [
+        "Consultar e confirmar a espera somente no perfil autorizado.",
+        "Recusar geração ou vínculo divergente.",
+        "Produzir uma saída após a repetição da confirmação."
+      ],
+      "priority": 230,
       "passes": false,
-      "notes": "Plano 06-24. Implementação e ensaio da espera sintética em curso."
+      "notes": "Plano 06-25. Retomada explícita e prova de ordem em implementação."
+    },
+    {
+      "id": "OPS-29",
+      "title": "Reduzir as consultas da autoridade de contato",
+      "description": "Evitar leitura adicional quando o contato não tem marca de oposição restaurada.",
+      "acceptanceCriteria": [
+        "Preservar a validação da marca e o isolamento entre empresas.",
+        "Executar uma consulta a menos no caso comum.",
+        "Verificar leitura concorrente na prévia PostgreSQL."
+      ],
+      "priority": 231,
+      "passes": false,
+      "notes": "Plano 07-26. Corte integrado e revisão aprovados. Falta a carga curta com a alteração na prévia."
     }
   ]
 }

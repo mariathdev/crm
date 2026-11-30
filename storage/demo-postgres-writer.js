@@ -243,7 +243,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT sale_id FROM crm.ad_conversion_intents LIMIT 0');
     await holder.query('SELECT sale_id FROM crm.ad_conversion_relay_attempts LIMIT 0');
     await holder.query('SELECT stage_step, message_id FROM crm.operation_workflow_local_runs LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.operation_workflow_local_waits LIMIT 0');
+    await holder.query('SELECT inbound_message_id FROM crm.operation_workflow_local_waits LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_restore_suppressions LIMIT 0');
     await holder.query('SELECT command_id,command_actor_id FROM crm.inbox_postgres_inbound LIMIT 0');
     await holder.query('SELECT generation FROM crm.workflow_wait_restore_holds LIMIT 0');
@@ -1234,6 +1234,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if(lead.channel!=='demo'||lead.created_source!==nativeDemoContactSource){
           throw new RequestError(409,'Escolha um contato criado na conversa de demonstração.');
         }
+        if(resume?.inbound && (lead.optedOut || lead.handoff)){
+          throw new RequestError(409,'A conversa está indisponível para o efeito da automação.');
+        }
         let messageStage = lead.stage;
         return workflowDrafts.runLocalInTransaction(tx,workspaceId,actor,command,{
           lead,
@@ -1585,8 +1588,14 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           tickingWorkflowWaits=true;
           try {
             const decision=await withWorkspaceTransaction(writerPool,workspaceId,async tx=>
-              workflowDrafts.processLocalWaitInTransaction(tx,workspaceId,async (command,actorId,resume)=>
-                executeLocalWorkflow(tx,command,await auth.workspaceUser(workspaceId,actorId,tx),resume)));
+              workflowDrafts.processLocalWaitInTransaction(tx,workspaceId,async (command,actorId,resume)=>{
+                if(resume.inbound && (workflowInbox?.workspaceId!==workspaceId || workflowInbox.actorId!==actorId
+                  || !workflowInbox.flows.some(flow=>flow.id===command.id && String(flow.version)===command.version
+                    && flow.type===resume.inbound.type))) {
+                  throw new RequestError(409,'O perfil da automação de caixa está indisponível.');
+                }
+                return executeLocalWorkflow(tx,command,await auth.workspaceUser(workspaceId,actorId,tx),resume);
+              }));
             if(decision==='applied')publishUpdate();
             if(decision==='retry')reportWaitFailure();
           } catch {

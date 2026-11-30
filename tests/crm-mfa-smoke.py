@@ -1865,6 +1865,66 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
     print('Gatilhos da caixa PostgreSQL: primeira mensagem, palavra-chave, oposição e empresa verificados.')
 
 
+def check_postgres_workflow_inbox_waits(origin,directory,backend,owner,workspace):
+    marker='AUTOMATIC_INBOX_WAIT_SYNTHETIC'
+    endpoint='/demo/inbound'
+    profile=directory/'validation-workflow-inbox-waits.json'
+
+    def flow(kind,seconds):
+        nodes=[{'id':'wait','type':'delay','seconds':seconds,'next':'message'},
+               {'id':'message','type':'message','body':marker}]
+        trigger={'type':kind,**({'keyword':'retomar atendimento'} if kind=='keyword' else {})}
+        saved=api(owner,origin,'/workflows',201,command_id=str(uuid4()),
+                  data={'name':'Espera do gatilho '+kind,'trigger':trigger,'graph':{'start':'wait','nodes':nodes}})['flow']
+        return {'id':saved['id'],'version':saved['version'],'type':kind}
+
+    def write_profile(flows):
+        descriptor=os.open(profile,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+        with os.fdopen(descriptor,'w',encoding='utf-8') as validation:
+            json.dump({'workspaceId':workspace,'actorId':'owner','flows':flows},validation)
+
+    def capture(address,body,key,status=201):
+        return api(owner,origin,endpoint,status,command_id=key,
+                   data={'address':address,'name':'Espera de inbox','body':body})['id']
+
+    def history(lead):
+        return api(owner,origin,'/leads/'+str(lead))['messages']
+
+    def sends(lead):
+        return [row for row in history(lead) if row.get('body')==marker and row.get('direction')=='out']
+
+    with crm(directory,backend,origin,postgres=True):
+        api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
+        first,keyword,long=flow('first',5),flow('keyword',5),flow('first',3600)
+    write_profile([first,keyword])
+    first_key=str(uuid4())
+    settings={'postgres':True,'workflow_inbox_profile':profile}
+    with crm(directory,backend,origin,**settings):
+        opened=capture('wait-inbox-start','Quero conversar',first_key)
+        handoff=capture('wait-inbox-handoff','RETOMAR ATENDIMENTO',str(uuid4()))
+        api(owner,origin,'/leads/'+str(handoff),method='PATCH',data={'handoff':True})
+        assert not sends(opened) and not sends(handoff)
+    with crm(directory,backend,origin,**settings):
+        deadline=time.monotonic()+12
+        while not sends(opened):
+            assert time.monotonic()<deadline, 'A espera da caixa não confirmou a saída.'
+            time.sleep(.1)
+        assert capture('wait-inbox-start','Quero conversar',first_key,200)==opened
+        assert len(sends(opened))==1 and not sends(handoff)
+        withdrawn=capture('wait-inbox-withdrawn','retomar atendimento',str(uuid4()))
+        assert not sends(withdrawn)
+    with crm(directory,backend,origin,postgres=True):
+        time.sleep(6.2)
+        assert not sends(withdrawn)
+    write_profile([long])
+    with crm(directory,backend,origin,**settings):
+        held=capture('wait-inbox-copy','Aguardar na cópia',str(uuid4()))
+        assert not sends(held)
+        api(owner,origin,'/accounts/switch',data={'workspaceId':'default'})
+    profile.unlink()
+    print('Espera da caixa PostgreSQL: reinício, handoff, retirada do perfil e fila para cópia verificados.')
+
+
 def check_postgres_workflow_resume(origin, directory, backend, owner, page, password):
     name = 'Espera recuperada em validação'
     label = 'Retomada confirmada'
@@ -2042,7 +2102,7 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
 
 
 def check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, current_password,
-                                  imap_link):
+                                  imap_link, workflow_workspace):
     subprocess.run(['node', 'server.js', '--prepare-demo-auth-recovery'], env=environment, cwd=ROOT,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     admin_file = directory / 'setup-private' / 'first-access.txt'
@@ -2088,7 +2148,7 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
 
             check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
                                           admin_access['mfa'], admin_token, link.group(1), original_admin, current_password,
-                                          staged_invite, invitation['id'], pending, sink, certificate, imap_link)
+                                          staged_invite, invitation['id'], pending, sink, certificate, imap_link, workflow_workspace)
 
             with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
                 page.goto(link.group(), wait_until='domcontentloaded')
@@ -2154,9 +2214,40 @@ def verify_copy_without_inbound_command(directory,environment):
     print('PostgreSQL: a cópia recusou um comprovante sem as coordenadas de repetição.',flush=True)
 
 
+def assert_inbox_wait_stays_held(config,workspace):
+    claim_after_due = '''
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import { createOperationWorkflowLocalWaits } from './storage/operation-workflow-local-waits.js';
+import { withWorkspaceTransaction } from './storage/postgres.js';
+const {config:{host,port,database,password},workspace}=JSON.parse(readFileSync(0,'utf8'));
+const pool=new pg.Pool({host,port,database,password,user:'crm_runtime',max:1,connectionTimeoutMillis:5000});
+const waits=createOperationWorkflowLocalWaits({getKey(){},getActiveKey(){}});
+try {
+  await withWorkspaceTransaction(pool,workspace,async tx=>{
+    await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('follow-leadz-demo-writer',0))");
+    const {rows:[pending]}=await tx.query(`SELECT due_at FROM crm.operation_workflow_local_waits
+      WHERE workspace_id=$1 AND state='pending' AND inbound_message_id IS NOT NULL`,[workspace]);
+    if(!pending)throw Object.assign(new Error('Missing wait'),{code:'INBOX_WAIT_MISSING'});
+    if(await waits.claim(tx,workspace,Number(pending.due_at)+1)){
+      throw Object.assign(new Error('Held wait claimed'),{code:'INBOX_WAIT_CLAIMED'});
+    }
+  });
+} catch(error){
+  process.stderr.write(/^[A-Z0-9_]+$/.test(error.code??'') ? error.code : 'INBOX_WAIT_TEST_FAILED');
+  process.exitCode=1;
+} finally {await pool.end();}
+'''
+    result=subprocess.run(['node','--input-type=module','-e',claim_after_due],cwd=ROOT,
+                          input=json.dumps({'config':config,'workspace':workspace}),encoding='utf-8',capture_output=True)
+    if result.returncode!=0:
+        code=result.stderr.strip()
+        raise RuntimeError('Reserva da espera restaurada: '+(code if re.fullmatch(r'[A-Z0-9_]+',code) else 'DIAGNOSTICO_INDISPONIVEL'))
+
+
 def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
                                   challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
-                                  invitation_id, pending_invitations, sink, certificate, imap_link):
+                                  invitation_id, pending_invitations, sink, certificate, imap_link, workflow_workspace):
     with TemporaryDirectory(prefix='crm-before-recovery-') as temp:
         restored = Path(temp)
         config = write_fixture_database_configuration(directory, restored, 'crm_auth_before_recovery')
@@ -2176,6 +2267,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                                                   'imap': {'verifiedGenerations': 1, 'partialGenerations': 0,
                                                            'earlierGenerations': 0, 'verifiedMessages': 4},
                                                   **({'oauthCancelled': 1, 'grantsPaused': 1, 'calendarPublicationsPaused': 1} if expected else {})}, json.loads(result.stdout)
+        assert_inbox_wait_stays_held(config,workflow_workspace)
         assert not capture.exists()
         starting_cookies = owner.cookies(origin)
         stale = browser.new_context()
@@ -2595,7 +2687,8 @@ def check_postgres_security(browser, origin, alternate, directory, backend, cert
         check_postgres_invitation_smtp(browser, origin, directory, backend, certificate, owner, page)
         input_scope = check_postgres_workflow_input(browser, origin, directory, backend, owner, certificate, imap_link[0])
         check_postgres_workflow_inbox(origin, directory, backend, owner, imap_link[0], input_scope)
-        check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link)
+        check_postgres_workflow_inbox_waits(origin, directory, backend, owner, input_scope[0])
+        check_postgres_email_recovery(browser, origin, alternate, directory, backend, environment, owner, page, new_password, imap_link, input_scope[0])
     finally:
         owner.close()
 

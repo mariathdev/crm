@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 221
-  completed_plans: 220
+  total_plans: 223
+  completed_plans: 221
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 6 of 8 (Homologação de provedores)
-Plan: 06-24 · espera durável disparada pela caixa
+Plan: 06-25 · retomada explícita da espera da caixa restaurada
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-26, 06-01 a 06-23, 07-01 a 07-25 e 08-01 a 08-12 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-26, 06-01 a 06-24, 07-01 a 07-25 e 08-01 a 08-12 têm verificação registrada. O relatório 05-VERIFICATION reúne a evidência para o aceite de Produto e Design. O 07-26 tem corte verificado e aguarda a carga curta na nova prévia.
 
-Last activity: 2026-11-29 — O esquema 134 confirmou repetição da entrada e recusou a cópia sem coordenadas de autenticação. A VPS continua no 132 aprovado.
+Last activity: 2026-11-29 — O PostgreSQL 135 preservou a espera da caixa após reiniciar, revogar e preparar uma cópia. A VPS roda o esquema 132 aprovado.
 
 ## Próxima sessão
 
