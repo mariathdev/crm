@@ -1871,6 +1871,11 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
   assert.match(blockedRoutingReturn.stderr, /DEMO_PIPELINE_ROUTING_RETURN_UNAVAILABLE/);
   const firstSaleLead = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
     exerciseNativeFirstSales(api, pool, password, keyProvider, routingPeer), { demoWriter:true }));
+  const campaignProof = await withoutLegacyAuth(() => withServer(dataDirectory, null, api =>
+    exerciseNativeCampaigns(api, pool, password, routingPeer), { demoWriter:true }));
+  const blockedCampaignReturn = await runConfiguredRollback(dataDirectory);
+  assert.equal(blockedCampaignReturn.code, 1);
+  assert.match(blockedCampaignReturn.stderr, /DEMO_CAMPAIGN_RETURN_UNAVAILABLE/);
   const origin = 'https://crm.example.test';
   const activeFactor = await withoutLegacyAuth(() =>
     exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
@@ -1883,7 +1888,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     await exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin, provisioned, ...activeFactor,
       mediaId: restoredMediaIds[0], mediaBytes: restoredMediaBytes[0], pastScheduleId, draft: protectedDraft,
       inboundProof, captureProof, emailArchive, taskWrites, calendarWrites, eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites,
-      routing, routingDraft, firstSaleLead, icsWrites });
+      routing, routingDraft, firstSaleLead, icsWrites, campaignProof });
   }
 }
 
@@ -4018,9 +4023,88 @@ async function exerciseNativeFirstSales(api, pool, password, keyProvider, peer) 
   return { path:deliveries, proof };
 }
 
+async function exerciseNativeCampaigns(api, pool, password, peer) {
+  const owner = await api('/api/auth/login', { email: ownerEmail, password });
+  const initialReader = await api('/api/auth/login', { email: readerEmail, password });
+  const { user: reader } = JSON.parse(initialReader.body);
+  const updated = await api('/api/team/' + reader.id, { permissions: [...reader.permissions, 'campaigns.view', 'campaigns.manage', 'leads.create'] },
+    owner.cookie, {}, 'PATCH');
+  assert.equal(updated.status, 200, updated.body);
+  const limited = await api('/api/auth/login', { email: readerEmail, password });
+  const unrelated = await api('/api/auth/login', { email: leadsOnlyEmail, password });
+  const otherCompany = await api('/api/auth/login', { email: ownerEmail, password, workspaceId: peer });
+  const contact = async (index, body) => {
+    const opened = await api('/api/demo/inbound', { name: 'Público sintético ' + index, address: 'campanha-native-103-' + index, body }, owner.cookie);
+    assert.equal(opened.status, 201, opened.body);
+    return JSON.parse(opened.body).id;
+  };
+  const one = await contact(1, 'Entrada de campanha.'), two = await contact(2, 'Entrada de campanha.');
+  const suppressed = await contact(3, 'Entrada que será suprimida.');
+  const stopped = await api('/api/demo/inbound', { name: 'Público sintético 3', address: 'campanha-native-103-3', body: 'SAIR' }, owner.cookie);
+  assert.equal(stopped.status, 201, stopped.body);
+  assert.equal(JSON.parse((await api('/api/leads/' + suppressed, undefined, owner.cookie)).body).lead.optedOut, true);
+  const resource = '/api/campaigns';
+  const title = 'Rascunho sintético protegido 103', body = 'Mensagem privada de campanha 103.';
+  const input = { title, body, leads: [two, one], interval: 60, duration: 3600, consent: true, acceptRisk: true };
+  const command = randomUUID();
+  const create = (change, cookie = owner.cookie, key = randomUUID()) => api(resource, { ...input, ...change }, cookie, { 'Idempotency-Key': key });
+  assert.equal((await api(resource, undefined, unrelated.cookie)).status, 403);
+  assert.equal((await create({}, limited.cookie)).status, 403);
+  assert.equal((await create({ leads: [one, suppressed] })).status, 403);
+  assert.equal((await create({ leads: [one, Number.MAX_SAFE_INTEGER] })).status, 403);
+  assert.equal((await create({ leads: [one, one] })).status, 400);
+  assert.equal((await create({ body: 'x'.repeat(4001) })).status, 400);
+  assert.equal((await create({ consent: false })).status, 400);
+  assert.equal((await create({ duration: 60 })).status, 400);
+  assert.equal((await api(resource, input, owner.cookie)).status, 400);
+  const count = () => withWorkspaceTransaction(pool, 'default', async tx => (await tx.query('SELECT count(*) FROM crm.send_intents')).rows[0].count);
+  const effectsBefore = await count();
+  const successes = await Promise.all([create({}, owner.cookie, command), create({ leads: [one, two] }, owner.cookie, command)]);
+  assert.deepEqual(successes.map(result => result.status), [201, 201]);
+  assert.deepEqual(JSON.parse(successes[0].body), JSON.parse(successes[1].body));
+  const campaignId = JSON.parse(successes[0].body).campaign.id;
+  assert.notEqual(campaignId, command);
+  assert.equal((await create({ title: 'Outra ação' }, owner.cookie, command)).status, 409);
+  const listed = await api(resource, undefined, owner.cookie);
+  const campaign = JSON.parse(listed.body).campaigns.find(item => item.id === campaignId);
+  assert.equal(listed.headers.get('cache-control'), 'no-store');
+  assert.equal(campaign.status, 'draft');
+  assert.equal(campaign.total, 2);
+  assert.equal(campaign.remaining, 0);
+  assert.ok(!listed.body.includes(body));
+  const item = resource + '/' + campaignId;
+  const detail = await api(item, undefined, owner.cookie);
+  const result = JSON.parse(detail.body).campaign;
+  assert.equal(result.body, body);
+  assert.deepEqual(result.contacts.map(lead => lead.id), [one, two]);
+  assert.deepEqual(result.contacts.map(lead => lead.name), ['Público sintético 1', 'Público sintético 2']);
+  assert.equal((await api(item, undefined, limited.cookie)).status, 404);
+  assert.equal((await api(item, undefined, otherCompany.cookie)).status, 404);
+  assert.deepEqual(JSON.parse((await api(resource, undefined, otherCompany.cookie)).body).campaigns, []);
+  assert.equal((await api(item, undefined, limited.cookie, {}, 'DELETE')).status, 404);
+  const ownContact = await api('/api/demo/inbound', { name: 'Contato da carteira limitada',
+    address: 'campanha-carteira-limitada-103', body: 'Entrada da carteira.' }, limited.cookie);
+  assert.equal(ownContact.status, 201, ownContact.body);
+  const independentCommand = await create({ leads: [JSON.parse(ownContact.body).id] }, limited.cookie, command);
+  assert.equal(independentCommand.status, 201, independentCommand.body);
+  assert.notEqual(JSON.parse(independentCommand.body).campaign.id, campaignId);
+  const cancelled = await api(item, undefined, owner.cookie, {}, 'DELETE');
+  assert.equal(cancelled.status, 200);
+  assert.equal(JSON.parse(cancelled.body).campaign.status, 'cancelled');
+  const repeatedCancel = await api(item, undefined, owner.cookie, {}, 'DELETE');
+  assert.deepEqual(JSON.parse(repeatedCancel.body), JSON.parse(cancelled.body));
+  assert.equal(await count(), effectsBefore);
+  await withWorkspaceTransaction(pool, 'default', async tx => {
+    const { rows } = await tx.query('SELECT ciphertext FROM crm.operation_campaign_drafts WHERE id=$1', [campaignId]);
+    assert.equal(rows.length, 1);
+    assert.ok(!rows[0].ciphertext.includes(title) && !rows[0].ciphertext.includes(body));
+  });
+  return { path: item, detail: { ...result, status: 'cancelled', cancelledAt: JSON.parse(cancelled.body).campaign.cancelledAt } };
+}
+
 async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool, workspaces, password, origin,
   device, sourceCookie, mediaId, mediaBytes, pastScheduleId, draft, provisioned, inboundProof, captureProof, emailArchive, taskWrites, calendarWrites,
-  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof }) {
+  eventWrites, materialWrites, workflowDraftWrites, savedReplyWrites, routing, routingDraft, firstSaleLead, icsWrites, invitationProof, campaignProof }) {
   const database = 'crm_http_recovered_fixture';
   const recovered = fixturePool(5432, database);
   const directory = join(dataDirectory, 'restored-writer');
@@ -4092,6 +4176,9 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       const restoredInvitations = await api('/api/team/invitations', undefined, signed.cookie, headers);
       assert.equal(restoredInvitations.status, 200);
       assert.deepEqual(JSON.parse(restoredInvitations.body).invitations, invitationProof.list);
+      const restoredCampaignDraft = await api(campaignProof.path, undefined, signed.cookie, headers);
+      assert.equal(restoredCampaignDraft.status, 200);
+      assert.deepEqual(JSON.parse(restoredCampaignDraft.body).campaign, campaignProof.detail);
       assert.equal((await api('/api/invitations/inspect', { workspaceId: 'default', token: invitationProof.consumed }, undefined, headers)).status, 410);
       const firstSales = await api(firstSaleLead.path, undefined, signed.cookie, headers);
       assert.equal(firstSales.status, 200, firstSales.body);

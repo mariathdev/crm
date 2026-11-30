@@ -206,3 +206,14 @@
 .automation-studio .studio-feature-icon .icon{position:static;width:22px;height:22px}
 .automation-studio .studio-tab-icon .icon{position:static;width:17px;height:17px}
 @media(max-width:780px){.automation-studio .graph-settings > .studio-toggle{min-width:0;flex:0 0 100%;align-self:start;justify-content:flex-start;max-width:max-content}}
+#campaign-details {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#campaign-details pre {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

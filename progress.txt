@@ -1057,3 +1057,6 @@ A migração 101 registra a solicitação cifrada e responde igual antes de cons
 
 2026-11-30 | Fase 7 e OPS-01 | OPS-20 aceito
 A migração 102 prepara o destino sem iniciar o aplicativo. Chromium num banco copiado antes do aceite recusou sessão, desafio, link administrativo, recuperação por e-mail e convite já entregue. O comando recusou conexão sem a trava, encerrou o trabalho em espera e a segunda execução encontrou zero revogações. A credencial WebAuthn e os comprovantes SMTP permaneceram válidos. O corte PostgreSQL passou 16 testes. A revisão independente passou 39 regressões Node e sondagens. A prévia da revisão 8984989 confirmou prontidão 204, esquema 101 e acesso preservado. Próxima ação. Validar o rascunho de campanhas PostgreSQL por empresa, carteira, canal e opt-out antes da ativação da fila.
+
+2026-11-30 | Fase 4 e CAM-01 | MIG-90 aceito
+A migra??o 103 grava o rascunho cifrado, revalida a carteira antes de abrir o conte?do e exige o comprovante para restaurar o cancelamento. Chromium em 1440 e 390 px confirmou filtros, opt-out, teclado, reabertura e atualiza??o da carteira. Corte integrado e restauro passaram 16 testes. A revis?o independente passou 46 regress?es Node e sondagens. O ensaio preservou o hist?rico sem envio. Pr?xima a??o. Ativar a campanha na fila sint?tica dur?vel com intervalo e janela PostgreSQL.

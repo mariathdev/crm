@@ -246,6 +246,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_calendars", "operation_calendar_revisions", "operation_calendar_events", "operation_calendar_event_revisions",
                     "operation_calendar_ics_keys",
                     "company_profiles","company_materials","company_material_directory","company_logo_links",
+                    "operation_campaign_drafts","operation_campaign_recipients","operation_campaign_cancellations",
                     "operation_company_profiles","operation_company_profile_revisions",
                     "operation_company_materials","operation_company_material_uploads","operation_company_material_removals",
                     "operation_company_archive_material_removal_state", "workflow_definitions", "workflow_definition_directory",
@@ -256,6 +257,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                     "operation_saved_replies", "operation_saved_reply_attachments", "operation_saved_reply_retirements",
                     "operation_saved_reply_retirement_state")
         synthetic_values = ("convite-099-gestor@example.test", "Gestor sintético convidado", "Pessoa convidada pelo gestor",
+                            "Rascunho sintético protegido 103", "Mensagem privada de campanha 103.",
                             "Rascunho sintético protegido do lead", "Rascunho sintético retirado pela intervenção",
                             "clique-sintetico-cifrado", "origem-sintetica-inicial", "origem-sintetica-final", "Etiqueta durável sintética 085",
                             "Conversa sintética para automação de etapa", "Etiqueta sintética de etapa", "etapa-workflow-fixture-090",
@@ -366,6 +368,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             ((b"operation_calendar_revisions",), (b"operation_calendar_current_revision_fk",)),
             ((b"operation_calendar_event_revisions",), (b"operation_event_current_revision_fk",)),
             ((b"operation_calendar_ics_keys",), (b"calendar_event_ics_identity_fk",)),
+            ((b"operation_campaign_cancellations",), (b"operation_campaign_draft_receipt_fk",)),
             ((b"company_materials", b"company_logo_links", b"operation_company_material_uploads", b"operation_company_material_removals",
               b"operation_company_materials", b"operation_company_profile_revisions"), (b"company_material_directory_parent_fk",)),
             ((b"operation_company_profile_revisions",), (b"operation_company_profile_current_fk",)),

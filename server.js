@@ -16,6 +16,7 @@ import { handleWorkspaceServices } from './workspace-services.js';
 import { handleAdsConversionRoutes } from './ads-conversion-routes.js';
 import { handleIntegrationOAuthRoutes } from './integration-oauth-routes.js';
 import { handleWorkflowTestRoutes } from './workflow-test-routes.js';
+import { handleCampaignDraftRoutes } from './campaign-draft-routes.js';
 import { renderDashboardPdf } from './dashboard-pdf.js';
 import { createPostgresDashboardAnalysis, dashboardQuery } from './storage/postgres-commercial-dashboard.js';
 import { applySecurityHeaders } from './security-headers.js';
@@ -508,6 +509,7 @@ const server=createServer(async(request,response)=>{
   if(await handleWorkflowTestRoutes({runtime,user,path,method,request,response,readJson:readWorkspaceJson}))return;
   if(!demoWriter&&await handleIntegrationOAuthRoutes({runtime,user,path,method,params,request,response,sessionId:auth.sessionBinding(request),readJson:readWorkspaceJson}))return;
   if(await handleAdsConversionRoutes({runtime,user,path,method,params,request,response,currentMember,readJson:readWorkspaceJson}))return;
+  if(await handleCampaignDraftRoutes({runtime,path,method,request,response,currentMember,readJson:readWorkspaceJson}))return;
   if(await handleWorkspaceServices({runtime,user,path,method,params,request,response,port,readJson:readWorkspaceJson,
     currentMember,requirePipelineEditor}))return;
   if(path==='/api/mail/settings'){

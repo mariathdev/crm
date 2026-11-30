@@ -115,6 +115,10 @@ export function enforceRoutePermissions({ user, path, method, params = new URLSe
     if (method === 'POST') return requireAny('campaigns.manage');
   }
   if (/^\/api\/campaigns\/\d+$/.test(path) && method === 'DELETE') return requireAny('campaigns.manage');
+  if (/^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path)) {
+    if (method === 'GET') return requireAny('campaigns.view', 'campaigns.manage');
+    if (method === 'DELETE') return requireAny('campaigns.manage');
+  }
   if (path === '/api/flows') {
     if (method === 'GET') return requireAny('automations.view', 'automations.manage', 'inbox.view', 'inbox.reply');
     if (method === 'POST') return requireAny('automations.manage');

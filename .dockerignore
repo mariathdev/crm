@@ -4,6 +4,7 @@
 !deploy/postgres-health-observer.mjs
 !access-scope.js
 !ads-conversion-routes.js
+!campaign-draft-routes.js
 !ads-conversions.js
 !ads-providers.js
 !ads-rule-conditions.js
@@ -182,6 +183,7 @@
 !storage/operation-calendar-events.js
 !storage/operation-calendar-records.js
 !storage/operation-company-materials.js
+!storage/operation-campaigns.js
 !storage/operation-company-profile.js
 !storage/operation-pipeline-routing.js
 !storage/operation-pipeline-activation.js

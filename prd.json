@@ -2111,6 +2111,19 @@
       "priority": 164,
       "passes": true,
       "notes": "Plano 07-17. PostgreSQL 102, cópia anterior ao aceite, Chromium por HTTPS, 16 testes de corte e 39 regressões independentes. Preparo offline documentado."
+    },
+    {
+      "id": "MIG-90",
+      "title": "Preparar rascunhos de campanha no PostgreSQL",
+      "description": "Preservar seleção de contatos, mensagem, canal, intervalo e janela com gravação cifrada e idempotente.",
+      "acceptanceCriteria": [
+        "Selecionar contatos pelo painel e validar empresa, carteira, canal e opt-out antes da gravação.",
+        "Preservar rascunho e comprovante de cancelamento após reinício e restauro, sem efeitos de envio.",
+        "Deduplicar o comando e revalidar a autorização para leitura, repetição e cancelamento."
+      ],
+      "priority": 165,
+      "passes": true,
+      "notes": "Plano 04-92. PostgreSQL 103, 16 testes de corte e restauro, Chromium 1440/390 e 46 regress?es independentes."
     }
   ]
 }

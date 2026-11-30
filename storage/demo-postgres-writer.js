@@ -37,6 +37,7 @@ import { deterministicImportBatchId } from './import-batches.js';
 import { readArchivedWorkflowDirectory } from './workflow-definitions.js';
 import { readArchivedWorkflowHistory } from './workflow-runs.js';
 import { createOperationWorkflowDrafts } from './operation-workflow-drafts.js';
+import { createOperationCampaigns } from './operation-campaigns.js';
 import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from './operation-saved-replies.js';
 import { createInboxContactDisplay } from './inbox-contact-display.js';
 import { createInboxContactAttribution } from './inbox-contact-attribution.js';
@@ -158,6 +159,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
     await holder.query('SELECT delivery_attempt_id FROM crm.auth_invitations LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_recovery_requests LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.operation_campaign_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_saved_reply_retirement_state LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_revisions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.inbox_contact_handoff_state LIMIT 0');
@@ -214,6 +216,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   const catalogs = createPipelineCatalogRepository({ pool: writerPool, keyProvider });
   const authIdentity = createDemoAuthIdentity({ pool: authPool, writePool: writerPool, keyProvider, directory, ownerEmail,
     assertWorkspaceSeed: catalogs.assertWorkspaceSeedInTransaction });
+  const campaigns = createOperationCampaigns({ keyProvider });
   const repository = createContactMessageRepository({ pool: writerPool, keyProvider, readLookupKeyIds: () => [keyId] });
   const canonicalEmails = createInboxCanonicalEmailIndex({ keyProvider, readLookupKeyIds:() => [keyId],
     readContact:repository.readContactInTransaction });
@@ -289,6 +292,10 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     async planReturnIdentity() {
       if (mfaOrigin) throw Object.assign(new Error('O retorno de credenciais WebAuthn ainda requer conciliação.'), { code: 'DEMO_WEBAUTHN_RETURN_UNAVAILABLE' });
       for (const { id } of (await authIdentity.openRuntime()).allWorkspaces()) {
+        const hasCampaigns = await withWorkspaceTransaction(writerPool, id, async tx =>
+          (await tx.query('SELECT 1 FROM crm.operation_campaign_drafts WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
+        if (hasCampaigns) throw Object.assign(new Error('Os rascunhos de campanha exigem conciliação antes do retorno.'),
+          { code: 'DEMO_CAMPAIGN_RETURN_UNAVAILABLE' });
         const hasInvitations = await withWorkspaceTransaction(writerPool, id, async tx =>
           (await tx.query('SELECT 1 FROM crm.auth_invitations WHERE workspace_id=$1 LIMIT 1', [id])).rowCount === 1);
         if (hasInvitations) throw Object.assign(new Error('Os convites criados no PostgreSQL precisam ser conciliados antes de retornar.'),
@@ -475,6 +482,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       finally { master.fill(0); }
     },
     enforce(path, method, publicPage) {
+      if (method === 'GET' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path))
+        || method === 'POST' && path === '/api/campaigns'
+        || method === 'DELETE' && /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path)) return;
       if (recoveryRelay && method === 'POST' && path === '/api/auth/recovery/request') return;
       if (captureInvitations) {
         if (method === 'GET' && (/^\/invite\/(default|[a-f0-9-]{36})$/.test(path) || path === '/api/team/invitations')) return;
@@ -540,6 +550,19 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       let pendingLeadAssignments = 0;
       let archiveMailVersion = 0, pendingArchiveLinks = 0;
       let archiveMailEpoch = randomUUID();
+      function withCampaignAccess(assertMember, operation, includeDisplay = false) {
+        return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
+          const member = await assertMember(tx);
+          const cache = new Map();
+          const readContact = async (connection, id) => {
+            if (!cache.has(id)) cache.set(id, await loadLeadInTransaction(connection, id, {
+              includeName: includeDisplay, canRead: lead => canAccessLead(member, lead)
+            }));
+            return cache.get(id);
+          };
+          return operation(tx, member, readContact);
+        });
+      }
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
@@ -559,7 +582,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         });
       }
       async function loadLeadInTransaction(tx, id, { lock = false, commercial = false, canRead, includeDisplay = true,
-        includeTracking = false, forExport = false, forMetrics = false, maximumBytes } = {}) {
+        includeName = false, includeTracking = false, forExport = false, forMetrics = false, maximumBytes } = {}) {
         const numericId = Number(id);
         if (numericId < 1 || (!Number.isSafeInteger(numericId) && !forExport)) return null;
         const publicId = Number.isSafeInteger(numericId) ? numericId : String(id);
@@ -571,7 +594,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         if (!['demo', 'email', 'whatsapp'].includes(contact?.channel)) return null;
         const scoped = { ...authorityScope, channel: contact.channel };
         if (forExport) return { id: publicId, channel: contact.channel, name: contact.name, address: contact.address, email: contact.email };
-        if (!commercial) return scoped;
+        if (!commercial) return includeName ? { ...scoped, name: contact.name } : scoped;
         const catalog = currentCatalog();
         const link = await stageMoves.read(tx, workspaceId, await initialLink(tx, id, catalog), catalog);
         const presentation = includeDisplay && await display.readInTransaction(tx, workspaceId, id);
@@ -1416,6 +1439,18 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             }
             after = ids.at(-1);
           }
+        },
+        readCampaignDrafts(assertMember) {
+          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.list(tx, workspaceId, readContact));
+        },
+        readCampaignDraft(id, assertMember) {
+          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.detail(tx, workspaceId, id, readContact), true);
+        },
+        draftCampaign(id, input, assertMember) {
+          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.draft(tx, workspaceId, member.id, id, input, readContact));
+        },
+        revokeCampaignDraft(id, assertMember) {
+          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.revoke(tx, workspaceId, member.id, id, readContact));
         },
         readLeadAuthority(id, tx) {
           return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });

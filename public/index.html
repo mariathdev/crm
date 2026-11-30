@@ -186,29 +186,31 @@
   </dialog>
   <dialog id="campaign-dialog" class="wide-dialog" aria-labelledby="campaign-title">
     <div class="dialog-title"><h2 id="campaign-title">Disparos</h2><button type="button" class="close" aria-label="Fechar">×</button></div>
-    <p class="campaign-warning"><strong>Risco de suspensão ou bloqueio.</strong> Esta conexão com o WhatsApp é não oficial. Disparos em massa podem causar suspensão ou bloqueio do número, mesmo com intervalos. Envie apenas para contatos que autorizaram receber essas mensagens.</p>
+    <p id="campaign-warning" class="campaign-warning"><strong>Risco de suspensão ou bloqueio.</strong> Esta conexão com o WhatsApp é não oficial. Disparos em massa podem causar suspensão ou bloqueio do número, mesmo com intervalos. Envie apenas para contatos que autorizaram receber essas mensagens.</p>
+    <p id="campaign-draft-hint" hidden>Selecione os contatos do canal de demonstração, escreva a mensagem e confirme a janela do rascunho.</p>
     <form id="campaign-form">
       <label>Nome do disparo<input id="campaign-name" required maxlength="64"></label>
       <div class="actions">
         <label>Buscar contato<input id="campaign-search" type="search"></label>
         <label>Tag do CRM<select id="campaign-tag"></select></label>
         <label>Etapa do funil<select id="campaign-stage"></select></label>
-        <label>Etiqueta WhatsApp<select id="campaign-label"></select></label>
+        <label id="campaign-label-row">Etiqueta WhatsApp<select id="campaign-label"></select></label>
       </div>
       <div class="actions"><button id="campaign-select" type="button">Selecionar resultados</button><button id="campaign-clear" type="button">Limpar seleção</button><strong id="campaign-count"></strong></div>
       <div id="campaign-contacts"></div>
-      <label>Conteúdo<select id="campaign-source"></select></label>
+      <label id="campaign-source-row">Conteúdo<select id="campaign-source"></select></label>
       <label id="campaign-text-row">Nova mensagem<textarea id="campaign-text" maxlength="4000"></textarea></label>
       <div class="actions">
         <label>Intervalo mínimo entre envios (segundos)<input id="campaign-interval" type="number" min="10" max="86400" value="60" required></label>
         <label>Duração total da janela (minutos)<input id="campaign-duration" type="number" min="1" max="10080" value="60" required></label>
       </div>
       <label class="inline-check"><input id="campaign-consent" type="checkbox" required> Os destinatários autorizaram receber essas mensagens.</label>
-      <label class="inline-check"><input id="campaign-risk" type="checkbox" required> Li o aviso e aceito o risco para este número.</label>
-      <button class="primary" type="submit">Iniciar disparo</button>
+      <label class="inline-check"><input id="campaign-risk" type="checkbox" required> <span id="campaign-risk-label">Li o aviso e aceito o risco para este número.</span></label>
+      <button id="campaign-submit" class="primary" type="submit">Iniciar disparo</button>
     </form>
     <p id="campaign-status" role="status"></p>
-    <h3>Disparos recentes</h3><div id="campaign-history"></div>
+    <h3 id="campaign-history-title">Disparos recentes</h3><div id="campaign-history"></div>
+    <section id="campaign-details" hidden aria-label="Detalhes da campanha"></section>
   </dialog>
   <dialog id="pipeline-editor" aria-labelledby="pipeline-title">
     <form id="pipeline-form">
