@@ -1836,8 +1836,9 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
       const stageRun=await exerciseLocalStageRun(api,owner.cookie,password,pool);
       const conditionalRun=await exerciseConditionalWorkflow(api,owner.cookie,password);
       const messageRun=await exerciseLocalWorkflowMessage(api,owner.cookie,password);
+      const libraryRun=await exerciseSavedWorkflowText(api,owner.cookie,savedReplyWrites,emailArchive.savedReplies.text);
       const waits=await prepareLocalWorkflowWaits(api,owner.cookie,password,stageRun);
-      return { ...changes, localRun,stageRun,conditionalRun,messageRun,waits };
+      return { ...changes, localRun,stageRun,conditionalRun,messageRun,libraryRun,waits };
     }, { demoWriter: true }));
   } finally { renameSync(workflowSource + '.hold', workflowSource); }
   await withoutLegacyAuth(()=>verifyWorkflowWaitRestart({dataDirectory,pool,password,fixture:workflowDraftWrites.waits}));
@@ -1857,7 +1858,8 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, re
     const owner = await api('/api/auth/login', { email: ownerEmail, password });
     assert.equal(owner.status, 200, owner.body);
     const draft = await exerciseRoutingDraft(api, owner.cookie, password, routing, provisioned.id);
-    const activation = await exerciseRoutingActivation(api, owner.cookie, password, draft, routingPeer, emailArchive.creation);
+    const activation = await exerciseRoutingActivation(api, owner.cookie, password, draft, routingPeer, emailArchive.creation,
+      savedReplyWrites.text.id);
     return { ...draft, activation };
   }, { demoWriter: true }));
   const blockedRoutingReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres');
@@ -2368,6 +2370,76 @@ async function exerciseLocalWorkflowRun(api, cookie, password, leadId, otherLead
   assert.equal(retired.status, 200, retired.body);
   assert.equal((await execute(input)).status, 404);
   return { path, input, commandId, receipt, label };
+}
+
+async function exerciseSavedWorkflowText(api,cookie,library,archived) {
+  const inbound=await api('/api/demo/inbound',{name:'Automação da biblioteca',address:'workflow-biblioteca-fixture',
+    body:'Entrada sintética.'},cookie);
+  assert.equal(inbound.status,201,inbound.body);
+  const {id:leadId}=JSON.parse(inbound.body);
+  const create=(path,data,method='POST')=>api(path,data,cookie,{'Idempotency-Key':randomUUID()},method);
+  const saved=await create('/api/quick-replies',{title:'Texto para retirada após agendar',body:'Origem de texto temporária.'});
+  assert.equal(saved.status,201,saved.body);
+  const removable=JSON.parse(saved.body);
+  const drafts=[];
+  const runFor=async (reply,wait=false)=>{
+    const nodes=[{id:'tag',type:'tag',label:'Texto de biblioteca',next:'text'},
+      {id:'text',type:'message',quickId:reply.id}];
+    if(wait)nodes.unshift({id:'wait',type:'delay',seconds:3,next:'tag'});
+    const created=await create('/api/workflows',{name:'Modelo da biblioteca',trigger:{type:'manual'},
+      graph:{start:nodes[0].id,nodes}});
+    assert.equal(created.status,201,created.body);
+    const {flow}=JSON.parse(created.body);
+    drafts.push(flow);
+    return {path:'/api/workflows/'+flow.id+'/run',input:{leadId,version:flow.version},commandId:randomUUID()};
+  };
+  const execute=({path,input,commandId})=>api(path,input,cookie,{'Idempotency-Key':commandId});
+  const published=[];
+  for(const reply of [archived,library.text,removable]){
+    const job=await runFor(reply);
+    const completed=await execute(job);
+    assert.equal(completed.status,200,completed.body);
+    published.push({...job,receipt:JSON.parse(completed.body),body:reply.body});
+  }
+  const attachment=await create('/api/quick-replies',{title:'Anexo ativo para a rejeição',
+    body:'Este material inclui um anexo.',upload:{name:'material.csv',mode:'document',mime:'text/csv',
+      data:Buffer.from('id;exemplo\n1;fixture').toString('base64')}});
+  assert.equal(attachment.status,201,attachment.body);
+  const document=JSON.parse(attachment.body);
+  assert.ok(document.attachment);
+  const media=await runFor(document);
+  const withAttachment=await execute(media);
+  assert.equal(withAttachment.status,409,withAttachment.body);
+  assert.equal((await create('/api/quick-replies/'+document.id,undefined,'DELETE')).status,200);
+  const delayed=await runFor(removable,true);
+  const scheduled=await execute(delayed);
+  assert.equal(scheduled.status,202,scheduled.body);
+  const active=await runFor(library.text,true);
+  assert.equal((await execute(active)).status,202);
+  const retired=await create('/api/quick-replies/'+removable.id,undefined,'DELETE');
+  assert.equal(retired.status,200,retired.body);
+  const original=published.at(-1);
+  const replay=await execute(original);
+  assert.deepEqual(JSON.parse(replay.body),original.receipt);
+  const requestAgain=await execute({...original,commandId:randomUUID()});
+  assert.equal(requestAgain.status,409,requestAgain.body);
+  let delayedReceipt;
+  await until(async()=>{
+    const completed=await execute(active), blocked=await execute(delayed);
+    delayedReceipt=JSON.parse(completed.body);
+    return completed.status===200&&delayedReceipt.messageId&&blocked.status===200&&JSON.parse(blocked.body).blocked===true;
+  },9000);
+  published.push({...active,receipt:delayedReceipt,body:library.text.body});
+  const read=await api('/api/leads/'+leadId,undefined,cookie);
+  assert.equal(read.status,200,read.body);
+  const messages=JSON.parse(read.body).messages.filter(message=>message.direction==='out');
+  assert.equal(messages.length,published.length);
+  for(const {receipt,body} of published)assert.equal(messages.find(message=>message.id===receipt.messageId)?.body,body);
+  for(const {id,version} of drafts){
+    const response=await create('/api/workflows/'+id+'?drafts=1',{version},'DELETE');
+    assert.equal(response.status,200,response.body);
+  }
+  return original;
 }
 
 async function exerciseLocalWorkflowMessage(api,cookie,password) {
@@ -3546,7 +3618,7 @@ async function exerciseRoutingDraft(api, cookie, password, archive, peer) {
   return { path, input, commandId, original, current };
 }
 
-async function exerciseRoutingActivation(api, cookie, password, draft, peer, archive) {
+async function exerciseRoutingActivation(api, cookie, password, draft, peer, archive, foreignReplyId) {
   const path = '/api/pipeline-routing/activation';
   const importPath = '/api/contact-tools';
   const commandId = randomUUID();
@@ -3607,6 +3679,17 @@ async function exerciseRoutingActivation(api, cookie, password, draft, peer, arc
   const peerLead = await incoming('secundaria', switched.cookie);
   assert.deepEqual([peerLead.pipeline_id, peerLead.stage, peerLead.routed_rule_id],
     [peerRule.pipelineId, peerRule.stageId, peerRule.id]);
+  const foreignDraft=await api('/api/workflows',{name:'Modelo de outra empresa',trigger:{type:'manual'},
+    graph:{start:'text',nodes:[{id:'text',type:'message',quickId:foreignReplyId}]}},switched.cookie,
+    {'Idempotency-Key':randomUUID()});
+  assert.equal(foreignDraft.status,201,foreignDraft.body);
+  const {flow:foreign}=JSON.parse(foreignDraft.body);
+  const foreignRun=await api('/api/workflows/'+foreign.id+'/run',{leadId:peerLead.id,version:foreign.version},switched.cookie,
+    {'Idempotency-Key':randomUUID()});
+  assert.equal(foreignRun.status,409,foreignRun.body);
+  const released=await api('/api/workflows/'+foreign.id+'?drafts=1',{version:foreign.version},switched.cookie,
+    {'Idempotency-Key':randomUUID()},'DELETE');
+  assert.equal(released.status,200,released.body);
 
   const newer = await api(draft.path, { version: 2, rules: [{ ...expectedRule, name: 'Proposta posterior à ativação',
     pipelineId: 'postgres-default', stageId: 'pgsql-test-stage',
@@ -3852,6 +3935,14 @@ async function exerciseRuntimeRestore({ dataDirectory, writerConfiguration, pool
       assert.equal(localMessages.length,1);
       assert.deepEqual([localMessages[0].id,localMessages[0].sender_kind,localMessages[0].body],
         [messageRun.receipt.messageId,'automation',messageRun.syntheticBody]);
+      const {libraryRun}=workflowDraftWrites;
+      const libraryReplay=await api(libraryRun.path,libraryRun.input,signed.cookie,
+        {...headers,'Idempotency-Key':libraryRun.commandId});
+      assert.equal(libraryReplay.status,200,libraryReplay.body);
+      assert.deepEqual(JSON.parse(libraryReplay.body),libraryRun.receipt);
+      const libraryHistory=await api('/api/leads/'+libraryRun.input.leadId,undefined,signed.cookie,headers);
+      assert.equal(libraryHistory.status,200,libraryHistory.body);
+      assert.equal(JSON.parse(libraryHistory.body).messages.find(message=>message.id===libraryRun.receipt.messageId)?.body,libraryRun.body);
       const waited=workflowDraftWrites.waits.entries.accepted;
       const waitReplay=await api(waited.path,waited.input,signed.cookie,{...headers,'Idempotency-Key':waited.commandId});
       assert.equal(waitReplay.status,200,waitReplay.body);

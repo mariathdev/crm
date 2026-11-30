@@ -660,6 +660,7 @@ function renderInspector() {
  const definition = types[node.type] || types.message, top = make('div', undefined, 'wf-inspector-top'); const intro = make('div'); intro.append(make('p', 'CONFIGURAR BLOCO', 'wf-eyebrow'), make('h3', definition.name)); top.append(intro, iconButton('x', 'Fechar configuração do bloco', () => { selectedId = undefined; renderInspector(); drawScene(); })); inspector.append(top);
  const name = bindNodeInput(textInput(node.title), node, 'title'); name.maxLength = 100; inspector.append(field('Nome do bloco', name));
  if (['message', 'choice', 'media'].includes(node.type)) { const body = bindNodeInput(textarea(node.body, node.type === 'media' ? 'Legenda opcional do arquivo…' : 'Escreva a mensagem…', 5), node, 'body'); body.maxLength = 4000; inspector.append(field(node.type === 'media' ? 'Legenda' : 'Mensagem', body, 'Use {{name}} para o nome e {{message}} para a mensagem recebida.')); }
+ if (flow.nativeDraft && node.type === 'message') renderSavedReplyText(node);
  if (node.type === 'choice') {
   inspector.append(make('p', 'OPÇÕES DE RESPOSTA', 'wf-inspector-label'));
   (node.options || []).forEach((option, index) => { const row = make('div', undefined, 'wf-choice-edit'), head = make('div', undefined, 'wf-choice-head'); head.append(make('strong', 'Opção ' + (index + 1)), iconButton('trash', 'Remover opção ' + (index + 1), () => { snapshot(); node.options.splice(index, 1); markDirty(); renderInspector(); })); const name = textInput(option.label), value = textInput(option.value || String(index + 1)); name.onfocus = snapshot; name.oninput = () => { option.label = name.value; markDirty(); }; value.oninput = () => { option.value = value.value; markDirty(); }; const next = selectInput([['', 'Encerrar este caminho'], ...allNodes().filter(item => item.id !== node.id&&!createsCycle(node.id,item.id)).map(item => [item.id, item.title])], option.next); next.onchange = () => { if(!canEditFlow())return;if(next.value&&createsCycle(node.id,next.value)){next.value=option.next||'';return notify('Essa conexão criaria um ciclo.',true);}snapshot(); option.next = next.value; markDirty(); }; row.append(head, field('Texto da opção', name), field('Resposta aceita', value, 'O contato pode responder com este valor ou com o texto da opção.'), field('Seguir para', next)); inspector.append(row); });
@@ -699,6 +700,36 @@ function renderInspector() {
  if (!['choice', 'condition', 'http', 'stop', 'handoff','ai'].includes(node.type)) inspector.append(nextField(node));
  const footer = make('div', undefined, 'wf-node-actions'); footer.append(button('Duplicar bloco', duplicateNode, 'wf-outline-button'), button('Excluir bloco', removeNode, 'wf-danger-button')); inspector.append(footer);
 }
+function renderSavedReplyText(node) {
+ const available=savedReplies.filter(item=>!item.attachment&&!item.audio_id&&item.body?.trim()&&Number.isSafeInteger(Number(item.id)));
+ const choices=[['','Usar a mensagem escrita'],...available.map(item=>[String(item.id),item.title])];
+ const value=node.quickId?String(node.quickId):'';
+ const picker=selectInput(retainedChoice(choices,value,'Referência preservada'),value);
+ picker.onchange=()=>{
+  if(!canEditFlow())return;
+  snapshot();
+  node.quickId=picker.value?Number(picker.value):null;
+  markDirty();
+ };
+ inspector.append(field('Texto da biblioteca',picker,'Deixe a mensagem vazia para usar o texto salvo.'));
+ renderSavedRepliesPagination(node,'Mais textos salvos');
+}
+function renderSavedRepliesPagination(node,label) {
+ if(typeof savedRepliesCursor!=='string')return;
+ const more=button(label,async()=>{
+  const request=renderRequest,cursor=savedRepliesCursor;
+  more.disabled=true;
+  try{
+   const page=await api('/quick-replies?after='+encodeURIComponent(cursor));
+   if(request!==renderRequest||cursor!==savedRepliesCursor)return;
+   savedReplies.push(...page.replies);
+   savedRepliesCursor=page.nextAfter;
+   if(selectedId===node.id)renderInspector();
+  }catch(error){if(request===renderRequest)notify(error.message,true);}
+  finally{if(more.isConnected)more.disabled=false;}
+ },'wf-outline-button');
+ inspector.append(more);
+}
 function renderMedia(node) {
  const available=savedReplies.filter(item=>(item.attachment||item.audio_id)&&Number.isSafeInteger(Number(item.id)));
  const legacy=node.audioId&&!node.quickId?[['legacy','Arquivo preservado da versão anterior']]:[];
@@ -713,21 +744,7 @@ function renderMedia(node) {
   markDirty();
  };
  inspector.append(field('Arquivo do bloco',picker));
- if(typeof savedRepliesCursor==='string'){
-  const more=button('Mais arquivos salvos',async()=>{
-   const request=renderRequest,cursor=savedRepliesCursor;
-   more.disabled=true;
-   try{
-    const page=await api('/quick-replies?after='+encodeURIComponent(cursor));
-    if(request!==renderRequest||cursor!==savedRepliesCursor)return;
-    savedReplies.push(...page.replies);
-    savedRepliesCursor=page.nextAfter;
-    if(selectedId===node.id)renderInspector();
-   }catch(error){if(request===renderRequest)notify(error.message,true);}
-   finally{if(more.isConnected)more.disabled=false;}
-  },'wf-outline-button');
-  inspector.append(more);
- }
+ renderSavedRepliesPagination(node,'Mais arquivos salvos');
  if(flow.nativeDraft)return;
  const upload = make('div', undefined, 'wf-upload'), input = make('input'); input.type = 'file'; input.accept = 'image/jpeg,image/png,video/mp4'; input.hidden = true;
  const choose = button('Enviar imagem ou vídeo', () => input.click(), 'wf-outline-button'); choose.prepend(ico('image')); upload.append(choose, input, make('small', 'JPG, PNG ou MP4 · até 24 MB. Também é possível arrastar o arquivo aqui.'));

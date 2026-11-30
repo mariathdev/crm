@@ -5,7 +5,7 @@ progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 145
-  completed_plans: 143
+  completed_plans: 144
   percent: 99
 ---
 
@@ -22,11 +22,11 @@ Plan: 04-75 · ensaio integrado de migração e reversão
 
 Status: Três das oito fases foram aceitas. A porcentagem acima acompanha os planos escritos. A fase 4 tem aceite pendente. Os recortes 05-01 a 05-16, 06-01 a 06-04, 07-01 a 07-16 e 08-01 a 08-05 têm verificação local.
 
-Last activity: 2026-11-30 — TLS e identidade do PostgreSQL verificados nas três conexões da aplicação em Compose isolado.
+Last activity: 2026-11-30 — Textos nativos e migrados da biblioteca verificados em automações de demonstração no PostgreSQL.
 
 ## Próxima sessão
 
-O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O próximo recorte carrega o texto da biblioteca. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
+O escritor de demonstração provisiona a primeira instalação diretamente no PostgreSQL e recupera estado e objetos em outro banco. O funil grava resultado e transferência, consulta o histórico e distribui novas entradas conforme a revisão ativada por empresa e a primeira origem fornecida pela Central. A automação manual aplica etiquetas, movimenta a etapa e registra texto imediatamente ou após a espera, com reavaliação do estado e do acesso. O editor também reutiliza texto da biblioteca. O próximo recorte permite conferir a configuração histórica de conversões. O dashboard usa eventos, respostas e sessões nativas. A operação verificou carga de duas empresas com SSE e quadros isolados, restauro seletivo da caixa e recuperação pontual pelo WAL cifrado. A caixa de e-mail preserva vínculos manuais, cria contatos de mensagens arquivadas e reconstrói múltiplos lotes do índice canônico. A Central mostra o catálogo histórico do WhatsApp com conexões pausadas. O Chromium passou a prova de WebAuthn PostgreSQL por TLS local. Os efeitos externos, os transportes de e-mail e o corte da VPS continuam pendentes. [Plano integrado](phases/04-migracao/04-75-PLAN.md) · [Histórias](../prd.json)
 
 A homologação externa em `https://crm.followleadz.com.br` roda na VPS em volume próprio, com autenticação de borda e WebAuthn obrigatório para contas privilegiadas. Dados reais dependem de aceite de finalidade, retenção, fornecedores, recuperação operacional e avaliação independente. [VPS](../deploy/VPS.md) · [Domínio e e-mail](../deploy/CRM-DOMINIO-E-EMAIL.md)
 

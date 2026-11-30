@@ -1,8 +1,13 @@
 const conditionFields = new Set(['tag', 'stage', 'pipeline_id']);
 
-function effectFieldsComplete({ type, label, stageId, body }) {
+function effectFieldsComplete({ type, label, stageId, body, quickId }) {
   if (type === 'stage') return Boolean(stageId?.trim());
-  if (type === 'message') return typeof body === 'string' && Boolean(body.trim()) && body.isWellFormed();
+  if (type === 'message') {
+    const replyId = Number(quickId);
+    const savedText = Number.isSafeInteger(replyId) && replyId > 0;
+    return (body === undefined || typeof body === 'string' && body.isWellFormed())
+      && (Boolean(body?.trim()) || savedText);
+  }
   return typeof label === 'string' && Boolean(label.trim()) && label.isWellFormed()
     && !/[\u0000-\u001f\u007f]/.test(label);
 }
@@ -23,7 +28,7 @@ function effectPath(byId, start, covered) {
       if (tags > 10) return null;
     } else if (node.type === 'stage' && !stage) {
       stage = true;
-    } else if (node.type === 'message' && !message && !node.quickId && !node.audioId) {
+    } else if (node.type === 'message' && !message && !node.audioId) {
       message = true;
     } else return null;
     steps.push(node);

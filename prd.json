@@ -1953,8 +1953,8 @@
         "Preservar o texto confirmado e o recibo após retirada ou restauro."
       ],
       "priority": 152,
-      "passes": false,
-      "notes": "Plano 04-87. Conversa de demonstração PostgreSQL."
+      "passes": true,
+      "notes": "Plano 04-87. Corte integrado com 16 testes, Chromium 1440/390 e 29 testes na revisão independente."
     },
     {
       "id": "OPS-19",

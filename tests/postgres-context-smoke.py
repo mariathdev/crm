@@ -422,8 +422,8 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         delayed_text_receipts = [line for line in dump.splitlines(keepends=True)
                                  if line.startswith(b"INSERT INTO crm.operation_workflow_local_runs ")
                                  and line.split(b", ", 2)[1] in applied_waits and not line.rstrip().endswith(b", NULL);")]
-        if len(delayed_text_receipts) != 1:
-            raise RuntimeError("A cópia precisa conter exatamente uma mensagem registrada depois da espera.")
+        if len(delayed_text_receipts) != 2:
+            raise RuntimeError("A cópia precisa conter os dois recibos de mensagem registrados depois da espera.")
         delayed_text_wait = applied_waits[delayed_text_receipts[0].split(b", ", 2)[1]]
         try:
             run(*restore, input=dump.replace(delayed_text_wait, b"", 1), stdout=subprocess.PIPE, stderr=subprocess.PIPE)

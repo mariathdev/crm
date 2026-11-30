@@ -203,7 +203,18 @@ export function createOperationWorkflowDrafts(keyProvider) {
       let tagIndex=0,stageRevision=null,messageId=null;
       for (const step of steps) {
         if(step.type==='stage')stageRevision=await moveStage(step,commandId);
-        else if(step.type==='message')messageId=await recordMessage(step,commandId);
+        else if(step.type==='message'){
+          let body=step.body;
+          if(step.quickId){
+            const references=await readSavedReplyReferences(tx,keyProvider,workspaceId,[step.quickId]);
+            const saved=references.get(step.quickId);
+            if(!saved||saved.audio_id||saved.attachment){
+              throw new RequestError(409,'Escolha uma mensagem salva ativa que contenha somente texto.');
+            }
+            body ||= saved.body;
+          }
+          messageId=await recordMessage({...step,body},commandId);
+        }
         else await editLabels({action:step.action,value:step.label},{commandId,recordUnchanged:++tagIndex===tagSteps});
       }
       const label = tagSteps>0 && (await tx.query(`
