@@ -12,9 +12,6 @@ http://crm.followleadz.com.br:8080 {
 			Strict-Transport-Security "max-age=31536000"
 			Cache-Control "private, no-store"
 		}
-		basic_auth bcrypt "Follow Leadz CRM" {
-			import /etc/caddy/validation-users
-		}
 		reverse_proxy 127.0.0.1:4184 {
 			header_up X-Forwarded-Proto https
 			header_up -Authorization

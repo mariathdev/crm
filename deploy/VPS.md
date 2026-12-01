@@ -1,22 +1,14 @@
 # Homologação do CRM na VPS
 
-A homologação publicada usa a revisão `273418ccb48675965b452337ea9e1f5de0a954be`, PostgreSQL 18.7 e esquema 137. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-15](../.planning/phases/08-lancamento/08-15-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A imagem do aplicativo na homologação usa a revisão `273418ccb48675965b452337ea9e1f5de0a954be`, PostgreSQL 18.7 e esquema 137. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-15](../.planning/phases/08-lancamento/08-15-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
-O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
+O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. A rota HTTPS abre diretamente no formulário do CRM. O gateway preserva a origem canônica e mantém os cabeçalhos de segurança. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:69e83ad003406b12e8744cd24087122eb4b7a01f7722bf893224d1cbdb767387`. O CI aprovou as verificações da revisão. As sondas confirmaram HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. Ao extrair a distribuição conferida, preserve os modos do arquivo Git dentro da pasta privada da revisão e verifique os módulos como usuário da imagem antes da promoção. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46756823870) · [Atualização](../.planning/phases/08-lancamento/08-15-SUMMARY.md)
+A imagem executada é `sha256:69e83ad003406b12e8744cd24087122eb4b7a01f7722bf893224d1cbdb767387`. O CI aprovou as verificações da revisão. As sondas confirmaram HTTP 200 com HSTS no formulário, HTTP 401 na API de sessão anônima, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. Ao extrair a distribuição conferida, preserve os modos do arquivo Git dentro da pasta privada da revisão e verifique os módulos como usuário da imagem antes da promoção. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46756823870) · [Atualização](../.planning/phases/08-lancamento/08-15-SUMMARY.md)
 
 ## Primeiro acesso
 
-O usuário do desafio do Caddy é `validacao`. A senha da borda está em `CRM VPS acesso.dpapi.txt` e a senha inicial de `proprietario@example.test` está em `CRM PostgreSQL VPS primeiro acesso.dpapi.txt`. Os arquivos ficam em `%LOCALAPPDATA%\FollowLeadz\Credenciais` no perfil Windows do operador. Abra a página de login, informe as duas credenciais na ordem solicitada e cadastre seu autenticador WebAuthn. [Login do CRM](https://crm.followleadz.com.br/login)
-
-Para recuperar a senha do gateway no PowerShell do mesmo usuário do Windows, use:
-
-```powershell
-$crmCredenciais = Join-Path $env:LOCALAPPDATA 'FollowLeadz\Credenciais'
-$crmSenhaProtegida = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM VPS acesso.dpapi.txt') | ConvertTo-SecureString
-([pscredential]::new('validacao', $crmSenhaProtegida)).GetNetworkCredential().Password
-```
+Abra a página de login e entre com o usuário do CRM. A senha inicial de `proprietario@example.test` está em `CRM PostgreSQL VPS primeiro acesso.dpapi.txt` no perfil Windows do operador. Conclua o desafio WebAuthn no próprio navegador. [Login do CRM](https://crm.followleadz.com.br/login)
 
 Para ler a credencial inicial do titular no perfil que a recebeu, use o mesmo PowerShell:
 
@@ -178,7 +170,7 @@ Execute `python tests/postgres-context-smoke.py --transport-only` para conferir 
 
 ### Perfil HTTPS sintético com PostgreSQL
 
-A composição adicional liga o aplicativo à rede privada do PostgreSQL. O Caddy escuta no endereço do seu alias exclusivo da rede de borda. O gateway mantém o desafio no hostname `crm.followleadz.com.br` e encaminha ao loopback. A composição exige WebAuthn, TLS do PostgreSQL e conta sintética. WhatsApp e os relays sintéticos de e-mail permanecem desativados. [Perfil Compose](vps.postgres-app.compose.yaml) · [Bind do Caddy](https://caddyserver.com/docs/caddyfile/directives/bind)
+A composição adicional liga o aplicativo à rede privada do PostgreSQL. O Caddy escuta no endereço do seu alias exclusivo da rede de borda. O gateway atende o hostname `crm.followleadz.com.br` e encaminha ao loopback. A composição exige WebAuthn, TLS do PostgreSQL e conta sintética. WhatsApp e os relays sintéticos de e-mail permanecem desativados. [Perfil Compose](vps.postgres-app.compose.yaml) · [Bind do Caddy](https://caddyserver.com/docs/caddyfile/directives/bind)
 
 Depois de preparar o banco e validar o destino, configure `CRM_VPS_POSTGRES_WRITER_FILE` e `CRM_VPS_POSTGRES_CA_FILE` com caminhos absolutos privados no arquivo de variáveis da publicação. Informe em `CRM_VPS_POSTGRES_APP_VOLUME` o volume externo reservado para o escritor PostgreSQL e seus objetos cifrados. O arquivo do escritor deve pertencer ao UID do processo da aplicação e ter modo `0600`. Use `/run/crm-postgres-ca.pem` em `tls.caFile` e o hostname interno que consta no certificado em `host`. Os arquivos são montados somente para leitura. Preserve a custódia das chaves.
 
@@ -190,7 +182,7 @@ docker compose --env-file /opt/followleadz-crm/config/release.env \
 test "$(docker network inspect --format '{{.Internal}}' followleadz-crm-postgres_database)" = true
 ```
 
-Use a mesma composição dupla nas etapas de promoção. Mantenha a rota antiga até conferir a origem de login, a autenticação de borda e os critérios do retorno PostgreSQL no ambiente de validação.
+Use a mesma composição dupla nas etapas de promoção. Confira a origem canônica, o formulário de login, a recusa das APIs sem sessão e os critérios de retorno do PostgreSQL antes de liberar uma nova revisão.
 
 ### Titular da instalação sintética vazia
 

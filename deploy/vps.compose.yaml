@@ -55,7 +55,6 @@ services:
     user: "1000:1000"
     volumes:
       - ./vps.Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${CRM_GATEWAY_USERS_FILE:?Informe o arquivo protegido de credenciais}:/etc/caddy/validation-users:ro
     tmpfs:
       - /data:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
       - /config:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
