@@ -1380,3 +1380,6 @@ A bateria HTTPS completa terminou com código zero. Uma sondagem com comparaçã
 
 2026-12-01 | Fase 6 | CI da revisão 422b529 aprovado
 O GitHub Actions 46612312027 terminou com sucesso em todas as etapas. O recorte HTTPS usou a revisão publicada, com migração, restauro, TLS, rotação OpenBao, Chromium, convites e MFA verificados. A prévia principal confirmou HTTP 204 e esquema 137. Próxima ação. Executar PROV-30 com ambiente HTTPS e contas aprovados, modalidade WhatsApp definida e responsáveis técnicos e comerciais registrados na matriz.
+
+2026-12-01 | Fase 7, OPS-01, JOB-01 e IND-01 | OPS-41 aceito
+A revisão 7045647 rodou 1.600 requisições sem erros em 41,73 s. Dois fluxos SSE permaneceram isolados. A aplicação chegou a 375,1 MiB nas 21 amostras e o PostgreSQL a 79,54 MiB. O volume do banco cresceu 880 KiB. O pulso antes e depois ficou sem pendências. A parada controlada confirmou HTTP 503 e 204 com o mesmo incidente em 8,3 s e preservou a escrita anterior. Registrei plano, resumo e matriz da Fase 7. Próxima ação. Usar a curva de carga acordada e cronometrar o restauro completo com custódia, objetos e conectores. Operações define plantão e Produto e Privacidade validam o descarte.
