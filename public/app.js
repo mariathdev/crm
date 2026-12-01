@@ -390,24 +390,36 @@ function renderMessages(messages, hasMore, preserveTop = false) {
     : atBottom || !previousTop && ordered.length === 1 ? history.scrollHeight : previousTop;
 }
 
+function replyChannel() {
+  return whatsappChannels.find(item => item.id === selectedReplyChannel);
+}
+
+function acceptsReplyMedia() {
+  return currentLead?.channel !== 'whatsapp' || !replyChannel()?.validation;
+}
+
 function updateSend() {
   const button = byId('send');
   const recordingNow = chatRecorder?.state === 'recording';
+  const acceptsMedia = acceptsReplyMedia();
+  const incompatibleAttachment = !acceptsMedia && selectedAttachments.length > 0;
   byId('reply-form').hidden=currentLead?.channel==='email';
   byId('history').hidden=currentLead?.channel==='email';
   byId('handoff').hidden=currentLead?.channel==='email';
   byId('open-schedules').hidden=currentLead?.channel==='email';
   byId('save-composer').disabled = sending || recordingNow || selectedAttachments.length > 1;
-  byId('open-schedules').disabled = sending || recordingNow || Boolean(currentLead?.optedOut) || selectedAttachments.length > 1;
-  for (const id of ['attach-file', 'attachment-mode', 'quick-menu', 'close-chat', 'channel-filter',
+  byId('open-schedules').disabled = sending || recordingNow || Boolean(currentLead?.optedOut) || incompatibleAttachment || selectedAttachments.length > 1;
+  for (const id of ['quick-menu', 'close-chat', 'channel-filter',
     'nav-board', 'nav-inbox', 'nav-native', 'demo-button', 'use-draft', 'nav-resources']) byId(id).disabled = sending;
-  byId('chat-record').disabled = sending || byId('chat-record').dataset.requesting === 'true';
+  byId('attach-file').disabled = sending || !acceptsMedia;
+  byId('attachment-mode').disabled = sending || !acceptsMedia;
+  byId('chat-record').disabled = sending || (!acceptsMedia && !recordingNow) || byId('chat-record').dataset.requesting === 'true';
   reply.readOnly = sending;
   for (const control of byId('attachment-preview').querySelectorAll('button')) control.disabled = sending;
-  const outgoing=whatsappChannels.find(item=>item.id===selectedReplyChannel);
+  const outgoing = replyChannel();
   const outgoingReady=outgoing?.state==='online';
   if(byId('reply-channel'))byId('reply-channel').disabled=sending||currentLead?.channel!=='whatsapp';
-  button.disabled = sending || recordingNow || !currentLead || currentLead.optedOut || (currentLead.channel === 'whatsapp' && !outgoingReady);
+  button.disabled = sending || recordingNow || incompatibleAttachment || !currentLead || currentLead.optedOut || (currentLead.channel === 'whatsapp' && !outgoingReady);
   if (currentLead?.optedOut) button.textContent = 'Envio bloqueado por oposição';
   else if (currentLead?.channel === 'demo') button.textContent = 'Registrar resposta simulada';
   else button.textContent = outgoingReady ? 'Enviar pelo WhatsApp' : 'Escolha um WhatsApp conectado';
@@ -771,6 +783,10 @@ reply.onkeydown = event => {
 byId('reply-form').onsubmit = async event => {
   event.preventDefault();
   if (!currentLead || sending || chatRecorder?.state === 'recording') return;
+  if (!acceptsReplyMedia() && selectedAttachments.length) {
+    report(conversation, new Error('Remova os anexos para enviar por este canal de validação.'));
+    return;
+  }
   const { id, draft } = currentLead;
   const sendChannelId=currentLead.channel==='whatsapp'?selectedReplyChannel:undefined;
   if(currentLead.channel==='whatsapp'&&!whatsappChannels.some(item=>item.id===sendChannelId&&item.state==='online')){report(conversation,new Error('Selecione um número de WhatsApp conectado antes de enviar.'));return;}
@@ -1060,7 +1076,8 @@ function savedReplyMediaKind({ kind, name, mime }) {
 
 async function useSavedReply(saved, button, request, leadId, channelId) {
   const current = () => request === quickReplyRequest && quickDialog.open && canUseSavedReply()
-    && selectedId === leadId && currentLead?.id === leadId && selectedReplyChannel === channelId && !sending;
+    && selectedId === leadId && currentLead?.id === leadId && selectedReplyChannel === channelId && !sending
+    && (!saved.attachment || acceptsReplyMedia());
   if (!current() || quickAttachmentRequest) return;
   const controller = new AbortController();
   quickAttachmentRequest = controller;
@@ -1142,7 +1159,7 @@ async function refreshQuickReplies(cursors = ['0']) {
         details.append(download);
       }
       row.append(details);
-      if (currentLead && (saved.body || saved.attachment) && canUseSavedReply()) {
+      if (currentLead && canUseSavedReply() && (saved.attachment ? acceptsReplyMedia() : saved.body)) {
         const asDocument = saved.attachment && saved.attachment.kind !== 'document'
           && savedReplyMediaKind(saved.attachment) === 'document';
         const label = asDocument ? 'Anexar como arquivo' : 'Anexar à resposta';
@@ -1339,6 +1356,7 @@ function stopChatRecording() {
 
 byId('chat-record').onclick = async () => {
   if (chatRecorder?.state === 'recording') return stopChatRecording();
+  if (!acceptsReplyMedia()) return;
   const id = selectedId;
   if (!id) return;
   const button = byId('chat-record');
@@ -1721,7 +1739,18 @@ function renderReplyChannels(){
   const marker=JSON.stringify([selectedReplyChannel,whatsappChannels.map(item=>[item.id,item.name,item.number,item.state])]);if(select.dataset.marker!==marker){select.dataset.marker=marker;select.replaceChildren(option('','Selecione um número conectado'));for(const item of whatsappChannels){const name=item.name+(item.number?' · +'+item.number:'')+(item.state==='online'?'':' · desconectado');const entry=option(item.id,name);entry.disabled=item.state!=='online';select.append(entry);}if(selectedReplyChannel&&!whatsappChannels.some(item=>item.id===selectedReplyChannel)){const gone=option(selectedReplyChannel,'Número original indisponível');gone.disabled=true;select.append(gone);}select.value=selectedReplyChannel;}
   updateReplyChannelHint();
 }
-function updateReplyChannelHint(){const hint=byId('reply-channel-hint');if(!hint)return;const selected=whatsappChannels.find(item=>item.id===selectedReplyChannel);hint.textContent=selected?.state==='online'?'Esta mensagem sairá por '+selected.name:currentLead?.channel==='whatsapp'?'Escolha um número conectado para responder.':'';}
+function updateReplyChannelHint() {
+  const hint = byId('reply-channel-hint');
+  if (!hint) return;
+  const selected = replyChannel();
+  if (selected?.state === 'online' && selected.validation) {
+    hint.textContent = selected.name + ' aceita apenas texto na validação.'
+      + (selectedAttachments.length ? ' Remova os anexos para enviar.' : '');
+  } else {
+    hint.textContent = selected?.state === 'online' ? 'Esta mensagem sairá por ' + selected.name
+      : currentLead?.channel === 'whatsapp' ? 'Escolha um número conectado para responder.' : '';
+  }
+}
 const secondsLabel=value=>{if(value===null||value===undefined||!Number.isFinite(Number(value)))return 'Sem dados';const seconds=Math.round(Number(value));return seconds<60?seconds+' s':seconds<3600?Math.round(seconds/60)+' min':(seconds/3600).toLocaleString('pt-BR',{maximumFractionDigits:1})+' h';};
 async function refreshLeadContext(id){if(!await permittedRead('dashboard.view','dashboard.view_team'))return;const request=++leadContextRequest;try{const result=await api('/leads/'+id+'/metrics');if(request!==leadContextRequest||selectedId!==id)return;leadMetrics=result;renderLeadContext();}catch{if(request===leadContextRequest&&selectedId===id){leadMetrics=undefined;renderLeadContext();}}}
 async function refreshTeam(){if(!await permittedRead('inbox.view','inbox.assign'))return;try{const result=await api('/team/directory');teamMembers=Array.isArray(result)?result:result.members||[];renderLeadContext();}catch{teamMembers=[];}}

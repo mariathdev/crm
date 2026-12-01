@@ -117,7 +117,7 @@ O [relatório de qualidade](phases/05-qualidade/05-VERIFICATION.md) reúne a evi
 **Aceite** — Responsáveis técnicos e comerciais assinam por provedor, tipo de conta e cenário. Duplicatas e revogações ficam reconciliadas, participantes informados e evidências sanitizadas. Disponibilidade, custos e aprovações de terceiros constam no inventário de lançamento.
 
 A [jornada HTTPS em Chromium](phases/06-provedores/06-04-SUMMARY.md) verifica cadastro e recuperação WebAuthn com identidade nativa PostgreSQL em ambiente sintético.
-Os ensaios de [resposta na caixa](phases/06-provedores/06-20-SUMMARY.md) e [gatilho HTTPS de entrada](phases/06-provedores/06-21-SUMMARY.md) verificam a conservação dos vínculos, a execução única e a retirada de permissão no PostgreSQL.
+Os ensaios de [resposta na caixa](phases/06-provedores/06-20-SUMMARY.md) e [gatilho HTTPS de entrada](phases/06-provedores/06-21-SUMMARY.md) verificam a conservação dos vínculos, a execução única e a retirada de permissão no PostgreSQL. A [matriz da Fase 6](phases/06-provedores/06-VERIFICATION.md) reúne os cenários para aceite por provedor e tipo de conta.
 
 ### Phase 7: Operação e recuperação
 

@@ -1369,6 +1369,14 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, peer):
         expect(page.locator('#reply-channel')).to_have_value(channel_id)
         send = page.get_by_role('button', name='Enviar pelo WhatsApp')
         expect(send).to_be_enabled()
+        expect(page.locator('#reply-channel-hint')).to_contain_text('aceita apenas texto na validação')
+        for control in ('#attach-file', '#attachment-mode', '#chat-record'):
+            expect(page.locator(control)).to_be_disabled()
+        unsupported = {'body': 'Mídia de verificação', 'channelId': channel_id, 'upload': {
+            'name': 'amostra.pdf', 'mime': 'application/pdf', 'mode': 'document', 'data': 'JVBERi0xLjcK'
+        }}
+        api(owner, origin, route, 409, data=unsupported, command_id=str(uuid4()))
+        assert api(owner, origin, route)['messages'] == []
         page.get_by_role('textbox', name='Resposta').fill(body)
         with page.expect_response(lambda response: response.url.endswith('/api' + route) and response.request.method == 'POST') as sent:
             send.press('Enter')
@@ -1396,6 +1404,14 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, peer):
         expect(page.get_by_role('button', name='Escolha um WhatsApp conectado')).to_be_disabled()
         api(owner, origin, route, 409, data=data, command_id=str(uuid4()))
         api(owner, origin, channel, data={'paused': False}, method='PATCH')
+        open_conversation(page, lead)
+        expect(page.locator('#reply-channel')).to_have_value(channel_id)
+        expect(send).to_be_enabled()
+        page.get_by_role('textbox', name='Resposta').fill(body)
+        with page.expect_response(lambda response: response.url.endswith('/api' + route) and response.request.method == 'POST') as resumed:
+            send.press('Enter')
+        assert resumed.value.status == 201 and resumed.value.json()['externalId'] != sent.value.json()['externalId']
+        expect(history.get_by_text(body, exact=True)).to_have_count(2)
 
         api(owner, origin, '/accounts/switch', data={'workspaceId': peer})
         api(owner, origin, '/channels', 201, data={'name': 'Canal isolado de validação'}, command_id=channel_id)
@@ -1407,7 +1423,7 @@ def check_postgres_whatsapp_outbox(origin, directory, backend, owner, peer):
             open_conversation(peer_page, peer_lead)
             expect(peer_page.locator('#history').get_by_text(body, exact=True)).to_have_count(0)
         api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
-    print('WhatsApp PostgreSQL: o Inbox confirmou texto com teclado, recarga, pausa e isolamento entre empresas.')
+    print('WhatsApp PostgreSQL: o Inbox confirmou texto com teclado, recarga, pausa, retomada, recusa de mídia e isolamento entre empresas.')
 
 
 def check_postgres_calendar_validation(origin, directory, backend, owner, peer, crm_certificate):

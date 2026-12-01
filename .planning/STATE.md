@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 253
-  completed_plans: 252
+  total_plans: 256
+  completed_plans: 254
   percent: 99
 ---
 
@@ -17,12 +17,12 @@ progress:
 
 ## Current Position
 
-Phase: 5 of 8 (Qualidade do produto e marca)
-Plan: 05-40 · verificação técnica da qualidade do produto
+Phase: 6 of 8 (Homologação dos provedores)
+Plan: 06-30 · aceite com contas de homologação
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-40, 06-01 a 06-27, 07-01 a 07-37 e 08-01 a 08-14 têm verificação registrada. A Fase 5 reúne a evidência técnica no relatório 05-VERIFICATION. As aprovações de Produto e Design estão pendentes.
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-40, 06-01 a 06-29, 07-01 a 07-37 e 08-01 a 08-14 têm verificação registrada. A Fase 5 reúne a evidência técnica no relatório 05-VERIFICATION. As aprovações de Produto e Design estão pendentes. O avanço técnico à Fase 6 foi autorizado. O aceite externo permanece pendente com os responsáveis do [plano 06-30](phases/06-provedores/06-30-PLAN.md).
 
-Last activity: 2026-11-30 — A Fase 5 consolidou os papéis, a jornada comercial, a marca, a exportação longa e a paginação privada no PostgreSQL 137. A VPS segue no esquema 136 aprovado. A publicação 08-15 permanece vinculada ao CI.
+Last activity: 2026-12-01 — A Fase 6 verificou os limites do WhatsApp controlado e consolidou a matriz de homologação por provedor. A VPS segue no esquema 136 aprovado. A publicação 08-15 permanece vinculada ao CI.
 
 ## Próxima sessão
 

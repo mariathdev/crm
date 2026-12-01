@@ -3372,6 +3372,45 @@
       "priority": 261,
       "passes": true,
       "notes": "Plano 05-40. Chromium HTTPS e PostgreSQL 137 com IMAP controlado."
+    },
+    {
+      "id": "PROV-28",
+      "title": "Exibir os recursos do canal WhatsApp de validação",
+      "description": "Alinhar o Inbox ao envio de texto e verificar a retomada do canal.",
+      "acceptanceCriteria": [
+        "Informar a capacidade de envio por texto no canal controlado.",
+        "Recusar mídia sem novo registro de conversa.",
+        "Confirmar texto, pausa, retomada e isolamento entre empresas."
+      ],
+      "priority": 262,
+      "passes": true,
+      "notes": "Plano 06-28. Chromium, PostgreSQL 137 e adaptador controlado."
+    },
+    {
+      "id": "PROV-29",
+      "title": "Consolidar a evidência por provedor e tipo de conta",
+      "description": "Vincular o PRD à evidência técnica e à aprovação comercial.",
+      "acceptanceCriteria": [
+        "Registrar cenários, provas técnicas e responsáveis por integração.",
+        "Verificar as baterias focadas com respostas simuladas.",
+        "Registrar a condição de saída de cada integração."
+      ],
+      "priority": 263,
+      "passes": true,
+      "notes": "Plano 06-29. 146 verificações focadas e matriz 06-VERIFICATION."
+    },
+    {
+      "id": "PROV-30",
+      "title": "Obter o aceite externo dos provedores",
+      "description": "Executar a matriz com contas e ambiente HTTPS aprovados e registrar o aceite.",
+      "acceptanceCriteria": [
+        "Validar efeitos e revogação por provedor e tipo de conta.",
+        "Confirmar os percursos Meta CTWA e Google até atribuição.",
+        "Registrar a decisão sobre WhatsApp e o aceite técnico e comercial."
+      ],
+      "priority": 264,
+      "passes": false,
+      "notes": "Plano 06-30. Depende de contas, decisões de Produto, infraestrutura HTTPS habilitada e responsáveis."
     }
   ]
 }
