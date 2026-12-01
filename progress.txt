@@ -1389,3 +1389,6 @@ O pgBackRest cifrado levou 2,936 s para copiar e 2,185 s para restaurar e verifi
 
 2026-12-01 | Fase 7 | CI da revisão 273418c aprovado
 O GitHub Actions 46756823870 terminou com código zero. A matriz contém 41 recortes técnicos com evidência e o plano 07-42 aberto. A prévia principal respondeu 204 no PostgreSQL 137. Próxima ação. Operações, Produto e Privacidade registram as decisões e executam o aceite OPS-45 no ambiente autorizado.
+
+2026-12-01 | Fase 8, REL-01, OPS-01 e SEC-01 | REL-16 e REL-17 aceitos
+CI 46756823870 aprovou a revisão 273418c. Verifiquei os SHA do TAR e da imagem amd64. A revisão independente pediu trava de sessão, escopo do TLS, confirmação do COMMIT e preservação da imagem e volume no retorno. A VPS restaurou o dump pré-136 em contêiner sem rede em 1,439 s e migrou na mesma sessão que detinha a trava. PostgreSQL 18.7 esquema 137 respondeu 204 no loopback e 403 no acesso direto; borda 308/401/200, HSTS e no-store, site 200, TLS 1.3 e zero descritores SQLite. Guarda de retorno recusou o escritor ativo. Registrei publicação, matriz, fila e guia de operação. Próxima ação. REL-18 aguarda avaliação independente, reteste, aceites das fases anteriores e autorização do piloto.

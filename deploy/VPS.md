@@ -1,10 +1,10 @@
 # Homologação do CRM na VPS
 
-A homologação publicada usa a revisão `368af9be42a88d86fbb5160b9353ffc9dc635521`, PostgreSQL 18.7 e esquema 136. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-14](../.planning/phases/08-lancamento/08-14-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A homologação publicada usa a revisão `273418ccb48675965b452337ea9e1f5de0a954be`, PostgreSQL 18.7 e esquema 137. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-15](../.planning/phases/08-lancamento/08-15-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. O login recebe a origem canônica e a credencial do gateway é removida antes de encaminhar a requisição. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:702a61a000888f479d52c6cf7b84733b362cfc4dae050398ce22cca1af913f4f`. O CI aprovou as verificações da revisão. As sondas confirmaram HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. Ao extrair a distribuição conferida, preserve os modos do arquivo Git dentro da pasta privada da revisão e verifique os módulos como usuário da imagem antes da promoção. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46486644822/attempts/1) · [Atualização](../.planning/phases/08-lancamento/08-13-SUMMARY.md)
+A imagem executada é `sha256:69e83ad003406b12e8744cd24087122eb4b7a01f7722bf893224d1cbdb767387`. O CI aprovou as verificações da revisão. As sondas confirmaram HTTP 401 para acesso anônimo, HTTP 200 com HSTS no login autorizado, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à migração foi verificado e ficou em arquivo privado. Ao extrair a distribuição conferida, preserve os modos do arquivo Git dentro da pasta privada da revisão e verifique os módulos como usuário da imagem antes da promoção. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/46756823870) · [Atualização](../.planning/phases/08-lancamento/08-15-SUMMARY.md)
 
 ## Primeiro acesso
 
@@ -33,7 +33,7 @@ O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chav
 Na pasta da revisão publicada, selecione o arquivo de ambiente ativo. Confira se ele aponta para a imagem que está em execução antes de parar o gateway e o aplicativo. Preserve o banco e o volume de dados.
 
 ```bash
-crm_release_env=/opt/followleadz-crm/pg-validation/release-861b85c.env
+crm_release_env=/opt/followleadz-crm/pg-validation/release-273418c.env
 crm_image_id=$(docker inspect --format '{{.Image}}' followleadz-crm-vps-app-1) || exit 1
 grep -Fxq "CRM_APPROVED_IMAGE=$crm_image_id" "$crm_release_env" || exit 1
 crm_vps() {
@@ -225,6 +225,10 @@ docker compose -f deploy/vps.postgres.compose.yaml exec -T --user postgres postg
 ### Exercício de recuperação na VPS
 
 O plano 07-34 restaurou as cópias lógicas 134 e 136 em um contêiner temporário sem rede ou portas. Verificou as associações cifradas, as políticas PostgreSQL e a revisão que seguiu em serviço. A cópia lógica conserva os envelopes do banco e deve ficar em armazenamento privado. O ensaio físico usa repositório cifrado e WAL com `docker compose run --rm --build postgres-encrypted-recovery` na distribuição publicada. [Medições do ensaio](../.planning/phases/07-operacao/07-34-SUMMARY.md)
+
+### Corte do esquema 136 para o 137
+
+A promoção conferiu a revisão, a imagem e o volume anterior. Com gateway e aplicativo parados, a mesma sessão PostgreSQL manteve a trava do escritor durante a cópia lógica e a transação de migração. O dump imediato ao corte foi restaurado em um contêiner sem rede e sem volumes da instalação, com comparação de esquema, envelopes, contagens e RLS. A confirmação da migração foi obtida após o commit. Só então a trava foi liberada para iniciar o aplicativo. O gateway só voltou após os testes locais, TLS e a conferência da imagem e do volume. [Evidência do corte](../.planning/phases/08-lancamento/08-15-SUMMARY.md)
 
 ### Retorno do aplicativo 137 ao 136
 

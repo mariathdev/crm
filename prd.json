@@ -3214,8 +3214,8 @@
         "Recusar retorno a uma revisão que deixaria de bloquear contatos registrados."
       ],
       "priority": 249,
-      "passes": false,
-      "notes": "Plano 08-15. A segunda tentativa do CI 46514936712 para f0664f9 terminou com zero etapas por cobrança ou limite. Imagem 137 conferida na VPS. Corte, TLS, restauro e WebAuthn passaram nos ensaios isolados. A VPS segue no 136 aprovado."
+      "passes": true,
+      "notes": "Plano 08-15. CI 46756823870 aprovado, backup do 136 restaurado na VPS e homologação 273418c publicada no PostgreSQL 137."
     },
     {
       "id": "OPS-38",
@@ -3476,6 +3476,32 @@
       "priority": 269,
       "passes": false,
       "notes": "Plano 07-42. Depende de volumes, metas, plantão, custódia, política de descarte e aceites."
+    },
+    {
+      "id": "REL-17",
+      "title": "Congelar candidato e reunir evidência de lançamento",
+      "description": "Identificar a imagem publicada e separar a homologação sintética do aceite de piloto.",
+      "acceptanceCriteria": [
+        "Registrar pacote, imagem, CI e backup restaurado.",
+        "Conferir borda, isolamento e prontidão PostgreSQL.",
+        "Vincular o escopo e as dependências ao dossiê."
+      ],
+      "priority": 270,
+      "passes": true,
+      "notes": "Plano 08-16. Dossiê da revisão 273418c e matriz de aceite."
+    },
+    {
+      "id": "REL-18",
+      "title": "Obter avaliação independente e aceite do piloto",
+      "description": "Coordenar a avaliação da revisão congelada e obter liberação por empresa e funcionalidade.",
+      "acceptanceCriteria": [
+        "Registrar a avaliação, correções e reteste do candidato.",
+        "Concluir os aceites anteriores que condicionam o piloto.",
+        "Obter liberação de Produto, Segurança, Privacidade e Operações."
+      ],
+      "priority": 271,
+      "passes": false,
+      "notes": "Plano 08-17. Depende de equipe e janela independentes, reteste e aprovações comerciais, operacionais e de privacidade."
     }
   ]
 }
