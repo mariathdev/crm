@@ -22,7 +22,16 @@ Plan: 08-17 · avaliação independente e aceite do piloto
 
 Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-40, 06-01 a 06-29, 07-01 a 07-41 e 08-01 a 08-16 têm verificação registrada. A Fase 5 reúne a evidência técnica no relatório 05-VERIFICATION. As aprovações de Produto e Design estão pendentes. O avanço técnico à Fase 8 foi autorizado. A homologação do 137 está publicada. Avaliação independente e liberação do piloto estão pendentes no 08-17. As evidências e os aceites operacionais estão na matriz 07-VERIFICATION. O aceite externo permanece pendente com os responsáveis do [plano 06-30](phases/06-provedores/06-30-PLAN.md).
 
-Last activity: 2026-12-01 — A VPS publicou a revisão 273418c após aprovação do CI 46756823870, restauro verificado do backup do 136 e migração PostgreSQL para 137. A avaliação independente e os aceites anteriores continuam pendentes.
+Last activity: 2026-12-01 — A VPS publicou a revisão 273418c após aprovação do CI 46756823870, restauro verificado do backup do 136 e migração PostgreSQL para 137. O reteste de login protegido conferiu dois tamanhos de tela e quatro arquivos da revisão publicada. A avaliação independente e os aceites anteriores continuam pendentes.
+
+## Aceites que definem o encerramento
+
+| Fase | Evidência disponível | Decisão ou resultado pendente |
+|---|---|---|
+| 5 · Qualidade do produto e marca | Jornada sintética por perfil e tamanho de tela, exportação, recuperação de envio e materiais. [Matriz](phases/05-qualidade/05-VERIFICATION.md) | Produto e Design registram o aceite da jornada e da marca. |
+| 6 · Homologação dos provedores | Implementações e cenário controlado verificados. [Matriz](phases/06-provedores/06-VERIFICATION.md) | Aprovar ambiente, contas e escopos de teste, modalidade de WhatsApp e resultados por provedor. Confirmar a atribuição CTWA e Google. [PROV-30](phases/06-provedores/06-30-PLAN.md) |
+| 7 · Operação e recuperação | Carga de duas empresas, restauro lógico e físico, alerta e exercício sintético de titular. [Matriz](phases/07-operacao/07-VERIFICATION.md) | Acordar volume, RPO, RTO, plantão e dupla aprovação. Aprovar e demonstrar retenção e descarte por categoria e fornecedor. [OPS-45](phases/07-operacao/07-42-PLAN.md) |
+| 8 · Avaliação independente e lançamento | Candidato `273418c` publicado em homologação, com CI e verificação posterior ao corte. [Matriz](phases/08-lancamento/08-VERIFICATION.md) | Avaliação independente, correções e reteste, liberação por revisão, empresa e funcionalidade e janela de observação do piloto. [REL-18](phases/08-lancamento/08-17-PLAN.md) |
 
 ## Próxima sessão
 
