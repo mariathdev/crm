@@ -3502,6 +3502,19 @@
       "priority": 271,
       "passes": false,
       "notes": "Plano 08-17. Depende de equipe e janela independentes, reteste e aprovações comerciais, operacionais e de privacidade."
+    },
+    {
+      "id": "REL-19",
+      "title": "Reproduzir as jornadas sintéticas com dois escopos de empresa",
+      "description": "Provisionar três perfis por convite e verificar isolamento e produto no Compose descartável com PostgreSQL.",
+      "acceptanceCriteria": [
+        "Restringir o provisionamento ao checkout e à instância local descartável, com credenciais dos papéis em memória.",
+        "Verificar escopo entre duas empresas com um mesmo ID local e percorrer as jornadas dos três papéis no Chromium.",
+        "Registrar execução, recusas da guarda e revisão independente."
+      ],
+      "priority": 272,
+      "passes": true,
+      "notes": "Plano 08-18. Chromium 1440 e 390 px em PostgreSQL 18.7. Guarda e isolamento revisados e verificados."
     }
   ]
 }

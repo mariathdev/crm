@@ -45,3 +45,5 @@ O corte e restauro PostgreSQL, a bateria HTTPS com Chromium e os testes de produ
 ## Aceite da fase
 
 O roteiro exige aprovação registrada de Produto e de Design sobre a jornada por perfil e largura. As duas aprovações estão pendentes. [Critério da fase](../../ROADMAP.md#phase-5-qualidade-do-produto-e-marca) · [PRD](../../../prd_crm.pdf)
+
+O ensaio de produto pode provisionar os papéis de atendimento, comercial e gerência por convite em um Compose PostgreSQL descartável. A reprodução cobre desktop, celular e isolamento entre duas empresas. [Execução e reprodução](../08-lancamento/08-18-SUMMARY.md)

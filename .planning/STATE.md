@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 263
-  completed_plans: 260
+  total_plans: 264
+  completed_plans: 261
   percent: 99
 ---
 
@@ -22,7 +22,7 @@ Plan: 08-17 · avaliação independente e aceite do piloto
 
 Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-40, 06-01 a 06-29, 07-01 a 07-41 e 08-01 a 08-16 têm verificação registrada. A Fase 5 reúne a evidência técnica no relatório 05-VERIFICATION. As aprovações de Produto e Design estão pendentes. O avanço técnico à Fase 8 foi autorizado. A homologação do 137 está publicada. Avaliação independente e liberação do piloto estão pendentes no 08-17. As evidências e os aceites operacionais estão na matriz 07-VERIFICATION. O aceite externo permanece pendente com os responsáveis do [plano 06-30](phases/06-provedores/06-30-PLAN.md).
 
-Last activity: 2026-12-01 — A VPS publicou a revisão 273418c após aprovação do CI 46756823870, restauro verificado do backup do 136 e migração PostgreSQL para 137. O reteste de login protegido conferiu dois tamanhos de tela e quatro arquivos da revisão publicada. A avaliação independente e os aceites anteriores continuam pendentes.
+Last activity: 2026-12-01 — Concluído o plano 08-18. O Chromium provisionou três papéis sintéticos e verificou a separação de duas empresas em um Compose descartável com PostgreSQL 18.7. O candidato publicado é 273418c, aprovado no CI 46756823870. A avaliação independente e os aceites anteriores continuam pendentes.
 
 ## Aceites que definem o encerramento
 

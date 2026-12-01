@@ -2,12 +2,16 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+from secrets import token_urlsafe
+import subprocess
 from time import monotonic
-from urllib.parse import urlsplit
-from uuid import uuid4
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -26,7 +30,9 @@ def api(context, origin, path, method="GET", data=None, status=200):
     headers = {"Origin": origin}
     if method != "GET":
         headers["Idempotency-Key"] = str(uuid4())
-    response = context.request.fetch(origin + "/api" + path, method=method, headers=headers, data=data)
+    response = context.request.fetch(
+        origin + "/api" + path, method=method, headers=headers, data=data, max_redirects=0,
+    )
     if response.status != status:
         raise AssertionError(f"Resposta HTTP {response.status} para {method} {path}. Esperado {status}.")
     return response.json()
@@ -308,6 +314,144 @@ def role_accounts(roles_file):
     return roles
 
 
+def docker_output(args):
+    env = None
+    if args[0] == "--host":
+        env = {key: value for key, value in os.environ.items() if key not in {
+            "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
+        }}
+    return subprocess.run(
+        ["docker", *args], check=True, capture_output=True, text=True, timeout=10, env=env,
+    ).stdout.strip()
+
+
+def disposable_compose(origin):
+    endpoint = None if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST")
+    if not endpoint:
+        endpoint = docker_output(["context", "inspect", "--format", '{{ (index .Endpoints "docker").Host }}'])
+    pattern = r"npipe:////\./pipe/[\w.-]+" if os.name == "nt" else r"unix:///[\w./-]+"
+    if not re.fullmatch(pattern, endpoint, re.IGNORECASE):
+        raise ValueError("Selecione um contexto Docker com socket local.")
+    docker = ["--host", endpoint]
+    port = urlsplit(origin).port
+    project = f"follow-leadz-local-postgres-{port}"
+    checkout = Path(__file__).resolve().parents[1] / "deploy"
+    network = f"{project}_data"
+
+    def inspect(service, volume=None, destination=None):
+        fields = (".Id", ".Config.Labels", ".Config.Cmd", ".Mounts", ".NetworkSettings.Networks")
+        template = "\n".join("{{json " + field + "}}" for field in fields)
+        identity, labels, command, mounts, networks = map(json.loads, docker_output([
+            *docker, "inspect", "--type", "container", "--format", template, f"{project}-{service}-1",
+        ]).splitlines())
+        if (labels.get("com.docker.compose.project") != project
+                or labels.get("com.docker.compose.service") != service
+                or Path(labels.get("com.docker.compose.project.working_dir", "")).resolve() != checkout
+                or network not in networks):
+            raise ValueError("Suba a prévia descartável a partir deste checkout.")
+        if volume:
+            mounted = next((mount for mount in mounts if mount["Destination"] == destination), {})
+            volume_name = f"{project}_{volume}"
+            volume_labels = json.loads(docker_output([
+                *docker, "volume", "inspect", "--format", "{{json .Labels}}", volume_name,
+            ]))
+            if (not volume_labels or mounted.get("Type") != "volume" or mounted.get("Name") != volume_name
+                    or volume_labels.get("com.docker.compose.project") != project
+                    or volume_labels.get("com.docker.compose.volume") != volume):
+                raise ValueError("Os volumes sintéticos precisam pertencer a este Compose.")
+        return identity, command, networks[network]["NetworkID"]
+
+    app, command, app_network = inspect("app", "app-data", "/var/lib/follow-leadz")
+    _, _, db_network = inspect("postgres-preview", "postgres-data", "/var/lib/postgresql")
+    loopback, _, loopback_network = inspect("loopback")
+    if command != ["node", "deploy/local-postgres-app.mjs"] or len({app_network, db_network, loopback_network}) != 1:
+        raise ValueError("A prova exige o aplicativo sintético e o banco do Compose descartável.")
+    starter = "deploy/local-postgres-app.mjs"
+    digest = docker_output([*docker, "exec", app, "sha256sum", starter]).split()[0]
+    if digest != sha256((checkout / Path(starter).name).read_bytes()).hexdigest():
+        raise ValueError("O iniciador sintético do contêiner difere deste checkout.")
+    published = docker_output([*docker, "port", loopback, "4184/tcp"])
+    if published != f"127.0.0.1:{port}":
+        raise ValueError("A porta publicada precisa pertencer à prévia local descartável.")
+    return [*docker, "exec", app]
+
+
+def provision_roles(browser, origin, owner_login, container_exec):
+    role_specs = {
+        "atendimento": ("atendente", (
+            "inbox.view", "inbox.reply", "leads.view", "leads.view_unassigned", "tasks.view", "tasks.create",
+        )),
+        "comercial": ("comercial", ("leads.view", "leads.view_unassigned")),
+        "gerencia": ("gerente", (
+            "inbox.view", "leads.view", "leads.view_all", "automations.view", "quickReplies.manage",
+            "tasks.view", "tasks.manage", "calendar.view", "dashboard.view_team",
+        )),
+    }
+    roles = {}
+    suffix = uuid4().hex
+    with browser.new_context() as owner:
+        api(owner, origin, "/auth/login", "POST", owner_login)
+        assert api(owner, origin, "/auth/me")["user"]["workspaceId"] == "default", (
+            "O proprietário sintético precisa entrar na empresa inicial."
+        )
+        for label, (role, permissions) in role_specs.items():
+            email = f"{label}@{suffix}.example.test"
+            password = token_urlsafe(24)
+            invitation = api(owner, origin, "/team/invitations", "POST", {
+                "name": label.title(), "email": email, "jobRole": role, "permissions": permissions,
+            }, status=201)["invitation"]
+            identifier = str(UUID(invitation["id"]))
+            link = docker_output([
+                *container_exec, "cat", f"/var/lib/follow-leadz/synthetic-invitations/{identifier}.txt",
+            ])
+            address = urlsplit(link)
+            token = parse_qs(address.fragment).get("token", [])
+            if address.scheme or address.netloc or address.path != "/invite/default" or len(token) != 1:
+                raise ValueError("O convite capturado precisa pertencer à empresa sintética inicial.")
+            with browser.new_context() as guest:
+                api(guest, origin, "/invitations/accept", "POST", {
+                    "workspaceId": "default", "token": token[0], "password": password, "name": label.title(),
+                })
+            roles[label] = {"email": email, "password": password}
+
+        member = next(item for item in api(owner, origin, "/team")["members"]
+                      if item["email"] == roles["atendimento"]["email"])
+        lead = api(owner, origin, "/demo/inbound", "POST", {
+            "address": f"role-{suffix}", "name": "Contato sintético", "body": "Acesso de atendimento",
+        }, status=201)
+        api(owner, origin, f"/leads/{lead['id']}", "PATCH", {"assignment": {"userId": member["id"]}})
+
+        peer = api(owner, origin, "/accounts", "POST", {
+            "name": "Empresa isolada QA " + suffix[:8],
+        }, status=201)["workspace"]["id"]
+        api(owner, origin, "/accounts/switch", "POST", {"workspaceId": peer})
+        contact = api(owner, origin, "/demo/inbound", "POST", {
+            "address": f"peer-{suffix}", "name": "Contato de outra empresa", "body": "Somente na segunda empresa",
+        }, status=201)
+        contact_path = f"/leads/{contact['id']}"
+        peer_contact = api(owner, origin, contact_path)
+        assert peer_contact["lead"]["name"] == "Contato de outra empresa"
+        assert any(message["body"] == "Somente na segunda empresa" for message in peer_contact["messages"])
+        api(owner, origin, "/accounts/switch", "POST", {"workspaceId": "default"})
+        local_contact = api(owner, origin, contact_path)
+        assert local_contact["lead"]["name"] != peer_contact["lead"]["name"], (
+            "O ensaio exige dois registros distintos com o mesmo ID de contato."
+        )
+        for label, login in roles.items():
+            with browser.new_context() as actor:
+                api(actor, origin, "/auth/login", "POST", login)
+                api(actor, origin, "/accounts/switch", "POST", {"workspaceId": peer}, status=403)
+                response = actor.request.get(origin + "/api" + contact_path, max_redirects=0)
+                assert response.status in ((200,) if label == "gerencia" else (200, 404))
+                if response.ok:
+                    visible = response.json()
+                    assert visible["lead"]["name"] == local_contact["lead"]["name"]
+                    assert all(message["body"] != "Somente na segunda empresa" for message in visible["messages"])
+                assert api(actor, origin, "/auth/me")["user"]["workspaceId"] == "default"
+    print("Três papéis sintéticos provisionados. Troca de empresa recusada e leitura limitada à empresa da sessão no PostgreSQL.")
+    return roles
+
+
 def role_journeys(browser, origin, roles, expected):
     cases = {
         "atendimento": (True, True, False, False),
@@ -431,19 +575,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--login-file", required=True, type=Path)
     parser.add_argument("--chromium")
-    parser.add_argument("--roles-file", type=Path)
+    role_sources = parser.add_mutually_exclusive_group()
+    role_sources.add_argument("--roles-file", type=Path)
+    role_sources.add_argument("--provision-synthetic-roles", action="store_true",
+                              help="cria papéis e verifica isolamento em um Compose local descartável")
     parser.add_argument("--brand-only", action="store_true", help="verifica marca e foco sem alterar dados")
     parser.add_argument("--send-synthetic-attachment", action="store_true")
     parser.add_argument("--simulate-connection-loss", action="store_true")
     parser.add_argument("--simulate-operations", action="store_true")
     args = parser.parse_args()
     origin, email, password = credentials(args.login_file)
-    if (args.simulate_connection_loss or args.simulate_operations) and (
+    if (args.simulate_connection_loss or args.simulate_operations or args.provision_synthetic_roles) and (
         args.brand_only or urlsplit(origin).port in (None, 4211) or email != "demonstracao@crm.example.test"
     ):
         parser.error("A prova de efeitos exige uma prévia Compose sintética descartável e o modo de produto.")
-    if args.simulate_operations and not args.roles_file:
+    if args.simulate_operations and not (args.roles_file or args.provision_synthetic_roles):
         parser.error("A jornada de operação exige as contas sintéticas dos papéis.")
+    container_exec = disposable_compose(origin) if args.provision_synthetic_roles else None
     roles = role_accounts(args.roles_file) if args.roles_file else {}
     if args.send_synthetic_attachment and email != "demonstracao@crm.example.test":
         raise ValueError("O envio simulado exige a prévia sintética provisionada pelo Compose.")
@@ -455,6 +603,8 @@ def main():
     }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.chromium)
+        if container_exec:
+            roles = provision_roles(browser, origin, {"email": email, "password": password}, container_exec)
         for width, height in [(1440, 900), (390, 844)]:
             with browser.new_context(viewport={"width": width, "height": height}, accept_downloads=True) as context:
                 check_access_brand(context.new_page(), origin)
@@ -496,7 +646,7 @@ def main():
                 check_compact_reflow(open_page(context, origin))
         if args.brand_only:
             return
-        if args.roles_file:
+        if roles:
             role_journeys(browser, origin, roles, expected)
             print("Atendimento, comercial e gerência passaram pelas permissões em desktop e celular.")
     print("Chromium 1440 px e 390 px. Biblioteca, teclado, download e prévia da automação passaram.")
