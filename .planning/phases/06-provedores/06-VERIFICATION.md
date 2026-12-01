@@ -21,6 +21,10 @@ A prévia local e a instalação pública foram preparadas com dados sintéticos
 | Automação e conectores HTTPS oferecidos | Simulador, entrada assinada, saída, espera após reinício e retomada autorizada no PostgreSQL. Recibos sintéticos permitem conferir efeito único. [Saída](06-18-SUMMARY.md) · [Entrada](06-21-SUMMARY.md) · [Reinício e retomada](06-27-SUMMARY.md) | Operação e QA validam a jornada no número e nos destinos de teste autorizados, inclusive perda, pedido humano, aviso, próximo bloco e revogação. |
 | Meta CTWA, Google Data Manager e destinos de conversão oferecidos | Adaptadores testados com resposta simulada. Meta CTWA e Google receberam recibos no receptor HTTPS da fixture. Os ganhos foram de R$ 120,25 e R$ 85,00, com moeda e chaves estáveis conferidas. [Adaptadores](../../../ads-providers.test.js) · [Recibo](06-09-SUMMARY.md) | Mídia paga, Comercial e QA executam CTWA e clique Google até venda. Registrar valor, moeda, ID sanitizado, aceite da API, correspondência e atribuição final. Validar destinos legados ou conectores por conta quando forem oferecidos. |
 
+## Verificação da revisão
+
+O GitHub Actions concluiu todas as etapas da revisão `422b529` com sucesso. A bateria incluiu encaminhamento, migração, recuperação pontual, backup cifrado, TLS, OpenBao, Chromium, WebAuthn, convites e MFA. A prévia local está no PostgreSQL 18.7, esquema 137. [Execução no GitHub Actions](https://github.com/mariathdev/crm/actions/runs/46612312027)
+
 ## Registro do aceite
 
 Para cada cenário, registrar provedor, tipo de conta, ambiente, recurso, revisão, data, responsável técnico e comercial, resultado, estado de conciliação e evidência sanitizada. O inventário de lançamento acompanha custo, autorização do fornecedor e recursos liberados. Resultados assíncronos em processamento permanecem pendentes até evidência no provedor. [Aceite no roteiro](../../ROADMAP.md#phase-6-homologação-dos-provedores)
