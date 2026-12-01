@@ -16,4 +16,6 @@ scope: homologacao-sintetica
 
 O avanço técnico à Fase 7 foi autorizado. Os aceites externos dos provedores e o aceite de Produto e Design permanecem registrados nos relatórios das fases correspondentes. [Fase 5](../05-qualidade/05-VERIFICATION.md) · [Fase 6](../06-provedores/06-VERIFICATION.md)
 
-O plano 07-42 concentra o aceite operacional e de privacidade. Os ensaios técnicos usaram dois domínios sintéticos e nenhuma conta externa. O exercício de titular verificou oposição e remoção do JSON temporário. A eliminação em toda a cadeia aguarda retenção por categoria e fornecedores autorizados. [Plano de aceite](07-42-PLAN.md)
+O plano 07-42 concentra o aceite operacional e de privacidade. Os ensaios técnicos usaram duas empresas sintéticas e nenhuma conta externa. O exercício de titular verificou oposição e remoção do JSON temporário. A eliminação em toda a cadeia aguarda retenção por categoria e fornecedores autorizados. [Plano de aceite](07-42-PLAN.md)
+
+O GitHub Actions concluiu todas as etapas da revisão `273418c`. O executor verificou o observador Linux, migração, PITR, repositório cifrado, TLS, OpenBao, Chromium, WebAuthn, convites e MFA. [Execução](https://github.com/mariathdev/crm/actions/runs/46756823870)
