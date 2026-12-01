@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { appendFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,5 +99,105 @@ test('reabre o alerta PostgreSQL no diário privado após reiniciar o observador
   }finally{
     journal?.close();
     await rm(directory,{recursive:true,force:true});
+  }
+});
+
+
+test('o coletor recebe a queda e a recuperação do mesmo incidente após reiniciar o processo', {
+  skip: process.platform !== 'linux' && 'O registro persistente usa a trava Linux.',
+  timeout: 35_000
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'crm-observer-drill-'));
+  const privateBody = 'conteudo-sintetico-privado';
+  const received = [];
+  let ready = false;
+  let beforeRestart, afterRestart;
+  const endpoint = createServer((request, response) => {
+    response.writeHead(ready ? 204 : 503);
+    response.end(ready ? undefined : privateBody);
+  });
+
+  function launch(port) {
+    const command = fileURLToPath(new URL('../deploy/postgres-health-observer.mjs', import.meta.url));
+    const child = spawn(process.execPath, [command], {
+      env: { ...process.env, CRM_PREVIEW_PORT: String(port), CRM_HEALTH_JOURNAL_DIRECTORY: directory },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const ended = once(child, 'close');
+    const lines = createInterface({ input: child.stdout });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    lines.on('line', line => received.push(line));
+    return { child, ended, lines, get stderr() { return stderr; } };
+  }
+
+  async function next(process, expected) {
+    const signal = AbortSignal.timeout(12_000);
+    const line = await Promise.race([
+      once(process.lines, 'line', { signal }).then(([entry]) => entry),
+      process.ended.then(([status, cause]) => {
+        throw new Error(`Observador saiu antes de ${expected}: ${status ?? cause}.`);
+      })
+    ]);
+    const event = JSON.parse(line);
+    assert.equal(event.event, expected);
+    return event;
+  }
+
+  async function stop(process, signal) {
+    if (!process) return;
+    process.child.kill(signal);
+    const deadline = AbortSignal.timeout(4000);
+    try {
+      return await Promise.race([
+        process.ended,
+        once(deadline, 'abort').then(() => { throw new Error('O observador excedeu o prazo de parada.'); })
+      ]);
+    } finally {
+      if (process.child.exitCode === null && process.child.signalCode === null) process.child.kill('SIGKILL');
+    }
+  }
+
+  try {
+    endpoint.listen(0, '127.0.0.1');
+    await once(endpoint, 'listening', { signal: AbortSignal.timeout(3000) });
+    const { port } = endpoint.address();
+    const file = join(directory, `postgres-observer-${port}`, 'events.jsonl');
+    beforeRestart = launch(port);
+    const failure = await next(beforeRestart, 'postgres_unready');
+    assert.equal(failure.reason, 'unready');
+    const { active } = JSON.parse((await readFile(file, 'utf8')).trim());
+    assert.equal(active.incident, failure.incident);
+    assert.deepEqual(await stop(beforeRestart, 'SIGKILL'), [null, 'SIGKILL']);
+
+    ready = true;
+    afterRestart = launch(port);
+    const recovery = await next(afterRestart, 'postgres_recovered');
+    assert.equal(recovery.incident, failure.incident);
+    assert.equal(recovery.observedDurationMs, Date.parse(recovery.observedAt) - active.firstFailure);
+    assert.deepEqual(await stop(afterRestart, 'SIGTERM'), [0, null]);
+    assert.equal(beforeRestart.stderr + afterRestart.stderr, '');
+    const journal = await readFile(file, 'utf8');
+    const entries = journal.trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(received.map(line => JSON.parse(line)), [failure, recovery]);
+    assert.deepEqual(entries.map(entry => entry.event), [failure, recovery]);
+    assert.equal(entries[1].active, null);
+    assert.equal((await stat(file)).mode & 0o077, 0);
+    assert.ok(!journal.includes(privateBody) && received.every(line => !line.includes(privateBody)));
+  } finally {
+    try {
+      await Promise.all([stop(beforeRestart, 'SIGKILL'), stop(afterRestart, 'SIGKILL')]);
+    } finally {
+      try {
+        if (endpoint.listening) {
+          const closed = once(endpoint, 'close');
+          endpoint.close();
+          await closed;
+        }
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
   }
 });

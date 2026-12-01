@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 257
-  completed_plans: 255
+  total_plans: 261
+  completed_plans: 258
   percent: 99
 ---
 
@@ -18,11 +18,11 @@ progress:
 ## Current Position
 
 Phase: 7 of 8 (Operação e recuperação)
-Plan: 07-38 · carga, recursos e resposta a falha
+Plan: 07-42 · aceite operacional e de privacidade
 
-Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-40, 06-01 a 06-29, 07-01 a 07-38 e 08-01 a 08-14 têm verificação registrada. A Fase 5 reúne a evidência técnica no relatório 05-VERIFICATION. As aprovações de Produto e Design estão pendentes. O avanço técnico à Fase 7 foi autorizado. As evidências e os aceites operacionais estão na matriz 07-VERIFICATION. O aceite externo permanece pendente com os responsáveis do [plano 06-30](phases/06-provedores/06-30-PLAN.md).
+Status: Quatro das oito fases foram aceitas em homologação sintética. A porcentagem acima acompanha os planos escritos. Os recortes 05-01 a 05-40, 06-01 a 06-29, 07-01 a 07-41 e 08-01 a 08-14 têm verificação registrada. A Fase 5 reúne a evidência técnica no relatório 05-VERIFICATION. As aprovações de Produto e Design estão pendentes. O avanço técnico à Fase 7 foi autorizado. As evidências e os aceites operacionais estão na matriz 07-VERIFICATION. O aceite externo permanece pendente com os responsáveis do [plano 06-30](phases/06-provedores/06-30-PLAN.md).
 
-Last activity: 2026-12-01 — A Fase 7 mediu recursos e retomada da prontidão em Compose PostgreSQL 137. A VPS segue no esquema 136 aprovado. A revisão 422b529 passou o CI 46612312027. O aceite externo da Fase 6 aguarda o plano 06-30.
+Last activity: 2026-12-01 — A Fase 7 verificou recuperação cronometrada, alerta após reinício e exercício sintético de titular em PostgreSQL 137. O plano 07-42 registra o aceite pendente. A VPS segue no esquema 136 aprovado. A revisão 422b529 passou o CI 46612312027. O aceite externo da Fase 6 aguarda o plano 06-30.
 
 ## Próxima sessão
 

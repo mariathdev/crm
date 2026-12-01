@@ -3424,6 +3424,58 @@
       "priority": 265,
       "passes": true,
       "notes": "Plano 07-38. PostgreSQL 18.7 esquema 137, duas empresas, 21 amostras e 8,3 s no exercício controlado."
+    },
+    {
+      "id": "OPS-42",
+      "title": "Cronometrar recuperação física e lógica do PostgreSQL",
+      "description": "Conferir restauro, objetos, autenticação e conciliação em ambiente descartável.",
+      "acceptanceCriteria": [
+        "Conferir WAL e repositório cifrado, recusando credencial incorreta.",
+        "Abrir a cópia lógica e a extração seletiva pelo ensaio integrado.",
+        "Registrar cronômetros do cenário sintético."
+      ],
+      "priority": 266,
+      "passes": true,
+      "notes": "Plano 07-39. pgBackRest, caso HTTP, WebAuthn importado e 14 verificações de filas passaram."
+    },
+    {
+      "id": "OPS-43",
+      "title": "Receber alertas correlacionados após reiniciar o observador",
+      "description": "Exercitar a saída sanitarizada e o diário Linux com um coletor local.",
+      "acceptanceCriteria": [
+        "Conferir recebimento da queda e recuperação associadas.",
+        "Medir desde o instante anterior ao reinício.",
+        "Confirmar a ausência de conteúdo nas saídas."
+      ],
+      "priority": 267,
+      "passes": true,
+      "notes": "Plano 07-40. Quatro testes Linux e revisão independente."
+    },
+    {
+      "id": "OPS-44",
+      "title": "Exercitar oposição e exportação de titular sintético",
+      "description": "Conferir os vínculos autorizados e remover uma cópia temporária controlada.",
+      "acceptanceCriteria": [
+        "Conferir tarefa e reunião no pacote de uma ficha.",
+        "Recusar consulta por outra empresa e preservar a oposição.",
+        "Remover o JSON temporário ao terminar."
+      ],
+      "priority": 268,
+      "passes": true,
+      "notes": "Plano 07-41. Prévia descartável PostgreSQL 137 e duas empresas."
+    },
+    {
+      "id": "OPS-45",
+      "title": "Obter aceite operacional e de privacidade",
+      "description": "Executar o exercício no ambiente aprovado com metas, responsáveis e política de dados acordados.",
+      "acceptanceCriteria": [
+        "Repetir a carga contratada e medir RTO e RPO.",
+        "Confirmar plantão, alertas e recuperação privilegiada com dupla aprovação.",
+        "Executar descarte por categoria e fornecedor conforme política aprovada."
+      ],
+      "priority": 269,
+      "passes": false,
+      "notes": "Plano 07-42. Depende de volumes, metas, plantão, custódia, política de descarte e aceites."
     }
   ]
 }
