@@ -536,3 +536,12 @@ dialog::backdrop { background: #0c173869; backdrop-filter: blur(4px); }
 
 /* "+" indica criar algo; o botão de canal abre o status da conexão. */
 #channel-cta:before { content: none; }
+
+/* Entrada mais limpa: a marca aparece uma vez por tela e o painel conta uma ideia só. */
+.story-kicker, .journey-art, .story-footer, .access-copyright, .form-kicker { display: none; }
+@media(min-width:761px) {
+  .access-story { display: flex; flex-direction: column; justify-content: flex-start; }
+  .access-story .story-content { margin: auto 0; }
+}
+.access-card { min-height: 0; }
+@media(min-width:761px) { .access-logo { display: none; } }

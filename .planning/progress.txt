@@ -1501,3 +1501,5 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Pendências: REVISÃO INDEPENDENTE do contrato /connected (AGENTS.md exige); LCP celular 3,8 s (app.css 60 KB bloqueante + 17 módulos JS); carregamento por tela; CLS residual do menu; revisão de auth/serviços/fluxos/cache.
 
 2026-12-02 · Documentação: removidas as âncoras de linha (#L..) de ARCHITECTURE, REQUIREMENTS e SECURITY (ficaram erradas após o refactor); todos os links de arquivo existem. Login Lighthouse 100/100/100/100 (desktop e celular). Tentativa de reduzir o LCP móvel (3,8 s) evitando reescrever o h1 não teve efeito e foi revertida.
+
+2026-12-02 · Tela de entrada simplificada (web/brand-system.css): removidos kicker, trilha de ícones, rodapés e logo duplicado no desktop; mantidos título, subtítulo, formulário e aviso de proteção. Conferido em desktop e celular.
