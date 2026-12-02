@@ -521,3 +521,8 @@ dialog::backdrop { background: #0c173869; backdrop-filter: blur(4px); }
 .dash-filters .dash-field > :is(span, label):first-child { white-space: nowrap; }
 .dash-filter-apply { flex: 0 0 auto; min-height: 40px; }
 @media(max-width:600px) { .dash-filter-apply { flex: 1 1 100%; } }
+
+/* Filtros da caixa de entrada e ações do funil: texto inteiro, sem quebra de rótulos curtos. */
+.filters select { min-width: 190px; text-overflow: ellipsis; }
+.pipeline-context button { white-space: nowrap; }
+@media(max-width:720px) { .filters select { min-width: 0; } }

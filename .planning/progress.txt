@@ -1490,3 +1490,5 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Limitações: Lighthouse e verificador PostgreSQL não repetidos após esta fatia; 409 no console da entrada do app não reproduzido isoladamente.
 - Pendências: 401 em /api/auth/connected (revisão independente), JS por tela no celular, revisão independente de auth/serviços/fluxos/cache.
 - Próxima ação: rodar Lighthouse (login e app, desktop e celular) e python tests/smoke/postgres-context.py; depois carregamento por tela.
+
+2026-12-02 · UX/UI fatia 3: filtros da caixa de entrada sem truncamento e ações do funil em uma linha (web/brand-system.css). assets-delivery 8/8; capturas desktop conferidas.
