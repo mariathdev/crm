@@ -3515,6 +3515,19 @@
       "priority": 272,
       "passes": true,
       "notes": "Plano 08-18. Chromium 1440 e 390 px em PostgreSQL 18.7. Guarda e isolamento revisados e verificados."
+    },
+    {
+      "id": "REL-20",
+      "title": "Abrir diretamente a interface de login na VPS",
+      "description": "Publicar a configuração atual do gateway e conferir a autenticação pelo CRM.",
+      "acceptanceCriteria": [
+        "A rota pública abre o formulário HTTPS em desktop e celular.",
+        "As APIs privadas exigem sessão e o PostgreSQL preserva a prontidão e o esquema.",
+        "O contêiner do aplicativo permanece intacto e o procedimento de retorno está registrado."
+      ],
+      "priority": 273,
+      "passes": true,
+      "notes": "Plano 08-19. Gateway f2ce038, imagem 273418c, Chromium e sondas HTTP com PostgreSQL 137."
     }
   ]
 }

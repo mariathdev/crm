@@ -20,3 +20,5 @@ Para a avaliação, registrar revisão, imagem, ambiente, janela, pessoas autori
 ## Verificação posterior à publicação
 
 Na rota HTTPS publicada, o Chromium confirmou o formulário de login, o percurso por teclado, o favicon e a ausência de rolagem horizontal a 390 e 1440 px. O acesso anônimo e a API de sessão sem login no CRM devolveram 401 nos respectivos contextos. Os bytes de `login.js`, `auth-webauthn.js`, `brand-system.css` e do favicon coincidiram por SHA-256 com o Git de `273418c`. O HTML entregue pela borda inclui um script do Cloudflare da família `challenge-platform`. A revisão da rota pública deve considerar essa diferença em relação à origem. [Publicação](08-15-SUMMARY.md) · [CI da revisão](https://github.com/mariathdev/crm/actions/runs/46756823870)
+
+O ajuste de entrada posterior instalou o gateway f2ce038 com formulário direto, HTTPS e WebAuthn privilegiado. As provas acima do desafio de borda registram a publicação anterior. [Verificação atual da entrada](08-19-SUMMARY.md)
