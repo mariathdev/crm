@@ -1499,3 +1499,5 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: python tests/smoke/postgres-context.py saída 0 (inclui http-history); Lighthouse app desktop 98/100/100/100, celular 88/100/100/100; CLS desktop ~0,06 (restam saltos da coluna do menu no carregamento).
 - 409 no console: vem de /api/ai/providers, /api/ai/agents e /api/integration-oauth na prévia PostgreSQL ("Operação fora do ensaio de escrita"), limitação da prévia, não do front.
 - Pendências: REVISÃO INDEPENDENTE do contrato /connected (AGENTS.md exige); LCP celular 3,8 s (app.css 60 KB bloqueante + 17 módulos JS); carregamento por tela; CLS residual do menu; revisão de auth/serviços/fluxos/cache.
+
+2026-12-02 · Documentação: removidas as âncoras de linha (#L..) de ARCHITECTURE, REQUIREMENTS e SECURITY (ficaram erradas após o refactor); todos os links de arquivo existem. Login Lighthouse 100/100/100/100 (desktop e celular). Tentativa de reduzir o LCP móvel (3,8 s) evitando reescrever o h1 não teve efeito e foi revertida.
