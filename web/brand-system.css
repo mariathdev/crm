@@ -533,3 +533,6 @@ dialog::backdrop { background: #0c173869; backdrop-filter: blur(4px); }
 @media(min-width:1101px) { .workspace:not(:has(#pipeline-context)) > .intro { padding-bottom: 96px; } }
 /* A coluna do menu rola em vez de comprimir blocos, evitando saltos durante o carregamento. */
 .sidebar > * { flex-shrink: 0; }
+
+/* "+" indica criar algo; o botão de canal abre o status da conexão. */
+#channel-cta:before { content: none; }
