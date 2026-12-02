@@ -526,3 +526,10 @@ dialog::backdrop { background: #0c173869; backdrop-filter: blur(4px); }
 .filters select { min-width: 190px; text-overflow: ellipsis; }
 .pipeline-context button { white-space: nowrap; }
 @media(max-width:720px) { .filters select { min-width: 0; } }
+
+/* Reserva a altura do aviso de histórico para o conteúdo abaixo não saltar quando o texto chega. */
+#history-status:not([hidden]) { min-height: 38px; box-sizing: border-box; display: flex; align-items: center; }
+/* O seletor de funil é criado por script depois do cabeçalho: reserva o espaço dele no desktop. */
+@media(min-width:1101px) { .workspace:not(:has(#pipeline-context)) > .intro { padding-bottom: 96px; } }
+/* A coluna do menu rola em vez de comprimir blocos, evitando saltos durante o carregamento. */
+.sidebar > * { flex-shrink: 0; }
