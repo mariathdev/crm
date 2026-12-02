@@ -1492,3 +1492,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Próxima ação: rodar Lighthouse (login e app, desktop e celular) e python tests/smoke/postgres-context.py; depois carregamento por tela.
 
 2026-12-02 · UX/UI fatia 3: filtros da caixa de entrada sem truncamento e ações do funil em uma linha (web/brand-system.css). assets-delivery 8/8; capturas desktop conferidas.
+
+2026-12-02 · UX/UI fatia 4 e contrato /api/auth/connected
+- Decisões: no PostgreSQL, GET /api/auth/connected sem cookie de sessão válido em formato responde 200 {currentUserId:null,accounts:[]}, igual ao modo legado (rotas-retrato "anon"); sessão revogada continua 401 (teste http-history linha ~756). Motivo: elimina o 401 no console da tela de entrada (Best Practices 96→100).
+- Arquivos: src/db/demo/postgres-auth.js; web/brand-system.css; web/index.html (aria-label→title em #workspace-menu e #channel-button para o nome acessível conter o texto visível).
+- Verificações: python tests/smoke/postgres-context.py saída 0 (inclui http-history); Lighthouse app desktop 98/100/100/100, celular 88/100/100/100; CLS desktop ~0,06 (restam saltos da coluna do menu no carregamento).
+- 409 no console: vem de /api/ai/providers, /api/ai/agents e /api/integration-oauth na prévia PostgreSQL ("Operação fora do ensaio de escrita"), limitação da prévia, não do front.
+- Pendências: REVISÃO INDEPENDENTE do contrato /connected (AGENTS.md exige); LCP celular 3,8 s (app.css 60 KB bloqueante + 17 módulos JS); carregamento por tela; CLS residual do menu; revisão de auth/serviços/fluxos/cache.

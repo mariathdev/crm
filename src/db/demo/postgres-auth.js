@@ -184,7 +184,10 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
           json(response, 202, await emailRecovery.request(data?.email, request));
         }
         else if (method === 'GET' && path === '/api/auth/me') json(response, 200, { user: (await requireContext(request)).user });
-        else if (method === 'GET' && path === '/api/auth/connected') {
+        else if (method === 'GET' && path === '/api/auth/connected' && !tokenHashFor(request)) {
+          // Sem cookie de sessão a tela de entrada recebe a lista vazia, igual ao modo legado. Sessão revogada continua 401.
+          json(response, 200, { currentUserId: null, accounts: [] });
+        } else if (method === 'GET' && path === '/api/auth/connected') {
           const { user, expiresAt, proof } = await requireContext(request);
           const mfaAvailable = Boolean(mfa && await mfa.hasProof(user.id, proof));
           await requireWorkspace(request, user.workspaceId);
