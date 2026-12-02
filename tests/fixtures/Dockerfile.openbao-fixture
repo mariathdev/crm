@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1.19
+FROM openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9 AS openbao
+FROM node:24.16.0-bookworm-slim@sha256:2c87ef9bd3c6a3bd4b472b4bec2ce9d16354b0c574f736c476489d09f560a203
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-audit --no-fund
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=openbao /usr/bin/bao /usr/local/bin/bao
+COPY src/leads/contacts.js ./src/leads/
+COPY src/db/core/postgres.js src/db/core/record-encryption.js src/db/core/transit-key-provider.js src/db/core/transit-key-catalog.js src/db/core/transport.js ./src/db/core/
+COPY src/db/contacts/identifiers.js src/db/contacts/messages.js ./src/db/contacts/
+COPY src/db/import/batches.js ./src/db/import/
+COPY src/db/campaigns/archive.js src/db/campaigns/archive-audience.js src/db/campaigns/archive-transit.js ./src/db/campaigns/
+COPY tests/smoke/openbao-key-check.mjs ./tests/smoke/
+USER node
+CMD ["node", "tests/smoke/openbao-key-check.mjs"]

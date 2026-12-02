@@ -1,0 +1,17 @@
+# Usar em conjunto com compose.yaml somente no projeto descartável do teste.
+services:
+  openbao-key-check:
+    profiles: [test-postgres]
+    build:
+      context: .
+      dockerfile: tests/fixtures/Dockerfile.openbao-fixture
+    depends_on:
+      postgres-fixture:
+        condition: service_healthy
+    networks: [postgres-fixture]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777

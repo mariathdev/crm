@@ -1,0 +1,4651 @@
+{
+ "log": [
+  [
+   "status.inicial",
+   {
+    "initialized": false,
+    "setupRequired": true
+   }
+  ],
+  [
+   "bootstrapUrl.consumido",
+   null
+  ],
+  [
+   "readSession.sem-cookie",
+   null
+  ],
+  [
+   "setup.token-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Confira o e-mail definido para esta instalação e o link de primeiro acesso. Se precisar de um novo link, reinicie o servidor.",
+     "status": 403,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "setup.email-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Confira o e-mail definido para esta instalação e o link de primeiro acesso. Se precisar de um novo link, reinicie o servidor.",
+     "status": 403,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "setup.senha-curta",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha uma senha de 12 a 256 caracteres.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "setup.ok",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=0ZLIMl4sHkke-ZLrLb1oLqyrH5MLeGHmouvMzTUpDwk; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=0ZLIMl4sHkke-ZLrLb1oLqyrH5MLeGHmouvMzTUpDwk; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=0ZeYxZ7U3-qa9hu-YVWVFZaaVP9Psd5dTnS97Ny8ro8; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "setup.repetido",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "O primeiro acesso já foi concluído. Entre com seu e-mail e senha.",
+     "status": 409,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "status.pronto",
+   {
+    "initialized": true,
+    "setupRequired": false
+   }
+  ],
+  [
+   "readSession.dono",
+   {
+    "id": "owner",
+    "email": "dono@example.test",
+    "name": "Administrador",
+    "role": "owner",
+    "workspaceId": "default",
+    "workspaceRole": "admin",
+    "jobRole": "administrador",
+    "permissions": [
+     "inbox.view",
+     "inbox.reply",
+     "inbox.assign",
+     "leads.view",
+     "leads.view_all",
+     "leads.view_unassigned",
+     "leads.create",
+     "leads.edit",
+     "pipeline.manage",
+     "tags.manage",
+     "quickReplies.manage",
+     "automations.view",
+     "automations.manage",
+     "campaigns.view",
+     "campaigns.manage",
+     "ai.view",
+     "ai.manage",
+     "integrations.view",
+     "integrations.manage",
+     "channels.view",
+     "channels.manage",
+     "dashboard.view",
+     "dashboard.view_team",
+     "dashboard.export",
+     "tracking.view",
+     "tracking.manage",
+     "ads.view",
+     "ads.manage",
+     "email.view",
+     "email.send",
+     "email.manage",
+     "calendar.view",
+     "calendar.manage",
+     "calendar.view_team",
+     "meetings.transcribe",
+     "tasks.view",
+     "tasks.create",
+     "tasks.manage",
+     "tasks.view_team",
+     "company.view",
+     "company.manage",
+     "team.view",
+     "team.manage",
+     "settings.view",
+     "settings.manage",
+     "audit.view"
+    ],
+    "permissionRevision": 1,
+    "workspace": {
+     "id": "default",
+     "name": "Minha empresa"
+    }
+   }
+  ],
+  [
+   "requireWorkspace.ok",
+   {
+    "id": "owner",
+    "email": "dono@example.test",
+    "name": "Administrador",
+    "role": "owner",
+    "workspaceId": "default",
+    "workspaceRole": "admin",
+    "jobRole": "administrador",
+    "permissions": [
+     "inbox.view",
+     "inbox.reply",
+     "inbox.assign",
+     "leads.view",
+     "leads.view_all",
+     "leads.view_unassigned",
+     "leads.create",
+     "leads.edit",
+     "pipeline.manage",
+     "tags.manage",
+     "quickReplies.manage",
+     "automations.view",
+     "automations.manage",
+     "campaigns.view",
+     "campaigns.manage",
+     "ai.view",
+     "ai.manage",
+     "integrations.view",
+     "integrations.manage",
+     "channels.view",
+     "channels.manage",
+     "dashboard.view",
+     "dashboard.view_team",
+     "dashboard.export",
+     "tracking.view",
+     "tracking.manage",
+     "ads.view",
+     "ads.manage",
+     "email.view",
+     "email.send",
+     "email.manage",
+     "calendar.view",
+     "calendar.manage",
+     "calendar.view_team",
+     "meetings.transcribe",
+     "tasks.view",
+     "tasks.create",
+     "tasks.manage",
+     "tasks.view_team",
+     "company.view",
+     "company.manage",
+     "team.view",
+     "team.manage",
+     "settings.view",
+     "settings.manage",
+     "audit.view"
+    ],
+    "permissionRevision": 1,
+    "workspace": {
+     "id": "default",
+     "name": "Minha empresa"
+    }
+   }
+  ],
+  [
+   "requireWorkspace.usuario-trocou",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "O usuário conectado mudou. Atualize o painel antes de continuar.",
+     "status": 409,
+     "code": "session_changed"
+    }
+   }
+  ],
+  [
+   "requireWorkspace.conta-trocou",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "A conta de trabalho mudou. Atualize o painel antes de continuar.",
+     "status": 409,
+     "code": "workspace_changed"
+    }
+   }
+  ],
+  [
+   "requirePermission.sem",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Seu acesso não permite esta ação nesta empresa.",
+     "status": 403,
+     "code": "permission_denied"
+    }
+   }
+  ],
+  [
+   "requireWorkspace.sem-sessao",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Entre na sua conta para continuar.",
+     "status": 401,
+     "code": "authentication_required"
+    }
+   }
+  ],
+  [
+   "sessionBinding",
+   [
+    false,
+    null
+   ]
+  ],
+  [
+   "login.falha.0",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "login.falha.1",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "login.falha.2",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "login.falha.3",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Muitas tentativas de acesso. Aguarde 15 minutos antes de tentar novamente.",
+     "status": 429,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "login.bloqueado",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Muitas tentativas de acesso. Aguarde 15 minutos antes de tentar novamente.",
+     "status": 429,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "login.outro-ip",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "login.tipo-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "login.email-inexistente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "login.ok-apos-janela",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=UASZQiF6s4fc2eqKwUA53_ivv0VZP8QTlPIIJAj95TI; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=UASZQiF6s4fc2eqKwUA53_ivv0VZP8QTlPIIJAj95TI; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=JjK5HuQJV-iZDEACS3YS5UvRftvlU9dB3uPk1cEPpB0; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "login.conta-ruim",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=UHOHTMc0ywe5RDdb9AGMIW_xIzNOlItcxBlO1SEfnOU; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=UHOHTMc0ywe5RDdb9AGMIW_xIzNOlItcxBlO1SEfnOU; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=WEa-NTZ2XZBKSp1uq6MOEzYhANVRYcXp520JvXRsFVo; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "connected",
+   {
+    "currentUserId": "owner",
+    "accounts": [
+     {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "workspaceId": "default",
+      "workspaceName": "Minha empresa",
+      "expiresAt": 1893471360000,
+      "active": true
+     }
+    ]
+   }
+  ],
+  [
+   "accounts",
+   {
+    "currentWorkspaceId": "default",
+    "workspaces": [
+     {
+      "id": "default",
+      "name": "Minha empresa",
+      "role": "admin",
+      "jobRole": "administrador",
+      "memberName": "Administrador",
+      "roleLabel": "Administrador"
+     }
+    ],
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    }
+   }
+  ],
+  [
+   "createWorkspace",
+   {
+    "workspace": {
+     "id": "00000000-0000-4000-8000-000000000001",
+     "name": "Filial Norte",
+     "createdAt": 1893456960000
+    },
+    "workspaces": [
+     {
+      "id": "default",
+      "name": "Minha empresa",
+      "role": "admin",
+      "jobRole": "administrador",
+      "memberName": "Administrador",
+      "roleLabel": "Administrador"
+     },
+     {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Filial Norte",
+      "role": "admin",
+      "jobRole": "administrador",
+      "memberName": "Administrador",
+      "roleLabel": "Administrador"
+     }
+    ],
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    }
+   }
+  ],
+  [
+   "createWorkspace.nome-vazio",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Nome da conta: use de 1 a 80 caracteres.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "listWorkspaces",
+   [
+    {
+     "id": "default",
+     "name": "Minha empresa",
+     "role": "admin",
+     "jobRole": "administrador",
+     "memberName": "Administrador",
+     "roleLabel": "Administrador"
+    },
+    {
+     "id": "00000000-0000-4000-8000-000000000001",
+     "name": "Filial Norte",
+     "role": "admin",
+     "jobRole": "administrador",
+     "memberName": "Administrador",
+     "roleLabel": "Administrador"
+    }
+   ]
+  ],
+  [
+   "getWorkspace",
+   [
+    {
+     "id": "default",
+     "name": "Minha empresa",
+     "createdAt": 1893456000000
+    },
+    null
+   ]
+  ],
+  [
+   "workspaceDirectory",
+   [
+    true,
+    "<dir>/workspaces/00000000-0000-4000-8000-000000000001"
+   ]
+  ],
+  [
+   "workspaceDirectory.erros",
+   [
+    "Conta de trabalho não encontrada."
+   ]
+  ],
+  [
+   "allWorkspaces",
+   [
+    {
+     "id": "default",
+     "name": "Minha empresa",
+     "createdAt": 1893456000000
+    },
+    {
+     "id": "00000000-0000-4000-8000-000000000001",
+     "name": "Filial Norte",
+     "createdAt": 1893456960000
+    }
+   ]
+  ],
+  [
+   "switchWorkspace.id-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha uma conta de trabalho válida.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "switchWorkspace.ok",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "00000000-0000-4000-8000-000000000001",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Filial Norte"
+     }
+    },
+    "cookie": "follow_leadz_session=vsYgdxMyPYvtySlB8I78XBokyDMoTP8ZBeA7om7wqAc; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=vsYgdxMyPYvtySlB8I78XBokyDMoTP8ZBeA7om7wqAc; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "switchWorkspace.sessao-antiga-invalida",
+   null
+  ],
+  [
+   "readSession.filial",
+   {
+    "id": "owner",
+    "email": "dono@example.test",
+    "name": "Administrador",
+    "role": "owner",
+    "workspaceId": "00000000-0000-4000-8000-000000000001",
+    "workspaceRole": "admin",
+    "jobRole": "administrador",
+    "permissions": [
+     "inbox.view",
+     "inbox.reply",
+     "inbox.assign",
+     "leads.view",
+     "leads.view_all",
+     "leads.view_unassigned",
+     "leads.create",
+     "leads.edit",
+     "pipeline.manage",
+     "tags.manage",
+     "quickReplies.manage",
+     "automations.view",
+     "automations.manage",
+     "campaigns.view",
+     "campaigns.manage",
+     "ai.view",
+     "ai.manage",
+     "integrations.view",
+     "integrations.manage",
+     "channels.view",
+     "channels.manage",
+     "dashboard.view",
+     "dashboard.view_team",
+     "dashboard.export",
+     "tracking.view",
+     "tracking.manage",
+     "ads.view",
+     "ads.manage",
+     "email.view",
+     "email.send",
+     "email.manage",
+     "calendar.view",
+     "calendar.manage",
+     "calendar.view_team",
+     "meetings.transcribe",
+     "tasks.view",
+     "tasks.create",
+     "tasks.manage",
+     "tasks.view_team",
+     "company.view",
+     "company.manage",
+     "team.view",
+     "team.manage",
+     "settings.view",
+     "settings.manage",
+     "audit.view"
+    ],
+    "permissionRevision": 1,
+    "workspace": {
+     "id": "00000000-0000-4000-8000-000000000001",
+     "name": "Filial Norte"
+    }
+   }
+  ],
+  [
+   "isMember",
+   [
+    true,
+    false
+   ]
+  ],
+  [
+   "isPlatformAdmin",
+   [
+    true,
+    false
+   ]
+  ],
+  [
+   "workspaceUser",
+   {
+    "id": "owner",
+    "email": "dono@example.test",
+    "name": "Administrador",
+    "role": "owner",
+    "workspaceId": "default",
+    "workspaceRole": "admin",
+    "jobRole": "administrador",
+    "permissions": [
+     "inbox.view",
+     "inbox.reply",
+     "inbox.assign",
+     "leads.view",
+     "leads.view_all",
+     "leads.view_unassigned",
+     "leads.create",
+     "leads.edit",
+     "pipeline.manage",
+     "tags.manage",
+     "quickReplies.manage",
+     "automations.view",
+     "automations.manage",
+     "campaigns.view",
+     "campaigns.manage",
+     "ai.view",
+     "ai.manage",
+     "integrations.view",
+     "integrations.manage",
+     "channels.view",
+     "channels.manage",
+     "dashboard.view",
+     "dashboard.view_team",
+     "dashboard.export",
+     "tracking.view",
+     "tracking.manage",
+     "ads.view",
+     "ads.manage",
+     "email.view",
+     "email.send",
+     "email.manage",
+     "calendar.view",
+     "calendar.manage",
+     "calendar.view_team",
+     "meetings.transcribe",
+     "tasks.view",
+     "tasks.create",
+     "tasks.manage",
+     "tasks.view_team",
+     "company.view",
+     "company.manage",
+     "team.view",
+     "team.manage",
+     "settings.view",
+     "settings.manage",
+     "audit.view"
+    ],
+    "permissionRevision": 1,
+    "workspace": {
+     "id": "default",
+     "name": "Minha empresa"
+    }
+   }
+  ],
+  [
+   "switchWorkspace.volta",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=kauEQGMCst50yVWvyTQ3m2LcsIo1cRbzOnS2yexo4Us; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=kauEQGMCst50yVWvyTQ3m2LcsIo1cRbzOnS2yexo4Us; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "convite.sem-permissoes",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe a função e selecione explicitamente as permissões do convite.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite.email-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe um e-mail válido.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite.funcao-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha uma função disponível.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite.permissao-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha apenas permissões disponíveis no catálogo.",
+     "status": 400,
+     "code": "invalid_permissions"
+    }
+   }
+  ],
+  [
+   "convite.url-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Configure uma URL pública válida para os convites.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite.ok",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "not_sent",
+     "lastSentAt": null,
+     "deliveryError": null
+    },
+    "token": "yatWjD-uwkLfEAsBUZkWKSq0yQkMfArplaoEI7p9m14",
+    "deliveryVersion": "3489baf1279ac936958d20676f91ddbe684e36dcfb040bcd6f279cecb8c82ee8",
+    "url": "https://crm.example.test/invite/default#token=yatWjD-uwkLfEAsBUZkWKSq0yQkMfArplaoEI7p9m14"
+   }
+  ],
+  [
+   "convite.duplicado",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Já existe um convite pendente para este e-mail. Reenvie ou cancele o convite existente.",
+     "status": 409,
+     "code": "invitation_pending"
+    }
+   }
+  ],
+  [
+   "convite.sem-sessao",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Entre na sua conta para continuar.",
+     "status": 401,
+     "code": "authentication_required"
+    }
+   }
+  ],
+  [
+   "invitations",
+   {
+    "invitations": [
+     {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Ana Souza",
+      "email": "ana@example.test",
+      "jobRole": "atendente",
+      "roleLabel": "Atendente",
+      "permissions": [
+       "inbox.view"
+      ],
+      "permissionLabels": [
+       "Visualizar conversas"
+      ],
+      "workspaceId": "default",
+      "workspaceName": "Minha empresa",
+      "expiresAt": 1893629760000,
+      "invitedByName": "Administrador",
+      "status": "pending",
+      "createdAt": 1893456960000,
+      "acceptedAt": null,
+      "invitedBy": "owner",
+      "deliveryStatus": "not_sent",
+      "lastSentAt": null,
+      "deliveryError": null
+     }
+    ]
+   }
+  ],
+  [
+   "delivery.estado-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Estado de entrega inválido.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "delivery.sem-versao",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe a versão da entrega do convite.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "delivery.desatualizada",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "not_sent",
+     "lastSentAt": null,
+     "deliveryError": null
+    },
+    "stale": true
+   }
+  ],
+  [
+   "delivery.falha",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "failed",
+     "lastSentAt": null,
+     "deliveryError": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   }
+  ],
+  [
+   "delivery.enviado",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "sent",
+     "lastSentAt": 1893456000005,
+     "deliveryError": null
+    }
+   }
+  ],
+  [
+   "delivery.convite-inexistente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Convite não encontrado.",
+     "status": 404,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite.reenvia",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "not_sent",
+     "lastSentAt": null,
+     "deliveryError": null
+    },
+    "token": "gbnhNAS5d5UrNKY9RrLRbk1vZWo7hLPYvDuYEb5GHeU",
+    "deliveryVersion": "be4406ddfd3d38a97db4c50ee7e1fb0eeea2d21ca3b677195d2c00975daf96e4",
+    "url": "https://crm.example.test/invite/default#token=gbnhNAS5d5UrNKY9RrLRbk1vZWo7hLPYvDuYEb5GHeU"
+   }
+  ],
+  [
+   "convite.reenvia.inexistente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Convite não encontrado nesta empresa.",
+     "status": 404,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "inspect.token-antigo",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite expirou, foi cancelado ou já foi utilizado. Peça um novo convite ao responsável.",
+     "status": 410,
+     "code": "invitation_unavailable"
+    }
+   }
+  ],
+  [
+   "inspect.sem-token",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite expirou, foi cancelado ou já foi utilizado. Peça um novo convite ao responsável.",
+     "status": 410,
+     "code": "invitation_unavailable"
+    }
+   }
+  ],
+  [
+   "inspect.ok",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000003",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador"
+    },
+    "existingUser": false,
+    "authenticatedAsRecipient": false
+   }
+  ],
+  [
+   "accept.senha-11",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha uma senha de 12 a 256 caracteres.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "accept.senha-12",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite expirou, foi cancelado ou já foi utilizado. Peça um novo convite ao responsável.",
+     "status": 410,
+     "code": "invitation_unavailable"
+    }
+   }
+  ],
+  [
+   "accept.senha-curta",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha uma senha de 12 a 256 caracteres.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "accept.nome-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Nome: use de 1 a 80 caracteres.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "accept.ok",
+   {
+    "user": {
+     "id": "00000000-0000-4000-8000-000000000004",
+     "email": "ana@example.test",
+     "name": "Ana Souza",
+     "role": "agent",
+     "workspaceId": "default",
+     "workspaceRole": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=5UrDzVsDJvC4GOoeMpPC76iQYoSGbEPdp9smZT81Pok; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=5UrDzVsDJvC4GOoeMpPC76iQYoSGbEPdp9smZT81Pok; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=_9sAItThJ7UA4KCpfHD3e9OPmYifZkaBZYMoz62-4Sg; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "accept.repetido",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite expirou, foi cancelado ou já foi utilizado. Peça um novo convite ao responsável.",
+     "status": 410,
+     "code": "invitation_unavailable"
+    }
+   }
+  ],
+  [
+   "convite.revoga.aceito",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite já foi aceito. Gerencie o acesso na equipe.",
+     "status": 409,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "ana.sessao",
+   {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "email": "ana@example.test",
+    "name": "Ana Souza",
+    "role": "agent",
+    "workspaceId": "default",
+    "workspaceRole": "agent",
+    "jobRole": "atendente",
+    "permissions": [
+     "inbox.view"
+    ],
+    "permissionRevision": 1,
+    "workspace": {
+     "id": "default",
+     "name": "Minha empresa"
+    }
+   }
+  ],
+  [
+   "ana.nao-gerencia-convites",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Seu acesso não permite esta ação nesta empresa.",
+     "status": 403,
+     "code": "permission_denied"
+    }
+   }
+  ],
+  [
+   "convite2.ok",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000005",
+     "name": "Caio",
+     "email": "caio@example.test",
+     "jobRole": "gerente",
+     "roleLabel": "Gerente",
+     "permissions": [
+      "inbox.view",
+      "team.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas",
+      "Visualizar equipe"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "not_sent",
+     "lastSentAt": null,
+     "deliveryError": null
+    },
+    "token": "8ndkUVYE0T65Qv60DjDopeqmjiEUMG-PtywkQKRPJD8",
+    "deliveryVersion": "95057a0512c6b48cd321ec12f3db9b983494fce84c46b2f0f86e5c18a3be8cb6"
+   }
+  ],
+  [
+   "convite2.revoga",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000005",
+     "name": "Caio",
+     "email": "caio@example.test",
+     "jobRole": "gerente",
+     "roleLabel": "Gerente",
+     "permissions": [
+      "inbox.view",
+      "team.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas",
+      "Visualizar equipe"
+     ],
+     "workspaceId": "default",
+     "workspaceName": "Minha empresa",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "revoked",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "not_sent",
+     "lastSentAt": null,
+     "deliveryError": null
+    }
+   }
+  ],
+  [
+   "convite2.revoga.inexistente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Convite não encontrado nesta empresa.",
+     "status": 404,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite2.reenvia.revogado",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite já foi utilizado ou cancelado.",
+     "status": 409,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "convite3.ok",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000006",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "00000000-0000-4000-8000-000000000001",
+     "workspaceName": "Filial Norte",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador",
+     "status": "pending",
+     "createdAt": 1893456960000,
+     "acceptedAt": null,
+     "invitedBy": "owner",
+     "deliveryStatus": "not_sent",
+     "lastSentAt": null,
+     "deliveryError": null
+    },
+    "token": "FI1RfQmDsAztzAp3fS7rM5nwLtWRPeZ8C73OQa6cw_8",
+    "deliveryVersion": "6debe875c0d353bc88e1d3e49d0f3ada39b069d5946f3839f0267d414cd01cc7"
+   }
+  ],
+  [
+   "accept.existente.sem-senha",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe a senha atual da sua conta para aceitar o convite.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "inspect.existente",
+   {
+    "invitation": {
+     "id": "00000000-0000-4000-8000-000000000006",
+     "name": "Ana Souza",
+     "email": "ana@example.test",
+     "jobRole": "atendente",
+     "roleLabel": "Atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionLabels": [
+      "Visualizar conversas"
+     ],
+     "workspaceId": "00000000-0000-4000-8000-000000000001",
+     "workspaceName": "Filial Norte",
+     "expiresAt": 1893629760000,
+     "invitedByName": "Administrador"
+    },
+    "existingUser": true,
+    "authenticatedAsRecipient": false
+   }
+  ],
+  [
+   "accept.existente.ok",
+   {
+    "user": {
+     "id": "00000000-0000-4000-8000-000000000004",
+     "email": "ana@example.test",
+     "name": "Ana Souza",
+     "role": "agent",
+     "workspaceId": "00000000-0000-4000-8000-000000000001",
+     "workspaceRole": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Filial Norte"
+     }
+    },
+    "cookie": "follow_leadz_session=4lsdB0MBsVpxFpwTBEeofGbTv0LAoz9l5DeQUFFgN9Q; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=4lsdB0MBsVpxFpwTBEeofGbTv0LAoz9l5DeQUFFgN9Q; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=zvgQk9_JLRIdWRBwdfma_6ndzgKAN4ZihE2EJdwBcNg; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "team",
+   [
+    {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "active": true,
+     "workspaceId": "default",
+     "protectedOwner": true
+    },
+    {
+     "id": "00000000-0000-4000-8000-000000000004",
+     "email": "ana@example.test",
+     "name": "Ana Souza",
+     "role": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionRevision": 1,
+     "active": true,
+     "workspaceId": "default",
+     "protectedOwner": false
+    }
+   ]
+  ],
+  [
+   "updateTeamMember.renomeia",
+   {
+    "member": {
+     "id": "00000000-0000-4000-8000-000000000004",
+     "email": "ana@example.test",
+     "name": "Ana S.",
+     "role": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view"
+     ],
+     "permissionRevision": 2,
+     "active": true,
+     "workspaceId": "default",
+     "protectedOwner": false
+    }
+   }
+  ],
+  [
+   "updateTeamMember.permissoes",
+   {
+    "member": {
+     "id": "00000000-0000-4000-8000-000000000004",
+     "email": "ana@example.test",
+     "name": "Ana S.",
+     "role": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view",
+      "team.view"
+     ],
+     "permissionRevision": 3,
+     "active": true,
+     "workspaceId": "default",
+     "protectedOwner": false
+    }
+   }
+  ],
+  [
+   "updateTeamMember.campo-extra",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Altere apenas nome, função, permissões ou acesso nesta conta.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.ativo-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe se o acesso está ativo.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.inexistente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este usuário não participa desta conta.",
+     "status": 404,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.dono-protegido",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "O acesso do responsável pela empresa é protegido.",
+     "status": 409,
+     "code": "protected_owner"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.ultimo-gestor",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "O acesso do responsável pela empresa é protegido.",
+     "status": 409,
+     "code": "protected_owner"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.sem-permissao",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Seu acesso não permite esta ação nesta empresa.",
+     "status": 403,
+     "code": "permission_denied"
+    }
+   }
+  ],
+  [
+   "createTeamMember.senha-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha uma senha de 12 a 256 caracteres.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "createTeamMember.ok",
+   {
+    "member": {
+     "id": "00000000-0000-4000-8000-000000000007",
+     "email": "davi@example.test",
+     "name": "Davi",
+     "role": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "leads.view",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "channels.view",
+      "email.view",
+      "email.send",
+      "calendar.view",
+      "calendar.manage",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "company.view"
+     ],
+     "permissionRevision": 1,
+     "active": true,
+     "workspaceId": "default",
+     "protectedOwner": false
+    },
+    "existingUser": false
+   }
+  ],
+  [
+   "createTeamMember.existente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este usuário já participa desta conta.",
+     "status": 409,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "createTeamMember.identidade-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe nome e e-mail válidos.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.desativa",
+   {
+    "member": {
+     "id": "00000000-0000-4000-8000-000000000007",
+     "email": "davi@example.test",
+     "name": "Davi",
+     "role": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "leads.view",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "channels.view",
+      "email.view",
+      "email.send",
+      "calendar.view",
+      "calendar.manage",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "company.view"
+     ],
+     "permissionRevision": 2,
+     "active": false,
+     "workspaceId": "default",
+     "protectedOwner": false
+    }
+   }
+  ],
+  [
+   "login.desativado",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este usuário não possui acesso a uma conta de trabalho ativa.",
+     "status": 403,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "updateTeamMember.reativa",
+   {
+    "member": {
+     "id": "00000000-0000-4000-8000-000000000007",
+     "email": "davi@example.test",
+     "name": "Davi",
+     "role": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "leads.view",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "channels.view",
+      "email.view",
+      "email.send",
+      "calendar.view",
+      "calendar.manage",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "company.view"
+     ],
+     "permissionRevision": 3,
+     "active": true,
+     "workspaceId": "default",
+     "protectedOwner": false
+    }
+   }
+  ],
+  [
+   "login.davi",
+   {
+    "user": {
+     "id": "00000000-0000-4000-8000-000000000007",
+     "email": "davi@example.test",
+     "name": "Davi",
+     "role": "agent",
+     "workspaceId": "default",
+     "workspaceRole": "agent",
+     "jobRole": "atendente",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "leads.view",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "channels.view",
+      "email.view",
+      "email.send",
+      "calendar.view",
+      "calendar.manage",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "company.view"
+     ],
+     "permissionRevision": 3,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=tLI-WEZz6iGtthrc_D6c0N7f-6XY5V3ieTqXqIGU9Ys; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=tLI-WEZz6iGtthrc_D6c0N7f-6XY5V3ieTqXqIGU9Ys; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=DaNa4BANdPhCg8bm7bQBqmrWJOizo0LhU-ee3wV26zw; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "connect.dono",
+   {
+    "connected": true,
+    "currentUserId": "00000000-0000-4000-8000-000000000007",
+    "accounts": [
+     {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "email": "davi@example.test",
+      "name": "Davi",
+      "workspaceId": "default",
+      "workspaceName": "Minha empresa",
+      "expiresAt": 1893471360000,
+      "active": true
+     },
+     {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "workspaceId": "default",
+      "workspaceName": "Minha empresa",
+      "expiresAt": 1893471360000,
+      "active": false
+     }
+    ],
+    "cookies": [
+     "follow_leadz_bundle=DaNa4BANdPhCg8bm7bQBqmrWJOizo0LhU-ee3wV26zw; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "connect.senha-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "connected.davi",
+   {
+    "currentUserId": "00000000-0000-4000-8000-000000000007",
+    "accounts": [
+     {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "email": "davi@example.test",
+      "name": "Davi",
+      "workspaceId": "default",
+      "workspaceName": "Minha empresa",
+      "expiresAt": 1893471360000,
+      "active": true
+     },
+     {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "workspaceId": "default",
+      "workspaceName": "Minha empresa",
+      "expiresAt": 1893471360000,
+      "active": false
+     }
+    ]
+   }
+  ],
+  [
+   "switchIdentity.id-ruim",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Escolha um usuário conectado válido.",
+     "status": 400,
+     "code": "auth_error"
+    }
+   }
+  ],
+  [
+   "switchIdentity.sem-bundle",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Entre novamente para conectar este usuário.",
+     "status": 401,
+     "code": "authentication_required"
+    }
+   }
+  ],
+  [
+   "switchIdentity.desconhecida",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Administrador",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 1,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=FM6C_TuyddOSYJBuptSDkSARi86s-F1Y0JjfPkv38Dg; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=FM6C_TuyddOSYJBuptSDkSARi86s-F1Y0JjfPkv38Dg; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=DaNa4BANdPhCg8bm7bQBqmrWJOizo0LhU-ee3wV26zw; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "rota.GET /api/permissions",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "catalog": [
+      {
+       "id": "inbox.view",
+       "label": "Visualizar conversas",
+       "description": "Consultar conversas e seu histórico.",
+       "group": "attendance"
+      },
+      {
+       "id": "inbox.reply",
+       "label": "Responder conversas",
+       "description": "Enviar mensagens e anexos aos leads.",
+       "group": "attendance"
+      },
+      {
+       "id": "inbox.assign",
+       "label": "Distribuir atendimentos",
+       "description": "Atribuir conversas a outros atendentes.",
+       "group": "attendance"
+      },
+      {
+       "id": "leads.view",
+       "label": "Visualizar leads atribuídos",
+       "description": "Consultar os próprios leads, dados e etapas do funil.",
+       "group": "attendance"
+      },
+      {
+       "id": "leads.view_all",
+       "label": "Visualizar todos os leads da empresa",
+       "description": "Consultar também leads atribuídos a outros usuários.",
+       "group": "attendance"
+      },
+      {
+       "id": "leads.view_unassigned",
+       "label": "Visualizar leads sem responsável",
+       "description": "Consultar também leads ainda não atribuídos a um atendente.",
+       "group": "attendance"
+      },
+      {
+       "id": "leads.create",
+       "label": "Criar leads",
+       "description": "Cadastrar novos leads nesta empresa.",
+       "group": "attendance"
+      },
+      {
+       "id": "leads.edit",
+       "label": "Editar leads e etapas",
+       "description": "Alterar dados e movimentar leads no funil.",
+       "group": "attendance"
+      },
+      {
+       "id": "pipeline.manage",
+       "label": "Configurar o funil",
+       "description": "Criar, renomear e organizar etapas do funil.",
+       "group": "attendance"
+      },
+      {
+       "id": "tags.manage",
+       "label": "Gerenciar etiquetas",
+       "description": "Criar e alterar etiquetas dos leads.",
+       "group": "attendance"
+      },
+      {
+       "id": "quickReplies.manage",
+       "label": "Gerenciar respostas salvas",
+       "description": "Criar e editar mensagens compartilhadas.",
+       "group": "attendance"
+      },
+      {
+       "id": "automations.view",
+       "label": "Visualizar automações",
+       "description": "Consultar fluxos e suas configurações.",
+       "group": "automation"
+      },
+      {
+       "id": "automations.manage",
+       "label": "Gerenciar automações",
+       "description": "Criar, alterar, publicar e executar fluxos.",
+       "group": "automation"
+      },
+      {
+       "id": "campaigns.view",
+       "label": "Visualizar campanhas",
+       "description": "Consultar campanhas e seus resultados.",
+       "group": "automation"
+      },
+      {
+       "id": "campaigns.manage",
+       "label": "Gerenciar campanhas",
+       "description": "Criar, enviar e interromper campanhas.",
+       "group": "automation"
+      },
+      {
+       "id": "ai.view",
+       "label": "Visualizar agentes de IA",
+       "description": "Consultar agentes, modelos e conhecimentos.",
+       "group": "automation"
+      },
+      {
+       "id": "ai.manage",
+       "label": "Gerenciar agentes de IA",
+       "description": "Editar agentes, conhecimentos e credenciais de IA.",
+       "group": "automation"
+      },
+      {
+       "id": "integrations.view",
+       "label": "Visualizar integrações",
+       "description": "Consultar integrações e webhooks.",
+       "group": "connections"
+      },
+      {
+       "id": "integrations.manage",
+       "label": "Gerenciar integrações",
+       "description": "Configurar ferramentas, credenciais e webhooks.",
+       "group": "connections"
+      },
+      {
+       "id": "channels.view",
+       "label": "Visualizar números de WhatsApp",
+       "description": "Consultar os canais conectados da empresa.",
+       "group": "connections"
+      },
+      {
+       "id": "channels.manage",
+       "label": "Gerenciar números de WhatsApp",
+       "description": "Conectar, desconectar e configurar números.",
+       "group": "connections"
+      },
+      {
+       "id": "dashboard.view",
+       "label": "Visualizar dashboards pessoais",
+       "description": "Acompanhar os indicadores dos seus atendimentos.",
+       "group": "analytics"
+      },
+      {
+       "id": "dashboard.view_team",
+       "label": "Visualizar indicadores da equipe",
+       "description": "Acompanhar métricas de outros atendentes e da empresa.",
+       "group": "analytics"
+      },
+      {
+       "id": "dashboard.export",
+       "label": "Exportar indicadores",
+       "description": "Baixar relatórios e dados dos dashboards.",
+       "group": "analytics"
+      },
+      {
+       "id": "tracking.view",
+       "label": "Visualizar atribuição de tráfego",
+       "description": "Consultar origens, UTMs e configuração de captura.",
+       "group": "analytics"
+      },
+      {
+       "id": "tracking.manage",
+       "label": "Gerenciar captura de leads",
+       "description": "Configurar e renovar integrações de atribuição.",
+       "group": "analytics"
+      },
+      {
+       "id": "ads.view",
+       "label": "Visualizar conversões de tráfego",
+       "description": "Consultar os envios de vendas dos leads acessíveis às plataformas de anúncios.",
+       "group": "analytics"
+      },
+      {
+       "id": "ads.manage",
+       "label": "Gerenciar conversões de tráfego",
+       "description": "Configurar contas de anúncios, regras e reenvios com a permissão adicional de gerenciar integrações.",
+       "group": "analytics"
+      },
+      {
+       "id": "email.view",
+       "label": "Visualizar e-mails",
+       "description": "Consultar e-mails das contas liberadas e dos leads acessíveis.",
+       "group": "productivity"
+      },
+      {
+       "id": "email.send",
+       "label": "Enviar e-mails",
+       "description": "Enviar mensagens aos leads pelas contas de e-mail liberadas.",
+       "group": "productivity"
+      },
+      {
+       "id": "email.manage",
+       "label": "Gerenciar contas de e-mail",
+       "description": "Configurar contas de e-mail com a permissão adicional de gerenciar integrações.",
+       "group": "productivity"
+      },
+      {
+       "id": "calendar.view",
+       "label": "Visualizar agendas",
+       "description": "Consultar as próprias agendas e agendas compartilhadas.",
+       "group": "productivity"
+      },
+      {
+       "id": "calendar.manage",
+       "label": "Gerenciar agendas e reuniões",
+       "description": "Criar reuniões e editar agendas liberadas. Conectores exigem gerenciar integrações.",
+       "group": "productivity"
+      },
+      {
+       "id": "calendar.view_team",
+       "label": "Visualizar agendas da equipe",
+       "description": "Consultar agendas da equipe, respeitando o acesso aos leads vinculados.",
+       "group": "productivity"
+      },
+      {
+       "id": "meetings.transcribe",
+       "label": "Transcrever reuniões",
+       "description": "Capturar ou enviar áudio para transcrever usando o provedor configurado.",
+       "group": "productivity"
+      },
+      {
+       "id": "tasks.view",
+       "label": "Visualizar tarefas",
+       "description": "Consultar tarefas próprias e vinculadas aos leads acessíveis.",
+       "group": "productivity"
+      },
+      {
+       "id": "tasks.create",
+       "label": "Criar e concluir tarefas próprias",
+       "description": "Criar tarefas para si e atualizar o andamento das próprias tarefas.",
+       "group": "productivity"
+      },
+      {
+       "id": "tasks.manage",
+       "label": "Gerenciar tarefas da equipe",
+       "description": "Distribuir, editar e acompanhar tarefas liberadas da equipe.",
+       "group": "productivity"
+      },
+      {
+       "id": "tasks.view_team",
+       "label": "Visualizar tarefas da equipe",
+       "description": "Consultar tarefas de toda a equipe, respeitando a visibilidade dos leads.",
+       "group": "productivity"
+      },
+      {
+       "id": "company.view",
+       "label": "Visualizar inteligência da empresa",
+       "description": "Consultar informações, materiais e orientações aprovadas da empresa.",
+       "group": "productivity"
+      },
+      {
+       "id": "company.manage",
+       "label": "Editar inteligência da empresa",
+       "description": "Atualizar perfil, logo, serviços, objetivos e materiais da empresa.",
+       "group": "productivity"
+      },
+      {
+       "id": "team.view",
+       "label": "Visualizar equipe",
+       "description": "Consultar os usuários e acessos desta empresa.",
+       "group": "administration"
+      },
+      {
+       "id": "team.manage",
+       "label": "Gerenciar equipe e permissões",
+       "description": "Convidar usuários e alterar os acessos que você pode conceder.",
+       "group": "administration"
+      },
+      {
+       "id": "settings.view",
+       "label": "Visualizar configurações",
+       "description": "Consultar as configurações operacionais da empresa.",
+       "group": "administration"
+      },
+      {
+       "id": "settings.manage",
+       "label": "Gerenciar configurações",
+       "description": "Alterar configurações operacionais da empresa.",
+       "group": "administration"
+      },
+      {
+       "id": "audit.view",
+       "label": "Visualizar registros de atividade",
+       "description": "Consultar registros de operações e eventos.",
+       "group": "administration"
+      }
+     ],
+     "groups": [
+      {
+       "id": "attendance",
+       "label": "Atendimento e leads"
+      },
+      {
+       "id": "automation",
+       "label": "Automações e inteligência artificial"
+      },
+      {
+       "id": "connections",
+       "label": "Conexões e integrações"
+      },
+      {
+       "id": "analytics",
+       "label": "Dashboards e atribuição"
+      },
+      {
+       "id": "productivity",
+       "label": "E-mail, agenda e produtividade"
+      },
+      {
+       "id": "administration",
+       "label": "Equipe e administração"
+      }
+     ],
+     "roles": [
+      {
+       "id": "atendente",
+       "label": "Atendente"
+      },
+      {
+       "id": "sdr",
+       "label": "SDR"
+      },
+      {
+       "id": "comercial",
+       "label": "Comercial"
+      },
+      {
+       "id": "closer",
+       "label": "Closer"
+      },
+      {
+       "id": "administrador",
+       "label": "Administrador"
+      },
+      {
+       "id": "gerente",
+       "label": "Gerente"
+      },
+      {
+       "id": "regional",
+       "label": "Regional"
+      }
+     ],
+     "presets": {
+      "atendente": [
+       "inbox.view",
+       "inbox.reply",
+       "leads.view",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "channels.view",
+       "email.view",
+       "email.send",
+       "calendar.view",
+       "calendar.manage",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "company.view"
+      ],
+      "sdr": [
+       "inbox.view",
+       "inbox.reply",
+       "leads.view",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "channels.view",
+       "email.view",
+       "email.send",
+       "calendar.view",
+       "calendar.manage",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "company.view",
+       "tags.manage",
+       "quickReplies.manage"
+      ],
+      "comercial": [
+       "inbox.view",
+       "inbox.reply",
+       "leads.view",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "channels.view",
+       "email.view",
+       "email.send",
+       "calendar.view",
+       "calendar.manage",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "company.view",
+       "tags.manage",
+       "quickReplies.manage",
+       "campaigns.view",
+       "dashboard.view"
+      ],
+      "closer": [
+       "inbox.view",
+       "inbox.reply",
+       "leads.view",
+       "leads.create",
+       "leads.edit",
+       "channels.view",
+       "email.view",
+       "email.send",
+       "calendar.view",
+       "calendar.manage",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "company.view",
+       "tags.manage",
+       "quickReplies.manage",
+       "campaigns.view",
+       "dashboard.view",
+       "inbox.assign"
+      ],
+      "administrador": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "gerente": [
+       "inbox.view",
+       "inbox.reply",
+       "leads.view",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "channels.view",
+       "email.view",
+       "email.send",
+       "calendar.view",
+       "calendar.manage",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "company.view",
+       "tags.manage",
+       "quickReplies.manage",
+       "campaigns.view",
+       "dashboard.view",
+       "inbox.assign",
+       "pipeline.manage",
+       "automations.view",
+       "campaigns.manage",
+       "ai.view",
+       "integrations.view",
+       "dashboard.export",
+       "tracking.view",
+       "ads.view",
+       "team.view",
+       "settings.view",
+       "audit.view",
+       "leads.view_all",
+       "dashboard.view_team",
+       "tasks.manage",
+       "tasks.view_team",
+       "calendar.view_team",
+       "company.manage"
+      ],
+      "regional": [
+       "inbox.view",
+       "inbox.reply",
+       "leads.view",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "channels.view",
+       "email.view",
+       "email.send",
+       "calendar.view",
+       "calendar.manage",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "company.view",
+       "tags.manage",
+       "quickReplies.manage",
+       "campaigns.view",
+       "dashboard.view",
+       "inbox.assign",
+       "pipeline.manage",
+       "automations.view",
+       "campaigns.manage",
+       "ai.view",
+       "integrations.view",
+       "dashboard.export",
+       "tracking.view",
+       "ads.view",
+       "team.view",
+       "settings.view",
+       "audit.view",
+       "leads.view_all",
+       "dashboard.view_team",
+       "tasks.manage",
+       "tasks.view_team",
+       "calendar.view_team",
+       "company.manage",
+       "team.manage"
+      ]
+     }
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/auth/status",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "initialized": true,
+     "setupRequired": false
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/auth/me",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "user": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "role": "owner",
+      "workspaceId": "default",
+      "workspaceRole": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 1,
+      "workspace": {
+       "id": "default",
+       "name": "Minha empresa"
+      }
+     }
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/auth/connected",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "currentUserId": "owner",
+     "accounts": [
+      {
+       "id": "owner",
+       "email": "dono@example.test",
+       "name": "Administrador",
+       "workspaceId": "default",
+       "workspaceName": "Minha empresa",
+       "expiresAt": 1893471360000,
+       "active": true
+      }
+     ]
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/auth/mfa/credentials",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Rota de autenticação não encontrada.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/auth/mfa/register",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Rota de autenticação não encontrada.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/auth/mfa/revoke",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Rota de autenticação não encontrada.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/auth/mfa/finish",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Rota de autenticação não encontrada.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/accounts",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "currentWorkspaceId": "default",
+     "workspaces": [
+      {
+       "id": "default",
+       "name": "Minha empresa",
+       "role": "admin",
+       "jobRole": "administrador",
+       "memberName": "Administrador",
+       "roleLabel": "Administrador"
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000001",
+       "name": "Filial Norte",
+       "role": "admin",
+       "jobRole": "administrador",
+       "memberName": "Administrador",
+       "roleLabel": "Administrador"
+      }
+     ],
+     "user": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "role": "owner",
+      "workspaceId": "default",
+      "workspaceRole": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 1,
+      "workspace": {
+       "id": "default",
+       "name": "Minha empresa"
+      }
+     }
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/accounts",
+   {
+    "handled": true,
+    "status": 201,
+    "body": {
+     "workspace": {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Filial Sul",
+      "createdAt": 1893456960000
+     },
+     "workspaces": [
+      {
+       "id": "default",
+       "name": "Minha empresa",
+       "role": "admin",
+       "jobRole": "administrador",
+       "memberName": "Administrador",
+       "roleLabel": "Administrador"
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000001",
+       "name": "Filial Norte",
+       "role": "admin",
+       "jobRole": "administrador",
+       "memberName": "Administrador",
+       "roleLabel": "Administrador"
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000008",
+       "name": "Filial Sul",
+       "role": "admin",
+       "jobRole": "administrador",
+       "memberName": "Administrador",
+       "roleLabel": "Administrador"
+      }
+     ],
+     "user": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "role": "owner",
+      "workspaceId": "default",
+      "workspaceRole": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 1,
+      "workspace": {
+       "id": "default",
+       "name": "Minha empresa"
+      }
+     }
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/accounts",
+   {
+    "handled": true,
+    "status": 400,
+    "body": {
+     "error": "Nome da conta: use de 1 a 80 caracteres.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/accounts/switch",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "user": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Administrador",
+      "role": "owner",
+      "workspaceId": "default",
+      "workspaceRole": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 1,
+      "workspace": {
+       "id": "default",
+       "name": "Minha empresa"
+      }
+     }
+    },
+    "headers": {
+     "Set-Cookie": "follow_leadz_session=jXnp8ehcAxcUE6L-XzXG1DpF4JfRIY-_zaMKoteqP2o; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    }
+   }
+  ],
+  [
+   "rota.POST /api/accounts/switch",
+   {
+    "handled": true,
+    "status": 400,
+    "body": {
+     "error": "Escolha uma conta de trabalho válida.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/team/directory",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "members": [
+      {
+       "id": "owner",
+       "name": "Administrador"
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000004",
+       "name": "Ana S."
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000007",
+       "name": "Davi"
+      }
+     ]
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/team",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "members": [
+      {
+       "id": "owner",
+       "email": "dono@example.test",
+       "name": "Administrador",
+       "role": "admin",
+       "jobRole": "administrador",
+       "permissions": [
+        "inbox.view",
+        "inbox.reply",
+        "inbox.assign",
+        "leads.view",
+        "leads.view_all",
+        "leads.view_unassigned",
+        "leads.create",
+        "leads.edit",
+        "pipeline.manage",
+        "tags.manage",
+        "quickReplies.manage",
+        "automations.view",
+        "automations.manage",
+        "campaigns.view",
+        "campaigns.manage",
+        "ai.view",
+        "ai.manage",
+        "integrations.view",
+        "integrations.manage",
+        "channels.view",
+        "channels.manage",
+        "dashboard.view",
+        "dashboard.view_team",
+        "dashboard.export",
+        "tracking.view",
+        "tracking.manage",
+        "ads.view",
+        "ads.manage",
+        "email.view",
+        "email.send",
+        "email.manage",
+        "calendar.view",
+        "calendar.manage",
+        "calendar.view_team",
+        "meetings.transcribe",
+        "tasks.view",
+        "tasks.create",
+        "tasks.manage",
+        "tasks.view_team",
+        "company.view",
+        "company.manage",
+        "team.view",
+        "team.manage",
+        "settings.view",
+        "settings.manage",
+        "audit.view"
+       ],
+       "permissionRevision": 1,
+       "active": true,
+       "workspaceId": "default",
+       "protectedOwner": true
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000004",
+       "email": "ana@example.test",
+       "name": "Ana S.",
+       "role": "agent",
+       "jobRole": "atendente",
+       "permissions": [
+        "inbox.view",
+        "team.view"
+       ],
+       "permissionRevision": 3,
+       "active": true,
+       "workspaceId": "default",
+       "protectedOwner": false
+      },
+      {
+       "id": "00000000-0000-4000-8000-000000000007",
+       "email": "davi@example.test",
+       "name": "Davi",
+       "role": "agent",
+       "jobRole": "atendente",
+       "permissions": [
+        "inbox.view",
+        "inbox.reply",
+        "leads.view",
+        "leads.view_unassigned",
+        "leads.create",
+        "leads.edit",
+        "channels.view",
+        "email.view",
+        "email.send",
+        "calendar.view",
+        "calendar.manage",
+        "meetings.transcribe",
+        "tasks.view",
+        "tasks.create",
+        "company.view"
+       ],
+       "permissionRevision": 3,
+       "active": true,
+       "workspaceId": "default",
+       "protectedOwner": false
+      }
+     ],
+     "canManage": true,
+     "grantablePermissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ]
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/team",
+   {
+    "handled": true,
+    "status": 410,
+    "body": {
+     "error": "Crie um convite para que a pessoa defina a própria senha e aceite o acesso.",
+     "code": "invitation_required"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.PATCH /api/team/owner",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "member": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Dono",
+      "role": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 2,
+      "active": true,
+      "workspaceId": "default",
+      "protectedOwner": true
+     }
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.PATCH /api/team/nao%20existe",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Este usuário não participa desta conta.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.DELETE /api/team/owner",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Rota de autenticação não encontrada.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/auth/desconhecida",
+   {
+    "handled": true,
+    "status": 404,
+    "body": {
+     "error": "Rota de autenticação não encontrada.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/outra",
+   {
+    "handled": false,
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/team/invitations",
+   {
+    "handled": false,
+    "headers": {}
+   }
+  ],
+  [
+   "rota.GET /api/team/invitations/x",
+   {
+    "handled": false,
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/auth/switch-user",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "user": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Dono",
+      "role": "owner",
+      "workspaceId": "default",
+      "workspaceRole": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 2,
+      "workspace": {
+       "id": "default",
+       "name": "Minha empresa"
+      }
+     }
+    },
+    "headers": {
+     "Set-Cookie": [
+      "follow_leadz_session=ZIPk-nQNE07eEfPIO8WM0xVHaPE0ZG056asXhYNoJwQ; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+      "follow_leadz_bundle=S7HQGJ7pbTGYsC4Y4matc-Xl2eNsrOfBpuHvhlIwIm8; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+     ]
+    }
+   }
+  ],
+  [
+   "rota.POST /api/auth/switch-user",
+   {
+    "handled": true,
+    "status": 400,
+    "body": {
+     "error": "Escolha um usuário conectado válido.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.POST /api/auth/connect",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "E-mail ou senha incorretos.",
+     "code": "invalid_credentials"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.sem-sessao.me",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "Entre na sua conta para continuar.",
+     "code": "authentication_required"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.sem-sessao.permissions",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "Entre na sua conta para continuar.",
+     "code": "authentication_required"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.login.ruim",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "E-mail ou senha incorretos.",
+     "code": "invalid_credentials"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.login.ok",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "user": {
+      "id": "owner",
+      "email": "dono@example.test",
+      "name": "Dono",
+      "role": "owner",
+      "workspaceId": "default",
+      "workspaceRole": "admin",
+      "jobRole": "administrador",
+      "permissions": [
+       "inbox.view",
+       "inbox.reply",
+       "inbox.assign",
+       "leads.view",
+       "leads.view_all",
+       "leads.view_unassigned",
+       "leads.create",
+       "leads.edit",
+       "pipeline.manage",
+       "tags.manage",
+       "quickReplies.manage",
+       "automations.view",
+       "automations.manage",
+       "campaigns.view",
+       "campaigns.manage",
+       "ai.view",
+       "ai.manage",
+       "integrations.view",
+       "integrations.manage",
+       "channels.view",
+       "channels.manage",
+       "dashboard.view",
+       "dashboard.view_team",
+       "dashboard.export",
+       "tracking.view",
+       "tracking.manage",
+       "ads.view",
+       "ads.manage",
+       "email.view",
+       "email.send",
+       "email.manage",
+       "calendar.view",
+       "calendar.manage",
+       "calendar.view_team",
+       "meetings.transcribe",
+       "tasks.view",
+       "tasks.create",
+       "tasks.manage",
+       "tasks.view_team",
+       "company.view",
+       "company.manage",
+       "team.view",
+       "team.manage",
+       "settings.view",
+       "settings.manage",
+       "audit.view"
+      ],
+      "permissionRevision": 2,
+      "workspace": {
+       "id": "default",
+       "name": "Minha empresa"
+      }
+     }
+    },
+    "headers": {
+     "Set-Cookie": [
+      "follow_leadz_session=mj1QZurDuDke2fiGxdcaxYehIL0AYDEuPaG9dhBFd3Y; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+      "follow_leadz_bundle=SdERFiPZ4CfxkUsURYRgUIiYEVkYZTTfQzISkfhznNQ; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+     ]
+    }
+   }
+  ],
+  [
+   "rota.setup.repetido",
+   {
+    "handled": true,
+    "status": 409,
+    "body": {
+     "error": "O primeiro acesso já foi concluído. Entre com seu e-mail e senha.",
+     "code": "auth_error"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.login.limite.0",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "E-mail ou senha incorretos.",
+     "code": "invalid_credentials"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.login.limite.1",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "E-mail ou senha incorretos.",
+     "code": "invalid_credentials"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.login.limite.2",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "E-mail ou senha incorretos.",
+     "code": "invalid_credentials"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.login.limite.3",
+   {
+    "handled": true,
+    "status": 429,
+    "body": {
+     "error": "Muitas tentativas de acesso. Aguarde 15 minutos antes de tentar novamente.",
+     "code": "auth_error"
+    },
+    "headers": {
+     "Retry-After": "900"
+    }
+   }
+  ],
+  [
+   "rota.logout",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "loggedOut": true
+    },
+    "headers": {
+     "Set-Cookie": "follow_leadz_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    }
+   }
+  ],
+  [
+   "rota.logout.sem-sessao",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "loggedOut": true
+    },
+    "headers": {
+     "Set-Cookie": "follow_leadz_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    }
+   }
+  ],
+  [
+   "rota.logout-all",
+   {
+    "handled": true,
+    "status": 200,
+    "body": {
+     "loggedOut": true,
+     "all": true
+    },
+    "headers": {
+     "Set-Cookie": [
+      "follow_leadz_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+      "follow_leadz_bundle=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+     ]
+    }
+   }
+  ],
+  [
+   "rota.me.depois-logout",
+   {
+    "handled": true,
+    "status": 401,
+    "body": {
+     "error": "Entre na sua conta para continuar.",
+     "code": "authentication_required"
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "rota.json-invalido",
+   {
+    "handled": true,
+    "status": 400,
+    "body": {
+     "error": "JSON inválido."
+    },
+    "headers": {}
+   }
+  ],
+  [
+   "logout",
+   "follow_leadz_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+  ],
+  [
+   "logoutAll",
+   [
+    "follow_leadz_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+    "follow_leadz_bundle=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+   ]
+  ],
+  [
+   "logoutAll.sem-bundle",
+   [
+    "follow_leadz_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+    "follow_leadz_bundle=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+   ]
+  ],
+  [
+   "sessao.expirada",
+   null
+  ],
+  [
+   "connected.expirada",
+   {
+    "currentUserId": null,
+    "accounts": []
+   }
+  ],
+  [
+   "convite.expira-na-borda",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Este convite expirou, foi cancelado ou já foi utilizado. Peça um novo convite ao responsável.",
+     "status": 410,
+     "code": "invitation_unavailable"
+    }
+   }
+  ],
+  [
+   "setup.senha-11",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Entre na sua conta para continuar.",
+     "status": 401,
+     "code": "authentication_required"
+    }
+   }
+  ],
+  [
+   "recuperacao.arquivo-ausente",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Nenhum proprietário cadastrado nesta pasta de dados. Confira DATA_DIR antes de recuperar o acesso."
+    }
+   }
+  ],
+  [
+   "recuperacao.prepara",
+   null
+  ],
+  [
+   "recuperacao.bootstrap",
+   "string"
+  ],
+  [
+   "status.apos-recuperacao",
+   {
+    "initialized": false,
+    "setupRequired": true
+   }
+  ],
+  [
+   "setup.novo-token",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Dono",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 2,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=Qyl3wNlEnqSh8tbXtNKE5cqv0DWUcKndw-vCVEvRD50; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=Qyl3wNlEnqSh8tbXtNKE5cqv0DWUcKndw-vCVEvRD50; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=o475gECWqrTfBLhDA1gS7VrPFWgt4ifldiJ-AuFWtOA; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "login.senha-nova",
+   {
+    "user": {
+     "id": "owner",
+     "email": "dono@example.test",
+     "name": "Dono",
+     "role": "owner",
+     "workspaceId": "default",
+     "workspaceRole": "admin",
+     "jobRole": "administrador",
+     "permissions": [
+      "inbox.view",
+      "inbox.reply",
+      "inbox.assign",
+      "leads.view",
+      "leads.view_all",
+      "leads.view_unassigned",
+      "leads.create",
+      "leads.edit",
+      "pipeline.manage",
+      "tags.manage",
+      "quickReplies.manage",
+      "automations.view",
+      "automations.manage",
+      "campaigns.view",
+      "campaigns.manage",
+      "ai.view",
+      "ai.manage",
+      "integrations.view",
+      "integrations.manage",
+      "channels.view",
+      "channels.manage",
+      "dashboard.view",
+      "dashboard.view_team",
+      "dashboard.export",
+      "tracking.view",
+      "tracking.manage",
+      "ads.view",
+      "ads.manage",
+      "email.view",
+      "email.send",
+      "email.manage",
+      "calendar.view",
+      "calendar.manage",
+      "calendar.view_team",
+      "meetings.transcribe",
+      "tasks.view",
+      "tasks.create",
+      "tasks.manage",
+      "tasks.view_team",
+      "company.view",
+      "company.manage",
+      "team.view",
+      "team.manage",
+      "settings.view",
+      "settings.manage",
+      "audit.view"
+     ],
+     "permissionRevision": 2,
+     "workspace": {
+      "id": "default",
+      "name": "Minha empresa"
+     }
+    },
+    "cookie": "follow_leadz_session=mEEDCkyf7OuLxkX9IsVn6ucUXJPmthNVptamZJejxPk; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+    "cookies": [
+     "follow_leadz_session=mEEDCkyf7OuLxkX9IsVn6ucUXJPmthNVptamZJejxPk; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400",
+     "follow_leadz_bundle=Gepptn795jC2sgUSj988v2hR0wDaEYk3CY1sF3Wz96A; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400"
+    ]
+   }
+  ],
+  [
+   "login.senha-antiga",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "E-mail ou senha incorretos.",
+     "status": 401,
+     "code": "invalid_credentials"
+    }
+   }
+  ],
+  [
+   "abertura.dono-diferente",
+   "abriu"
+  ],
+  [
+   "abertura.nova-instalacao.undefine",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Configure CRM_OWNER_EMAIL com o e-mail do proprietário antes de iniciar uma nova instalação."
+    }
+   }
+  ],
+  [
+   "abertura.nova-instalacao.   ",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Configure CRM_OWNER_EMAIL com o e-mail do proprietário antes de iniciar uma nova instalação."
+    }
+   }
+  ],
+  [
+   "abertura.nova-instalacao.sem-domi",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Configure CRM_OWNER_EMAIL com o e-mail do proprietário antes de iniciar uma nova instalação."
+    }
+   }
+  ],
+  [
+   "abertura.nova-instalacao.aaaaaaaa",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Configure CRM_OWNER_EMAIL com o e-mail do proprietário antes de iniciar uma nova instalação."
+    }
+   }
+  ],
+  [
+   "abertura.sem-diretorio",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "Informe a pasta de dados para a autenticação."
+    }
+   }
+  ],
+  [
+   "abertura.mfa-sem-https",
+   {
+    "lancou": {
+     "name": "Error",
+     "message": "CRM_REQUIRE_PRIVILEGED_MFA exige CRM_PUBLIC_ORIGIN com uma origem HTTPS e um nome de domínio válido."
+    }
+   }
+  ]
+ ],
+ "tables": {
+  "schema": [
+   {
+    "type": "index",
+    "name": "auth_invitation_token",
+    "tbl_name": "auth_invitations",
+    "sql": "CREATE UNIQUE INDEX auth_invitation_token ON auth_invitations(token_hash)"
+   },
+   {
+    "type": "index",
+    "name": "auth_invitation_workspace",
+    "tbl_name": "auth_invitations",
+    "sql": "CREATE INDEX auth_invitation_workspace ON auth_invitations(workspace_id,status)"
+   },
+   {
+    "type": "index",
+    "name": "auth_members_user",
+    "tbl_name": "auth_memberships",
+    "sql": "CREATE INDEX auth_members_user ON auth_memberships(user_id,active)"
+   },
+   {
+    "type": "index",
+    "name": "auth_mfa_credentials_user",
+    "tbl_name": "auth_mfa_credentials",
+    "sql": "CREATE INDEX auth_mfa_credentials_user ON auth_mfa_credentials(user_id)"
+   },
+   {
+    "type": "index",
+    "name": "auth_sessions_user",
+    "tbl_name": "auth_sessions",
+    "sql": "CREATE INDEX auth_sessions_user ON auth_sessions(user_id)"
+   },
+   {
+    "type": "table",
+    "name": "auth_attempts",
+    "tbl_name": "auth_attempts",
+    "sql": "CREATE TABLE auth_attempts (\n      peer TEXT PRIMARY KEY, count INTEGER NOT NULL, first_at INTEGER NOT NULL\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_bundles",
+    "tbl_name": "auth_bundles",
+    "sql": "CREATE TABLE auth_bundles (\n      token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_connected",
+    "tbl_name": "auth_connected",
+    "sql": "CREATE TABLE auth_connected (\n      bundle_hash TEXT NOT NULL, user_id TEXT NOT NULL, session_hash TEXT NOT NULL,\n      PRIMARY KEY(bundle_hash,user_id)\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_invitations",
+    "tbl_name": "auth_invitations",
+    "sql": "CREATE TABLE auth_invitations (\n    id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL,\n    job_role TEXT NOT NULL, permissions TEXT NOT NULL, token_hash TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending', created_by TEXT NOT NULL, created_at INTEGER NOT NULL,\n    expires_at INTEGER NOT NULL, accepted_at INTEGER, accepted_by TEXT,\n    delivery_status TEXT NOT NULL DEFAULT 'not_sent', last_sent_at INTEGER, delivery_error TEXT, message_id TEXT\n  )"
+   },
+   {
+    "type": "table",
+    "name": "auth_memberships",
+    "tbl_name": "auth_memberships",
+    "sql": "CREATE TABLE auth_memberships (\n      workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL,\n      name TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, job_role TEXT, permissions TEXT, permission_revision INTEGER NOT NULL DEFAULT 1, protected_owner INTEGER NOT NULL DEFAULT 0,\n      PRIMARY KEY(workspace_id,user_id)\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_mfa_audit",
+    "tbl_name": "auth_mfa_audit",
+    "sql": "CREATE TABLE auth_mfa_audit (\n        id TEXT PRIMARY KEY, event TEXT NOT NULL, operation TEXT NOT NULL,\n        user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, correlation_id TEXT NOT NULL, created_at INTEGER NOT NULL,\n        actor_user_id TEXT\n      )"
+   },
+   {
+    "type": "table",
+    "name": "auth_mfa_challenges",
+    "tbl_name": "auth_mfa_challenges",
+    "sql": "CREATE TABLE auth_mfa_challenges (\n        id TEXT PRIMARY KEY, cookie_hash TEXT NOT NULL UNIQUE, challenge TEXT NOT NULL,\n        operation TEXT NOT NULL, mode TEXT NOT NULL, user_id TEXT NOT NULL, workspace_id TEXT NOT NULL,\n        revision INTEGER NOT NULL, password_stamp TEXT NOT NULL, session_hash TEXT, bundle_hash TEXT,\n        expires_at INTEGER NOT NULL, credential_reference TEXT\n      )"
+   },
+   {
+    "type": "table",
+    "name": "auth_mfa_credentials",
+    "tbl_name": "auth_mfa_credentials",
+    "sql": "CREATE TABLE auth_mfa_credentials (\n        id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE,\n        user_id TEXT NOT NULL, origin TEXT NOT NULL, public_key BLOB NOT NULL,\n        counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n        created_at INTEGER NOT NULL, last_used_at INTEGER\n      )"
+   },
+   {
+    "type": "table",
+    "name": "auth_mfa_policy",
+    "tbl_name": "auth_mfa_policy",
+    "sql": "CREATE TABLE auth_mfa_policy (\n        id INTEGER PRIMARY KEY CHECK(id = 1), origin TEXT NOT NULL\n      )"
+   },
+   {
+    "type": "table",
+    "name": "auth_owner",
+    "tbl_name": "auth_owner",
+    "sql": "CREATE TABLE auth_owner (\n      id INTEGER PRIMARY KEY CHECK(id = 1), email TEXT NOT NULL,\n      salt TEXT, password_hash TEXT, updated_at INTEGER NOT NULL\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_sessions",
+    "tbl_name": "auth_sessions",
+    "sql": "CREATE TABLE auth_sessions (\n      token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL\n    , user_id TEXT NOT NULL DEFAULT 'owner', workspace_id TEXT NOT NULL DEFAULT 'default', bundle_hash TEXT, mfa_credential_id TEXT, mfa_verified_at INTEGER)"
+   },
+   {
+    "type": "table",
+    "name": "auth_setup",
+    "tbl_name": "auth_setup",
+    "sql": "CREATE TABLE auth_setup (\n      id INTEGER PRIMARY KEY CHECK(id = 1), token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_users",
+    "tbl_name": "auth_users",
+    "sql": "CREATE TABLE auth_users (\n      id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,\n      salt TEXT, password_hash TEXT, global_role TEXT NOT NULL DEFAULT 'user',\n      active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL\n    )"
+   },
+   {
+    "type": "table",
+    "name": "auth_workspaces",
+    "tbl_name": "auth_workspaces",
+    "sql": "CREATE TABLE auth_workspaces (\n      id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL\n    )"
+   }
+  ],
+  "auth_attempts": [
+   {
+    "peer": "login:10.0.7.2:1e6b3573e949a79445d7d075b3983ce5dd3a7097ba67c52e5a30c967ef972e31",
+    "count": 1,
+    "first_at": 1893629760000
+   },
+   {
+    "peer": "aggregate:10.0.7.2",
+    "count": 1,
+    "first_at": 1893629760000
+   }
+  ],
+  "auth_bundles": [
+   {
+    "token_hash": "087bcfb14175fa2bee4aa1122c6dbd56847047bffadf4d0517b46daa9cf524c7",
+    "created_at": 1893629760000,
+    "expires_at": 1893644160000
+   },
+   {
+    "token_hash": "5c16cea7dbb79669dff314e45d8b88edbcfbf0e90242a07ce8997a179c9bd394",
+    "created_at": 1893629760000,
+    "expires_at": 1893644160000
+   }
+  ],
+  "auth_connected": [
+   {
+    "bundle_hash": "087bcfb14175fa2bee4aa1122c6dbd56847047bffadf4d0517b46daa9cf524c7",
+    "user_id": "owner",
+    "session_hash": "f4f471e2fc6d9ca14d2e116485dda88983386a26cf9065e3736a6b4bd0460559"
+   },
+   {
+    "bundle_hash": "5c16cea7dbb79669dff314e45d8b88edbcfbf0e90242a07ce8997a179c9bd394",
+    "user_id": "owner",
+    "session_hash": "216af5b38717dbbeae68a2bd0898a924f7bfcaba815692aa3d0517e7b939a1e5"
+   }
+  ],
+  "auth_invitations": [
+   {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "workspace_id": "default",
+    "email": "ana@example.test",
+    "name": "Ana Souza",
+    "job_role": "atendente",
+    "permissions": "[\"inbox.view\"]",
+    "token_hash": "be4406ddfd3d38a97db4c50ee7e1fb0eeea2d21ca3b677195d2c00975daf96e4",
+    "status": "accepted",
+    "created_by": "owner",
+    "created_at": 1893456960000,
+    "expires_at": 1893629760000,
+    "accepted_at": 1893456960000,
+    "accepted_by": "00000000-0000-4000-8000-000000000004",
+    "delivery_status": "not_sent",
+    "last_sent_at": null,
+    "delivery_error": null,
+    "message_id": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "workspace_id": "default",
+    "email": "caio@example.test",
+    "name": "Caio",
+    "job_role": "gerente",
+    "permissions": "[\"inbox.view\",\"team.view\"]",
+    "token_hash": "95057a0512c6b48cd321ec12f3db9b983494fce84c46b2f0f86e5c18a3be8cb6",
+    "status": "revoked",
+    "created_by": "owner",
+    "created_at": 1893456960000,
+    "expires_at": 1893629760000,
+    "accepted_at": null,
+    "accepted_by": null,
+    "delivery_status": "not_sent",
+    "last_sent_at": null,
+    "delivery_error": null,
+    "message_id": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "workspace_id": "00000000-0000-4000-8000-000000000001",
+    "email": "ana@example.test",
+    "name": "Ana Souza",
+    "job_role": "atendente",
+    "permissions": "[\"inbox.view\"]",
+    "token_hash": "6debe875c0d353bc88e1d3e49d0f3ada39b069d5946f3839f0267d414cd01cc7",
+    "status": "accepted",
+    "created_by": "owner",
+    "created_at": 1893456960000,
+    "expires_at": 1893629760000,
+    "accepted_at": 1893456960000,
+    "accepted_by": "00000000-0000-4000-8000-000000000004",
+    "delivery_status": "not_sent",
+    "last_sent_at": null,
+    "delivery_error": null,
+    "message_id": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "workspace_id": "default",
+    "email": "edu@example.test",
+    "name": "Edu",
+    "job_role": "atendente",
+    "permissions": "[\"inbox.view\"]",
+    "token_hash": "bdbad94b41b003acf5eeda8babe2730620ef9b1481d588bbb98bc401218d3c18",
+    "status": "expired",
+    "created_by": "owner",
+    "created_at": 1893456960000,
+    "expires_at": 1893629760000,
+    "accepted_at": null,
+    "accepted_by": null,
+    "delivery_status": "not_sent",
+    "last_sent_at": null,
+    "delivery_error": null,
+    "message_id": null
+   }
+  ],
+  "auth_memberships": [
+   {
+    "workspace_id": "default",
+    "user_id": "owner",
+    "role": "admin",
+    "name": "Dono",
+    "active": 1,
+    "created_at": 1893456000000,
+    "job_role": "administrador",
+    "permissions": "[\"inbox.view\",\"inbox.reply\",\"inbox.assign\",\"leads.view\",\"leads.view_all\",\"leads.view_unassigned\",\"leads.create\",\"leads.edit\",\"pipeline.manage\",\"tags.manage\",\"quickReplies.manage\",\"automations.view\",\"automations.manage\",\"campaigns.view\",\"campaigns.manage\",\"ai.view\",\"ai.manage\",\"integrations.view\",\"integrations.manage\",\"channels.view\",\"channels.manage\",\"dashboard.view\",\"dashboard.view_team\",\"dashboard.export\",\"tracking.view\",\"tracking.manage\",\"ads.view\",\"ads.manage\",\"email.view\",\"email.send\",\"email.manage\",\"calendar.view\",\"calendar.manage\",\"calendar.view_team\",\"meetings.transcribe\",\"tasks.view\",\"tasks.create\",\"tasks.manage\",\"tasks.view_team\",\"company.view\",\"company.manage\",\"team.view\",\"team.manage\",\"settings.view\",\"settings.manage\",\"audit.view\"]",
+    "permission_revision": 2,
+    "protected_owner": 1
+   },
+   {
+    "workspace_id": "00000000-0000-4000-8000-000000000001",
+    "user_id": "owner",
+    "role": "admin",
+    "name": "Administrador",
+    "active": 1,
+    "created_at": 1893456960000,
+    "job_role": "administrador",
+    "permissions": "[\"inbox.view\",\"inbox.reply\",\"inbox.assign\",\"leads.view\",\"leads.view_all\",\"leads.view_unassigned\",\"leads.create\",\"leads.edit\",\"pipeline.manage\",\"tags.manage\",\"quickReplies.manage\",\"automations.view\",\"automations.manage\",\"campaigns.view\",\"campaigns.manage\",\"ai.view\",\"ai.manage\",\"integrations.view\",\"integrations.manage\",\"channels.view\",\"channels.manage\",\"dashboard.view\",\"dashboard.view_team\",\"dashboard.export\",\"tracking.view\",\"tracking.manage\",\"ads.view\",\"ads.manage\",\"email.view\",\"email.send\",\"email.manage\",\"calendar.view\",\"calendar.manage\",\"calendar.view_team\",\"meetings.transcribe\",\"tasks.view\",\"tasks.create\",\"tasks.manage\",\"tasks.view_team\",\"company.view\",\"company.manage\",\"team.view\",\"team.manage\",\"settings.view\",\"settings.manage\",\"audit.view\"]",
+    "permission_revision": 1,
+    "protected_owner": 1
+   },
+   {
+    "workspace_id": "default",
+    "user_id": "00000000-0000-4000-8000-000000000004",
+    "role": "agent",
+    "name": "Ana S.",
+    "active": 1,
+    "created_at": 1893456960000,
+    "job_role": "atendente",
+    "permissions": "[\"inbox.view\",\"team.view\"]",
+    "permission_revision": 3,
+    "protected_owner": 0
+   },
+   {
+    "workspace_id": "00000000-0000-4000-8000-000000000001",
+    "user_id": "00000000-0000-4000-8000-000000000004",
+    "role": "agent",
+    "name": "Ana Souza",
+    "active": 1,
+    "created_at": 1893456960000,
+    "job_role": "atendente",
+    "permissions": "[\"inbox.view\"]",
+    "permission_revision": 1,
+    "protected_owner": 0
+   },
+   {
+    "workspace_id": "default",
+    "user_id": "00000000-0000-4000-8000-000000000007",
+    "role": "agent",
+    "name": "Davi",
+    "active": 1,
+    "created_at": 1893456960000,
+    "job_role": "atendente",
+    "permissions": "[\"inbox.view\",\"inbox.reply\",\"leads.view\",\"leads.view_unassigned\",\"leads.create\",\"leads.edit\",\"channels.view\",\"email.view\",\"email.send\",\"calendar.view\",\"calendar.manage\",\"meetings.transcribe\",\"tasks.view\",\"tasks.create\",\"company.view\"]",
+    "permission_revision": 3,
+    "protected_owner": 0
+   },
+   {
+    "workspace_id": "00000000-0000-4000-8000-000000000008",
+    "user_id": "owner",
+    "role": "admin",
+    "name": "Administrador",
+    "active": 1,
+    "created_at": 1893456960000,
+    "job_role": "administrador",
+    "permissions": "[\"inbox.view\",\"inbox.reply\",\"inbox.assign\",\"leads.view\",\"leads.view_all\",\"leads.view_unassigned\",\"leads.create\",\"leads.edit\",\"pipeline.manage\",\"tags.manage\",\"quickReplies.manage\",\"automations.view\",\"automations.manage\",\"campaigns.view\",\"campaigns.manage\",\"ai.view\",\"ai.manage\",\"integrations.view\",\"integrations.manage\",\"channels.view\",\"channels.manage\",\"dashboard.view\",\"dashboard.view_team\",\"dashboard.export\",\"tracking.view\",\"tracking.manage\",\"ads.view\",\"ads.manage\",\"email.view\",\"email.send\",\"email.manage\",\"calendar.view\",\"calendar.manage\",\"calendar.view_team\",\"meetings.transcribe\",\"tasks.view\",\"tasks.create\",\"tasks.manage\",\"tasks.view_team\",\"company.view\",\"company.manage\",\"team.view\",\"team.manage\",\"settings.view\",\"settings.manage\",\"audit.view\"]",
+    "permission_revision": 1,
+    "protected_owner": 1
+   }
+  ],
+  "auth_mfa_audit": [
+   {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "event": "password_recovery_prepared",
+    "operation": "local_cli",
+    "user_id": "owner",
+    "workspace_id": "default",
+    "correlation_id": "00000000-0000-4000-8000-000000000010",
+    "created_at": 1893629760000,
+    "actor_user_id": null
+   }
+  ],
+  "auth_mfa_challenges": [],
+  "auth_mfa_credentials": [],
+  "auth_mfa_policy": [],
+  "auth_owner": [
+   {
+    "id": 1,
+    "email": "dono@example.test",
+    "salt": "42046c78a7f6059d377b505857364b9d",
+    "password_hash": "4a62b81d82bd6a14910adc4d79bb6d78a28044c34f485f203b7892b32070cb62ba91b4363e382b09dd5ee41bc1ac245a8477be022e885b873e81bef24d4f2e2d",
+    "updated_at": 1893629760000
+   }
+  ],
+  "auth_sessions": [
+   {
+    "token_hash": "f4f471e2fc6d9ca14d2e116485dda88983386a26cf9065e3736a6b4bd0460559",
+    "created_at": 1893629760000,
+    "expires_at": 1893644160000,
+    "user_id": "owner",
+    "workspace_id": "default",
+    "bundle_hash": "087bcfb14175fa2bee4aa1122c6dbd56847047bffadf4d0517b46daa9cf524c7",
+    "mfa_credential_id": null,
+    "mfa_verified_at": null
+   },
+   {
+    "token_hash": "216af5b38717dbbeae68a2bd0898a924f7bfcaba815692aa3d0517e7b939a1e5",
+    "created_at": 1893629760000,
+    "expires_at": 1893644160000,
+    "user_id": "owner",
+    "workspace_id": "default",
+    "bundle_hash": "5c16cea7dbb79669dff314e45d8b88edbcfbf0e90242a07ce8997a179c9bd394",
+    "mfa_credential_id": null,
+    "mfa_verified_at": null
+   }
+  ],
+  "auth_setup": [],
+  "auth_users": [
+   {
+    "id": "owner",
+    "email": "dono@example.test",
+    "name": "Administrador",
+    "salt": "42046c78a7f6059d377b505857364b9d",
+    "password_hash": "4a62b81d82bd6a14910adc4d79bb6d78a28044c34f485f203b7892b32070cb62ba91b4363e382b09dd5ee41bc1ac245a8477be022e885b873e81bef24d4f2e2d",
+    "global_role": "owner",
+    "active": 1,
+    "created_at": 1893456000000,
+    "updated_at": 1893629760000
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "email": "ana@example.test",
+    "name": "Ana Souza",
+    "salt": "48081394f7c0b3aad3e50be4773e87f1",
+    "password_hash": "f88a79159b7b6bedb981a6e15795e014f8c5fc7d0990303b40320960e745c9c8db9804d7d26a318fea4de70c6c8cdf49e301f18a57a61cab46bd126b2770a618",
+    "global_role": "user",
+    "active": 1,
+    "created_at": 1893456960000,
+    "updated_at": 1893456960000
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000007",
+    "email": "davi@example.test",
+    "name": "Davi",
+    "salt": "e5ec03dba4b7e2cd40452cbd027612bf",
+    "password_hash": "0c273f9008a73cb6082d8f6ab3e5aa943fac2998d96355642b38c1c2b48466124be80469f9952c692b08d04845acb7bd37d02556345e4099ad08414ed441f390",
+    "global_role": "user",
+    "active": 1,
+    "created_at": 1893456960000,
+    "updated_at": 1893456960000
+   }
+  ],
+  "auth_workspaces": [
+   {
+    "id": "default",
+    "name": "Minha empresa",
+    "created_at": 1893456000000
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "name": "Filial Norte",
+    "created_at": 1893456960000
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000008",
+    "name": "Filial Sul",
+    "created_at": 1893456960000
+   }
+  ]
+ }
+}

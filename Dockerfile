@@ -18,18 +18,16 @@ COPY --from=source /app/ ./
 ENV DATA_DIR=/var/lib/follow-leadz
 RUN install -d -m 0700 -o node -g node "$DATA_DIR"
 USER node
-CMD ["node", "server.js"]
+CMD ["node", "src/server.js"]
 
 FROM app AS test
-COPY *.test.js ./
-COPY tests/*.test.js ./tests/
-COPY tests/private-storage-fixture.js tests/legacy-calendar-fixture.js tests/legacy-task-provenance-fixture.js tests/legacy-meeting-fixture.js ./tests/
-COPY tests/legacy-company-profile-fixture.js ./tests/
-COPY tests/legacy-oauth-fixture.js ./tests/
-COPY tests/legacy-email-fixture.js tests/legacy-workflow-fixture.js ./tests/
-COPY tests/legacy-ai-action-history-fixture.js ./tests/
-COPY tests/postgres-context-check.mjs tests/postgres-attachment-check.mjs ./tests/
-COPY tests/postgres-transport-check.mjs tests/postgres-webauthn-browser-seed.mjs ./tests/
+COPY tests/unit/ ./tests/unit/
+COPY tests/db/ ./tests/db/
+COPY tests/fixtures/private-storage-fixture.js tests/fixtures/legacy-calendar-fixture.js tests/fixtures/legacy-task-provenance-fixture.js tests/fixtures/legacy-meeting-fixture.js ./tests/fixtures/
+COPY tests/fixtures/legacy-company-profile-fixture.js tests/fixtures/legacy-oauth-fixture.js ./tests/fixtures/
+COPY tests/fixtures/legacy-email-fixture.js tests/fixtures/legacy-workflow-fixture.js tests/fixtures/legacy-ai-action-history-fixture.js ./tests/fixtures/
+COPY tests/fixtures/postgres-webauthn-browser-seed.mjs tests/fixtures/crm-retrato.json tests/fixtures/crm-retrato-legado.json tests/fixtures/auth-retrato.json tests/fixtures/services-retrato.json tests/fixtures/workflow-retrato.json tests/fixtures/rotas-retrato.json ./tests/fixtures/
+COPY tests/smoke/postgres-context-check.mjs tests/smoke/postgres-attachment-check.mjs tests/smoke/postgres-transport-check.mjs tests/smoke/rotas.mjs ./tests/smoke/
 CMD ["node", "--test"]
 
 FROM node-base AS browser-tools
@@ -43,10 +41,11 @@ FROM browser-tools AS test-browser
 WORKDIR /app
 COPY --from=dependencies /app/node_modules/ ./node_modules/
 COPY --from=source /app/ ./
-COPY tests/crm-16-integration-smoke.py tests/crm-mfa-smoke.py tests/team-invitations-smoke.py tests/smtp_fixture.py tests/ad_conversion_relay_fixture.py tests/oauth_validation_fixture.py tests/publication_validation_fixture.py ./tests/
-COPY tests/postgres-webauthn-browser-seed.mjs tests/postgres-imap-inbound-check.mjs tests/imap-fixture.mjs tests/postgres-whatsapp-browser-port.mjs ./tests/
+COPY tests/smoke/integration.py tests/smoke/mfa.py tests/smoke/team-invitations.py tests/smoke/smtp_fixture.py tests/smoke/ad_conversion_relay_fixture.py tests/smoke/oauth_validation_fixture.py tests/smoke/publication_validation_fixture.py ./tests/smoke/
+COPY tests/fixtures/postgres-webauthn-browser-seed.mjs tests/fixtures/imap-fixture.mjs tests/fixtures/postgres-whatsapp-browser-port.mjs ./tests/fixtures/
+COPY tests/smoke/postgres-imap-inbound-check.mjs ./tests/smoke/
 USER node
-CMD ["/opt/crm-browser/bin/python", "/app/tests/crm-16-integration-smoke.py"]
+CMD ["/opt/crm-browser/bin/python", "/app/tests/smoke/integration.py"]
 
 FROM postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35 AS postgres-backup-test
 RUN apt-get update \

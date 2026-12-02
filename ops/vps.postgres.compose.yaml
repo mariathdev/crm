@@ -1,0 +1,47 @@
+name: followleadz-crm-postgres
+
+services:
+  postgres:
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [NET_RAW]
+    environment:
+      POSTGRES_DB: crm
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_bootstrap
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+    volumes:
+      - data:/var/lib/postgresql
+      - ../db/migrations:/migrations:ro
+      - ../db/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
+      - ../db/migrations/provision-oauth-archive.sql:/docker-entrypoint-initdb.d/11-crm-oauth-archive.sql:ro
+      - ../db/migrations/provision-transit-key-custodian.sql:/docker-entrypoint-initdb.d/12-crm-transit-custodian.sql:ro
+    secrets: [postgres_bootstrap]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+      - /var/run/postgresql:rw,nosuid,nodev,mode=0775,uid=999,gid=999
+    networks: [database]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, crm]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  database:
+    internal: true
+
+volumes:
+  data:
+    external: true
+    name: ${CRM_POSTGRES_DATA_VOLUME:?Informe o volume PostgreSQL provisionado}
+
+secrets:
+  postgres_bootstrap:
+    file: ${CRM_POSTGRES_BOOTSTRAP_FILE:?Informe o arquivo privado do segredo inicial PostgreSQL}

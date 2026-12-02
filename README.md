@@ -2,13 +2,28 @@
 
 CRM local para WhatsApp Business com acesso por e-mail e senha, caixa de entrada, pipeline, agentes de IA e automações visuais. A conexão WhatsApp Web usa Baileys, uma integração não oficial.
 
+## Estrutura
+
+| Pasta | Conteúdo |
+| --- | --- |
+| `src/` | Servidor e regras de negócio, agrupados por domínio (`src/auth`, `src/email`, `src/workflow` e outros). `src/server.js` é a entrada. |
+| `src/db/` | Persistência PostgreSQL, também agrupada por domínio. `src/db/legacy` guarda a importação do histórico. |
+| `db/migrations/` | Migrações SQL, com os nomes originais preservados. |
+| `web/` | Interface servida pelo navegador. As URLs publicadas não mudam. |
+| `ops/` | Implantação, prévia local (`iniciar.cmd`) e leitor do planejamento (`acompanhar.py`). |
+| `tests/` | `unit/` e `db/` rodam com `npm test`; `smoke/` reúne jornadas e verificações em contêiner; `fixtures/` guarda apoio de teste. |
+| `docs/` | PRD, manual da marca e prévias. |
+| `.planning/` | Roteiro, estado, fila `prd.json`, `progress.txt` e `MAPA-CAMINHOS.md` (nomes antigos e novos). |
+
+`npm run rotas` sobe o servidor isolado com dados sintéticos e compara status, formato e mensagens de cerca de 550 chamadas HTTP com `tests/fixtures/rotas-retrato.json`. Use antes e depois de mexer em `src/server.js` ou nas rotas. `npm run rotas:gravar` regrava o retrato, e só deve ser usado quando a mudança de comportamento for intencional.
+
 ## Verificação de mudanças
 
-O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao, as jornadas Chromium e a prova do encaminhador de e-mail a cada push em `main` e em pull requests para essa branch. O fluxo usa contêineres e dados sintéticos. Os comandos de execução local estão em [Estado do projeto](.planning/STATE.md) e no [procedimento de domínio e e-mail](deploy/CRM-DOMINIO-E-EMAIL.md).
+O GitHub Actions executa a suíte Node, os ensaios de PostgreSQL e OpenBao, as jornadas Chromium e a prova do encaminhador de e-mail a cada push em `main` e em pull requests para essa branch. O fluxo usa contêineres e dados sintéticos. Os comandos de execução local estão em [Estado do projeto](.planning/STATE.md) e no [procedimento de domínio e e-mail](ops/dominio-email.md).
 
 ## Iniciar a prévia PostgreSQL
 
-Com Node.js 24 e Docker Compose disponíveis, execute `npm start`. No Windows, `Iniciar_Follow_Leadz.cmd` também abre o navegador. A [prévia local](http://127.0.0.1:4211/login) usa uma conta sintética, um PostgreSQL privado e volumes próprios. O iniciador imprime o caminho do arquivo de acesso. [Configuração e reinício](#verificar-o-banco-de-destino-em-isolamento)
+Com Node.js 24 e Docker Compose disponíveis, execute `npm start`. No Windows, `ops/iniciar.cmd` também abre o navegador. A [prévia local](http://127.0.0.1:4211/login) usa uma conta sintética, um PostgreSQL privado e volumes próprios. O iniciador imprime o caminho do arquivo de acesso. [Configuração e reinício](#verificar-o-banco-de-destino-em-isolamento)
 
 Em um volume novo, a identidade, os funis, os contatos e a biblioteca são preparados diretamente no PostgreSQL. Se a preparação for interrompida, o mesmo comando retoma a carga antes de publicar o acesso.
 
@@ -18,13 +33,13 @@ A entrada direta do servidor exige a configuração PostgreSQL. A caracterizaç�
 
 ## Identidade da instalação 1.8.1
 
-Na instalação histórica, `CRM_OWNER_EMAIL` define o e-mail usado para a criação inicial de uma conta. O link temporário desse modo vale 30 minutos e exige uma senha de pelo menos 12 caracteres. O procedimento de implantação e recuperação da hospedagem está na documentação da VPS. [Procedimento da VPS](deploy/VPS.md)
+Na instalação histórica, `CRM_OWNER_EMAIL` define o e-mail usado para a criação inicial de uma conta. O link temporário desse modo vale 30 minutos e exige uma senha de pelo menos 12 caracteres. O procedimento de implantação e recuperação da hospedagem está na documentação da VPS. [Procedimento da VPS](ops/vps.md)
 
 Ao atualizar uma instalação 1.8.1, mantenha o mesmo `DATA_DIR`, incluindo `auth.sqlite` e os demais dados. O proprietário cadastrado, suas empresas e as sessões ainda válidas são preservados. `CRM_OWNER_EMAIL` se aplica somente no cadastro inicial. A prévia do Docker Compose usa `proprietario@example.test` em um volume novo. Com um volume existente, use o e-mail já cadastrado.
 
 Depois, o acesso normal exige e-mail e senha em `/login`. **Sair** encerra a sessão deste navegador. As sessões expiram em 12 horas. Não existe senha universal incluída no ZIP. O usuário pode participar de várias empresas e conectar outras identidades no mesmo navegador. Cada empresa possui equipe, dados, chaves de IA e números de WhatsApp próprios. O responsável pode convidar pessoas e configurar funções e permissões em **Equipe e permissões**.
 
-Para recuperar o acesso de uma instalação PostgreSQL, siga o procedimento do operador na mesma revisão do aplicativo. O processo gera um link privado, preserva os dados e exige a chave de acesso quando o perfil usa WebAuthn. Para caracterizar a recuperação de uma cópia histórica, use o volume sintético separado e a opção explícita do perfil. [Recuperação do titular](deploy/VPS.md#recuperação-do-titular)
+Para recuperar o acesso de uma instalação PostgreSQL, siga o procedimento do operador na mesma revisão do aplicativo. O processo gera um link privado, preserva os dados e exige a chave de acesso quando o perfil usa WebAuthn. Para caracterizar a recuperação de uma cópia histórica, use o volume sintético separado e a opção explícita do perfil. [Recuperação do titular](ops/vps.md#recuperação-do-titular)
 
 ## Ensaio HTTPS da versão histórica
 
@@ -34,7 +49,7 @@ O perfil `staging` do Compose publica apenas `https://localhost:4483`. O Caddy e
 
 ```powershell
 docker compose -p follow-leadz-staging-qa --profile staging up -d --build --wait staging-proxy
-python tests/staging-tls-smoke.py --project follow-leadz-staging-qa
+python tests/smoke/staging-tls.py --project follow-leadz-staging-qa
 docker compose -p follow-leadz-staging-qa --profile staging stop staging-proxy staging-app
 ```
 
@@ -44,7 +59,7 @@ O roteiro lê a parte pública da CA do contêiner, verifica a cadeia TLS, concl
 
 Em uma instalação HTTPS, `CRM_REQUIRE_PRIVILEGED_MFA=1` exige senha e confirmação em um autenticador para proprietários e pessoas com as capacidades administrativas cobertas pela política. Use a origem HTTPS canônica da instalação. Depois da ativação, a origem e a exigência ficam vinculadas à base de autenticação. Em uma instalação já usada, coordene a primeira inscrição de cada pessoa privilegiada em uma janela verificada. Cadastre uma segunda chave em **Contas conectadas** e confirme que ela abre a conta antes de revogar uma chave antiga.
 
-A recuperação local por senha continua exigindo uma chave cadastrada. Perda de todas as chaves requer um procedimento registrado de custódia e aprovação. O [contrato operacional](.planning/phases/02-identidade/MFA-E-RECUPERACAO.md) detalha as transições e a evidência exigida. Use `python tests/crm-mfa-smoke.py` com Playwright, Chromium e OpenSSL instalados ou execute `docker compose --profile test run --rm --build test-browser /opt/crm-browser/bin/python /app/tests/crm-mfa-smoke.py` para verificar em Linux.
+A recuperação local por senha continua exigindo uma chave cadastrada. Perda de todas as chaves requer um procedimento registrado de custódia e aprovação. O [contrato operacional](.planning/phases/02-identidade/MFA-E-RECUPERACAO.md) detalha as transições e a evidência exigida. Use `python tests/smoke/mfa.py` com Playwright, Chromium e OpenSSL instalados ou execute `docker compose --profile test run --rm --build test-browser /opt/crm-browser/bin/python /app/tests/smoke/mfa.py` para verificar em Linux.
 
 ## Permissões da Central de Leads e agendamentos ao atualizar
 
@@ -58,15 +73,15 @@ As colunas de agendamento são aditivas. Se precisar voltar à versão anterior,
 
 Validação, mensagem de teste e convites exigem um destino SMTP com endereços públicos permitidos e certificado verificado. Ao atualizar uma instalação que usa um destino privado, revise a configuração do relay antes de enviar. O ensaio automatizado pode definir `CRM_SMTP_LOCAL_TEST_PORT` para autorizar o transporte sintético somente nessa porta de `127.0.0.1`. Mantenha a variável ausente nos ambientes operacionais.
 
-Os assuntos de convites e mensagens de teste começam com `[CRM]`. Os endereços dedicados, o SMTP autenticado e o encaminhamento estão registrados no [procedimento de domínio e e-mail](deploy/CRM-DOMINIO-E-EMAIL.md).
+Os assuntos de convites e mensagens de teste começam com `[CRM]`. Os endereços dedicados, o SMTP autenticado e o encaminhamento estão registrados no [procedimento de domínio e e-mail](ops/dominio-email.md).
 
 ## Verificar o banco de destino em isolamento
 
-Execute `node deploy/local-postgres.mjs up` com Docker Compose e Node.js 24 para abrir a [prévia PostgreSQL local](http://127.0.0.1:4211/login). O iniciador imprime o caminho do arquivo de acesso sintético dentro do perfil do usuário. O banco e a configuração da aplicação ficam em volumes separados e persistem em `down` e `restart-app`. Cada porta selecionada com `CRM_PREVIEW_PORT` tem projeto e volumes próprios. No Windows, mantenha a ACL privada do perfil que contém `%LOCALAPPDATA%`. A prévia publica apenas a porta de loopback e trabalha com dados fictícios.
+Execute `node ops/local-postgres.mjs up` com Docker Compose e Node.js 24 para abrir a [prévia PostgreSQL local](http://127.0.0.1:4211/login). O iniciador imprime o caminho do arquivo de acesso sintético dentro do perfil do usuário. O banco e a configuração da aplicação ficam em volumes separados e persistem em `down` e `restart-app`. Cada porta selecionada com `CRM_PREVIEW_PORT` tem projeto e volumes próprios. No Windows, mantenha a ACL privada do perfil que contém `%LOCALAPPDATA%`. A prévia publica apenas a porta de loopback e trabalha com dados fictícios.
 
 As fontes históricas que acompanhavam a prévia 4211 foram arquivadas em `%LOCALAPPDATA%/FollowLeadz/Archive/pg-preview-4211-migration-source.tar.dpapi`. A mesma conta Windows pode abrir o TAR com `ProtectedData.Unprotect` no escopo `CurrentUser`. Para um ensaio histórico, extraia o TAR em um destino vazio e isolado com UID e GID 1000, preservando modos e horários e recusando sobrescrita. Compare os hashes antes de usar as fontes. O ensaio preservou os oito arquivos antes de liberar a prévia PostgreSQL. [Verificação do arquivo](.planning/phases/07-operacao/07-37-SUMMARY.md)
 
-O perfil `test-postgres` sobe PostgreSQL 18.7 em rede privada, com armazenamento temporário. Execute `python tests/postgres-context-smoke.py` para aplicar as migrações e verificar isolamento, restauro de anexos, busca exata e equivalência das rotas de histórico e download. A prova HTTP compara duas empresas sintéticas. `python tests/openbao-key-smoke.py` verifica custódia, rotação e indisponibilidade de chaves no OpenBao. Os [testes SQL diretos](storage/migrations/README.md) conferem papéis e migração repetível. O arquivo SQLite usado para preparar os exemplos é fechado antes de aceitar requisições.
+O perfil `test-postgres` sobe PostgreSQL 18.7 em rede privada, com armazenamento temporário. Execute `python tests/smoke/postgres-context.py` para aplicar as migrações e verificar isolamento, restauro de anexos, busca exata e equivalência das rotas de histórico e download. A prova HTTP compara duas empresas sintéticas. `python tests/smoke/openbao-key.py` verifica custódia, rotação e indisponibilidade de chaves no OpenBao. Os [testes SQL diretos](db/migrations/README.md) conferem papéis e migração repetível. O arquivo SQLite usado para preparar os exemplos é fechado antes de aceitar requisições.
 
 A rota de detalhes limita as respostas de histórico a 4 MiB. A exportação da Central de Leads limita a resposta a 32 MiB. Ao exceder o limite, a API informa o erro e preserva os dados. A operação com volumes maiores requer exportação em fluxo ou em lotes na fase de migração.
 
@@ -422,7 +437,7 @@ As URLs de captura e de webhooks são próprias de cada empresa e usam tokens re
 
 Feche a instância anterior conforme a janela de corte e preserve sua pasta `data`, configuração e chaves sob custódia. Prepare o inventário a partir de uma cópia isolada. O roteiro define as verificações de contagem, integridade e continuidade que antecedem a alteração do escritor de uma instalação existente. [Plano de migração integrada](.planning/phases/04-migracao/04-75-PLAN.md)
 
-O comando `npm start` abre a prévia sintética em um armazenamento separado. A publicação do CRM migrado segue o procedimento da VPS e os aceites do plano de migração. [Hospedagem](deploy/VPS.md)
+O comando `npm start` abre a prévia sintética em um armazenamento separado. A publicação do CRM migrado segue o procedimento da VPS e os aceites do plano de migração. [Hospedagem](ops/vps.md)
 
 ### Se a conexão estiver ativa e o histórico ficar vazio
 
@@ -531,7 +546,7 @@ Rode `npm test` para verificar o ciclo de pareamento e reconexão com eventos co
 
 ## Verificação
 
-`npm test` executa os testes de autenticação, CRM, WhatsApp, provedores de IA, conhecimento, motor de fluxos, captura de identificadores, adaptadores de conversões e isolamento dos envios por empresa. Os testes de IA usam provedores injetados; não gastam tokens nem validam suas chaves reais. O roteiro opcional `tests/crm-upgrade-smoke.py` usa Playwright/Python e Chromium, com instruções no início do arquivo, para verificar a integração em uma instalação isolada. Os roteiros `tests/workflow-interactive-smoke.py` e `tests/crm-16-integration-smoke.py` verificam sessões conversacionais, continuidade da IA, isolamento, callback OAuth e integrações no servidor real com transportes injetados. `tests/integration-connect-ui-smoke.py`, `tests/calendar-ai-actions-ui-smoke.py` e `tests/dashboard-pdf-smoke.py` cobrem autorização, ações de agenda, gráficos e PDFs. O roteiro `tests/brand-ads-upgrade-smoke.py` valida a marca oficial, as telas e as configurações de tráfego em uma instalação temporária com saídas externas bloqueadas. Os roteiros `tests/funnels-integration-smoke.py`, `tests/operations-integration-smoke.py`, `tests/meeting-capture-smoke.py` e `tests/email-contact-create-smoke.py` verificam os novos módulos em instalações e mídias isoladas. Os roteiros `tests/ai-behavior-upgrade-smoke.py` e `tests/workflow-interactions-smoke.py` verificam as novas configurações, permissões e gestos do construtor com dados isolados e ferramentas externas simuladas. O roteiro `tests/team-invitations-smoke.py` inicia uma instalação isolada e um servidor SMTP local com STARTTLS para testar convites, permissões e a interface sem enviar mensagens a destinatários reais. Requer Python/Playwright, Chromium e OpenSSL. Os roteiros antigos `tests/ui-smoke.py` (0.9) e `tests/multichannel-workspace-smoke.py` (1.1) ficam como referências; o último usa a criação direta de usuários, substituída por convites na versão 1.2.
+`npm test` executa os testes de autenticação, CRM, WhatsApp, provedores de IA, conhecimento, motor de fluxos, captura de identificadores, adaptadores de conversões e isolamento dos envios por empresa. Os testes de IA usam provedores injetados; não gastam tokens nem validam suas chaves reais. O roteiro opcional `tests/smoke/upgrade.py` usa Playwright/Python e Chromium, com instruções no início do arquivo, para verificar a integração em uma instalação isolada. Os roteiros `tests/smoke/workflow-interactive.py` e `tests/smoke/integration.py` verificam sessões conversacionais, continuidade da IA, isolamento, callback OAuth e integrações no servidor real com transportes injetados. `tests/smoke/integration-connect-ui.py`, `tests/smoke/calendar-ai-actions-ui.py` e `tests/smoke/dashboard-pdf.py` cobrem autorização, ações de agenda, gráficos e PDFs. O roteiro `tests/smoke/brand-ads-upgrade.py` valida a marca oficial, as telas e as configurações de tráfego em uma instalação temporária com saídas externas bloqueadas. Os roteiros `tests/smoke/funnels-integration.py`, `tests/smoke/operations-integration.py`, `tests/smoke/meeting-capture.py` e `tests/smoke/email-contact-create.py` verificam os novos módulos em instalações e mídias isoladas. Os roteiros `tests/smoke/ai-behavior-upgrade.py` e `tests/smoke/workflow-interactions.py` verificam as novas configurações, permissões e gestos do construtor com dados isolados e ferramentas externas simuladas. O roteiro `tests/smoke/team-invitations.py` inicia uma instalação isolada e um servidor SMTP local com STARTTLS para testar convites, permissões e a interface sem enviar mensagens a destinatários reais. Requer Python/Playwright, Chromium e OpenSSL. Os roteiros antigos `tests/smoke/ui.py` (0.9) e `tests/smoke/multichannel-workspace.py` (1.1) ficam como referências; o último usa a criação direta de usuários, substituída por convites na versão 1.2.
 
 O pacote não inclui banco de dados, senha, tokens, sessão de WhatsApp, dados de teste ou `node_modules`. Para atualizar, preserve sua pasta `data` e o `.env` existente. Faça backup com o servidor parado.
 
@@ -539,6 +554,6 @@ O pacote não inclui banco de dados, senha, tokens, sessão de WhatsApp, dados d
 
 As definições foram orientadas pelas documentações oficiais de [conversão de funil do Pipedrive](https://support.pipedrive.com/en/article/insights-reports-deal-conversion), [responsividade do Intercom](https://www.intercom.com/help/en/articles/3653556-responsiveness-reporting) e [dimensões de origem do Google Analytics](https://support.google.com/analytics/answer/11242870). Os cálculos locais usam os eventos disponíveis neste CRM.
 
-O roteiro `tests/multichannel-workspace-smoke.py` verifica a integração em uma instância isolada, incluindo empresas, usuários conectados, canais, captura e métricas. `workspace-runtime.test.js` exercita dois números online com transporte WhatsApp simulado, incluindo roteamento e retomada de temporizadores. Nenhum teste usa sua sessão real de WhatsApp ou seus provedores de IA.
+O roteiro `tests/smoke/multichannel-workspace.py` verifica a integração em uma instância isolada, incluindo empresas, usuários conectados, canais, captura e métricas. `tests/unit/workspace-runtime.test.js` exercita dois números online com transporte WhatsApp simulado, incluindo roteamento e retomada de temporizadores. Nenhum teste usa sua sessão real de WhatsApp ou seus provedores de IA.
 
-As imagens na pasta `previas` usam dados fictícios de validação e não são incluídas nos bancos de uma instalação. A URL de captura foi ocultada nas imagens; cada empresa gera sua própria credencial ao executar o CRM.
+As imagens na pasta `docs/previas` usam dados fictícios de validação e não são incluídas nos bancos de uma instalação. A URL de captura foi ocultada nas imagens; cada empresa gera sua própria credencial ao executar o CRM.

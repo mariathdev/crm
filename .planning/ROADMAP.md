@@ -10,7 +10,7 @@ O primeiro cliente deve conseguir receber um contato, responder pelo canal corre
 | Contratos da versão 1.8.1 e homologação por provedor | [Requisitos e matriz de aceite](REQUIREMENTS.md) |
 | Desenho técnico, PostgreSQL, migração e decisões | [Arquitetura](ARCHITECTURE.md) |
 | Dados, chaves, privacidade e avaliação independente | [Segurança](SECURITY.md) |
-| Sessão mais recente, próxima história e regras de trabalho | [Diário](../progress.txt) · [Estado GSD](STATE.md) · [Fila Ralph](../prd.json) · [Convenções](../AGENTS.md) |
+| Sessão mais recente, próxima história e regras de trabalho | [Diário](progress.txt) · [Estado GSD](STATE.md) · [Fila Ralph](prd.json) · [Convenções](../AGENTS.md) |
 
 ## Phases
 

@@ -7,8 +7,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "start": "node deploy/local-postgres.mjs up",
-    "test": "node --test"
+    "start": "node ops/local-postgres.mjs up",
+    "test": "node --test",
+    "rotas": "node tests/smoke/rotas.mjs",
+    "rotas:gravar": "node tests/smoke/rotas.mjs --gravar"
   },
   "dependencies": {
     "@pdfmake/svg-to-pdfkit": "0.2.0",

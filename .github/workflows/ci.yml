@@ -27,33 +27,33 @@ jobs:
           CRM_MAIL_TEST_IMAGE: docker.io/library/php:8.2-cli-bookworm@sha256:97edc14a3ba82f8c310f0f7cc48f877e519f628c3e743cc65ef7c833e882312d
         run: |
           docker pull "$CRM_MAIL_TEST_IMAGE"
-          python3 tests/crm-forward-smoke.py --docker-image "$CRM_MAIL_TEST_IMAGE"
+          python3 tests/smoke/forward.py --docker-image "$CRM_MAIL_TEST_IMAGE"
       - name: Testes Node em contêiner
         run: docker compose --profile test run --rm --build test
       - name: PostgreSQL e migração
-        run: python3 tests/postgres-context-smoke.py
+        run: python3 tests/smoke/postgres-context.py
       - name: Recuperação pontual PostgreSQL
         run: docker compose run --rm postgres-recovery
       - name: Repositório cifrado PostgreSQL
         run: docker compose run --rm --build postgres-encrypted-recovery
       - name: Transporte TLS do PostgreSQL
-        run: python3 tests/postgres-context-smoke.py --transport-only
+        run: python3 tests/smoke/postgres-context.py --transport-only
       - name: Prévia PostgreSQL persistente no Compose
         env:
           XDG_STATE_HOME: ${{ runner.temp }}/crm-preview-state
         run: |
-          trap 'node deploy/local-postgres.mjs down' EXIT
-          node deploy/local-postgres.mjs up
-          python3 tests/local-postgres-compose-smoke.py --fresh-seed --login-file "$XDG_STATE_HOME/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt"
+          trap 'node ops/local-postgres.mjs down' EXIT
+          node ops/local-postgres.mjs up
+          python3 tests/smoke/local-postgres-compose.py --fresh-seed --login-file "$XDG_STATE_HOME/FollowLeadz/ComposePostgreSQLPreview/4211/login.txt"
       - name: Rotação de chaves OpenBao
-        run: python3 tests/openbao-key-smoke.py
+        run: python3 tests/smoke/openbao-key.py
       - name: Preparar Chromium
         run: docker compose --profile test build test-browser
       - name: WebAuthn PostgreSQL por HTTPS
-        run: python3 tests/postgres-context-smoke.py --webauthn-browser-only
+        run: python3 tests/smoke/postgres-context.py --webauthn-browser-only
       - name: Jornada integrada do CRM
         run: docker compose --profile test run --rm test-browser
       - name: Convites e MFA
         run: |
-          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/team-invitations-smoke.py
-          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/crm-mfa-smoke.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/team-invitations.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/mfa.py

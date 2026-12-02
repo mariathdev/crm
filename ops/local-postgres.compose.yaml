@@ -1,0 +1,108 @@
+name: follow-leadz-local-postgres
+
+services:
+  postgres-preview:
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: crm_preview
+      POSTGRES_PASSWORD: ${CRM_PREVIEW_POSTGRES_PASSWORD:?Execute o iniciador da prévia}
+      CRM_PREVIEW_APP_PASSWORD: ${CRM_PREVIEW_APP_PASSWORD:?Execute o iniciador da prévia}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ../db/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
+      - ../db/migrations/provision-oauth-archive.sql:/docker-entrypoint-initdb.d/11-crm-oauth-archive.sql:ro
+      - ./local-postgres-init.sh:/docker-entrypoint-initdb.d/12-crm-preview.sh:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, crm_preview]
+      interval: 2s
+      timeout: 2s
+      retries: 45
+    networks: [data]
+
+  migrate:
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        psql -X --no-password --file=/migrations/provision-transit-key-custodian.sql
+        PGOPTIONS='-c role=crm_migrator' psql -X --no-password --single-transaction --set=ON_ERROR_STOP=1 --file=/migrations/apply.sql
+    environment:
+      PGPASSWORD: ${CRM_PREVIEW_POSTGRES_PASSWORD:?Execute o iniciador da prévia}
+      PGHOST: postgres-preview
+      PGUSER: postgres
+      PGDATABASE: crm_preview
+    volumes:
+      - ../db/migrations:/migrations:ro
+    depends_on:
+      postgres-preview:
+        condition: service_healthy
+    networks: [data]
+
+  app:
+    image: "follow-leadz-postgres-preview:${CRM_PREVIEW_PORT:-4211}"
+    pull_policy: build
+    build:
+      context: ..
+      target: app
+    command: [node, ops/local-postgres-app.mjs]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "3"}
+    environment:
+      CRM_PREVIEW_APP_PASSWORD: ${CRM_PREVIEW_APP_PASSWORD:?Execute o iniciador da prévia}
+      CRM_PREVIEW_PORT: ${CRM_PREVIEW_PORT:-4211}
+    volumes:
+      - ./local-postgres-app.mjs:/app/ops/local-postgres-app.mjs:ro
+      - app-data:/var/lib/follow-leadz
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, node, -e, "require('node:http').get({host:'127.0.0.1',port:4185,path:'/health/postgres',headers:{host:'127.0.0.1:'+process.env.CRM_PREVIEW_PORT}},r=>{r.resume();process.exit(r.statusCode===204?0:1)}).on('error',()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [data]
+
+  loopback:
+    image: "follow-leadz-postgres-preview:${CRM_PREVIEW_PORT:-4211}"
+    pull_policy: never
+    command: [node, ops/local-postgres-loopback.mjs]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CRM_PREVIEW_PORT: ${CRM_PREVIEW_PORT:-4211}
+    volumes:
+      - ./local-postgres-loopback.mjs:/app/ops/local-postgres-loopback.mjs:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, "require('node:http').get({host:'127.0.0.1',port:4184,path:'/health/postgres',headers:{host:'127.0.0.1:'+process.env.CRM_PREVIEW_PORT}},r=>{r.resume();process.exit(r.statusCode===204?0:1)}).on('error',()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:${CRM_PREVIEW_PORT:-4211}:4184"
+    networks: [data, entry]
+
+networks:
+  data:
+    internal: true
+  entry: {}
+
+volumes:
+  postgres-data: {}
+  app-data: {}

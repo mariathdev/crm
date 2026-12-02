@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Follow Leadz CRM</title>
+  <meta name="description" content="Follow Leadz CRM: conversas, funis, automações e agenda da sua equipe em um só lugar.">
+  <meta name="theme-color" content="#0C1738">
+  <link rel="preload" href="/brand/noto-sans-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/brand/noto-sans-bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="/brand/crm-mark.svg" type="image/svg+xml">
+  <link rel="icon" href="/brand/favicon-32x32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="/brand/crm-favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+  <link rel="manifest" href="/brand/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/session.js"></script>
+  <script type="module" src="/access.js"></script>
+  <script type="module" src="/app.js"></script>
+  <script type="module" src="/automations.js"></script>
+  <script type="module" src="/agents.js"></script>
+  <script type="module" src="/workflows.js"></script>
+  <script type="module" src="/accounts.js"></script>
+  <script type="module" src="/dashboard.js"></script>
+  <script type="module" src="/team.js"></script>
+  <script type="module" src="/email.js"></script>
+  <script type="module" src="/meeting-capture.js"></script>
+  <script type="module" src="/contact-tools.js"></script>
+  <script type="module" src="/operations.js"></script>
+  <script type="module" src="/ads-conversions.js"></script>
+  <script type="module" src="/integration-connect.js"></script>
+  <script type="module" src="/calendar-ai-actions.js"></script>
+  <script type="module" src="/design.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Ir para o conteúdo</a>
+  <aside class="sidebar" id="sidebar" aria-label="Navegação principal">
+    <button type="button" id="nav-close" class="nav-close" aria-label="Fechar menu de navegação"><span data-icon="x" aria-hidden="true"></span></button>
+    <a class="brand" href="/" aria-label="Follow Leadz CRM, início"><img class="brand-full" src="/brand/crm-logo-dark.svg" alt="Follow Leadz CRM" width="220" height="50"><img class="brand-mark" src="/brand/crm-mark.svg" alt="" width="37" height="37"></a>
+    <button type="button" id="workspace-menu" class="workspace-switch" aria-label="Alternar empresa ou conta de trabalho"><span class="workspace-avatar">FL</span><span><strong>Meu workspace</strong><small>Follow Leadz CRM</small></span><span data-icon="chevrons" aria-hidden="true"></span></button>
+    <span class="side-label">WORKSPACE</span>
+    <nav class="main-nav">
+      <button id="nav-dashboard" type="button" class="nav-item"><span data-icon="trend" aria-hidden="true"></span> Dashboard</button>
+      <button id="nav-inbox" type="button" class="nav-item" aria-current="page"><span data-icon="inbox" aria-hidden="true"></span> Caixa de entrada <span class="nav-dot"></span></button>
+      <button type="button" id="open-contact-tools" class="nav-item"><span data-icon="users"></span> Central de leads</button>
+      <button id="nav-board" type="button" class="nav-item"><span data-icon="columns" aria-hidden="true"></span> Pipeline comercial</button>
+      <button id="nav-native" type="button" class="nav-item"><span data-icon="tag" aria-hidden="true"></span> Funil WhatsApp</button>
+    </nav>
+    <span class="side-label nav-group-label">RELACIONAMENTO & ROTINA</span>
+    <nav class="main-nav"><button id="nav-email" type="button" data-permission="email.view" class="nav-item"><span data-icon="mail" aria-hidden="true"></span> E-mails</button><button id="nav-calendar" type="button" data-permission="calendar.view" class="nav-item"><span data-icon="calendar" aria-hidden="true"></span> Agendas e reuniões</button><button id="nav-tasks" type="button" data-permission="tasks.view" class="nav-item"><span data-icon="check" aria-hidden="true"></span> Tarefas</button><button id="nav-company" type="button" data-permission="company.view" class="nav-item"><span data-icon="bookmark" aria-hidden="true"></span> Inteligência da empresa</button></nav>
+    <span class="side-label nav-group-label">INTELIGÊNCIA & ESCALA</span>
+    <nav class="main-nav">
+      <button id="open-automation" type="button" class="nav-item"><span data-icon="workflow" aria-hidden="true"></span> Automações</button>
+      <button id="nav-ai" type="button" class="nav-item"><span data-icon="sparkles" aria-hidden="true"></span> Agentes de IA <span class="nav-badge">IA</span></button>
+      <button id="open-campaigns" type="button" class="nav-item"><span data-icon="send" aria-hidden="true"></span> Campanhas</button>
+      <button id="nav-ads-conversions" type="button" class="nav-item" data-permission-any="ads.view ads.manage"><span data-icon="trend" aria-hidden="true"></span> Tráfego e conversões</button>
+    </nav>
+    <span class="side-label nav-group-label">CONFIGURAÇÕES</span>
+    <nav class="main-nav"><button id="nav-team" data-permission="team.view" type="button" class="nav-item"><span data-icon="shield" aria-hidden="true"></span> Equipe e permissões</button><button id="nav-accounts" type="button" class="nav-item"><span data-icon="users" aria-hidden="true"></span> Contas e usuários</button><button id="nav-integrations" type="button" class="nav-item"><span data-icon="plug" aria-hidden="true"></span> Integrações</button><button id="nav-resources" type="button" class="nav-item"><span data-icon="bookmark" aria-hidden="true"></span> Mensagens salvas</button></nav>
+    <div class="sidebar-bottom">
+      <div class="growth-card"><span data-icon="sparkles" aria-hidden="true"></span><strong>Menos tarefas. Mais conexões.</strong><p>Seu próximo nível de atendimento começa com um fluxo.</p><button id="explore-automation" type="button">Criar uma automação <span data-icon="arrowUp" aria-hidden="true"></span></button></div>
+      <div class="connection"><button id="channel-button" type="button" aria-label="Gerenciar conexão do WhatsApp"><span class="channel-icon" data-icon="whatsapp" aria-hidden="true"></span><span><strong>WhatsApp Business</strong><small><span class="signal" id="channel-dot" aria-hidden="true"></span><span id="channel-pill">Verificando…</span></small></span><span class="chevron" aria-hidden="true">›</span></button></div>
+      <button id="open-help" class="sidebar-help" type="button"><span data-icon="help" aria-hidden="true"></span> Primeiros passos <span data-icon="arrowUp" aria-hidden="true"></span></button>
+      <div class="workspace-user"><span class="user-avatar">FL</span><span><strong>Seu espaço de trabalho</strong><small>Armazenamento local</small></span><span class="privacy-icon" data-icon="shield" aria-hidden="true"></span></div>
+    </div>
+  </aside>
+  <div class="nav-backdrop" id="nav-backdrop" hidden></div>
+  <main id="main-content" tabindex="-1">
+    <header class="topbar"><div class="breadcrumb"><button type="button" id="nav-toggle" class="icon-button nav-toggle" aria-label="Abrir menu de navegação" aria-controls="sidebar" aria-expanded="false"><span data-icon="menu" aria-hidden="true"></span></button><span data-icon="layout" aria-hidden="true"></span><span class="crumb-root">Workspace</span><span class="slash" aria-hidden="true">/</span><strong id="section-name">Caixa de entrada</strong></div><div class="topbar-actions"><span class="local-tag"><span class="local-dot"></span> Ambiente local</span><button type="button" id="focus-search" class="icon-button" aria-label="Buscar conversas" title="Buscar conversas (Ctrl+K)"><span data-icon="search" aria-hidden="true"></span></button><button id="logout" type="button" class="logout-button" title="Sair da conta"><span data-icon="logout" aria-hidden="true"></span> Sair</button><span class="topbar-divider"></span><button type="button" id="user-menu" class="top-avatar" aria-label="FL: alternar usuário conectado" title="Usuários conectados">FL</button></div></header>
+    <section class="workspace">
+      <div class="intro">
+        <div><p class="eyebrow">CONECTE. CONVERSE. CONVERTA.</p><h1 id="page-title">Caixa de entrada<span class="title-dot">.</span></h1><p id="page-description" class="subtitle">Todas as suas conversas. Uma experiência mais inteligente.</p></div>
+        <div class="actions"><button id="edit-pipeline" type="button" hidden>Editar etapas</button><button id="demo-button" type="button" hidden>Simular mensagem</button><button id="channel-cta" class="primary" type="button">Conectar WhatsApp</button></div>
+      </div>
+      <section id="overview" class="overview" aria-label="Resumo das conversas">
+        <div class="metric-card"><div class="metric-top"><span>Conversas</span><span class="metric-icon brand-accent" data-icon="messages" aria-hidden="true"></span></div><strong id="metric-total">0</strong><small>Relacionamentos em um só lugar</small></div>
+        <div class="metric-card"><div class="metric-top"><span>No WhatsApp</span><span class="metric-icon green" data-icon="whatsapp" aria-hidden="true"></span></div><strong id="metric-whatsapp">0</strong><small>Contatos sincronizados</small></div>
+        <div class="metric-card"><div class="metric-top"><span>Com a equipe</span><span class="metric-icon orange" data-icon="users" aria-hidden="true"></span></div><strong id="metric-human">0</strong><small>Em atendimento humano</small></div>
+        <div class="metric-card"><div class="metric-top"><span>Negócios ganhos</span><span class="metric-icon blue" data-icon="trend" aria-hidden="true"></span></div><strong id="metric-closed">0</strong><small>Na etapa de fechamento</small></div>
+      </section>
+      <div class="toolbar"><div class="toolbar-heading"><span data-icon="messages" aria-hidden="true"></span><h2>Conversas <span id="board-count" class="count">0</span></h2></div><div class="filters"><label class="search"><span class="sr-only">Buscar conversas</span><span data-icon="search" aria-hidden="true"></span><input id="lead-search" type="search" placeholder="Buscar conversa…" autocomplete="off"><kbd>⌘ K</kbd></label><label><span class="sr-only">Etiqueta</span><select id="label-filter" aria-label="Filtrar por etiqueta"><option value="">Todas as etiquetas</option></select></label><label><span class="sr-only">Canal</span><select id="channel-filter" aria-label="Filtrar por canal"><option value="whatsapp">WhatsApp Business</option><option value="demo">Ambiente de teste</option></select></label></div></div>
+      <p id="notice" role="status" hidden></p>
+      <p id="history-status" class="status-box" role="status"></p>
+      <section id="board" aria-label="Etapas do pipeline" hidden></section>
+      <section id="inbox" class="inbox" aria-label="Caixa de entrada">
+        <div class="conversation-list-panel"><div class="list-heading"><strong>Sua caixa de entrada</strong><span class="live-label"><span></span> Ao vivo</span></div><div class="inbox-tabs" role="group" aria-label="Filtrar atendimento"><button type="button" data-inbox-filter="all" aria-pressed="true">Todas</button><button type="button" data-inbox-filter="human" aria-pressed="false">Com a equipe</button><button type="button" data-inbox-filter="auto" aria-pressed="false">Outras</button></div><div id="chat-list" class="chat-list" aria-label="Lista de conversas" aria-live="polite"></div><div class="list-footer"><span data-icon="shield" aria-hidden="true"></span> Conversas da sua empresa</div></div>
+        <div id="chat-empty" class="chat-empty"><div class="empty-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><span class="art-star star-one">✧</span><span class="art-star star-two">✦</span><span class="art-mini mini-whatsapp" data-icon="whatsapp"></span><span class="art-mini mini-sparkle" data-icon="sparkles"></span><div class="art-message art-back"><span class="art-avatar"></span><span class="art-lines"><i></i><i></i></span></div><div class="art-message art-front"><img class="art-logo" src="/brand/crm-mark.svg" alt=""><span class="art-lines"><i></i><i></i></span><span class="art-check">✓</span></div></div><span class="empty-overline">BOAS CONVERSAS, GRANDES OPORTUNIDADES</span><h2>Seu próximo negócio<br>começa com um “olá”.</h2><p>Conecte seu WhatsApp para reunir suas conversas,<br class="desktop-break"> cuidar de cada lead e deixar o resto fluir.</p><div class="empty-actions"><button type="button" id="empty-connect" class="primary"><span data-icon="whatsapp" aria-hidden="true"></span> Conectar meu WhatsApp <span data-icon="arrowUp" aria-hidden="true"></span></button><button type="button" id="try-demo" class="text-button">Explorar com uma conversa de teste <span aria-hidden="true">→</span></button></div><div class="empty-footer"><span><span data-icon="check" aria-hidden="true"></span> Sincronização de histórico</span><span><span data-icon="check" aria-hidden="true"></span> Atendimento com IA</span></div></div>
+  <section id="conversation" aria-labelledby="lead-name" hidden>
+    <div class="dialog-title"><span id="lead-avatar" class="lead-avatar" aria-hidden="true">FL</span><div class="lead-heading"><p id="lead-channel" class="eyebrow"></p><h2 id="lead-name"></h2></div><button id="close-chat" type="button" class="icon-button" aria-label="Fechar conversa" title="Fechar conversa"><span data-icon="x" aria-hidden="true"></span></button></div>
+    <div class="controls"><label>Etapa<select id="lead-stage"></select></label><button id="handoff" type="button"></button></div>
+    <details class="contact-details"><summary><span data-icon="tag" aria-hidden="true"></span> Etiquetas do contato <span aria-hidden="true">⌄</span></summary><div class="label-editor"><div id="lead-labels" aria-label="Etiquetas da conversa"></div>
+      <form id="label-form"><label>Nova tag do CRM<input id="label-value" maxlength="32" required placeholder="Ex. Cliente recorrente"></label><button type="submit">Adicionar</button></form>
+    </div>
+    <section id="native-label-editor" class="label-editor" aria-labelledby="native-label-title" hidden>
+      <strong id="native-label-title">Etiquetas do WhatsApp Business</strong>
+      <p id="native-label-empty"></p>
+      <div id="native-label-options" class="native-label-options"></div>
+    </section>
+    </details>
+    <button id="load-older" type="button" hidden>Ver mensagens anteriores</button>
+    <div id="history" aria-label="Histórico de mensagens"></div>
+    <div id="draft" hidden><p class="eyebrow">RASCUNHO POR REGRA</p><p id="draft-text"></p><button id="use-draft" type="button">Copiar para resposta</button></div>
+    <form id="reply-form">
+      <div class="composer-tools">
+        <select id="attachment-mode" aria-label="Tipo de anexo"><option value="media">Foto ou vídeo</option><option value="audio">Áudio</option><option value="document">Arquivo</option></select>
+        <button id="attach-file" type="button">Anexar</button>
+        <input id="chat-file" type="file" multiple hidden>
+        <button id="chat-record" type="button">Gravar áudio</button>
+        <button id="save-composer" type="button">Salvar mensagem</button>
+        <button id="quick-menu" type="button">Mensagens salvas</button>
+        <button id="open-schedules" type="button">Agendar</button>
+      </div>
+      <label id="reply-text"><span class="sr-only">Resposta</span><textarea id="reply" maxlength="4000" placeholder="Escreva uma mensagem para continuar a conversa…"></textarea></label>
+      <p id="chat-record-status" role="status"></p>
+      <div id="audio-draft" hidden>
+        <strong id="audio-title"></strong>
+        <ol id="attachment-preview" aria-label="Ordem dos anexos"></ol>
+        <p id="batch-help" hidden>A legenda vai no primeiro anexo que aceita texto. Para salvar como modelo ou agendar, deixe um anexo na fila.</p>
+      </div>
+      <p id="send-progress" role="status"></p>
+      <button id="send" class="primary" type="submit">Enviar</button>
+    </form>
+    <p class="error" role="alert" hidden></p>
+    </section>
+      </section>
+    </section>
+  </main>
+  <dialog id="automation-dialog" class="wide-dialog" aria-labelledby="auto-title">
+    <div class="dialog-title"><h2 id="auto-title">Automações</h2><button type="button" class="close" aria-label="Fechar">×</button></div>
+    <div class="actions auto-tabs" aria-label="Seções de automações">
+      <button type="button" data-auto-tab="graph-section" aria-pressed="true">Editor de fluxos</button>
+      <button type="button" data-auto-tab="welcome-section" aria-pressed="false">Boas-vindas</button>
+      <button type="button" data-auto-tab="ai-section" aria-pressed="false">Atendimento com IA</button>
+    </div>
+    <form id="auto-form">
+      <fieldset id="welcome-section" hidden><legend>Resposta para novos contatos</legend>
+        <label class="inline-check"><input id="welcome-enabled" type="checkbox"> Ativar no primeiro contato</label>
+        <label>Texto da resposta<textarea id="welcome-text" maxlength="4000"></textarea></label>
+      </fieldset>
+      <fieldset id="graph-section"><legend>Fluxo visual</legend>
+        <label class="inline-check"><input id="graph-enabled" type="checkbox"> Ativar este fluxo</label>
+        <div class="actions">
+          <label>Gatilho<select id="graph-trigger"><option value="first">Primeira mensagem do contato</option><option value="keyword">Palavra-chave recebida</option></select></label>
+          <label id="graph-key-row" hidden>Palavra-chave<input id="graph-key" maxlength="100"></label>
+          <label>Primeiro bloco<select id="graph-start"></select></label>
+          <button type="button" id="graph-add">Adicionar bloco</button>
+          <button type="button" id="graph-test">Testar fluxo</button>
+        </div>
+        <p id="graph-hint" aria-live="polite">Arraste os blocos pela alça. Para conectar, escolha uma saída e depois a entrada de outro bloco.</p>
+        <div class="graph-workspace">
+          <div class="graph-scroll"><div id="graph-canvas"></div></div>
+          <aside id="graph-inspector" aria-label="Configuração do bloco"></aside>
+        </div>
+        <section id="graph-preview" hidden aria-label="Simulação do fluxo">
+          <strong>Simulação local</strong>
+          <div id="graph-transcript" role="log"></div>
+          <div class="actions" id="graph-preview-reply" hidden>
+            <label>Resposta de teste<input id="graph-preview-text" maxlength="100"></label>
+            <button type="button" id="graph-preview-send">Responder</button>
+          </div>
+        </section>
+      </fieldset>
+      <fieldset id="ai-section" aria-label="Configuração e treinamento do agente de IA" hidden><legend>Atendimento com IA</legend>
+        <label class="inline-check"><input id="ai-enabled" type="checkbox"> Responder automaticamente fora dos fluxos e das boas-vindas</label>
+        <div class="actions">
+          <label>Provedor<select id="ai-provider"><option value="openai">OpenAI (GPT)</option><option value="claude">Anthropic (Claude)</option><option value="gemini">Google (Gemini)</option></select></label>
+          <label>Modelo<input id="ai-model" maxlength="100"></label>
+        </div>
+        <p id="ai-provider-status" role="status"></p>
+        <label>Instruções de atendimento<textarea id="ai-instructions" maxlength="4000" rows="7" placeholder="Informe serviços, valores, horários e quando transferir para uma pessoa."></textarea></label>
+        <p>Anexos autorizados para envio. Adicione fotos, vídeos e documentos em Mensagens salvas para que apareçam aqui.</p>
+        <div id="ai-attachments"></div>
+        <p>Com a IA ativa, mensagens, contexto recente e anexos compatíveis são enviados ao provedor selecionado.</p>
+      </fieldset>
+      <button class="primary" type="submit">Salvar configurações</button>
+    </form>
+    <p id="auto-status" role="status"></p>
+  </dialog>
+  <dialog id="campaign-dialog" class="wide-dialog" aria-labelledby="campaign-title">
+    <div class="dialog-title"><h2 id="campaign-title">Disparos</h2><button type="button" class="close" aria-label="Fechar">×</button></div>
+    <p id="campaign-warning" class="campaign-warning"><strong>Risco de suspensão ou bloqueio.</strong> Esta conexão com o WhatsApp é não oficial. Disparos em massa podem causar suspensão ou bloqueio do número, mesmo com intervalos. Envie apenas para contatos que autorizaram receber essas mensagens.</p>
+    <p id="campaign-draft-hint" hidden>Selecione os contatos do canal de demonstração, escreva a mensagem e confirme a janela do rascunho.</p>
+    <form id="campaign-form">
+      <label>Nome do disparo<input id="campaign-name" required maxlength="64"></label>
+      <div class="actions">
+        <label>Buscar contato<input id="campaign-search" type="search"></label>
+        <label>Tag do CRM<select id="campaign-tag"></select></label>
+        <label>Etapa do funil<select id="campaign-stage"></select></label>
+        <label id="campaign-label-row">Etiqueta WhatsApp<select id="campaign-label"></select></label>
+      </div>
+      <div class="actions"><button id="campaign-select" type="button">Selecionar resultados</button><button id="campaign-clear" type="button">Limpar seleção</button><strong id="campaign-count"></strong></div>
+      <div id="campaign-contacts"></div>
+      <label id="campaign-source-row">Conteúdo<select id="campaign-source"></select></label>
+      <label id="campaign-text-row">Nova mensagem<textarea id="campaign-text" maxlength="4000"></textarea></label>
+      <div class="actions">
+        <label>Intervalo mínimo entre envios (segundos)<input id="campaign-interval" type="number" min="10" max="86400" value="60" required></label>
+        <label>Duração total da janela (minutos)<input id="campaign-duration" type="number" min="1" max="10080" value="60" required></label>
+      </div>
+      <label class="inline-check"><input id="campaign-consent" type="checkbox" required> Os destinatários autorizaram receber essas mensagens.</label>
+      <label class="inline-check"><input id="campaign-risk" type="checkbox" required> <span id="campaign-risk-label">Li o aviso e aceito o risco para este número.</span></label>
+      <button id="campaign-submit" class="primary" type="submit">Iniciar disparo</button>
+    </form>
+    <p id="campaign-status" role="status"></p>
+    <h3 id="campaign-history-title">Disparos recentes</h3><div id="campaign-history"></div>
+    <section id="campaign-details" hidden aria-label="Detalhes da campanha"></section>
+  </dialog>
+  <dialog id="pipeline-editor" aria-labelledby="pipeline-title">
+    <form id="pipeline-form">
+      <div class="dialog-title"><h2 id="pipeline-title">Editar etapas do funil</h2><button class="close" type="button" aria-label="Fechar">×</button></div>
+      <p>Renomeie as etapas e use as setas para mudar a ordem. Os cartões acompanham a etapa original.</p>
+      <div id="stage-rows"></div>
+      <div class="actions"><button id="add-stage" type="button">Adicionar etapa</button><button class="primary" type="submit">Salvar funil</button></div>
+      <p class="error" role="alert" hidden></p>
+    </form>
+  </dialog>
+  <dialog id="save-draft-dialog" aria-labelledby="save-draft-title">
+    <form id="save-draft-form">
+      <div class="dialog-title"><h2 id="save-draft-title">Salvar mensagem do chat</h2><button class="close" type="button" aria-label="Fechar">×</button></div>
+      <label>Nome para reutilizar<input id="save-draft-name" maxlength="64" required></label>
+      <button class="primary" type="submit">Salvar em Mensagens salvas</button>
+      <p class="error" role="alert" hidden></p>
+    </form>
+  </dialog>
+  <dialog id="contact-opposition-dialog" aria-labelledby="contact-opposition-title" aria-describedby="contact-opposition-description">
+    <form>
+      <div class="dialog-title"><h2 id="contact-opposition-title">Registrar oposição</h2></div>
+      <p id="contact-opposition-description">Confirme que o contato pediu para parar de receber mensagens. Novos envios pelo CRM serão bloqueados.</p>
+      <div class="actions">
+        <button id="cancel-contact-opposition" type="button" autofocus>Cancelar</button>
+        <button class="primary" type="submit">Confirmar oposição</button>
+      </div>
+      <p class="error" role="alert" hidden></p>
+    </form>
+  </dialog>
+  <dialog id="quick-dialog" aria-labelledby="quick-title">
+    <div class="dialog-title"><h2 id="quick-title">Mensagens salvas</h2><button class="close" type="button" aria-label="Fechar">×</button></div>
+    <div class="actions"><button id="open-flows" type="button">Roteiros de mensagens</button></div>
+    <div id="quick-list"></div>
+    <form id="quick-form">
+      <h3>Nova mensagem salva</h3>
+      <label>Nome<input id="quick-name" maxlength="64" required placeholder="Ex. Boas-vindas"></label>
+      <label>Tipo<select id="quick-type"><option value="text">Texto</option><option value="audio">Áudio</option><option value="media">Foto ou vídeo</option><option value="document">Arquivo</option></select></label>
+      <label id="quick-text-row">Mensagem<textarea id="quick-text" maxlength="4000"></textarea></label>
+      <div id="quick-audio-row" hidden>
+        <label>Selecionar anexo<input id="quick-file" type="file"></label>
+        <div id="quick-record-actions" class="actions"><button id="record-audio" type="button">Gravar no microfone</button><button id="stop-record" type="button" disabled>Parar gravação</button></div>
+        <p id="record-status" role="status"></p>
+        <audio id="record-preview" controls preload="metadata" hidden></audio>
+      </div>
+      <button class="primary" type="submit">Salvar mensagem</button>
+    </form>
+    <p class="error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="flow-dialog" aria-labelledby="flow-title">
+    <div class="dialog-title"><h2 id="flow-title">Roteiros de mensagens</h2><button class="close" type="button" aria-label="Fechar">×</button></div>
+    <div id="flow-list"></div>
+    <form id="flow-form">
+      <h3>Novo roteiro</h3>
+      <label>Nome<input id="flow-name" maxlength="64" required></label>
+      <p>O primeiro passo entra na fila ao iniciar. Cada intervalo começa após o envio do passo anterior.</p>
+      <div id="flow-steps"></div>
+      <div class="actions"><button id="add-flow-step" type="button">Adicionar passo</button><button class="primary" type="submit">Salvar roteiro</button></div>
+    </form>
+    <p class="error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="schedule-dialog" aria-labelledby="schedule-title">
+    <div class="dialog-title"><h2 id="schedule-title">Mensagens agendadas</h2><button class="close" type="button" aria-label="Fechar">×</button></div>
+    <form id="schedule-form">
+      <p id="schedule-content" hidden></p>
+      <label id="schedule-text-row">Mensagem<textarea id="schedule-text" maxlength="4000" placeholder="Digite o texto a enviar"></textarea></label>
+      <label>Data e hora no seu computador<input id="schedule-date" type="datetime-local" required></label>
+      <p>O Inbox envia no horário escolhido se estiver aberto e conectado. Se estiver offline, aguarda a reconexão.</p>
+      <button class="primary" type="submit">Confirmar agendamento</button>
+    </form>
+    <div id="schedule-list"></div>
+    <p class="error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="demo" aria-labelledby="demo-title">
+    <form id="demo-form">
+      <div class="dialog-title"><h2 id="demo-title">Simular mensagem</h2><button class="close" type="button" aria-label="Fechar">×</button></div>
+      <p>O mesmo identificador reúne as mensagens na mesma conversa de teste.</p>
+      <label>Nome<input name="name" required maxlength="100" value="Marina Ribeiro"></label>
+      <label>Identificador de teste<input name="address" required maxlength="40" value="marina"></label>
+      <label>Mensagem<textarea name="body" required maxlength="4000">Oi! Qual é o valor do serviço?</textarea></label>
+      <button class="primary" type="submit">Simular recebimento</button>
+      <p class="error" role="alert" hidden></p>
+    </form>
+  </dialog>
+  <dialog id="channel" class="channel-dialog" aria-labelledby="channel-title">
+    <div class="dialog-title">
+      <div><p class="eyebrow">INTEGRAÇÃO</p><h2 id="channel-title">Seu WhatsApp. Mais possibilidades.</h2></div>
+      <button class="close" type="button" aria-label="Fechar">×</button>
+    </div>
+    <p class="channel-intro">Conecte sua conta para transformar conversas em relacionamentos.</p><div class="pairing">
+      <div>
+        <ol class="pairing-steps"><li>Abra o <strong>WhatsApp</strong> no seu celular.</li><li>Toque em <strong>Aparelhos conectados</strong>.</li><li>Toque em <strong>Conectar um aparelho</strong> e escaneie o código.</li></ol>
+        <p id="channel-status" class="status-box" role="status">Consultando o canal…</p>
+        <div class="actions">
+          <button id="connect" class="primary" type="button" hidden>Gerar QR do WhatsApp</button>
+          <button id="fresh-connect" type="button" hidden>Novo pareamento</button>
+        </div>
+        <p id="fresh-note" hidden>Use o mesmo número. O histórico e as etiquetas do Inbox serão preservados.</p>
+        <p class="error" role="alert" hidden></p>
+      </div>
+      <div id="qr-frame" class="qr-frame">
+        <span id="qr-placeholder">Clique em “Gerar QR” para começar o pareamento.</span>
+        <img id="channel-qr" alt="QR para vincular o aparelho ao WhatsApp" width="256" height="256" hidden>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="integrations-dialog" class="integration-dialog" aria-labelledby="integration-title"><div class="dialog-title"><div><p class="eyebrow">SEU ECOSSISTEMA, CONECTADO</p><h2 id="integration-title">Central de integrações</h2></div><button type="button" class="close" aria-label="Fechar">×</button></div><p class="subtitle">Os canais e a inteligência que movem seu atendimento.</p><div class="integration-grid"><article class="integration-card"><div class="integration-card-top"><span class="integration-symbol green" data-icon="whatsapp" aria-hidden="true"></span><span id="integration-wa-status" class="chip">Consultando…</span></div><h3>WhatsApp Business</h3><p>Conversas, histórico e etiquetas do seu negócio em um só lugar.</p><button id="integration-connect" type="button">Gerenciar conexão <span data-icon="arrowUp" aria-hidden="true"></span></button></article><article class="integration-card"><div class="integration-card-top"><span class="integration-symbol brand-accent" data-icon="sparkles" aria-hidden="true"></span><span class="chip">3 provedores</span></div><h3>Inteligência artificial</h3><p>Configure GPT, Claude ou Gemini e ensine a IA sobre seu negócio.</p><button id="integration-ai" type="button">Configurar agentes <span data-icon="arrowUp" aria-hidden="true"></span></button></article></div><div class="integration-note"><span data-icon="shield" aria-hidden="true"></span><p>Sua sessão e seus dados ficam neste computador. As respostas de IA usam o provedor que você configurar.</p></div></dialog>
+  <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-title"><div class="dialog-title"><div><p class="eyebrow">BEM-VINDO À FOLLOW LEADZ</p><h2 id="help-title">Pronto para sua próxima conexão?</h2></div><button type="button" class="close" aria-label="Fechar">×</button></div><p class="subtitle">Três passos para um atendimento mais inteligente.</p><div class="setup-steps"><button type="button" data-setup="channel"><span class="step-number">01</span><span><strong>Conecte seu WhatsApp</strong><small>Vincule o aparelho e sincronize suas conversas.</small></span><span aria-hidden="true">→</span></button><button type="button" data-setup="automation"><span class="step-number">02</span><span><strong>Desenhe seu atendimento</strong><small>Crie fluxos de boas-vindas e qualificação.</small></span><span aria-hidden="true">→</span></button><button type="button" data-setup="ai"><span class="step-number">03</span><span><strong>Dê contexto ao seu agente</strong><small>Defina a personalidade, o conhecimento e os limites da IA.</small></span><span aria-hidden="true">→</span></button></div><button type="button" id="help-demo" class="text-button">Conhecer a caixa de entrada com uma conversa de teste →</button></dialog>
+<dialog id="contact-tools" aria-labelledby="contact-tools-title">
+<h2 id="contact-tools-title">Central de leads</h2>
+<form data-permission="leads.create" data-permission-any="leads.view inbox.view"><h3>Novo lead ou conversa</h3>
+<label>Nome <input name="nome" maxlength="100"></label>
+<label>WhatsApp com DDI <input name="telefone" type="tel" placeholder="55 11 99999-9999"></label>
+<label>E-mail <input name="email" type="email"></label>
+<label data-permission="inbox.reply">Mensagem inicial (opcional)<textarea name="mensagem" maxlength="4000"></textarea></label><label data-permission="inbox.reply">Enviar pelo WhatsApp<select name="numero"></select></label><button type="button" data-action="create">Salvar e continuar</button></form>
+<section data-permission="leads.create" data-permission-any="leads.view inbox.view"><h3>Importar contatos</h3><p>CSV com cabeçalho nome, telefone, email ou JSON com esses campos. Até 2.000 registros. Contatos existentes são preservados.</p>
+<input type="file" accept=".csv,.json" aria-label="Arquivo de contatos"><button data-action="import">Importar</button></section>
+<section data-permission="dashboard.export" data-permission-any="leads.view inbox.view"><h3>Exportar leads e conversas</h3><p>O JSON agrupa o histórico por lead. O CSV traz uma linha por mensagem. A exportação inclui as conversas disponíveis para seu usuário e os nomes dos anexos.</p><button data-action="csv">Baixar CSV</button> <button data-action="json">Baixar JSON</button></section>
+<section data-permission="dashboard.view_team tracking.view"><h3>Vendas por anúncio de WhatsApp</h3><p>Última origem registrada antes do primeiro ganho do lead em cada funil. Ordenado por vendas.</p><button data-action="ranking">Consultar anúncios</button><div id="ad-results"></div></section>
+<p role="status"></p><button data-close>Fechar</button></dialog>
+</body>
+</html>

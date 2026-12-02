@@ -28,7 +28,7 @@ services:
       - -c
       - |
         umask 077
-        exec node server.js > >(
+        exec node src/server.js > >(
           while IFS= read -r line; do
             case "$$line" in
               http://127.0.0.1:*/login#setup=*) printf '%s\n' "$$line" > /tmp/follow-leadz-first-access ;;
@@ -83,7 +83,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      - ./deploy/staging.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./ops/staging.Caddyfile:/etc/caddy/Caddyfile:ro
     tmpfs:
       - /data:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
       - /config:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000
@@ -133,13 +133,13 @@ services:
         export POSTGRES_PASSWORD="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
         exec docker-entrypoint.sh postgres
     volumes:
-      - ./storage/migrations:/migrations:ro
-      - ./storage/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
-      - ./storage/migrations/provision-oauth-archive.sql:/docker-entrypoint-initdb.d/11-crm-oauth-archive.sql:ro
-      - ./storage/migrations/provision-transit-key-custodian.sql:/docker-entrypoint-initdb.d/12-crm-transit-custodian.sql:ro
-      - ./tests/postgres-isolation.sh:/fixtures/postgres-isolation.sh:ro
-      - ./tests/postgres-isolation.sql:/fixtures/postgres-isolation.sql:ro
-      - ./tests/postgres-transport-fixture.sh:/fixtures/postgres-transport-fixture.sh:ro
+      - ./db/migrations:/migrations:ro
+      - ./db/migrations/bootstrap.sql:/docker-entrypoint-initdb.d/10-crm-roles.sql:ro
+      - ./db/migrations/provision-oauth-archive.sql:/docker-entrypoint-initdb.d/11-crm-oauth-archive.sql:ro
+      - ./db/migrations/provision-transit-key-custodian.sql:/docker-entrypoint-initdb.d/12-crm-transit-custodian.sql:ro
+      - ./tests/fixtures/postgres-isolation.sh:/fixtures/postgres-isolation.sh:ro
+      - ./tests/fixtures/postgres-isolation.sql:/fixtures/postgres-isolation.sql:ro
+      - ./tests/fixtures/postgres-transport-fixture.sh:/fixtures/postgres-transport-fixture.sh:ro
     tmpfs:
       - /var/lib/postgresql:rw,nosuid,nodev
     security_opt: [no-new-privileges:true]
@@ -165,7 +165,7 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,mode=1777
       - /var/lib/crm-attachment-fixture:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000,size=128m
-    command: ["node", "tests/postgres-context-check.mjs"]
+    command: ["node", "tests/smoke/postgres-context-check.mjs"]
 
   postgres-recovery:
     profiles: [test-postgres]
@@ -178,8 +178,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      - ./storage/migrations:/migrations:ro
-      - ./tests/postgres-point-in-time.sh:/fixtures/postgres-point-in-time.sh:ro
+      - ./db/migrations:/migrations:ro
+      - ./tests/fixtures/postgres-point-in-time.sh:/fixtures/postgres-point-in-time.sh:ro
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=384m,mode=1777
 
@@ -197,7 +197,7 @@ services:
     extra_hosts: ["crm.webauthn.test:127.0.0.1"]
     tmpfs:
       - /tmp:rw,nosuid,nodev,mode=1777
-    command: ["/opt/crm-browser/bin/python", "/app/tests/crm-mfa-smoke.py", "--postgres"]
+    command: ["/opt/crm-browser/bin/python", "/app/tests/smoke/mfa.py", "--postgres"]
 
   postgres-encrypted-recovery:
     profiles: [test-postgres]
@@ -212,8 +212,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      - ./storage/migrations:/migrations:ro
-      - ./tests/postgres-encrypted-repository.sh:/fixtures/postgres-encrypted-repository.sh:ro
+      - ./db/migrations:/migrations:ro
+      - ./tests/fixtures/postgres-encrypted-repository.sh:/fixtures/postgres-encrypted-repository.sh:ro
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=384m,mode=1777
 

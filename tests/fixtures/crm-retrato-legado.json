@@ -1,0 +1,476 @@
+{
+ "leads": [
+  {
+   "id": 2,
+   "stage": "novo",
+   "outcome": "open",
+   "pipeline_id": "default",
+   "pipeline_routing_state": "legacy",
+   "created_at": "2030-02-02T10:00:00.000Z"
+  },
+  {
+   "id": 1,
+   "stage": "ganho",
+   "outcome": "won",
+   "pipeline_id": "default",
+   "pipeline_routing_state": "legacy",
+   "created_at": "2030-02-01T10:00:00.000Z"
+  },
+  {
+   "id": 3,
+   "stage": "novo",
+   "outcome": "open",
+   "pipeline_id": "default",
+   "pipeline_routing_state": "legacy",
+   "created_at": null
+  }
+ ],
+ "stages": [
+  [
+   "novo",
+   "Novo lead"
+  ],
+  [
+   "ganho",
+   "Fechado"
+  ]
+ ],
+ "schema": [
+  {
+   "type": "index",
+   "name": "handling_sessions_lead",
+   "tbl_name": "handling_sessions",
+   "sql": "CREATE INDEX handling_sessions_lead ON handling_sessions(lead_id,ended_at)"
+  },
+  {
+   "type": "index",
+   "name": "lead_canonical_identity",
+   "tbl_name": "leads",
+   "sql": "CREATE UNIQUE INDEX lead_canonical_identity ON leads(channel,address) WHERE channel<>'whatsapp' OR address NOT LIKE '%@lid'"
+  },
+  {
+   "type": "index",
+   "name": "lead_events_conversions",
+   "tbl_name": "lead_events",
+   "sql": "CREATE INDEX lead_events_conversions ON lead_events(type,outcome,id)"
+  },
+  {
+   "type": "index",
+   "name": "lead_events_period",
+   "tbl_name": "lead_events",
+   "sql": "CREATE INDEX lead_events_period ON lead_events(created_at,type)"
+  },
+  {
+   "type": "index",
+   "name": "lead_touches_lead",
+   "tbl_name": "lead_touches",
+   "sql": "CREATE INDEX lead_touches_lead ON lead_touches(lead_id,occurred_at,id)"
+  },
+  {
+   "type": "index",
+   "name": "leads_pipeline",
+   "tbl_name": "leads",
+   "sql": "CREATE INDEX leads_pipeline ON leads(pipeline_id,stage)"
+  },
+  {
+   "type": "index",
+   "name": "messages_by_chat",
+   "tbl_name": "messages",
+   "sql": "CREATE INDEX messages_by_chat ON messages (lead_id, created_at DESC, id DESC)"
+  },
+  {
+   "type": "index",
+   "name": "native_label_by_lead",
+   "tbl_name": "native_label_leads",
+   "sql": "CREATE INDEX native_label_by_lead ON native_label_leads(account, lead_id)"
+  },
+  {
+   "type": "index",
+   "name": "one_default_pipeline",
+   "tbl_name": "pipelines",
+   "sql": "CREATE UNIQUE INDEX one_default_pipeline ON pipelines(is_default) WHERE is_default=1"
+  },
+  {
+   "type": "index",
+   "name": "scheduled_due",
+   "tbl_name": "scheduled_messages",
+   "sql": "CREATE INDEX scheduled_due ON scheduled_messages (status, due_at, id)"
+  },
+  {
+   "type": "index",
+   "name": "scheduled_flow",
+   "tbl_name": "scheduled_messages",
+   "sql": "CREATE INDEX scheduled_flow ON scheduled_messages (run_id, step_no)"
+  },
+  {
+   "type": "index",
+   "name": "stages_pipeline",
+   "tbl_name": "pipeline_stages",
+   "sql": "CREATE INDEX stages_pipeline ON pipeline_stages(pipeline_id,position)"
+  },
+  {
+   "type": "table",
+   "name": "attachment_details",
+   "tbl_name": "attachment_details",
+   "sql": "CREATE TABLE attachment_details (\n      id INTEGER PRIMARY KEY REFERENCES audio_clips(id),\n      kind TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL\n    )"
+  },
+  {
+   "type": "table",
+   "name": "audio_clips",
+   "tbl_name": "audio_clips",
+   "sql": "CREATE TABLE audio_clips (\n      id INTEGER PRIMARY KEY, bytes BLOB NOT NULL\n    )"
+  },
+  {
+   "type": "table",
+   "name": "auto_configs",
+   "tbl_name": "auto_configs",
+   "sql": "CREATE TABLE auto_configs (\n      account TEXT PRIMARY KEY, config TEXT NOT NULL\n    )"
+  },
+  {
+   "type": "table",
+   "name": "auto_sessions",
+   "tbl_name": "auto_sessions",
+   "sql": "CREATE TABLE auto_sessions (\n      lead_id INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,\n      account TEXT NOT NULL, graph TEXT NOT NULL, node TEXT NOT NULL,\n      job_id INTEGER\n    )"
+  },
+  {
+   "type": "table",
+   "name": "campaigns",
+   "tbl_name": "campaigns",
+   "sql": "CREATE TABLE campaigns (\n      id INTEGER PRIMARY KEY, account TEXT NOT NULL, title TEXT NOT NULL,\n      ends_at TEXT NOT NULL, next_at TEXT NOT NULL, interval_seconds INTEGER NOT NULL\n    )"
+  },
+  {
+   "type": "table",
+   "name": "crm_metrics_meta",
+   "tbl_name": "crm_metrics_meta",
+   "sql": "CREATE TABLE crm_metrics_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)"
+  },
+  {
+   "type": "table",
+   "name": "handling_sessions",
+   "tbl_name": "handling_sessions",
+   "sql": "CREATE TABLE handling_sessions(id INTEGER PRIMARY KEY,lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,user_id TEXT,user_name TEXT,started_at TEXT NOT NULL,ended_at TEXT,channel_id TEXT, pipeline_id TEXT NOT NULL DEFAULT 'default')"
+  },
+  {
+   "type": "table",
+   "name": "lead_events",
+   "tbl_name": "lead_events",
+   "sql": "CREATE TABLE lead_events(id INTEGER PRIMARY KEY,lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,type TEXT NOT NULL,from_stage TEXT,to_stage TEXT,outcome TEXT,user_id TEXT,user_name TEXT,channel_id TEXT,created_at TEXT NOT NULL,details TEXT NOT NULL DEFAULT '{}', pipeline_id TEXT NOT NULL DEFAULT 'default')"
+  },
+  {
+   "type": "table",
+   "name": "lead_labels",
+   "tbl_name": "lead_labels",
+   "sql": "CREATE TABLE lead_labels (\n      lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,\n      label_key TEXT NOT NULL, label TEXT NOT NULL,\n      PRIMARY KEY (lead_id, label_key)\n    )"
+  },
+  {
+   "type": "table",
+   "name": "lead_touches",
+   "tbl_name": "lead_touches",
+   "sql": "CREATE TABLE lead_touches(id INTEGER PRIMARY KEY,lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,utm_source TEXT,utm_medium TEXT,utm_campaign TEXT,utm_content TEXT,utm_term TEXT,gclid TEXT,fbclid TEXT,referrer TEXT,landing_url TEXT,channel_id TEXT,event_id TEXT,occurred_at TEXT NOT NULL, utm_id TEXT, gbraid TEXT, wbraid TEXT, fbc TEXT, fbp TEXT, wa_ad_id TEXT, wa_ad_title TEXT, ctwa_clid TEXT,UNIQUE(lead_id,event_id))"
+  },
+  {
+   "type": "table",
+   "name": "leads",
+   "tbl_name": "leads",
+   "sql": "CREATE TABLE \"leads\"(\"id\" INTEGER PRIMARY KEY,\"channel\" TEXT NOT NULL,\"address\" TEXT NOT NULL,\"name\" TEXT NOT NULL,\"stage\" TEXT NOT NULL DEFAULT 'novo',\"handoff\" INTEGER NOT NULL DEFAULT 0,\"draft\" TEXT,\"created_at\" TEXT,\"created_source\" TEXT NOT NULL DEFAULT 'legacy_estimate',\"email\" TEXT,\"assigned_user_id\" TEXT,\"assigned_user_name\" TEXT,\"outcome\" TEXT NOT NULL DEFAULT 'open',\"lost_reason\" TEXT,\"value\" REAL, pipeline_id TEXT NOT NULL DEFAULT 'default', pipeline_pinned INTEGER NOT NULL DEFAULT 0, pipeline_routing_state TEXT NOT NULL DEFAULT 'legacy', pipeline_source TEXT, pipeline_channel_id TEXT, pipeline_email_account_id TEXT, routed_rule_id TEXT)"
+  },
+  {
+   "type": "table",
+   "name": "messages",
+   "tbl_name": "messages",
+   "sql": "CREATE TABLE messages (id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id), external_id TEXT NOT NULL, direction TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), audio_id INTEGER REFERENCES audio_clips(id), account TEXT, pipeline_id TEXT, channel_id TEXT, raw_external_id TEXT, sender_user_id TEXT, sender_user_name TEXT, sender_kind TEXT NOT NULL DEFAULT 'unknown', received_kind TEXT NOT NULL DEFAULT 'legacy', UNIQUE(lead_id, direction, external_id))"
+  },
+  {
+   "type": "table",
+   "name": "native_label_leads",
+   "tbl_name": "native_label_leads",
+   "sql": "CREATE TABLE native_label_leads (\n      account TEXT NOT NULL, label_id TEXT NOT NULL,\n      lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,\n      PRIMARY KEY(account, label_id, lead_id)\n    )"
+  },
+  {
+   "type": "table",
+   "name": "native_labels",
+   "tbl_name": "native_labels",
+   "sql": "CREATE TABLE native_labels (\n      account TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,\n      PRIMARY KEY(account, id)\n    )"
+  },
+  {
+   "type": "table",
+   "name": "opt_out",
+   "tbl_name": "opt_out",
+   "sql": "CREATE TABLE opt_out (\n      lead_id INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE\n    )"
+  },
+  {
+   "type": "table",
+   "name": "pipeline_routing_rules",
+   "tbl_name": "pipeline_routing_rules",
+   "sql": "CREATE TABLE pipeline_routing_rules(id TEXT PRIMARY KEY,name TEXT NOT NULL,enabled INTEGER NOT NULL,priority INTEGER NOT NULL,pipeline_id TEXT NOT NULL,stage_id TEXT NOT NULL,conditions TEXT NOT NULL)"
+  },
+  {
+   "type": "table",
+   "name": "pipeline_stages",
+   "tbl_name": "pipeline_stages",
+   "sql": "CREATE TABLE pipeline_stages (id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL, pipeline_id TEXT NOT NULL DEFAULT 'default', outcome TEXT)"
+  },
+  {
+   "type": "table",
+   "name": "pipelines",
+   "tbl_name": "pipelines",
+   "sql": "CREATE TABLE pipelines(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',color TEXT NOT NULL DEFAULT '#2463F4',is_default INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)"
+  },
+  {
+   "type": "table",
+   "name": "quick_replies",
+   "tbl_name": "quick_replies",
+   "sql": "CREATE TABLE quick_replies (\n      id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,\n      audio_id INTEGER REFERENCES audio_clips(id)\n    )"
+  },
+  {
+   "type": "table",
+   "name": "recovered_manual_sends",
+   "tbl_name": "recovered_manual_sends",
+   "sql": "CREATE TABLE recovered_manual_sends (\n      intent_id TEXT PRIMARY KEY NOT NULL,\n      schedule_id INTEGER NOT NULL UNIQUE REFERENCES scheduled_messages(id) ON DELETE CASCADE\n    )"
+  },
+  {
+   "type": "table",
+   "name": "saved_flows",
+   "tbl_name": "saved_flows",
+   "sql": "CREATE TABLE saved_flows (\n      id INTEGER PRIMARY KEY, title TEXT NOT NULL, steps TEXT NOT NULL\n    )"
+  },
+  {
+   "type": "table",
+   "name": "scheduled_messages",
+   "tbl_name": "scheduled_messages",
+   "sql": "CREATE TABLE scheduled_messages (id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id), due_at TEXT NOT NULL, body TEXT NOT NULL, audio_id INTEGER, account TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', run_id TEXT, step_no INTEGER, delay_seconds INTEGER, campaign_id INTEGER REFERENCES campaigns(id), automation_kind TEXT, channel_id TEXT, sender_user_id TEXT, blocked_reason TEXT)"
+  },
+  {
+   "type": "table",
+   "name": "whatsapp_addresses",
+   "tbl_name": "whatsapp_addresses",
+   "sql": "CREATE TABLE whatsapp_addresses (\n      address TEXT PRIMARY KEY,\n      lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE\n    )"
+  },
+  {
+   "type": "table",
+   "name": "whatsapp_scoped_addresses",
+   "tbl_name": "whatsapp_scoped_addresses",
+   "sql": "CREATE TABLE whatsapp_scoped_addresses(scope TEXT NOT NULL,address TEXT NOT NULL,lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,PRIMARY KEY(scope,address))"
+  }
+ ],
+ "tables": {
+  "attachment_details": [],
+  "audio_clips": [],
+  "auto_configs": [],
+  "auto_sessions": [],
+  "campaigns": [],
+  "crm_metrics_meta": [
+   {
+    "key": "tracking_started_at",
+    "value": "<relogio-real>"
+   }
+  ],
+  "handling_sessions": [],
+  "lead_events": [],
+  "lead_labels": [],
+  "lead_touches": [],
+  "leads": [
+   {
+    "id": 1,
+    "channel": "whatsapp",
+    "address": "5511@s.whatsapp.net",
+    "name": "Ana",
+    "stage": "ganho",
+    "handoff": 0,
+    "draft": null,
+    "created_at": "2030-02-01T10:00:00.000Z",
+    "created_source": "legacy_estimate",
+    "email": null,
+    "assigned_user_id": null,
+    "assigned_user_name": null,
+    "outcome": "won",
+    "lost_reason": null,
+    "value": null,
+    "pipeline_id": "default",
+    "pipeline_pinned": 0,
+    "pipeline_routing_state": "legacy",
+    "pipeline_source": null,
+    "pipeline_channel_id": null,
+    "pipeline_email_account_id": null,
+    "routed_rule_id": null
+   },
+   {
+    "id": 2,
+    "channel": "demo",
+    "address": "joana",
+    "name": "Joana",
+    "stage": "novo",
+    "handoff": 0,
+    "draft": null,
+    "created_at": "2030-02-02T10:00:00.000Z",
+    "created_source": "legacy_estimate",
+    "email": null,
+    "assigned_user_id": null,
+    "assigned_user_name": null,
+    "outcome": "open",
+    "lost_reason": null,
+    "value": null,
+    "pipeline_id": "default",
+    "pipeline_pinned": 0,
+    "pipeline_routing_state": "legacy",
+    "pipeline_source": null,
+    "pipeline_channel_id": null,
+    "pipeline_email_account_id": null,
+    "routed_rule_id": null
+   },
+   {
+    "id": 3,
+    "channel": "whatsapp",
+    "address": "99@lid",
+    "name": "Lid",
+    "stage": "novo",
+    "handoff": 0,
+    "draft": null,
+    "created_at": null,
+    "created_source": "legacy_estimate",
+    "email": null,
+    "assigned_user_id": null,
+    "assigned_user_name": null,
+    "outcome": "open",
+    "lost_reason": null,
+    "value": null,
+    "pipeline_id": "default",
+    "pipeline_pinned": 0,
+    "pipeline_routing_state": "legacy",
+    "pipeline_source": null,
+    "pipeline_channel_id": null,
+    "pipeline_email_account_id": null,
+    "routed_rule_id": null
+   }
+  ],
+  "messages": [
+   {
+    "id": 1,
+    "lead_id": 1,
+    "external_id": "a",
+    "direction": "in",
+    "body": "Oi",
+    "created_at": "2030-02-01T10:00:00.000Z",
+    "audio_id": null,
+    "account": null,
+    "pipeline_id": "default",
+    "channel_id": null,
+    "raw_external_id": "a",
+    "sender_user_id": null,
+    "sender_user_name": null,
+    "sender_kind": "unknown",
+    "received_kind": "legacy"
+   },
+   {
+    "id": 2,
+    "lead_id": 1,
+    "external_id": "b",
+    "direction": "out",
+    "body": "Olá",
+    "created_at": "2030-02-01T10:01:00.000Z",
+    "audio_id": null,
+    "account": null,
+    "pipeline_id": "default",
+    "channel_id": null,
+    "raw_external_id": "b",
+    "sender_user_id": null,
+    "sender_user_name": null,
+    "sender_kind": "unknown",
+    "received_kind": "legacy"
+   },
+   {
+    "id": 3,
+    "lead_id": 2,
+    "external_id": "c",
+    "direction": "in",
+    "body": "Preço?",
+    "created_at": "2030-02-02T10:00:00.000Z",
+    "audio_id": null,
+    "account": null,
+    "pipeline_id": "default",
+    "channel_id": null,
+    "raw_external_id": "c",
+    "sender_user_id": null,
+    "sender_user_name": null,
+    "sender_kind": "unknown",
+    "received_kind": "legacy"
+   }
+  ],
+  "native_label_leads": [],
+  "native_labels": [],
+  "opt_out": [],
+  "pipeline_routing_rules": [],
+  "pipeline_stages": [
+   {
+    "id": "novo",
+    "name": "Novo lead",
+    "position": 0,
+    "pipeline_id": "default",
+    "outcome": null
+   },
+   {
+    "id": "ganho",
+    "name": "Fechado",
+    "position": 1,
+    "pipeline_id": "default",
+    "outcome": "won"
+   }
+  ],
+  "pipelines": [
+   {
+    "id": "default",
+    "name": "Funil principal",
+    "description": "",
+    "color": "#2463F4",
+    "is_default": 1,
+    "active": 1,
+    "created_at": "<relogio-real>",
+    "updated_at": "<relogio-real>"
+   }
+  ],
+  "quick_replies": [],
+  "recovered_manual_sends": [],
+  "saved_flows": [],
+  "scheduled_messages": [
+   {
+    "id": 1,
+    "lead_id": 2,
+    "due_at": "2030-03-01T00:00:00.000Z",
+    "body": "Depois",
+    "audio_id": null,
+    "account": "demo",
+    "status": "pending",
+    "run_id": null,
+    "step_no": null,
+    "delay_seconds": null,
+    "campaign_id": null,
+    "automation_kind": null,
+    "channel_id": null,
+    "sender_user_id": null,
+    "blocked_reason": null
+   }
+  ],
+  "whatsapp_addresses": [
+   {
+    "address": "5511@s.whatsapp.net",
+    "lead_id": 1
+   },
+   {
+    "address": "99@lid",
+    "lead_id": 3
+   }
+  ],
+  "whatsapp_scoped_addresses": [
+   {
+    "scope": "primary",
+    "address": "5511@s.whatsapp.net",
+    "lead_id": 1
+   },
+   {
+    "scope": "primary",
+    "address": "99@lid",
+    "lead_id": 3
+   }
+  ]
+ }
+}
