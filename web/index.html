@@ -67,6 +67,14 @@
         <div><p class="eyebrow">CONECTE. CONVERSE. CONVERTA.</p><h1 id="page-title">Caixa de entrada<span class="title-dot">.</span></h1><p id="page-description" class="subtitle">Todas as suas conversas. Uma experiência mais inteligente.</p></div>
         <div class="actions"><button id="edit-pipeline" type="button" hidden>Editar etapas</button><button id="demo-button" type="button" hidden>Simular mensagem</button><button id="channel-cta" class="primary" type="button">Conectar WhatsApp</button></div>
       </div>
+      <section id="pipeline-context" class="pipeline-context" aria-label="Selecionar funil comercial">
+        <div class="pipeline-context-label"><span class="pipeline-context-symbol"><span data-icon="columns" aria-hidden="true"></span></span><label>Funil comercial<select id="pipeline-switch" aria-label="Funil comercial"></select></label></div>
+        <p class="pipeline-context-copy">Uma visão comercial para cada área. As conversas continuam reunidas na caixa de entrada.</p>
+        <div class="pipeline-context-actions">
+          <button type="button" id="manage-pipelines" data-permission="pipeline.manage"><span data-icon="columns" aria-hidden="true"></span>Gerenciar funis</button>
+          <button type="button" id="manage-pipeline-routing" data-permission="pipeline.manage" data-permission-any="tracking.view tracking.manage"><span data-icon="workflow" aria-hidden="true"></span>Regras de entrada</button>
+        </div>
+      </section>
       <section id="overview" class="overview" aria-label="Resumo das conversas">
         <div class="metric-card"><div class="metric-top"><span>Conversas</span><span class="metric-icon brand-accent" data-icon="messages" aria-hidden="true"></span></div><strong id="metric-total">0</strong><small>Relacionamentos em um só lugar</small></div>
         <div class="metric-card"><div class="metric-top"><span>No WhatsApp</span><span class="metric-icon green" data-icon="whatsapp" aria-hidden="true"></span></div><strong id="metric-whatsapp">0</strong><small>Contatos sincronizados</small></div>

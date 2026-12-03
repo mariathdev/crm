@@ -22,8 +22,12 @@ export async function refreshBoard() {
   renderBoard();
 }
 
+// A barra do funil já vem no HTML (mesmo espaço desde a primeira pintura, sem salto de layout); aqui só ganha comportamento.
 export function initPipelineContext(){
- const bar=make('section',undefined,'pipeline-context');bar.id='pipeline-context';bar.setAttribute('aria-label','Selecionar funil comercial');const left=make('div',undefined,'pipeline-context-label'),symbol=make('span',undefined,'pipeline-context-symbol');symbol.append(icon('columns'));const label=make('label','Funil comercial'),select=make('select');select.id='pipeline-switch';select.setAttribute('aria-label','Funil comercial');select.onchange=async()=>{if(state.view==='inbox'){state.inboxPipelineFilter=select.value;if(select.value!=='all')state.selectedPipelineId=select.value;}else state.selectedPipelineId=select.value;try{await refreshBoard();renderBoard();}catch(error){report(null,error);}};label.append(select);left.append(symbol,label);const hint=make('p','Uma visão comercial para cada área. As conversas continuam reunidas na caixa de entrada.','pipeline-context-copy'),actions=make('div',undefined,'pipeline-context-actions');const manage=make('button','Gerenciar funis');manage.type='button';manage.id='manage-pipelines';manage.dataset.permission='pipeline.manage';manage.prepend(icon('columns'));manage.onclick=()=>openPipelineCenter();const routing=make('button','Regras de entrada');routing.type='button';routing.id='manage-pipeline-routing';routing.dataset.permission='pipeline.manage';routing.dataset.permissionAny='tracking.view tracking.manage';routing.prepend(icon('workflow'));routing.onclick=()=>openPipelineCenter('routing');actions.append(manage,routing);bar.append(left,hint,actions);document.querySelector('.workspace > .intro')?.after(bar);
+ const select=byId('pipeline-switch');
+ select.onchange=async()=>{if(state.view==='inbox'){state.inboxPipelineFilter=select.value;if(select.value!=='all')state.selectedPipelineId=select.value;}else state.selectedPipelineId=select.value;try{await refreshBoard();renderBoard();}catch(error){report(null,error);}};
+ byId('manage-pipelines').onclick=()=>openPipelineCenter();
+ byId('manage-pipeline-routing').onclick=()=>openPipelineCenter('routing');
  const channelFilter=byId('channel-filter');if(!channelFilter.querySelector('option[value=all]'))channelFilter.prepend(option('all','Todas as origens'));if(!channelFilter.querySelector('option[value=email]'))channelFilter.append(option('email','E-mail'));
 }
 

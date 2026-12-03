@@ -127,6 +127,16 @@ try:
             page.wait_for_timeout(500)
             boot_modules[label] = sorted(loaded)
             boot_api[label] = sorted(set(api_calls))
+            # Sem salto de layout: a barra do funil vem no HTML, então o resumo fica no mesmo lugar antes e depois do JS
+            top_with_js = page.evaluate("document.querySelector('#overview').getBoundingClientRect().top")
+            plain = context.new_page()
+            plain.route('**/*.js', lambda r: r.abort())
+            plain.route('**/api/**', lambda r: r.fulfill(status=401, content_type='application/json', body='{}'))
+            plain.goto(base + '/', wait_until='load')
+            top_without_js = plain.evaluate("document.querySelector('#overview').getBoundingClientRect().top")
+            check(plain.locator('#pipeline-context').count() == 1, f'{label}: a barra do funil existe no HTML sem JS')
+            check(abs(top_with_js - top_without_js) <= 1, f'{label}: o resumo não muda de lugar quando o JS chega ({top_without_js} -> {top_with_js})')
+            plain.close()
             for item, area, title in SCREENS:
                 if label == 'celular':
                     page.click('#nav-toggle')
