@@ -63,6 +63,7 @@ export const assets = {
   '/brand/noto-sans-bold.woff':['brand/noto-sans-bold.woff','font/woff'],
   '/automations.js': ['automations.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/app-support.js': ['app-support.js', 'text/javascript; charset=utf-8'],
   '/design.js': ['design.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/brand/poppins-regular.woff2': ['brand/poppins-regular.woff2', 'font/woff2'],
