@@ -2,7 +2,7 @@ import { byId, report, make, option, api } from './app-support.js';
 import { state } from './app-state.js';
 import { flowDialog } from './app-dom.js';
 // Continua em app.js; usada só em execução (ciclo seguro).
-import { refreshLead } from './app.js';
+import { refreshLead } from './app-chat.js';
 
 // Fluxos de mensagens: passos, lista e atualização.
 export function renumberFlowSteps() {

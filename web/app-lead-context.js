@@ -4,7 +4,8 @@ import { getPipelineCatalog, pipelineStages } from './pipelines.js';
 import { state } from './app-state.js';
 import { conversation, oppositionDialog, sendCommands } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { refreshLead, cancelContactExport, sendCommand } from './app.js';
+import { cancelContactExport, sendCommand } from './app.js';
+import { refreshLead } from './app-chat.js';
 import { refreshBoard } from './app-board.js';
 
 // Contexto do lead: métricas, contato, oposição e equipe.

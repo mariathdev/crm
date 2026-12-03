@@ -2,7 +2,7 @@ import { byId, make, blockedScheduleLabels, scheduleLabels, report, api } from '
 import { state } from './app-state.js';
 import { scheduleDialog } from './app-dom.js';
 // Continua em app.js; usada só em execução (ciclo seguro).
-import { refreshLead } from './app.js';
+import { refreshLead } from './app-chat.js';
 
 // Agendamentos da conversa: lista e cancelamento.
 export function renderSchedules() {

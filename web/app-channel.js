@@ -2,7 +2,7 @@ import { permittedRead, api, channelLabels, byId, report } from './app-support.j
 import { state } from './app-state.js';
 import { channel } from './app-dom.js';
 // Funções que continuam em app.js; importadas por ciclo, só usadas depois da carga dos módulos.
-import { refreshReplyChannels, renderNativeLabels, updateSend } from './app.js';
+import { refreshReplyChannels, renderNativeLabels, updateSend } from './app-chat.js';
 
 // Canal de WhatsApp: estado da conexão, pareamento por QR e consulta periódica.
 export async function refreshChannel() {

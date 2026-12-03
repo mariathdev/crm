@@ -2,7 +2,7 @@ import { byId, make, mediaLabels, mediaPlayer, maxAttachments, report } from './
 import { state } from './app-state.js';
 import { draftPreviewUrls, conversation } from './app-dom.js';
 // Continua em app.js; usada só em execução (ciclo seguro).
-import { updateSend } from './app.js';
+import { updateSend } from './app-chat.js';
 
 // Anexos do rascunho de resposta e gravação de voz: pré-visualização, limites e controle do gravador.
 export function setAttachmentDraft(items = []) {

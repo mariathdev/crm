@@ -1,9 +1,10 @@
 import { icon } from './icons.js';
-import { byId, api, permittedRead, report, make, option, mediaPlayer, serializeDraft, stageRow, acceptedFiles, captureVoice, fileBase64 } from './app-support.js';
+import { byId, api, report, make, option, serializeDraft, stageRow, acceptedFiles, captureVoice, fileBase64 } from './app-support.js';
 import { getPipelineCatalog, pipelineStages, getDefaultPipelineId, loadPipelineCatalog } from './pipelines.js';
 import { state } from './app-state.js';
+import { renderMessages, acceptsReplyMedia, updateSend, refreshLead, showLead, closeChat, renderAiState, refreshReplyChannels, renderReplyChannels, renderNativeLabels } from './app-chat.js';
 import { refreshBoard, renderBoard, initPipelineContext, renderPipelineContext } from './app-board.js';
-import { oppositionIsCurrent, renderLeadContext, refreshLeadContext, refreshTeam } from './app-lead-context.js';
+import { oppositionIsCurrent, renderLeadContext, refreshTeam } from './app-lead-context.js';
 import { addFlowStep, refreshFlows } from './app-flows.js';
 import { renderSchedules } from './app-schedules.js';
 import { setAttachmentDraft, addChatFiles, stopRecording, resetRecording, stopChatRecording } from './app-attachments.js';
@@ -109,7 +110,7 @@ async function postSend(type, path, data, content, attachment) {
   return result;
 }
 
-function resetChatCommands() {
+export function resetChatCommands() {
   for(const type of sendCommands.keys()) if(type!=='demo-inbound')sendCommands.delete(type);
 }
 
@@ -124,7 +125,7 @@ export async function changeStage(id, value) {
 
 
 
-function setView(nextView) {
+export function setView(nextView) {
   if (nextView !== 'inbox') stopChatRecording();
   state.view = nextView;
   const inboxVisible = state.view === 'inbox';
@@ -152,219 +153,18 @@ function setView(nextView) {
 
 
 
-export function renderNativeLabels() {
-  const lead = state.currentLead;
-  const editor = byId('native-label-editor');
-  editor.hidden = lead?.channel !== 'whatsapp';
-  if (editor.hidden) return;
-  const catalog = (state.boardData?.nativeLabels ?? []).filter(item=>!(item.channelId||item.channel_id)||(item.channelId||item.channel_id)===state.selectedReplyChannel);
-  const selected = new Set(lead.nativeLabels.map(label => label.id));
-  byId('native-label-empty').textContent = catalog.length ? '' : 'Aguardando as etiquetas da sua conta.';
-  const list = byId('native-label-options');
-  const disabled = !state.whatsappChannels.some(item=>item.id===state.selectedReplyChannel&&item.state==='online') || state.changingNativeLabel;
-  const marker = JSON.stringify([lead.id, catalog, [...selected], disabled]);
-  if (list.dataset.marker === marker) return;
-  list.dataset.marker = marker;
-  list.replaceChildren(...catalog.map(label => {
-    const row = make('label');
-    const checkbox = make('input');
-    checkbox.type = 'checkbox';
-    checkbox.checked = selected.has(label.id);
-    checkbox.disabled = disabled;
-    checkbox.onchange = async () => {
-      state.changingNativeLabel = true;
-      renderNativeLabels();
-      report(conversation);
-      try {
-        const updated = await api('/leads/' + lead.id, 'PATCH', { nativeLabel: { id: label.id, active: checkbox.checked }, channelId: state.selectedReplyChannel });
-        await refreshBoard();
-        if (state.selectedId === lead.id && updated.id !== lead.id) await showLead(updated.id);
-        else await refreshLead(lead.id);
-      } catch (error) { if (state.selectedId === lead.id) report(conversation, error); }
-      finally { state.changingNativeLabel = false; renderNativeLabels(); }
-    };
-    row.append(checkbox, make('span', label.name));
-    return row;
-  }));
-}
 
 
 
 
-function renderMessages(messages, hasMore, preserveTop = false) {
-  const history = byId('history');
-  const offset = history.scrollHeight - history.scrollTop;
-  const atBottom = offset <= history.clientHeight + 35;
-  const previousTop = history.scrollTop;
-  const unique = new Map([...state.olderMessages, ...messages].map(message => [message.id, message]));
-  const ordered = [...unique.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
-  byId('load-older').hidden = !hasMore;
-  const marker = ordered.map(message => message.id + ':' + (message.audio_id ?? '')).join(',');
-  if (history.dataset.marker === marker) return;
-  history.dataset.marker = marker;
-  history.replaceChildren(...ordered.map(message => {
-    const bubble = make('article', undefined, 'message ' + message.direction);
-    bubble.append(make('p', message.body));
-    if (message.attachment) bubble.append(mediaPlayer(message.attachment, '/api/media/' + message.audio_id));
-    const metadata=make('small',new Date(message.created_at).toLocaleString('pt-BR'));
-    const number=state.whatsappChannels.find(item=>item.id===message.channel_id);
-    const sender=message.sender_kind==='human'?(message.sender_user_name||message.sender_name||'Equipe'):message.sender_kind==='ai'?'Agente de IA':message.sender_kind==='automation'?'Automação':'';
-    if(number||message.channel_name||sender)metadata.append(make('span',[number?.name||message.channel_name,sender].filter(Boolean).join(' · '),'message-channel'));
-    bubble.append(metadata);
-    return bubble;
-  }));
-  if (!ordered.length&&state.currentLead?.channel!=='email') history.append(make('p', 'O WhatsApp ainda não enviou mensagens desta conversa.', 'empty'));
-  history.scrollTop = preserveTop ? history.scrollHeight - offset
-    : atBottom || !previousTop && ordered.length === 1 ? history.scrollHeight : previousTop;
-}
 
-function replyChannel() {
-  return state.whatsappChannels.find(item => item.id === state.selectedReplyChannel);
-}
 
-export function acceptsReplyMedia() {
-  return state.currentLead?.channel !== 'whatsapp' || !replyChannel()?.validation;
-}
 
-export function updateSend() {
-  const button = byId('send');
-  const recordingNow = state.chatRecorder?.state === 'recording';
-  const acceptsMedia = acceptsReplyMedia();
-  const incompatibleAttachment = !acceptsMedia && state.selectedAttachments.length > 0;
-  byId('reply-form').hidden=state.currentLead?.channel==='email';
-  byId('history').hidden=state.currentLead?.channel==='email';
-  byId('handoff').hidden=state.currentLead?.channel==='email';
-  byId('open-schedules').hidden=state.currentLead?.channel==='email';
-  byId('save-composer').disabled = state.sending || recordingNow || state.selectedAttachments.length > 1;
-  byId('open-schedules').disabled = state.sending || recordingNow || Boolean(state.currentLead?.optedOut) || incompatibleAttachment || state.selectedAttachments.length > 1;
-  for (const id of ['quick-menu', 'close-chat', 'channel-filter',
-    'nav-board', 'nav-inbox', 'nav-native', 'demo-button', 'use-draft', 'nav-resources']) byId(id).disabled = state.sending;
-  byId('attach-file').disabled = state.sending || !acceptsMedia;
-  byId('attachment-mode').disabled = state.sending || !acceptsMedia;
-  byId('chat-record').disabled = state.sending || (!acceptsMedia && !recordingNow) || byId('chat-record').dataset.requesting === 'true';
-  reply.readOnly = state.sending;
-  for (const control of byId('attachment-preview').querySelectorAll('button')) control.disabled = state.sending;
-  const outgoing = replyChannel();
-  const outgoingReady=outgoing?.state==='online';
-  if(byId('reply-channel'))byId('reply-channel').disabled=state.sending||state.currentLead?.channel!=='whatsapp';
-  button.disabled = state.sending || recordingNow || incompatibleAttachment || !state.currentLead || state.currentLead.optedOut || (state.currentLead.channel === 'whatsapp' && !outgoingReady);
-  if (state.currentLead?.optedOut) button.textContent = 'Envio bloqueado por oposição';
-  else if (state.currentLead?.channel === 'demo') button.textContent = 'Registrar resposta simulada';
-  else button.textContent = outgoingReady ? 'Enviar pelo WhatsApp' : 'Escolha um WhatsApp conectado';
-  updateReplyChannelHint();
-}
 
-export async function refreshLead(id) {
-  if (state.selectedId !== id) return;
-  const request = ++state.detailRequest;
-  const { lead, messages, hasMore, schedules, ai } = await api('/leads/' + id);
-  if (request !== state.detailRequest || state.selectedId !== id) return;
-  state.currentLead = lead;state.currentLeadStages=pipelineStages(lead.pipeline_id||'default',lead.pipelineStages||state.boardData?.stages||[]);state.currentAiState=ai;renderAiState();
-  renderNativeLabels();
-  state.currentSchedules = schedules||[];
-  renderSchedules();
-  if (state.olderMessages.length && messages.length) {
-    const loaded = new Set(state.olderMessages.map(message => message.id));
-    const cutoff = messages[0];
-    state.olderMessages.push(...state.currentMessages.filter(message => !loaded.has(message.id) &&
-      (message.created_at < cutoff.created_at || (message.created_at === cutoff.created_at && message.id < cutoff.id))));
-  }
-  state.currentMessages = messages;
-  renderReplyChannels();
-  renderLeadContext();
-  void refreshLeadContext(id);
-  byId('lead-name').textContent = lead.name;
-  byId('lead-avatar').textContent = lead.name.split(/\s+/).filter(Boolean).slice(0,2).map(word => word[0]).join('').toUpperCase();
-  byId('lead-channel').textContent = lead.channel === 'demo' ? 'CONVERSA SIMULADA' : lead.channel==='email'?'RELACIONAMENTO POR E-MAIL':'WHATSAPP BUSINESS';
-  updateStageOptions();
-  byId('handoff').textContent = lead.handoff
-    ? (lead.handoffResumesRules === false ? 'Encerrar atendimento humano' : 'Retomar regras')
-    : 'Assumir atendimento';
-  byId('draft').hidden = !lead.draft;
-  byId('draft-text').textContent = lead.draft ?? '';
-  const chips = byId('lead-labels');
-  const labelMarker = JSON.stringify(lead.labels);
-  if (chips.dataset.marker !== labelMarker) {
-    chips.dataset.marker = labelMarker;
-    chips.replaceChildren(...lead.labels.map(label => {
-      const remove = make('button', label + ' ×', 'chip');
-      remove.type = 'button';
-      remove.setAttribute('aria-label', 'Remover etiqueta ' + label);
-      remove.onclick = () => updateLabel(id, 'remove', label).catch(error => report(conversation, error));
-      return remove;
-    }));
-  }
-  updateSend();
-  renderMessages(messages, state.olderMessages.length ? state.oldestHasMore : hasMore);
-  document.dispatchEvent(new CustomEvent('crm:lead-open',{detail:{lead,container:conversation}}));
-}
 
-export async function showLead(id) {
-  if (state.sending) return;
-  if (state.selectedId === id) {
-    setView('inbox');
-    return;
-  }
-  stopChatRecording();
-  resetChatCommands();
-  document.dispatchEvent(new CustomEvent('crm:lead-closed'));
-  cancelContactExport();
-  state.selectedId = id;
-  if(state.replyChannelLead!==id){state.selectedReplyChannel='';state.replyChannelLead=id;}
-  state.currentLead = undefined;
-  renderNativeLabels();
-  state.currentMessages = [];
-  state.currentSchedules = [];
-  state.olderMessages = [];
-  reply.value = '';
-  byId('send-progress').textContent = '';
-  setAttachmentDraft();
-  renderSchedules();
-  byId('label-value').value = '';
-  byId('lead-labels').replaceChildren();
-  delete byId('lead-labels').dataset.marker;
-  byId('history').replaceChildren();
-  delete byId('history').dataset.marker;
-  byId('lead-name').textContent = 'Carregando…';
-  byId('lead-channel').textContent = '';
-  byId('draft').hidden = true;
-  byId('load-older').hidden = true;
-  byId('chat-empty').hidden = true;
-  conversation.hidden = false;
-  byId('inbox').classList.add('conversation-open');
-  report(conversation);
-  updateSend();
-  setView('inbox');
-  await refreshLead(id);
-  if (window.matchMedia('(max-width: 720px)').matches && state.selectedId === id) {
-    conversation.scrollIntoView({ block: 'start' });
-  }
-}
 
-export function closeChat() {
-  cancelContactExport();
-  stopChatRecording();
-  resetChatCommands();
-  setAttachmentDraft();
-  state.selectedId = undefined;
-  state.currentLead = undefined;
-  state.currentMessages=[];state.currentSchedules=[];state.olderMessages=[];state.leadMetrics=undefined;state.currentAiState=undefined;renderAiState();
-  byId('history').replaceChildren();
-  const profile = byId('lead-profile-body');
-  if (profile) {
-    profile.replaceChildren();
-    delete profile.dataset.marker;
-    delete profile.dataset.lead;
-  }
-  if(scheduleDialog.open)scheduleDialog.close();if(flowDialog.open)flowDialog.close();
-  conversation.hidden = true;
-  document.dispatchEvent(new CustomEvent('crm:lead-closed'));
-  byId('inbox').classList.remove('conversation-open');
-  byId('chat-empty').hidden = false;
-  renderBoard();
-}
 
-async function updateLabel(id, action, value) {
+export async function updateLabel(id, action, value) {
   await api('/leads/' + id, 'PATCH', { label: { action, value } });
   await Promise.all([refreshBoard(), refreshLead(id)]);
 }
@@ -939,20 +739,6 @@ byId('schedule-form').onsubmit = async event => {
   }
 };
 
-function renderAiState(){
-  const target=byId('lead-ai-state');if(!target)return;
-  const pending=!state.currentLead?.handoff?(state.currentAiState?.pending||[]):[];
-  const warnings=(state.currentAiState?.warnings||[]).slice(0,2);
-  const items=[];
-  if(pending.length){
-    const job=pending[0],seconds=Math.max(0,Math.ceil((Date.parse(job.dueAt)-Date.now())/1000));
-    items.push({kind:'pending',text:job.status==='processing'?'A IA está preparando uma resposta.':seconds>0?'IA reunindo as mensagens · próxima análise em '+seconds+' s.':'A IA está aguardando disponibilidade para responder.'});
-  }
-  for(const warning of warnings){const recorded=Date.parse(warning.createdAt);items.push({kind:'warning',text:warning.message+(Number.isFinite(recorded)?' · Registro de '+new Date(recorded).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}):'')});}
-  const marker=JSON.stringify(items);if(target.dataset.marker===marker)return;target.dataset.marker=marker;
-  target.hidden=!items.length;target.replaceChildren();
-  for(const item of items){const line=make('p',undefined,'lead-ai-state-'+item.kind);line.append(icon(item.kind==='warning'?'help':'sparkles'),make('span',item.text));target.append(line);}
-}
 setInterval(()=>{if(state.selectedId)renderAiState();},1000);
 function initChatContext() {
   const row=make('div',undefined,'reply-channel-row');row.id='reply-channel-row';row.append(icon('whatsapp'));
@@ -1001,36 +787,6 @@ for (const type of ['crm:lead-closed', 'crm:audience-changing', 'crm:permissions
   });
 }
 
-export async function refreshReplyChannels(){
-  if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
-  const request=++state.channelChoicesRequest;const data=await api('/channels');if(request!==state.channelChoicesRequest)return;
-  const next=Array.isArray(data)?data:data.channels||[];
-  const validationChannel=next.find(item=>item.validation&&item.state==='online'&&item.id===data.defaultChannelId);
-  state.defaultReplyChannel=data.archiveOnly?validationChannel?.id||'':data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
-  const changed=JSON.stringify(next)!==JSON.stringify(state.whatsappChannels);state.whatsappChannels=next;if(changed){renderReplyChannels();renderNativeLabels();renderBoard();updateSend();if(state.currentLead){delete byId('history').dataset.marker;renderMessages(state.currentMessages,state.oldestHasMore);}}
-}
-function renderReplyChannels(){
-  const select=byId('reply-channel');if(!select)return;byId('reply-channel-row').hidden=state.currentLead?.channel!=='whatsapp';
-  if(state.currentLead?.channel==='whatsapp'&&!state.selectedReplyChannel){
-    const inbound=[...state.currentMessages].reverse().find(message=>message.direction==='in'&&message.channel_id);
-    const linked=[...(state.currentLead.channels||[])].sort((a,b)=>String(b.lastActivity||'').localeCompare(String(a.lastActivity||'')))[0];
-    state.selectedReplyChannel=inbound?.channel_id||linked?.channelId||linked?.channel_id||state.defaultReplyChannel;
-  }
-  const marker=JSON.stringify([state.selectedReplyChannel,state.whatsappChannels.map(item=>[item.id,item.name,item.number,item.state])]);if(select.dataset.marker!==marker){select.dataset.marker=marker;select.replaceChildren(option('','Selecione um número conectado'));for(const item of state.whatsappChannels){const name=item.name+(item.number?' · +'+item.number:'')+(item.state==='online'?'':' · desconectado');const entry=option(item.id,name);entry.disabled=item.state!=='online';select.append(entry);}if(state.selectedReplyChannel&&!state.whatsappChannels.some(item=>item.id===state.selectedReplyChannel)){const gone=option(state.selectedReplyChannel,'Número original indisponível');gone.disabled=true;select.append(gone);}select.value=state.selectedReplyChannel;}
-  updateReplyChannelHint();
-}
-function updateReplyChannelHint() {
-  const hint = byId('reply-channel-hint');
-  if (!hint) return;
-  const selected = replyChannel();
-  if (selected?.state === 'online' && selected.validation) {
-    hint.textContent = selected.name + ' aceita apenas texto na validação.'
-      + (state.selectedAttachments.length ? ' Remova os anexos para enviar.' : '');
-  } else {
-    hint.textContent = selected?.state === 'online' ? 'Esta mensagem sairá por ' + selected.name
-      : state.currentLead?.channel === 'whatsapp' ? 'Escolha um número conectado para responder.' : '';
-  }
-}
 
 
 

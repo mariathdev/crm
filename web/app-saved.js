@@ -2,7 +2,7 @@ import { make, report, byId, api, maxAttachments, savedReplyMediaKind, mediaLabe
 import { state } from './app-state.js';
 import { quickDialog, conversation, reply } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { acceptsReplyMedia } from './app.js';
+import { acceptsReplyMedia } from './app-chat.js';
 import { setAttachmentDraft } from './app-attachments.js';
 
 // Respostas salvas: biblioteca, uso na conversa, anexos e paginação.
