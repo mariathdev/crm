@@ -1510,3 +1510,5 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check; sem variáveis soltas/imports sem uso; python tests/smoke/postgres-context.py saída 0 (59 blocos "fail 0").
 - Pendências: próximas áreas candidatas em attach(): agenda (readCalendar*/mutateCalendar*), tarefas e alertas, campanhas, e-mail arquivado (maior), rascunhos de fluxo; versões leadAccessVersion/calendarAccessVersion/archiveMailVersion são compartilhadas e exigem objeto de estado.
 - Próxima ação: extrair tarefas+alertas (readOperationalTasks…tickTaskAlerts) e rodar o verificador de novo.
+
+2026-12-03 · postgres-writer fatia 2: tarefas e alertas em src/db/demo/writer/tasks.js (estado tickingTaskAlerts/taskAlertCursor/taskAlertFailureReportedAt movido para a fábrica). postgres-context.py saída 0 (59 blocos fail 0). Linhas: 2432.
