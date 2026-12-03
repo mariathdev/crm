@@ -60,6 +60,7 @@ import { createWriterCompany } from './writer/company.js';
 import { createWriterTasks } from './writer/tasks.js';
 import { createWriterCalendar } from './writer/calendar.js';
 import { createWriterWorkflows } from './writer/workflows.js';
+import { createWriterCampaigns } from './writer/campaigns.js';
 import { createWriterSavedReplies } from './writer/saved-replies.js';
 import { createWorkflowHttpDispatch } from '../workflow/http-dispatch.js';
 import { createWorkflowHttpOutbox } from '../workflow/http-outbox.js';
@@ -813,19 +814,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const tasks = createWriterTasks({ writerPool, workspaceId, auth, canReadArchivedLead, archivedTasks, taskRecords, taskNotifications, archivedAlerts, publishUpdate });
       const calendar = createWriterCalendar({ writerPool, workspaceId, auth, calendarArchive, calendarEvents, calendarRecords, calendarValidationDestination, calendarEventRights, readCalendarPublicationState });
       const workflows = createWriterWorkflows({ writerPool, workspaceId, keyProvider, auth, workflowDrafts, workflowValidationTarget, workflowInputScope, canReadArchivedLead, inboxFlowConfigured, workflowInputConfigured, executeLocalWorkflow, workflowWaitSourceAllowed, loadLeadInTransaction, reportWaitFailure, publishUpdate });
-      function withCampaignAccess(assertMember, operation, includeDisplay = false) {
-        return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-          const member = await assertMember(tx);
-          const cache = new Map();
-          const readContact = async (connection, id) => {
-            if (!cache.has(id)) cache.set(id, await loadLeadInTransaction(connection, id, {
-              includeName: includeDisplay, canRead: lead => canAccessLead(member, lead)
-            }));
-            return cache.get(id);
-          };
-          return operation(tx, member, readContact);
-        });
-      }
+      const campaignWriter = createWriterCampaigns({ writerPool, workspaceId, campaigns, campaignDispatch, campaignArchive, loadLeadInTransaction,
+        enqueueCampaign: (...args) => durable.enqueueCampaign(...args) });
       async function initialLink(tx, id, catalog) {
         return (await pipelineLinks.readContactInTransaction(tx, workspaceId, id, operationalCatalogs.get(workspaceId)))
           ?? contactAddresses.link(tx, workspaceId, id, catalog);
@@ -1854,33 +1844,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             after = ids.at(-1);
           }
         },
-        readCampaignDrafts(assertMember) {
-          return withCampaignAccess(assertMember, async (tx, member, readContact) => {
-            const result = [];
-            for (const item of await campaigns.list(tx, workspaceId, readContact)) result.push(await campaignDispatch.summary(tx, workspaceId, item));
-            return [...result, ...await campaignArchive.list(tx, workspaceId, readContact)];
-          });
-        },
-        readCampaignDraft(id, assertMember) {
-          return withCampaignAccess(assertMember, async (tx, member, readContact) =>
-            campaignDispatch.summary(tx, workspaceId, await campaigns.detail(tx, workspaceId, id, readContact)), true);
-        },
-        draftCampaign(id, input, assertMember) {
-          return withCampaignAccess(assertMember, (tx, member, readContact) => campaigns.draft(tx, workspaceId, member.id, id, input, readContact));
-        },
-        revokeCampaignDraft(id, assertMember) {
-          return withCampaignAccess(assertMember, async (tx, member, readContact) => {
-            const draft = await campaigns.revoke(tx, workspaceId, member.id, id, readContact);
-            await campaignDispatch.cancel(tx, workspaceId, id);
-            return campaignDispatch.summary(tx, workspaceId, draft);
-          });
-        },
-        activateCampaign(id, commandId, assertMember) {
-          return withCampaignAccess(assertMember, async (tx, member, readContact) => {
-            const candidate = await campaigns.dispatchable(tx, workspaceId, id, readContact);
-            return campaignDispatch.activate(tx, workspaceId, member.id, commandId, candidate, durable.enqueueCampaign);
-          });
-        },
+        ...campaignWriter,
         readLeadAuthority(id, tx) {
           return tx ? loadLeadInTransaction(tx, id, { lock: true }) : loadLead(id, { commercial: false });
         },
