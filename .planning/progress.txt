@@ -1568,3 +1568,17 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check ok; screens.py local e em contêiner (12 telas, 6 diálogos, 0 falhas, 27 módulos no início); assets-delivery 8/8.
 - Limitações: o teste de telas usa API simulada e não cobre pareamento real do WhatsApp. O ciclo app.js <-> app-channel.js é temporário; some quando as funções de resposta saírem de app.js.
 - Próxima ação: fatia 4, respostas salvas e rascunhos (voz) fora de app.js; rodar screens.py a cada corte.
+
+2026-12-03 · DOC · BPMN do Follow Leadz CRM
+- Escopo: mapa geral e oito processos de atendimento, comercial e operação, baseados nos contratos do CRM 1.8.1 na revisão a7746d6. Os modelos descrevem processos e aceites documentais e ficam em docs/processos, com link no README.
+- Entrega: nove fontes BPMN 2.0 não executáveis com raias e layout DI, nove SVGs e índice HTML offline no padrão visual da marca. O modelo Word continua em docs como insumo.
+- Verificações: nove XMLs válidos pelo XSD oficial OMG; conectores e SVG conferidos contra o DI. Edge em desktop e celular abriu o índice local, navegou entre processos, abriu SVG e descarregou o BPMN offline com conteúdo idêntico ao fonte.
+- Limites: abertura no Camunda Desktop Modeler não foi exercitada localmente. Os diagramas de referência condensam regras em nível de processo. PROV-30, OPS-45 e REL-18 continuam em aberto. Ao editar o BPMN fonte, atualizar o SVG e a cópia de download do índice.
+- Próxima ação: revisar o mapa de processos com os responsáveis no próximo ciclo de documentação.
+
+## 2026-12-03 — web/app.js, fatia 4: respostas salvas
+- Decisão: downloadSavedReply, canUseSavedReply, useSavedReply, saveQuickReply, refreshQuickReplies e openSavedReplies saem para web/app-saved.js. Os ouvintes de eventos e o salvamento de rascunho continuam em app.js. acceptsReplyMedia e setAttachmentDraft passaram a ser exportadas (ciclo seguro, só em execução).
+- Arquivos: web/app.js, web/app-saved.js (novo), src/http/assets.js (rota /app-saved.js), progress.txt.
+- Verificações: node --check ok; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 28 módulos no início); assets-delivery 8/8.
+- Limitações: API simulada; uso real de resposta salva com anexo, exclusão e paginação não são cobertos pelo teste de telas.
+- Próxima ação: fatia 5, gravação de voz e rascunho de anexos (setAttachmentDraft e afins), que desfaz o ciclo com app-saved.js.

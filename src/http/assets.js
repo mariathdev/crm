@@ -67,6 +67,7 @@ export const assets = {
   '/app-state.js': ['app-state.js', 'text/javascript; charset=utf-8'],
   '/app-dom.js': ['app-dom.js', 'text/javascript; charset=utf-8'],
   '/app-channel.js': ['app-channel.js', 'text/javascript; charset=utf-8'],
+  '/app-saved.js': ['app-saved.js', 'text/javascript; charset=utf-8'],
   '/design.js': ['design.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/brand/poppins-regular.woff2': ['brand/poppins-regular.woff2', 'font/woff2'],
