@@ -57,24 +57,31 @@ def contrast(first, second):
 
 def check_brand(page):
     width = page.viewport_size["width"]
-    brand = page.get_by_role("link", name="Follow Leadz CRM, in\u00edcio")
+    # Em tela estreita o menu é uma gaveta: a assinatura só aparece com ela aberta, e na versão completa.
+    compact = width <= 960
+    if compact:
+        page.locator("#nav-toggle").click()
+    brand = page.get_by_role("link", name="Follow Leadz CRM, início")
     full, mark = brand.locator(".brand-full"), brand.locator(".brand-mark")
     expect(brand).to_be_visible()
-    if width >= 1200:
+    if width >= 1200 or compact:
         expect(full).to_be_visible()
         expect(mark).to_be_hidden()
-        assert full.bounding_box()["width"] >= 220
+        assert full.bounding_box()["width"] >= (220 if width >= 1200 else 180)
     else:
         expect(full).to_be_hidden()
         expect(mark).to_be_visible()
         assert mark.bounding_box()["width"] >= 36
-    selected_asset = full if width >= 1200 else mark
+    selected_asset = full if width >= 1200 or compact else mark
     assert selected_asset.evaluate("(image) => image.complete && image.naturalWidth > 0")
-    assert page.locator('link[rel="icon"]').get_attribute("href") == "/brand/crm-favicon.ico"
+    assert "/brand/crm-favicon.ico" in page.locator('link[rel="icon"]').evaluate_all("(links) => links.map((link) => link.getAttribute('href'))")
 
-    skip = page.get_by_role("link", name="Ir para o conte\u00fado")
-    skip.focus()
-    page.keyboard.press("Tab")
+    if compact:
+        brand.focus()
+    else:
+        skip = page.get_by_role("link", name="Ir para o conteúdo")
+        skip.focus()
+        page.keyboard.press("Tab")
     expect(brand).to_be_focused()
     styles = page.evaluate("""async () => {
         await document.fonts.ready;
@@ -103,13 +110,17 @@ def check_brand(page):
     assert styles["outlineWidth"] >= 2 and focus_ratio >= 3, focus_ratio
     assert text_ratio >= 4.5, text_ratio
     print(f"Marca PostgreSQL {width}px. Foco {focus_ratio:.2f}:1. Texto do item ativo {text_ratio:.2f}:1.")
+    if compact:
+        page.keyboard.press("Escape")
+        expect(page.locator("#nav-toggle")).to_be_focused()
 
 
 def check_access_brand(page, origin):
     for path in ("/login", "/invite/default"):
         page.goto(origin + path, wait_until="load")
-        assert page.locator('link[rel="icon"]').get_attribute("href") == "/brand/crm-favicon.ico"
-        logo = page.locator('main img[src="/brand/crm-logo.svg"]')
+        assert "/brand/crm-favicon.ico" in page.locator('link[rel="icon"]').evaluate_all("(links) => links.map((link) => link.getAttribute('href'))")
+        # A assinatura aparece uma vez por tela: a versão clara no cartão (celular, convite) ou a escura no painel (login no desktop).
+        logo = page.locator('main img[src^="/brand/crm-logo"]:visible').first
         expect(logo).to_be_visible()
         assert logo.evaluate("(image) => image.complete && image.naturalWidth > 0")
         assert logo.bounding_box()["width"] >= 220
@@ -129,9 +140,19 @@ def check_compact_reflow(page):
     page.keyboard.press("Tab")
     assert page.evaluate("document.querySelector('main').contains(document.activeElement)")
     for selector, title in (("#nav-board", "Pipeline comercial"), ("#nav-inbox", "Caixa de entrada")):
+        # O menu é uma gaveta: abre pelo botão do cabeçalho e fecha sozinho ao escolher um item.
+        page.locator("#nav-toggle").click()
+        expect(page.locator("#nav-toggle")).to_have_attribute("aria-expanded", "true")
         page.locator(selector).press("Enter")
+        expect(page.locator("#nav-toggle")).to_have_attribute("aria-expanded", "false")
         expect(page.locator("#section-name")).to_have_text(title)
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        if overflow > 0:
+            culprits = page.evaluate("""() => {
+                const scrolls = (e) => { for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) { const o = getComputedStyle(n).overflowX; if (o !== 'visible') return true; } return false; };
+                return [...document.querySelectorAll('body *')].filter(e => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 1 && !scrolls(e)).slice(0, 8).map(e => e.tagName + '#' + e.id + '.' + e.className + ' ' + Math.round(e.getBoundingClientRect().right) + ' w=' + innerWidth);
+            }""")
+            raise AssertionError(f"Transbordamento horizontal de {overflow}px em {selector}: {culprits}")
         for control in ("#focus-search", "#logout", "#user-menu"):
             bounds = page.locator(control).bounding_box()
             assert bounds and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= page.viewport_size["width"]

@@ -1738,3 +1738,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Hipótese descartada: inserir os ícones SVG no HTML entregue (o crescimento do cartão "growth-card" quando o script cria o ícone era real, +29 px, mas fica sob visibility:hidden). Medi sem essa mudança e o CLS ficou em 0,0005, então não foi mantida.
 - Limitações: o teste de regressão mede CLS no servidor estático com API simulada; o ganho real foi confirmado no Lighthouse da prévia. Não rodei postgres-product.py, que verifica a classe crm-permission-denied; o comportamento depois de pronto não mudou, mas a rodada com PostgreSQL vale antes de publicar.
 - Próxima ação: rodar os smokes que dependem de access.js (postgres-product.py, ui.py) e reduzir o JS inicial (operations.js de 28 KB na carga) para o LCP móvel.
+
+## 2026-12-03 — Smokes que dependem do access.js (postgres-product.py)
+- Decisões e motivo: o smoke de produto ainda esperava a UI antiga; foi adaptado ao favicon com vários links, ao logo do login por viewport, ao menu em gaveta no celular (abre #nav-toggle, Escape devolve o foco) e ao refluxo compacto. A verificação achou um defeito real: a 320 px o botão "Regras de entrada" estendia a página em 4 px; corrigido em web/pipelines.css com regra restrita a max-width:359px (a regra sem media query deslocava o resumo no desktop).
+- Arquivos: tests/smoke/postgres-product.py, web/pipelines.css.
+- Verificações: postgres-product.py --brand-only passa a 1440/390/640/320 px na prévia PG 4211; screens.py 0 falhas (2 execuções); assets-delivery 9/9.
+- Limitações: o trecho de papéis (crm-permission-denied por papel) exige Compose descartável e não foi executado; ui.py/integration.py não rodados.
+- Próxima ação: subir Compose descartável e rodar postgres-product.py completo e ui.py; depois reduzir JS inicial (operations.js).

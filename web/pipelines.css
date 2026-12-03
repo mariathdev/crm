@@ -3,3 +3,6 @@
 
 .pc-stage-row select{width:145px;font:400 10px "Noto Sans", "Segoe UI", system-ui, sans-serif;padding:9px 7px;color:#6a82a5;border:1px solid #dde6f4;background:#fff;border-radius:7px;min-width:0}.pc-preview-advanced{margin:0 0 17px;font-size:12px;color:#7390b8}.pc-preview-advanced>summary{cursor:pointer;padding:4px 0 8px}.pc-preview-advanced .pc-preview-grid{margin:8px 0 0}@media(max-width:700px){.pc-stage-row{display:grid;grid-template-columns:20px minmax(0,1fr) 27px 27px 27px}.pc-stage-row input{grid-column:2;min-width:0}.pc-stage-row select{grid-column:2/-1;grid-row:2;width:100%}.pc-stage-handle{grid-column:1;grid-row:1;padding:0}.pc-stage-row>.pc-icon-button{width:27px;min-width:27px}}
 .pc-center[open]{display:flex;flex-direction:column}.pc-center>.pc-dialog-header,.pc-center>.pc-tabs,.pc-center>.pc-feedback{flex-shrink:0}.pc-center-body{overflow-y:auto;overscroll-behavior:contain;min-height:0}.pipeline-dialog>.pc-dialog-header{position:sticky;top:0;z-index:3;background:#fff}.pc-editor-form>.pc-actions{position:sticky;bottom:-28px;background:#fff}
+
+/* Em telas muito estreitas (320 px) os dois botões passam para a linha de baixo em vez de estender a página. */
+@media (max-width:359px){.pipeline-context-actions{flex-wrap:wrap;max-width:100%;min-width:0}}
