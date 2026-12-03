@@ -1,8 +1,8 @@
-import { byId, make, mediaLabels, mediaPlayer, maxAttachments, report } from './app-support.js';
+import { byId, make, mediaLabels, mediaPlayer, maxAttachments, report, captureVoice, acceptedFiles } from './app-support.js';
 import { state } from './app-state.js';
 import { draftPreviewUrls, conversation } from './app-dom.js';
 // Continua em app.js; usada só em execução (ciclo seguro).
-import { updateSend } from './app-chat.js';
+import { updateSend, acceptsReplyMedia } from './app-chat.js';
 
 // Anexos do rascunho de resposta e gravação de voz: pré-visualização, limites e controle do gravador.
 export function setAttachmentDraft(items = []) {
@@ -71,4 +71,51 @@ export function resetRecording() {
 
 export function stopChatRecording() {
   if (state.chatRecorder?.state === 'recording') state.chatRecorder.stop();
+}
+
+// Gravação de áudio direto na conversa.
+export function bindChatRecording() {
+  byId('chat-record').onclick = async () => {
+    if (state.chatRecorder?.state === 'recording') return stopChatRecording();
+    if (!acceptsReplyMedia()) return;
+    const id = state.selectedId;
+    if (!id) return;
+    const button = byId('chat-record');
+    button.disabled = true;
+    button.dataset.requesting = 'true';
+    const status = byId('chat-record-status');
+    const done = clip => {
+      state.chatRecorder = undefined;
+      button.disabled = false;
+      button.textContent = 'Gravar áudio';
+      status.textContent = '';
+      delete button.dataset.requesting;
+      if (clip) addChatFiles([clip], 'audio');
+      updateSend();
+    };
+    try {
+      state.chatRecorder = await captureVoice(() => state.selectedId === id && state.view === 'inbox', done,
+        error => report(conversation, error));
+      if (!state.chatRecorder) return done();
+      delete button.dataset.requesting;
+      button.disabled = false;
+      button.textContent = 'Parar gravação';
+      status.textContent = 'Gravando…';
+      updateSend();
+    } catch (error) { done(); report(conversation, error); }
+  };
+}
+
+// Escolha de arquivos para anexar à resposta.
+export function bindAttachPicker() {
+  byId('attach-file').onclick = () => {
+    const input = byId('chat-file');
+    input.accept = acceptedFiles[byId('attachment-mode').value];
+    input.click();
+  };
+  byId('chat-file').onchange = event => {
+    const input = event.currentTarget;
+    addChatFiles([...input.files], byId('attachment-mode').value);
+    input.value = '';
+  };
 }

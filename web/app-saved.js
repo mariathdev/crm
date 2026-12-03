@@ -1,9 +1,10 @@
-import { make, report, byId, api, maxAttachments, savedReplyMediaKind, mediaLabels } from './app-support.js';
+import { composerPayload } from './app-send.js';
+import { make, report, byId, api, maxAttachments, savedReplyMediaKind, mediaLabels, acceptedFiles, captureVoice, fileBase64, serializeDraft } from './app-support.js';
 import { state } from './app-state.js';
-import { quickDialog, conversation, reply } from './app-dom.js';
+import { quickDialog, conversation, reply, sendCommands, demo, saveDraftDialog, channel } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { acceptsReplyMedia } from './app-chat.js';
-import { setAttachmentDraft } from './app-attachments.js';
+import { acceptsReplyMedia, renderReplyChannels } from './app-chat.js';
+import { setAttachmentDraft, stopRecording, resetRecording } from './app-attachments.js';
 
 // Respostas salvas: biblioteca, uso na conversa, anexos e paginação.
 export async function downloadSavedReply(saved, button, request) {
@@ -201,4 +202,146 @@ export function openSavedReplies() {
   byId('quick-form').hidden = true;
   if (!quickDialog.open) quickDialog.showModal();
   refreshQuickReplies().catch(error => report(quickDialog, error));
+}
+
+// Diálogo de mensagens salvas: abertura, gravação, formulário e eventos.
+export function bindSavedReplies() {
+  window.openSavedReplies = openSavedReplies;
+  byId('quick-menu').onclick = openSavedReplies;
+  quickDialog.addEventListener('close', () => {
+    state.quickAttachmentRequest?.abort();
+    state.quickReplyRequest++;
+    byId('quick-list').replaceChildren();
+  });
+  for (const event of ['crm:lead-closed','crm:workspace-open']) {
+    document.addEventListener(event, () => { if (quickDialog.open) quickDialog.close(); });
+  }
+  document.addEventListener('crm:permissions-changed', () => {
+    state.quickReplyAudience++;
+    sendCommands.delete('demo-inbound');
+    if(demo.open)demo.close();
+    state.pendingQuickReply = undefined;
+    if (quickDialog.open) quickDialog.close();
+    if (saveDraftDialog.open) saveDraftDialog.close();
+    state.channelRequest++;
+    state.channelChoicesRequest++;
+    state.channelArchiveOnly=false;
+    state.whatsappChannels=[];
+    state.defaultReplyChannel='';
+    state.selectedReplyChannel='';
+    if(channel.open)channel.close();
+    renderReplyChannels();
+  });
+
+
+
+  byId('quick-type').onchange = () => {
+    const type = byId('quick-type').value;
+    if (type !== 'audio') stopRecording();
+    byId('quick-audio-row').hidden = type === 'text';
+    byId('quick-record-actions').hidden = type !== 'audio';
+    byId('quick-text-row').hidden = type === 'audio';
+    byId('quick-file').accept = acceptedFiles[type] ?? '';
+  };
+  byId('quick-file').onchange = resetRecording;
+  quickDialog.addEventListener('close', () => {
+    stopRecording();
+    resetRecording();
+    byId('quick-form').reset();
+    byId('quick-type').onchange();
+  });
+
+
+
+  byId('record-audio').onclick = async () => {
+    const button = byId('record-audio');
+    button.disabled = true;
+    report(quickDialog);
+    resetRecording();
+    const done = clip => {
+      state.recorder = undefined;
+      button.disabled = false;
+      byId('stop-record').disabled = true;
+      byId('quick-file').disabled = false;
+      if (!clip) return;
+      byId('quick-file').value = '';
+      state.recording = clip;
+      state.recordedUrl = URL.createObjectURL(clip);
+      const preview = byId('record-preview');
+      preview.src = state.recordedUrl;
+      preview.hidden = false;
+      byId('record-status').textContent = 'Gravação pronta para salvar.';
+    };
+    try {
+      state.recorder = await captureVoice(() => quickDialog.open && byId('quick-type').value === 'audio', done,
+        error => report(quickDialog, error));
+      if (!state.recorder) return done();
+      byId('stop-record').disabled = false;
+      byId('quick-file').disabled = true;
+      byId('record-status').textContent = 'Gravando…';
+    } catch (error) { done(); report(quickDialog, error); }
+  };
+
+  byId('stop-record').onclick = stopRecording;
+
+
+
+  byId('quick-form').onsubmit = async event => {
+    event.preventDefault();
+    const audience = state.quickReplyAudience;
+    const form = event.currentTarget;
+    const button = form.querySelector('[type=submit]');
+    button.disabled = true;
+    report(quickDialog);
+    try {
+      const title = byId('quick-name').value;
+      const mode = byId('quick-type').value;
+      const file = (mode === 'audio' && state.recording) || byId('quick-file').files[0];
+      const body = byId('quick-text').value;
+      const payload = mode === 'text' ? { title, body } : { title, body, upload: {
+        data: await fileBase64(file, mode === 'audio' ? 8 : 24), name: file.name || 'Gravação.ogg', mime: file.type, mode
+      } };
+      if (audience !== state.quickReplyAudience || !quickDialog.open) return;
+      await saveQuickReply(payload,audience);
+      if (audience !== state.quickReplyAudience || !quickDialog.open) return;
+      form.reset();
+      resetRecording();
+      byId('quick-type').onchange();
+      await refreshQuickReplies();
+    } catch (error) {
+      if (audience === state.quickReplyAudience && quickDialog.open) report(quickDialog, error);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+// Salvar a mensagem do chat como resposta salva.
+export function bindSaveDraft() {
+  byId('save-composer').onclick = () => {
+    if (state.sending || state.selectedAttachments.length > 1) return;
+    if (!composerPayload()) return report(conversation, new Error('Digite uma mensagem ou selecione um anexo.'));
+    byId('save-draft-form').reset();
+    report(saveDraftDialog);
+    saveDraftDialog.showModal();
+  };
+  byId('save-draft-form').onsubmit = async event => {
+    event.preventDefault();
+    if (state.selectedAttachments.length > 1) return;
+    const payload = composerPayload();
+    if (!payload) return;
+    const audience = state.quickReplyAudience;
+    const button = event.currentTarget.querySelector('[type=submit]');
+    button.disabled = true;
+    report(saveDraftDialog);
+    try {
+      const content = { title: byId('save-draft-name').value, ...await serializeDraft(payload) };
+      if (audience !== state.quickReplyAudience || !saveDraftDialog.open) return;
+      await saveQuickReply(content,audience);
+      if (audience !== state.quickReplyAudience || !saveDraftDialog.open) return;
+      saveDraftDialog.close();
+      openSavedReplies();
+    } catch (error) { if (audience === state.quickReplyAudience && saveDraftDialog.open) report(saveDraftDialog, error); }
+    finally { button.disabled = false; }
+  };
 }

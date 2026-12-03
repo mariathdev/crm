@@ -1,8 +1,8 @@
 import { icon } from './icons.js';
-import { permittedRead, api, report, make, byId, option, labelKey } from './app-support.js';
-import { setPipelineCatalog, getPipelineCatalog, getDefaultPipelineId, openPipelineCenter, pipelineStages } from './pipelines.js';
+import { permittedRead, api, report, make, byId, option, labelKey, stageRow } from './app-support.js';
+import { setPipelineCatalog, getPipelineCatalog, getDefaultPipelineId, openPipelineCenter, pipelineStages, loadPipelineCatalog } from './pipelines.js';
 import { state } from './app-state.js';
-import { conversation } from './app-dom.js';
+import { conversation, pipelineEditor } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
 import { updateStageOptions, changeStage } from './app-view.js';
 import { closeChat, renderNativeLabels, showLead } from './app-chat.js';
@@ -165,4 +165,40 @@ export function leadCard(lead, draggable) {
   };
   card.ondragend = () => { state.draggedLead = undefined; renderBoard(); };
   return card;
+}
+
+// Editor de etapas do funil.
+export function bindPipelineEditor() {
+  byId('edit-pipeline').onclick = () => {
+    if (!state.boardData) return;
+    report(pipelineEditor);
+    byId('stage-rows').replaceChildren(...pipelineStages(state.selectedPipelineId,state.boardData.stages).map(([id,name])=>stageRow(id,name)));
+    pipelineEditor.showModal();
+  };
+  byId('add-stage').onclick = () => {
+    const rows = byId('stage-rows');
+    if (rows.children.length >= 40) return report(pipelineEditor, new Error('O funil permite até 40 etapas.'));
+    const row = stageRow(null, '');
+    rows.append(row);
+    row.querySelector('input').focus();
+  };
+  byId('pipeline-form').onsubmit = async event => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('[type=submit]');
+    const stages = [...byId('stage-rows').children].map(row => ({
+      id: row.dataset.id || null, name: row.querySelector('input').value
+    }));
+    button.disabled = true;
+    report(pipelineEditor);
+    try {
+      await api('/pipelines/'+encodeURIComponent(state.selectedPipelineId||getDefaultPipelineId())+'/stages','PUT',{stages});
+      await loadPipelineCatalog();
+      await refreshBoard();
+      pipelineEditor.close();
+    } catch (error) {
+      report(pipelineEditor, error);
+    } finally {
+      button.disabled = false;
+    }
+  };
 }

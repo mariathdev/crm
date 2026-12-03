@@ -1666,3 +1666,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: screens.py local e em contêiner com 0 falhas. Teste de sensibilidade: troquei o cabeçalho Idempotency-Key e anulei o uso da resposta salva; o teste falhou nos dois casos (envio e salvas, em desktop e celular). Código restaurado.
 - Limitações: ainda sem gravação de voz, pareamento do WhatsApp, troca de empresa, diálogos internos do funil e exclusão de resposta salva.
 - Próxima ação: dividir os handlers de diálogo de app.js em funções bindX, uma por vez, com este teste como rede; ou carregar JS por tela.
+
+## 2026-12-03 — web/app.js, fatia 12: handlers dos diálogos em funções bindX
+- Decisão: os handlers de eventos viram funções exportadas, chamadas por app.js na mesma posição: bindOpposition (app-lead-context), bindSchedules (app-schedules), bindFlows (app-flows), bindChatRecording e bindAttachPicker (app-attachments), bindSavedReplies e bindSaveDraft (app-saved), bindPipelineEditor (app-board). Código movido sem alteração de lógica, só recuo; ordem de registro preservada. app.js caiu de 737 para 374 linhas (de ~1.959).
+- Observação: voltaram ciclos de importação só em tempo de execução (attachments/lead-context -> app-chat, que importa esses módulos). Nenhum código roda na carga; os bind são chamados depois de todos os módulos.
+- Verificações: node --check de todos; unresolved sem variáveis soltas; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 36 módulos); assets-delivery 8/8.
+- Limitações: o teste de telas cobre envio, anexo, salvas (copiar/criar), roteiro e agendamento, mas não cobre gravação de voz, salvar rascunho do chat, oposição de contato nem editor de etapas; esses handlers foram movidos apenas com verificação estática (unresolved).
+- Próxima ação: cobrir editor de etapas, salvar mensagem do chat e oposição no screens.py; depois carregar JS por tela.

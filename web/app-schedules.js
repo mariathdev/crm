@@ -1,6 +1,7 @@
-import { byId, make, blockedScheduleLabels, scheduleLabels, report, api } from './app-support.js';
+import { composerPayload, postSend, clearComposer } from './app-send.js';
+import { byId, make, blockedScheduleLabels, scheduleLabels, report, api, serializeDraft } from './app-support.js';
 import { state } from './app-state.js';
-import { scheduleDialog } from './app-dom.js';
+import { scheduleDialog, reply } from './app-dom.js';
 // Continua em app.js; usada só em execução (ciclo seguro).
 import { refreshLead } from './app-chat.js';
 
@@ -43,4 +44,55 @@ export function renderSchedules() {
     return row;
   }));
   if (!state.currentSchedules.length) list.append(make('p', 'Nenhuma mensagem agendada nesta conversa.'));
+}
+
+// Diálogo de mensagens agendadas.
+export function bindSchedules() {
+  byId('open-schedules').onclick = () => {
+    if (!state.currentLead || state.sending || state.selectedAttachments.length > 1) return;
+    report(scheduleDialog);
+    const form = byId('schedule-form');
+    form.reset();
+    form.hidden = false;
+    state.scheduledAttachment = state.selectedAttachments[0];
+    byId('schedule-content').hidden = !state.scheduledAttachment;
+    byId('schedule-text-row').hidden = state.scheduledAttachment?.attachment.kind === 'audio';
+    byId('schedule-content').textContent = state.scheduledAttachment?.attachment.name ?? '';
+    byId('schedule-text').value = reply.value;
+    delete byId('schedule-list').dataset.marker;
+    scheduleDialog.showModal();
+    renderSchedules();
+  };
+  byId('schedule-form').onsubmit = async event => {
+    event.preventDefault();
+    const id = state.selectedId;
+    if (!id) return;
+    const payload = composerPayload(byId('schedule-text').value.trim(), state.scheduledAttachment ?? null);
+    if (!payload) {
+      report(scheduleDialog, new Error('Digite a mensagem a agendar.'));
+      return;
+    }
+    const date = new Date(byId('schedule-date').value);
+    if (!Number.isFinite(date.getTime())) {
+      report(scheduleDialog, new Error('Escolha uma data e hora futuras.'));
+      return;
+    }
+    const button = event.currentTarget.querySelector('[type=submit]');
+    button.disabled = true;
+    report(scheduleDialog);
+    try {
+      const dueAt = date.toISOString();
+      const channelId = state.currentLead?.channel === 'whatsapp' ? state.selectedReplyChannel : undefined;
+      await postSend('schedule', '/leads/' + id + '/scheduled',
+        { ...await serializeDraft(payload), ...(channelId && { channelId }), dueAt },
+        [id, channelId, payload.body, dueAt], payload.attachment);
+      clearComposer(payload);
+      byId('schedule-form').hidden = true;
+      await refreshLead(id);
+    } catch (error) {
+      report(scheduleDialog, error);
+    } finally {
+      button.disabled = false;
+    }
+  };
 }

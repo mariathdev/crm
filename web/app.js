@@ -1,18 +1,21 @@
 import { icon } from './icons.js';
-import { byId, api, report, make, option, serializeDraft, stageRow, acceptedFiles, captureVoice, fileBase64 } from './app-support.js';
-import { getPipelineCatalog, pipelineStages, getDefaultPipelineId, loadPipelineCatalog } from './pipelines.js';
+import { byId, api, report, make, serializeDraft } from './app-support.js';
+import { getPipelineCatalog, getDefaultPipelineId } from './pipelines.js';
 import { state } from './app-state.js';
+import { bindOpposition } from './app-lead-context.js';
+import { bindSchedules } from './app-schedules.js';
+import { bindFlows } from './app-flows.js';
+import { bindChatRecording, bindAttachPicker } from './app-attachments.js';
+import { bindSavedReplies, bindSaveDraft } from './app-saved.js';
+import { bindPipelineEditor } from './app-board.js';
 import { cancelContactExport, changeStage, setView, updateLabel } from './app-view.js';
-import { postSend, buildSendBatch, composerPayload, clearComposer } from './app-send.js';
-import { renderMessages, acceptsReplyMedia, updateSend, refreshLead, showLead, closeChat, renderAiState, refreshReplyChannels, renderReplyChannels, renderNativeLabels } from './app-chat.js';
+import { postSend, buildSendBatch } from './app-send.js';
+import { renderMessages, acceptsReplyMedia, updateSend, refreshLead, showLead, closeChat, renderAiState, refreshReplyChannels, renderNativeLabels } from './app-chat.js';
 import { refreshBoard, renderBoard, initPipelineContext } from './app-board.js';
-import { oppositionIsCurrent, renderLeadContext, refreshTeam } from './app-lead-context.js';
-import { addFlowStep, refreshFlows } from './app-flows.js';
-import { renderSchedules } from './app-schedules.js';
-import { setAttachmentDraft, addChatFiles, stopRecording, resetRecording, stopChatRecording } from './app-attachments.js';
-import { saveQuickReply, refreshQuickReplies, openSavedReplies } from './app-saved.js';
+import { refreshTeam } from './app-lead-context.js';
+import { setAttachmentDraft } from './app-attachments.js';
 import { openChannel, connectWhatsApp, pollChannel } from './app-channel.js';
-import { demo, conversation, channel, reply, stage, sendCommands, pipelineEditor, quickDialog, flowDialog, scheduleDialog, saveDraftDialog, oppositionDialog } from './app-dom.js';
+import { demo, conversation, channel, reply, stage, pipelineEditor, quickDialog, flowDialog, scheduleDialog, saveDraftDialog } from './app-dom.js';
 
 
 
@@ -318,342 +321,16 @@ byId('reply-form').onsubmit = async event => {
 
 
 
-byId('edit-pipeline').onclick = () => {
-  if (!state.boardData) return;
-  report(pipelineEditor);
-  byId('stage-rows').replaceChildren(...pipelineStages(state.selectedPipelineId,state.boardData.stages).map(([id,name])=>stageRow(id,name)));
-  pipelineEditor.showModal();
-};
-byId('add-stage').onclick = () => {
-  const rows = byId('stage-rows');
-  if (rows.children.length >= 40) return report(pipelineEditor, new Error('O funil permite até 40 etapas.'));
-  const row = stageRow(null, '');
-  rows.append(row);
-  row.querySelector('input').focus();
-};
-byId('pipeline-form').onsubmit = async event => {
-  event.preventDefault();
-  const button = event.currentTarget.querySelector('[type=submit]');
-  const stages = [...byId('stage-rows').children].map(row => ({
-    id: row.dataset.id || null, name: row.querySelector('input').value
-  }));
-  button.disabled = true;
-  report(pipelineEditor);
-  try {
-    await api('/pipelines/'+encodeURIComponent(state.selectedPipelineId||getDefaultPipelineId())+'/stages','PUT',{stages});
-    await loadPipelineCatalog();
-    await refreshBoard();
-    pipelineEditor.close();
-  } catch (error) {
-    report(pipelineEditor, error);
-  } finally {
-    button.disabled = false;
-  }
-};
+bindPipelineEditor();
 
+bindAttachPicker();
 
+bindSaveDraft();
 
-
-
-
-
-
-
-byId('attach-file').onclick = () => {
-  const input = byId('chat-file');
-  input.accept = acceptedFiles[byId('attachment-mode').value];
-  input.click();
-};
-byId('chat-file').onchange = event => {
-  const input = event.currentTarget;
-  addChatFiles([...input.files], byId('attachment-mode').value);
-  input.value = '';
-};
-
-
-
-
-
-byId('save-composer').onclick = () => {
-  if (state.sending || state.selectedAttachments.length > 1) return;
-  if (!composerPayload()) return report(conversation, new Error('Digite uma mensagem ou selecione um anexo.'));
-  byId('save-draft-form').reset();
-  report(saveDraftDialog);
-  saveDraftDialog.showModal();
-};
-byId('save-draft-form').onsubmit = async event => {
-  event.preventDefault();
-  if (state.selectedAttachments.length > 1) return;
-  const payload = composerPayload();
-  if (!payload) return;
-  const audience = state.quickReplyAudience;
-  const button = event.currentTarget.querySelector('[type=submit]');
-  button.disabled = true;
-  report(saveDraftDialog);
-  try {
-    const content = { title: byId('save-draft-name').value, ...await serializeDraft(payload) };
-    if (audience !== state.quickReplyAudience || !saveDraftDialog.open) return;
-    await saveQuickReply(content,audience);
-    if (audience !== state.quickReplyAudience || !saveDraftDialog.open) return;
-    saveDraftDialog.close();
-    openSavedReplies();
-  } catch (error) { if (audience === state.quickReplyAudience && saveDraftDialog.open) report(saveDraftDialog, error); }
-  finally { button.disabled = false; }
-};
-
-
-
-
-
-
-
-
-
-
-
-
-
-window.openSavedReplies = openSavedReplies;
-byId('quick-menu').onclick = openSavedReplies;
-quickDialog.addEventListener('close', () => {
-  state.quickAttachmentRequest?.abort();
-  state.quickReplyRequest++;
-  byId('quick-list').replaceChildren();
-});
-for (const event of ['crm:lead-closed','crm:workspace-open']) {
-  document.addEventListener(event, () => { if (quickDialog.open) quickDialog.close(); });
-}
-document.addEventListener('crm:permissions-changed', () => {
-  state.quickReplyAudience++;
-  sendCommands.delete('demo-inbound');
-  if(demo.open)demo.close();
-  state.pendingQuickReply = undefined;
-  if (quickDialog.open) quickDialog.close();
-  if (saveDraftDialog.open) saveDraftDialog.close();
-  state.channelRequest++;
-  state.channelChoicesRequest++;
-  state.channelArchiveOnly=false;
-  state.whatsappChannels=[];
-  state.defaultReplyChannel='';
-  state.selectedReplyChannel='';
-  if(channel.open)channel.close();
-  renderReplyChannels();
-});
-
-
-
-byId('quick-type').onchange = () => {
-  const type = byId('quick-type').value;
-  if (type !== 'audio') stopRecording();
-  byId('quick-audio-row').hidden = type === 'text';
-  byId('quick-record-actions').hidden = type !== 'audio';
-  byId('quick-text-row').hidden = type === 'audio';
-  byId('quick-file').accept = acceptedFiles[type] ?? '';
-};
-byId('quick-file').onchange = resetRecording;
-quickDialog.addEventListener('close', () => {
-  stopRecording();
-  resetRecording();
-  byId('quick-form').reset();
-  byId('quick-type').onchange();
-});
-
-
-
-byId('record-audio').onclick = async () => {
-  const button = byId('record-audio');
-  button.disabled = true;
-  report(quickDialog);
-  resetRecording();
-  const done = clip => {
-    state.recorder = undefined;
-    button.disabled = false;
-    byId('stop-record').disabled = true;
-    byId('quick-file').disabled = false;
-    if (!clip) return;
-    byId('quick-file').value = '';
-    state.recording = clip;
-    state.recordedUrl = URL.createObjectURL(clip);
-    const preview = byId('record-preview');
-    preview.src = state.recordedUrl;
-    preview.hidden = false;
-    byId('record-status').textContent = 'Gravação pronta para salvar.';
-  };
-  try {
-    state.recorder = await captureVoice(() => quickDialog.open && byId('quick-type').value === 'audio', done,
-      error => report(quickDialog, error));
-    if (!state.recorder) return done();
-    byId('stop-record').disabled = false;
-    byId('quick-file').disabled = true;
-    byId('record-status').textContent = 'Gravando…';
-  } catch (error) { done(); report(quickDialog, error); }
-};
-
-
-byId('chat-record').onclick = async () => {
-  if (state.chatRecorder?.state === 'recording') return stopChatRecording();
-  if (!acceptsReplyMedia()) return;
-  const id = state.selectedId;
-  if (!id) return;
-  const button = byId('chat-record');
-  button.disabled = true;
-  button.dataset.requesting = 'true';
-  const status = byId('chat-record-status');
-  const done = clip => {
-    state.chatRecorder = undefined;
-    button.disabled = false;
-    button.textContent = 'Gravar áudio';
-    status.textContent = '';
-    delete button.dataset.requesting;
-    if (clip) addChatFiles([clip], 'audio');
-    updateSend();
-  };
-  try {
-    state.chatRecorder = await captureVoice(() => state.selectedId === id && state.view === 'inbox', done,
-      error => report(conversation, error));
-    if (!state.chatRecorder) return done();
-    delete button.dataset.requesting;
-    button.disabled = false;
-    button.textContent = 'Parar gravação';
-    status.textContent = 'Gravando…';
-    updateSend();
-  } catch (error) { done(); report(conversation, error); }
-};
-byId('stop-record').onclick = stopRecording;
-
-
-
-byId('quick-form').onsubmit = async event => {
-  event.preventDefault();
-  const audience = state.quickReplyAudience;
-  const form = event.currentTarget;
-  const button = form.querySelector('[type=submit]');
-  button.disabled = true;
-  report(quickDialog);
-  try {
-    const title = byId('quick-name').value;
-    const mode = byId('quick-type').value;
-    const file = (mode === 'audio' && state.recording) || byId('quick-file').files[0];
-    const body = byId('quick-text').value;
-    const payload = mode === 'text' ? { title, body } : { title, body, upload: {
-      data: await fileBase64(file, mode === 'audio' ? 8 : 24), name: file.name || 'Gravação.ogg', mime: file.type, mode
-    } };
-    if (audience !== state.quickReplyAudience || !quickDialog.open) return;
-    await saveQuickReply(payload,audience);
-    if (audience !== state.quickReplyAudience || !quickDialog.open) return;
-    form.reset();
-    resetRecording();
-    byId('quick-type').onchange();
-    await refreshQuickReplies();
-  } catch (error) {
-    if (audience === state.quickReplyAudience && quickDialog.open) report(quickDialog, error);
-  } finally {
-    button.disabled = false;
-  }
-};
-
-
-
-
-
-
-
-byId('open-flows').onclick = async () => {
-  quickDialog.close();
-  report(flowDialog);
-  flowDialog.showModal();
-  try {
-    const saved = await api('/quick-replies');
-    state.flowTemplates = Array.isArray(saved) ? saved : saved.replies;
-    if (!byId('flow-steps').children.length) {
-      addFlowStep();
-      addFlowStep();
-    } else {
-      const options = state.flowTemplates.map(item => option(String(item.id), item.title));
-      for (const select of byId('flow-steps').querySelectorAll('.flow-source')) {
-        const value = select.value;
-        select.replaceChildren(option('', 'Escrever texto'), ...options.map(item => item.cloneNode(true)));
-        select.value = state.flowTemplates.some(item => String(item.id) === value) ? value : '';
-        select.onchange();
-      }
-    }
-    await refreshFlows();
-  } catch (error) { report(flowDialog, error); }
-};
-byId('add-flow-step').onclick = addFlowStep;
-byId('flow-form').onsubmit = async event => {
-  event.preventDefault();
-  const button = event.currentTarget.querySelector('[type=submit]');
-  const steps = [...byId('flow-steps').children].map((row, index) => {
-    const quickId = row.querySelector('.flow-source').value;
-    const delay = index ? Number(row.querySelector('.flow-delay-value').value) * Number(row.querySelector('.flow-delay-unit').value) : 0;
-    return quickId ? { quickId: Number(quickId), delay } : { body: row.querySelector('.flow-body').value, delay };
-  });
-  button.disabled = true;
-  report(flowDialog);
-  try {
-    await api('/flows', 'POST', { title: byId('flow-name').value, steps });
-    byId('flow-name').value = '';
-    byId('flow-steps').replaceChildren();
-    addFlowStep();
-    addFlowStep();
-    await refreshFlows();
-  } catch (error) { report(flowDialog, error); }
-  finally { button.disabled = false; }
-};
-
-
-
-
-
-
-byId('open-schedules').onclick = () => {
-  if (!state.currentLead || state.sending || state.selectedAttachments.length > 1) return;
-  report(scheduleDialog);
-  const form = byId('schedule-form');
-  form.reset();
-  form.hidden = false;
-  state.scheduledAttachment = state.selectedAttachments[0];
-  byId('schedule-content').hidden = !state.scheduledAttachment;
-  byId('schedule-text-row').hidden = state.scheduledAttachment?.attachment.kind === 'audio';
-  byId('schedule-content').textContent = state.scheduledAttachment?.attachment.name ?? '';
-  byId('schedule-text').value = reply.value;
-  delete byId('schedule-list').dataset.marker;
-  scheduleDialog.showModal();
-  renderSchedules();
-};
-byId('schedule-form').onsubmit = async event => {
-  event.preventDefault();
-  const id = state.selectedId;
-  if (!id) return;
-  const payload = composerPayload(byId('schedule-text').value.trim(), state.scheduledAttachment ?? null);
-  if (!payload) {
-    report(scheduleDialog, new Error('Digite a mensagem a agendar.'));
-    return;
-  }
-  const date = new Date(byId('schedule-date').value);
-  if (!Number.isFinite(date.getTime())) {
-    report(scheduleDialog, new Error('Escolha uma data e hora futuras.'));
-    return;
-  }
-  const button = event.currentTarget.querySelector('[type=submit]');
-  button.disabled = true;
-  report(scheduleDialog);
-  try {
-    const dueAt = date.toISOString();
-    const channelId = state.currentLead?.channel === 'whatsapp' ? state.selectedReplyChannel : undefined;
-    await postSend('schedule', '/leads/' + id + '/scheduled',
-      { ...await serializeDraft(payload), ...(channelId && { channelId }), dueAt },
-      [id, channelId, payload.body, dueAt], payload.attachment);
-    clearComposer(payload);
-    byId('schedule-form').hidden = true;
-    await refreshLead(id);
-  } catch (error) {
-    report(scheduleDialog, error);
-  } finally {
-    button.disabled = false;
-  }
-};
+bindSavedReplies();
+bindChatRecording();
+bindFlows();
+bindSchedules();
 
 setInterval(()=>{if(state.selectedId)renderAiState();},1000);
 function initChatContext() {
@@ -667,47 +344,7 @@ function initChatContext() {
 
 
 
-byId('cancel-contact-opposition').onclick = () => oppositionDialog.close();
-oppositionDialog.querySelector('form').onsubmit = async event => {
-  event.preventDefault();
-  const target = state.oppositionTarget;
-  const submit = oppositionDialog.querySelector('[type=submit]');
-  if (!target || !oppositionIsCurrent(target) || submit.disabled) return;
-  submit.disabled = true;
-  report(oppositionDialog);
-  try {
-    const updated = await api('/leads/' + target.id, 'PATCH', { opposition: true });
-    if (!oppositionIsCurrent(target)) return;
-    if (updated.optedOut !== true) throw new Error('Reabra a ficha para conferir a oposição.');
-    oppositionDialog.close();
-    state.currentLead = { ...state.currentLead, optedOut: true };
-    state.detailRequest++;
-    renderLeadContext();
-    updateSend();
-    byId('lead-opposition-status')?.focus();
-    void refreshBoard().catch(error => {
-      if (state.selectedId === target.id) report(conversation, error);
-    });
-  } catch (error) {
-    if (oppositionIsCurrent(target)) report(oppositionDialog, error);
-  } finally {
-    if (state.oppositionTarget === target) submit.disabled = false;
-  }
-};
-oppositionDialog.addEventListener('close', () => {
-  if (!oppositionDialog.open) state.oppositionTarget = undefined;
-});
-for (const type of ['crm:lead-closed', 'crm:audience-changing', 'crm:permissions-invalidated', 'crm:permissions-changed']) {
-  document.addEventListener(type, () => {
-    if (oppositionDialog.open) oppositionDialog.close();
-  });
-}
-
-
-
-
-
-
+bindOpposition();
 
 initPipelineContext();
 initChatContext();

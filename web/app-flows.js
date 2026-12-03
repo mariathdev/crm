@@ -1,6 +1,6 @@
 import { byId, report, make, option, api } from './app-support.js';
 import { state } from './app-state.js';
-import { flowDialog } from './app-dom.js';
+import { flowDialog, quickDialog } from './app-dom.js';
 // Continua em app.js; usada só em execução (ciclo seguro).
 import { refreshLead } from './app-chat.js';
 
@@ -88,4 +88,51 @@ export async function refreshFlows() {
     return row;
   }));
   if (!flows.length) list.append(make('p', 'Nenhum roteiro salvo.'));
+}
+
+// Diálogo de roteiros de mensagens.
+export function bindFlows() {
+  byId('open-flows').onclick = async () => {
+    quickDialog.close();
+    report(flowDialog);
+    flowDialog.showModal();
+    try {
+      const saved = await api('/quick-replies');
+      state.flowTemplates = Array.isArray(saved) ? saved : saved.replies;
+      if (!byId('flow-steps').children.length) {
+        addFlowStep();
+        addFlowStep();
+      } else {
+        const options = state.flowTemplates.map(item => option(String(item.id), item.title));
+        for (const select of byId('flow-steps').querySelectorAll('.flow-source')) {
+          const value = select.value;
+          select.replaceChildren(option('', 'Escrever texto'), ...options.map(item => item.cloneNode(true)));
+          select.value = state.flowTemplates.some(item => String(item.id) === value) ? value : '';
+          select.onchange();
+        }
+      }
+      await refreshFlows();
+    } catch (error) { report(flowDialog, error); }
+  };
+  byId('add-flow-step').onclick = addFlowStep;
+  byId('flow-form').onsubmit = async event => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('[type=submit]');
+    const steps = [...byId('flow-steps').children].map((row, index) => {
+      const quickId = row.querySelector('.flow-source').value;
+      const delay = index ? Number(row.querySelector('.flow-delay-value').value) * Number(row.querySelector('.flow-delay-unit').value) : 0;
+      return quickId ? { quickId: Number(quickId), delay } : { body: row.querySelector('.flow-body').value, delay };
+    });
+    button.disabled = true;
+    report(flowDialog);
+    try {
+      await api('/flows', 'POST', { title: byId('flow-name').value, steps });
+      byId('flow-name').value = '';
+      byId('flow-steps').replaceChildren();
+      addFlowStep();
+      addFlowStep();
+      await refreshFlows();
+    } catch (error) { report(flowDialog, error); }
+    finally { button.disabled = false; }
+  };
 }

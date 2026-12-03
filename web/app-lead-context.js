@@ -6,7 +6,7 @@ import { conversation, oppositionDialog, sendCommands } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
 import { cancelContactExport } from './app-view.js';
 import { sendCommand } from './app-send.js';
-import { refreshLead } from './app-chat.js';
+import { refreshLead, updateSend } from './app-chat.js';
 import { refreshBoard } from './app-board.js';
 
 // Contexto do lead: métricas, contato, oposição e equipe.
@@ -193,4 +193,43 @@ export function renderLeadContext(){
   } catch (error) {
     if (state.selectedId === leadId) report(conversation, error);
   } finally { record.disabled = false; }};details.append(form);body.append(details);
+}
+
+// Diálogo de oposição ao tratamento de dados do contato.
+export function bindOpposition() {
+  byId('cancel-contact-opposition').onclick = () => oppositionDialog.close();
+  oppositionDialog.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    const target = state.oppositionTarget;
+    const submit = oppositionDialog.querySelector('[type=submit]');
+    if (!target || !oppositionIsCurrent(target) || submit.disabled) return;
+    submit.disabled = true;
+    report(oppositionDialog);
+    try {
+      const updated = await api('/leads/' + target.id, 'PATCH', { opposition: true });
+      if (!oppositionIsCurrent(target)) return;
+      if (updated.optedOut !== true) throw new Error('Reabra a ficha para conferir a oposição.');
+      oppositionDialog.close();
+      state.currentLead = { ...state.currentLead, optedOut: true };
+      state.detailRequest++;
+      renderLeadContext();
+      updateSend();
+      byId('lead-opposition-status')?.focus();
+      void refreshBoard().catch(error => {
+        if (state.selectedId === target.id) report(conversation, error);
+      });
+    } catch (error) {
+      if (oppositionIsCurrent(target)) report(oppositionDialog, error);
+    } finally {
+      if (state.oppositionTarget === target) submit.disabled = false;
+    }
+  };
+  oppositionDialog.addEventListener('close', () => {
+    if (!oppositionDialog.open) state.oppositionTarget = undefined;
+  });
+  for (const type of ['crm:lead-closed', 'crm:audience-changing', 'crm:permissions-invalidated', 'crm:permissions-changed']) {
+    document.addEventListener(type, () => {
+      if (oppositionDialog.open) oppositionDialog.close();
+    });
+  }
 }
