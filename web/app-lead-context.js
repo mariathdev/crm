@@ -4,7 +4,7 @@ import { getPipelineCatalog, pipelineStages } from './pipelines.js';
 import { state } from './app-state.js';
 import { conversation, oppositionDialog, sendCommands } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { cancelContactExport } from './app.js';
+import { cancelContactExport } from './app-view.js';
 import { sendCommand } from './app-send.js';
 import { refreshLead } from './app-chat.js';
 import { refreshBoard } from './app-board.js';

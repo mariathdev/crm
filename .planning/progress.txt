@@ -1633,3 +1633,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check de todos os módulos; todo import de './app.js' tem export; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 35 módulos no início); assets-delivery 8/8.
 - Limitações: API simulada; o envio real (chave de idempotência, lote de anexos, agendamento) não é coberto. Vale um teste de unidade de sendCommand/composerPayload.
 - Próxima ação: fatia 11, o que resta de app.js (updateLabel, setView, changeStage, updateStageOptions, cancelContactExport, inicialização) e depois carregamento de JS por tela e LCP.
+
+## 2026-12-03 — web/app.js, fatia 11: visão do app (fim dos ciclos)
+- Decisão: cancelContactExport, changeStage, setView, updateLabel e updateStageOptions vão para web/app-view.js. Nenhum módulo importa mais de app.js; app.js é só a raiz de composição (ligações de eventos, inicialização, SSE e consulta periódica), 700+ linhas de handlers.
+- Arquivos: web/app.js, web/app-view.js (novo), app-chat/board/lead-context.js (imports), src/http/assets.js, progress.txt.
+- Verificações: node --check de todos; nenhum import de './app.js'; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 36 módulos no início); assets-delivery 8/8.
+- Limitações: API simulada. Os handlers de diálogo ainda vivem em app.js; separá-los em funções bindX exigiria cobertura dos diálogos internos, fora do teste atual.
+- Próxima ação: carregar JS por tela (import dinâmico de app-flows, app-saved, app-attachments, app-schedules, app-lead-context) e medir LCP móvel; ou ampliar screens.py para envio/respostas salvas antes de dividir os handlers.

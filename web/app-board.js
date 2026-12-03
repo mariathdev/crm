@@ -4,7 +4,7 @@ import { setPipelineCatalog, getPipelineCatalog, getDefaultPipelineId, openPipel
 import { state } from './app-state.js';
 import { conversation } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { updateStageOptions, changeStage } from './app.js';
+import { updateStageOptions, changeStage } from './app-view.js';
 import { closeChat, renderNativeLabels, showLead } from './app-chat.js';
 
 // Funil e quadro: cartões, colunas, filtros de funil e atualização do quadro.
