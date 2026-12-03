@@ -72,6 +72,7 @@ export const assets = {
   '/app-flows.js': ['app-flows.js', 'text/javascript; charset=utf-8'],
   '/app-schedules.js': ['app-schedules.js', 'text/javascript; charset=utf-8'],
   '/app-lead-context.js': ['app-lead-context.js', 'text/javascript; charset=utf-8'],
+  '/app-board.js': ['app-board.js', 'text/javascript; charset=utf-8'],
   '/design.js': ['design.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/brand/poppins-regular.woff2': ['brand/poppins-regular.woff2', 'font/woff2'],

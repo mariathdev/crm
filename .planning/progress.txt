@@ -1611,3 +1611,11 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check ok; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 32 módulos no início); assets-delivery 8/8; unresolved sem variáveis soltas.
 - Limitações: API simulada; ações do painel (atribuição, oposição, exportação de contato) não são cobertas.
 - Próxima ação: fatia 8, funil/quadro (renderBoard, renderNativeBoard, leadCard, replaceLeadCards, refreshBoard) e depois a conversa (renderMessages, showLead).
+
+## 2026-12-03 — web/app.js, fatia 8: funil e quadro
+- Decisão: refreshBoard, replaceLeadCards, renderBoard, renderNativeBoard, leadCard, initPipelineContext e renderPipelineContext vão para web/app-board.js. Importa de app.js (ciclo só em execução) closeChat, updateStageOptions, renderNativeLabels, changeStage e showLead, agora exportadas.
+- Incidente: refreshBoard deixou de ser exportada por app.js e app-lead-context.js ainda a importava de lá; o navegador recusou o módulo (SyntaxError de importação) e screens.py acusou 8 falhas. node --check não detecta isso. Corrigido apontando para app-board.js; conferi que todo import de './app.js' tem export correspondente.
+- Arquivos: web/app.js, web/app-board.js (novo), web/app-lead-context.js, src/http/assets.js, progress.txt.
+- Verificações: screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 33 módulos no início); assets-delivery 8/8.
+- Limitações: API simulada; arrastar cartões e mudar etapa não são cobertos.
+- Próxima ação: fatia 9, conversa (renderMessages, showLead, refreshLead, closeChat, updateSend), o que desfaz a maioria dos ciclos com app.js.
