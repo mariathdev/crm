@@ -56,6 +56,8 @@ WRITES = {
     ('POST', '/api/leads/3/scheduled'): {'ok': True},
     ('POST', '/api/quick-replies'): {'ok': True},
     ('POST', '/api/flows'): {'ok': True},
+    ('PUT', '/api/pipelines/default/stages'): {'ok': True},
+    ('PATCH', '/api/leads/3'): {'optedOut': True},
 }
 VIEWPORTS = {'desktop': {'width': 1440, 'height': 900}, 'celular': {'width': 390, 'height': 844}}
 parser = argparse.ArgumentParser(description=__doc__)
@@ -102,9 +104,13 @@ try:
                     return request_route.fulfill(status=200, content_type='text/event-stream', body='retry: 600000'+chr(10)*2)
                 if url.path.startswith('/api/'):
                     if request.method == 'GET' and url.path in FIXTURE:
-                        return request_route.fulfill(status=200, content_type='application/json', body=json.dumps(FIXTURE[url.path]))
+                        body = FIXTURE[url.path]
+                        if url.path == '/api/leads/3' and any(w['method'] == 'PATCH' for w in writes):
+                            # Como o servidor real: depois da oposição registrada, toda leitura do contato já vem bloqueada.
+                            body = {**body, 'lead': {**body['lead'], 'optedOut': True}}
+                        return request_route.fulfill(status=200, content_type='application/json', body=json.dumps(body))
                     if (request.method, url.path) in WRITES:
-                        writes.append({'path': url.path, 'body': request.post_data or '', 'key': request.headers.get('idempotency-key')})
+                        writes.append({'method': request.method, 'path': url.path, 'body': request.post_data or '', 'key': request.headers.get('idempotency-key')})
                         return request_route.fulfill(status=200, content_type='application/json', body=json.dumps(WRITES[(request.method, url.path)]))
                     unmocked.append(f'{request.method} {url.path}')
                     return request_route.fulfill(status=404, content_type='application/json', body='{"error":"Fora da simulação."}')
@@ -160,6 +166,23 @@ try:
             page.click('#nav-inbox')
             page.wait_for_timeout(500)
             check(not page.is_visible('#workflows-workspace'), f'{label}: sair do estúdio volta à caixa de entrada')
+            # Editor de etapas do funil: abre pelo quadro, acrescenta uma etapa e grava a lista inteira
+            page.click('#nav-toggle') if label == 'celular' else None
+            page.click('#nav-board')
+            page.wait_for_timeout(500)
+            page.click('#edit-pipeline')
+            check(page.is_visible('#pipeline-editor[open]'), f'{label} etapas: o editor abre')
+            before = page.locator('#stage-rows > *').count()
+            check(before >= 2, f'{label} etapas: lista as etapas do funil ({before})')
+            page.click('#add-stage')
+            check(page.locator('#stage-rows > *').count() == before + 1, f'{label} etapas: adicionar cria uma linha')
+            check(page.evaluate('document.activeElement.closest("#stage-rows") !== null'), f'{label} etapas: o foco vai para a nova etapa')
+            page.keyboard.type('Etapa de teste')
+            page.click('#pipeline-form [type=submit]')
+            page.wait_for_timeout(600)
+            put = [w for w in writes if w['method'] == 'PUT']
+            check(len(put) == 1 and 'Etapa de teste' in put[0]['body'] and put[0]['body'].count('"name"') == before + 1, f'{label} etapas: grava todas as etapas ({put})')
+            check(not page.is_visible('#pipeline-editor[open]'), f'{label} etapas: o editor fecha depois de gravar')
             # Conversa: filtro do ambiente de teste, abertura do lead, composição e envio habilitado
             page.click('#nav-inbox' if label == 'desktop' else '#nav-toggle')
             if label == 'celular':
@@ -232,6 +255,19 @@ try:
             scheduled = [w for w in writes if w['path'] == '/api/leads/3/scheduled']
             check(len(scheduled) == 1 and 'Mensagem agendada' in scheduled[0]['body'] and 'dueAt' in scheduled[0]['body'], f'{label} agendamento: cria o agendamento ({scheduled})')
             page.keyboard.press('Escape')
+            # Oposição do contato: cancelar não grava; confirmar bloqueia os envios
+            page.click('#lead-profile summary')
+            page.get_by_role('button', name='Registrar oposição').click()
+            check(page.is_visible('#contact-opposition-dialog[open]'), f'{label} oposição: o diálogo abre')
+            page.click('#cancel-contact-opposition')
+            check(not page.is_visible('#contact-opposition-dialog[open]') and not [w for w in writes if w['method'] == 'PATCH'], f'{label} oposição: cancelar não grava')
+            page.get_by_role('button', name='Registrar oposição').click()
+            page.click('#contact-opposition-dialog [type=submit]')
+            page.wait_for_timeout(600)
+            patch = [w for w in writes if w['method'] == 'PATCH']
+            check(len(patch) == 1 and '"opposition":true' in patch[0]['body'].replace(' ', ''), f'{label} oposição: confirma a oposição ({patch})')
+            check(page.is_visible('#lead-opposition-status'), f'{label} oposição: o estado de bloqueio aparece')
+            check(page.is_disabled('#send'), f'{label} oposição: o envio fica bloqueado')
             check(not problems, f'{label}: sem erros de console ({problems[:3]})')
             check(not unmocked, f'{label}: só rotas simuladas e locais ({sorted(set(unmocked))[:5]})')
             if label == 'celular':

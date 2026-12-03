@@ -1673,3 +1673,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check de todos; unresolved sem variáveis soltas; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 36 módulos); assets-delivery 8/8.
 - Limitações: o teste de telas cobre envio, anexo, salvas (copiar/criar), roteiro e agendamento, mas não cobre gravação de voz, salvar rascunho do chat, oposição de contato nem editor de etapas; esses handlers foram movidos apenas com verificação estática (unresolved).
 - Próxima ação: cobrir editor de etapas, salvar mensagem do chat e oposição no screens.py; depois carregar JS por tela.
+
+## 2026-12-03 — tests/smoke/screens.py: editor de etapas e oposição do contato
+- Decisão: a simulação aceita PUT /api/pipelines/default/stages e PATCH /api/leads/3 e registra o método. Novos cenários, em desktop e celular: editor de etapas (abre pelo quadro, lista, adiciona linha com foco, grava a lista inteira e fecha); oposição (abre o diálogo, cancelar não grava, confirmar envia opposition=true, aparece o estado de bloqueio e o envio fica desabilitado).
+- Instabilidade encontrada e causa: em 1 de 5 execuções no contêiner, "celular oposição: o estado de bloqueio aparece" falhou. Causa: a simulação continuava devolvendo optedOut=false em leituras do contato feitas depois do PATCH, e uma atualização em voo desfazia o estado. O servidor real não faz isso. Correção: depois do PATCH a leitura de /api/leads/3 devolve optedOut=true. Depois disso, 6 execuções seguidas no contêiner e 1 local com 0 falhas.
+- Teste de sensibilidade: gravar opposition=false e cortar uma etapa no payload; o teste falhou nos dois casos (desktop e celular). Código restaurado.
+- Limitações: segue sem cobertura gravação de voz, salvar mensagem do chat, pareamento do WhatsApp, troca de empresa e exclusão de resposta salva.
+- Próxima ação: cobrir salvar mensagem do chat e exclusão de resposta salva; depois carregar JS por tela.
