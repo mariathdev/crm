@@ -1626,3 +1626,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check de todos os módulos; conferência de que todo import de './app.js' tem export; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 34 módulos no início); assets-delivery 8/8.
 - Limitações: API simulada; envio real, troca de canal de resposta e rótulos não são cobertos.
 - Próxima ação: fatia 10, envio e composição (sendCommand, postSend, composerPayload, buildSendBatch, clearComposer) e rótulos (updateLabel), fechando os ciclos restantes; depois carregamento de JS por tela e LCP.
+
+## 2026-12-03 — web/app.js, fatia 10: envio e composição
+- Decisão: sendCommand, postSend, resetChatCommands, buildSendBatch, composerPayload e clearComposer vão para web/app-send.js, sem ciclo (depende só de support, state, dom e attachments). app-chat.js e app-lead-context.js importam de lá.
+- Arquivos: web/app.js, web/app-send.js (novo), app-chat.js, app-lead-context.js, src/http/assets.js, progress.txt.
+- Verificações: node --check de todos os módulos; todo import de './app.js' tem export; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 35 módulos no início); assets-delivery 8/8.
+- Limitações: API simulada; o envio real (chave de idempotência, lote de anexos, agendamento) não é coberto. Vale um teste de unidade de sendCommand/composerPayload.
+- Próxima ação: fatia 11, o que resta de app.js (updateLabel, setView, changeStage, updateStageOptions, cancelContactExport, inicialização) e depois carregamento de JS por tela e LCP.

@@ -8,7 +8,8 @@ import { renderSchedules } from './app-schedules.js';
 import { renderLeadContext, refreshLeadContext } from './app-lead-context.js';
 import { setAttachmentDraft, stopChatRecording } from './app-attachments.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { updateStageOptions, updateLabel, setView, resetChatCommands, cancelContactExport } from './app.js';
+import { updateStageOptions, updateLabel, setView, cancelContactExport } from './app.js';
+import { resetChatCommands } from './app-send.js';
 
 // Conversa: mensagens, cabeçalho do lead, envio e canais de resposta.
 export function renderNativeLabels() {

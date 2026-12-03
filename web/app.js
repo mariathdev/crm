@@ -2,6 +2,7 @@ import { icon } from './icons.js';
 import { byId, api, report, make, option, serializeDraft, stageRow, acceptedFiles, captureVoice, fileBase64 } from './app-support.js';
 import { getPipelineCatalog, pipelineStages, getDefaultPipelineId, loadPipelineCatalog } from './pipelines.js';
 import { state } from './app-state.js';
+import { postSend, buildSendBatch, composerPayload, clearComposer } from './app-send.js';
 import { renderMessages, acceptsReplyMedia, updateSend, refreshLead, showLead, closeChat, renderAiState, refreshReplyChannels, renderReplyChannels, renderNativeLabels } from './app-chat.js';
 import { refreshBoard, renderBoard, initPipelineContext, renderPipelineContext } from './app-board.js';
 import { oppositionIsCurrent, renderLeadContext, refreshTeam } from './app-lead-context.js';
@@ -83,36 +84,8 @@ for (const event of ['crm:permissions-changed','crm:permissions-invalidated','cr
 
 
 
-export function sendCommand(type, content, attachment, usedDraft) {
-  const user = window.crmAccess?.user() ?? window.crmSessionUser?.();
-  const signature = JSON.stringify([user?.workspaceId, user?.id, ...content]);
-  const previous = sendCommands.get(type);
-  if (previous?.signature === signature && previous.attachment === attachment) return previous;
-  const key = crypto.randomUUID?.();
-  const command = { signature, attachment, key, usedDraft };
-  if (key) sendCommands.set(type, command);
-  return command;
-}
 
-async function postSend(type, path, data, content, attachment) {
-  const { key, usedDraft } = sendCommand(type, content, attachment, data.usedDraft);
-  const payload = usedDraft === undefined ? data : { ...data, usedDraft };
-  let result;
-  try {
-    result = await api(path, 'POST', payload, key ? { 'Idempotency-Key': key } : {});
-  } catch (error) {
-    if (error instanceof TypeError || error instanceof SyntaxError) {
-      throw new Error('A operação ficou sem confirmação. Confira a conexão e o histórico antes de tentar novamente.', { cause: error });
-    }
-    throw error;
-  }
-  if (sendCommands.get(type)?.key === key) sendCommands.delete(type);
-  return result;
-}
 
-export function resetChatCommands() {
-  for(const type of sendCommands.keys()) if(type!=='demo-inbound')sendCommands.delete(type);
-}
 
 
 
@@ -428,12 +401,6 @@ byId('pipeline-form').onsubmit = async event => {
 
 
 
-function buildSendBatch() {
-  if (!state.selectedAttachments.length) return [composerPayload()].filter(Boolean);
-  const captionIndex = state.selectedAttachments.findIndex(item => item.attachment.kind !== 'audio');
-  return state.selectedAttachments.map((attachment, index) =>
-    composerPayload(index === captionIndex ? reply.value.trim() : '', attachment));
-}
 
 byId('attach-file').onclick = () => {
   const input = byId('chat-file');
@@ -446,17 +413,9 @@ byId('chat-file').onchange = event => {
   input.value = '';
 };
 
-function composerPayload(body = reply.value.trim(), attachment = state.selectedAttachments[0]) {
-  if (!attachment) return body ? { body } : null;
-  return { body: attachment.attachment.kind === 'audio' ? '' : body, attachment };
-}
 
 
 
-function clearComposer(payload) {
-  if (payload.attachment) setAttachmentDraft(state.selectedAttachments.filter(item => item !== payload.attachment));
-  if (payload.body && reply.value.trim() === payload.body) reply.value = '';
-}
 
 byId('save-composer').onclick = () => {
   if (state.sending || state.selectedAttachments.length > 1) return;
