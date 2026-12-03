@@ -20,9 +20,14 @@ class Handler(SimpleHTTPRequestHandler):
  def do_GET(self):
   if self.path=='/':
    source=(root/'index.html').read_text()
-   source=re.sub(r'<script type="module" src="([^"]+)"></script>',lambda match:match[0] if match[1] in ['/session.js','/access.js','/app.js','/dashboard.js','/design.js'] else '',source)
+   source=re.sub(r'<script type="module" src="([^"]+)"></script>',lambda match:match[0] if match[1] in ['/session.js','/access.js','/app.js','/lazy.js','/dashboard.js','/design.js'] else '',source)
    if '/pipelines.css' not in source:source=source.replace('</head>','<link rel="stylesheet" href="/pipelines.css"></head>')
    value=source.encode();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(value)));self.end_headers();self.wfile.write(value)
+  elif self.path.split('?')[0]=='/app.css':
+   # Mesmo pacote que src/http/assets.js entrega; este servidor estático não tem o pacote pronto.
+   names=re.search(r"'app\.css':\s*\[([^\]]+)\]",(root.parent/'src/http/assets.js').read_text(encoding='utf-8'))[1]
+   value=''.join((root/name).read_text(encoding='utf-8')+chr(10) for name in re.findall(r"'([^']+\.css)'",names)).encode()
+   self.send_response(200);self.send_header('Content-Type','text/css');self.send_header('Content-Length',str(len(value)));self.end_headers();self.wfile.write(value)
   else:super().do_GET()
 server=ThreadingHTTPServer(('127.0.0.1',0),Handler);Thread(target=server.serve_forever,daemon=True).start();base='http://127.0.0.1:'+str(server.server_port)
 passed=[]

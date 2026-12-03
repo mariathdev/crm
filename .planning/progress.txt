@@ -1752,3 +1752,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: --provision-synthetic-roles --simulate-operations --simulate-connection-loss --send-synthetic-attachment passou inteiro: três papéis com crm-permission-denied correto (desktop e 390 px), isolamento por empresa, biblioteca, tarefas/alertas/reunião, offline com repetição idempotente, anexo. Nenhuma mudança de código de produto.
 - Limitações: ui.py e integration.py ainda não rodados; escritas na prévia 4211 seguem 409.
 - Próxima ação: rodar ui.py/integration.py em servidor isolado; depois reduzir JS inicial (operations.js).
+
+## 2026-12-03 — Smokes ui.py, integration.py e roteiros de telas
+- Decisões e motivo: ui.py (0.9) não faz login e o README já o trata como referência antiga; não foi reativado. integration.py passou 84/84 (inclui a edição de outra sessão neste arquivo, não commitada por mim). Roteiros que fixam /usr/bin/chromium foram rodados localmente com um wrapper (scratchpad/runwith.py) que troca só o executable_path; a imagem de teste só contém screens.py.
+- Correções (teste, não produto): multi-pipeline-ui.py e integration-connect-ui.py usam servidor estático próprio e não serviam o pacote /app.css (a imagem do logo ficava com 512 px e acusava estouro a 390 px); agora montam o pacote a partir de src/http/assets.js. multi-pipeline-ui.py também mantém /lazy.js (portas das telas lazy). integration-connect-ui.py usa o rótulo atual "Administração Follow Leadz". Ambas as falhas já existiam em 728c4ff.
+- Verificações: integration 84/84; funnels-integration 23/23; workflow-interactions 40/40; calendar-ai-actions-ui 10/10; multi-pipeline-ui 18/18; integration-connect-ui 27/27. Sem erro de página nem requisição externa.
+- Limitações: ui.py e multichannel-workspace.py seguem como referência antiga; os roteiros com /usr/bin/chromium dependem do wrapper fora do contêiner.
+- Próxima ação: reduzir JS inicial (operations.js) para o LCP móvel; revisões independentes pendentes; reportar enterNode/audio_id.
