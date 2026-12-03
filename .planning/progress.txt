@@ -1759,3 +1759,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: integration 84/84; funnels-integration 23/23; workflow-interactions 40/40; calendar-ai-actions-ui 10/10; multi-pipeline-ui 18/18; integration-connect-ui 27/27. Sem erro de página nem requisição externa.
 - Limitações: ui.py e multichannel-workspace.py seguem como referência antiga; os roteiros com /usr/bin/chromium dependem do wrapper fora do contêiner.
 - Próxima ação: reduzir JS inicial (operations.js) para o LCP móvel; revisões independentes pendentes; reportar enterNode/audio_id.
+
+## 2026-12-03 — JS inicial do operations.js (investigação; nenhuma mudança de código mantida)
+- Decisão e motivo: não dividir nem adiar operations.js. Medido no Lighthouse móvel (3 execuções cada, prévia PG 4211): base LCP 3,3 s (nota 92, FCP 0,9 s, 292 KiB); sem o script operations.js, 3,1 s (261 KiB). Esse é o teto do ganho (0,2 s), e o módulo (113 KB) responde a crm:permissions-changed, crm:data-updated, alertas de tarefa e ao painel de atividades do lead, então uma divisão tem risco funcional e dependência de permissão desproporcionais ao ganho simulado. O LCP real é 170-460 ms.
+- Hipóteses testadas e descartadas (revertidas): (1) <link rel="preload" as="fetch"> para /api/auth/me com leitura inicial sem cache:no-store: o navegador fez duas requisições (a antecipada não foi aproveitada) e o LCP ficou em 3,3 s; (2) remover os preloads das duas fontes Noto Sans: 3,2-3,3 s, sem ganho. O CSP proíbe script inline, o que impede iniciar a leitura da sessão no HTML.
+- Arquivos: nenhum alterado (web/index.html e web/session.js restaurados). Prévia 4211 reiniciada.
+- Conclusão: o LCP simulado de 3,3 s é o tempo até a sessão ficar pronta sob 1,6 Mbps, com a trava data-access-ready intencional; o que sobra de ganho exige reduzir bytes do pacote inicial como um todo (fontes 63 KB, CSS 34 KB, scripts ~150 KB), com retorno pequeno. Sugiro encerrar esta frente de LCP.
+- Próxima ação: revisões independentes pendentes (contrato /api/auth/connected, auth/serviços/fluxos/cache) e reportar enterNode/audio_id em src/crm/automation.js.
