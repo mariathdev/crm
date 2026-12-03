@@ -6,7 +6,9 @@
 
 A revisão publicada com PostgreSQL 18.7, esquema 137, está identificada na [matriz da Fase 8](phases/08-lancamento/08-VERIFICATION.md). A preparação local permite repetir as jornadas com duas empresas e contas sintéticas de atendimento, comercial e gerência. [Execução no Chromium](phases/08-lancamento/08-18-SUMMARY.md). A [matriz operacional](phases/07-operacao/07-VERIFICATION.md) liga as evidências atuais de cópia cifrada, recuperação, TLS e custódia às decisões de aceite em aberto.
 
-## Diagnóstico da base 1.8.1 em 28/11/2026
+A imagem publicada e o checkout refatorado têm revisões distintas. Para incluir os refactors no piloto, revisar de forma independente autenticação e sessão, escopo dos serviços, cache autenticado, persistência e filas. A avaliação independente do candidato congelado e o reteste dos achados seguem no plano de lançamento. [08-20](phases/08-lancamento/08-20-PLAN.md) · [08-17](phases/08-lancamento/08-17-PLAN.md)
+
+## Diagnóstico histórico da base SQLite em 28/11/2026
 
 | Área | Evidência no repositório | Pendência para hospedagem |
 | --- | --- | --- |

@@ -2,6 +2,18 @@
 
 Organização de pastas de 2026-12-02. Os registros em `.planning/phases` e as entradas antigas de `progress.txt` citam os caminhos antigos e continuam válidos como histórico. Use esta tabela para encontrar o arquivo atual.
 
+## Módulos atuais após os refactors de 02 e 03/12
+
+| Entrada | Onde editar por responsabilidade |
+|---|---|
+| [src/server.js](../src/server.js) | [HTTP](../src/http), [hub](../src/workspace/hub.js) e [workers](../src/workspace/workers.js). |
+| [src/auth/index.js](../src/auth/index.js) | [Autenticação](../src/auth) para sessão, primeiro acesso, convites, equipe, MFA e rotas. [Auth PostgreSQL](../src/db/demo/postgres-auth.js) para identidade nativa. |
+| [src/crm.js](../src/crm.js) | [CRM SQLite](../src/crm) para contatos, histórico, anexos, funil, agenda e automação. |
+| [src/workspace/services.js](../src/workspace/services.js) | [Serviços HTTP](../src/workspace/services) de funis, e-mail, tarefas, calendário, reuniões e empresa. |
+| [src/workflow/index.js](../src/workflow/index.js) | [Fluxos](../src/workflow) para execução, armazenamento, entrada, validação, simulador, migração e webhooks. |
+| [src/db/demo/postgres-writer.js](../src/db/demo/postgres-writer.js) | [Fábricas PostgreSQL](../src/db/demo/writer) para quadro, agenda, campanhas, empresa, contatos, painel, e-mail, respostas salvas, tarefas e fluxos. |
+| [tests/smoke](../tests/smoke) | [Retrato HTTP](../tests/smoke/rotas.mjs), [verificador PostgreSQL](../tests/smoke/postgres-context.py), [jornada Chromium](../tests/smoke/integration.py) e [teste de telas com API simulada](../tests/smoke/screens.py). |
+
 ## Pastas inteiras (nomes internos preservados)
 
 | Antigo | Novo |

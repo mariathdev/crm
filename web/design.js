@@ -124,7 +124,7 @@ document.dispatchEvent(new Event('crm:navigation-ready'));
  toggle?.addEventListener('click',()=>setOpen(!isOpen()));
  close?.addEventListener('click',()=>setOpen(false));
  backdrop?.addEventListener('click',()=>setOpen(false));
- side?.addEventListener('click',event=>{if(isOpen()&&event.target.closest('.nav-item'))setOpen(false,{restore:false});});
+ side?.addEventListener('click',event=>{if(isOpen()&&event.target.closest('button:not(.nav-close)'))setOpen(false,{restore:false});});
  document.addEventListener('keydown',event=>{
   if(!isOpen())return;
   if(event.key==='Escape'){event.preventDefault();setOpen(false);return;}

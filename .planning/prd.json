@@ -1,7 +1,7 @@
 {
   "project": "Follow Leadz CRM",
-  "branchName": "planejamento/baseline-181",
-  "description": "Histórias concluídas e fila ativa da fase 2. Cada história usa um contexto novo e evidência registrada em progress.txt. As próximas fases estão em .planning/ROADMAP.md.",
+  "branchName": "main",
+  "description": "Histórico e fila ativa do Follow Leadz CRM 1.8.1. A Fase 8 está em execução. O checkout de referência 53a818f inclui refactors posteriores ao candidato sintético publicado 273418c. Consulte STATE.md para a próxima ação e ROADMAP.md para as dependências de aceite.",
   "userStories": [
     {
       "id": "BASE-01",
@@ -3501,7 +3501,7 @@
       ],
       "priority": 271,
       "passes": false,
-      "notes": "Plano 08-17. Depende de equipe e janela independentes, reteste e aprovações comerciais, operacionais e de privacidade."
+      "notes": "Plano 08-17. Depende de equipe e janela independentes, reteste e aprovações comerciais, operacionais e de privacidade. Para o aceite final, depende também de QUAL-41, PROV-30, OPS-45 e REL-21."
     },
     {
       "id": "REL-19",
@@ -3528,6 +3528,32 @@
       "priority": 273,
       "passes": true,
       "notes": "Plano 08-19. Gateway f2ce038, imagem 273418c, Chromium e sondas HTTP com PostgreSQL 137."
+    },
+    {
+      "id": "QUAL-41",
+      "title": "Obter o aceite de Produto e Design",
+      "description": "Executar o plano 05-41 e registrar a evidência de aceite.",
+      "acceptanceCriteria": [
+        "Repetir as jornadas sintéticas representativas em desktop e celular, com os perfis do piloto, incluindo teclado, foco e estados de erro.",
+        "Registrar o aceite de Produto e Design para a revisão examinada e os responsáveis por eventuais ajustes."
+      ],
+      "priority": 275,
+      "passes": false,
+      "notes": "Plano 05-41. A evidência condiciona o aceite do piloto no 08-17."
+    },
+    {
+      "id": "REL-21",
+      "title": "Confirmar o candidato e verificar os refactors",
+      "description": "Executar o plano 08-20 e registrar a evidência de aceite.",
+      "acceptanceCriteria": [
+        "Registrar a revisão, digest e esquema escolhidos. Se o candidato publicado for mantido, vincular as evidências existentes à decisão.",
+        "Para um candidato que inclua os refactors, obter revisão independente de autorização, cache autenticado, persistência e filas. Registrar achados e retestes.",
+        "Na revisão refatorada escolhida, validar build e suíte Node 24 em Linux, retrato HTTP, integração PostgreSQL e jornadas Chromium. Conferir compatibilidade de esquema e procedimento de retorno.",
+        "Registrar resultado por verificação, responsável e revisão. Vincular a evidência ao plano de avaliação do piloto."
+      ],
+      "priority": 274,
+      "passes": false,
+      "notes": "Plano 08-20. A evidência condiciona o aceite do piloto no 08-17."
     }
   ]
 }

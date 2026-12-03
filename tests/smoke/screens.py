@@ -40,6 +40,14 @@ SCREENS = [
     ('nav-team', '#team-workspace', '#team-title'),
     ('nav-integrations', '#integration-connect-workspace', '#ic-title'),
 ]
+# Itens do menu e atalhos que abrem um diálogo: (botão, diálogo, parte do título)
+DIALOGS = [
+    ('open-contact-tools', '#contact-tools', 'Central de leads'),
+    ('open-campaigns', '#campaign-dialog', 'Campanhas'),
+    ('nav-accounts', '#account-center', 'Contas de trabalho'),
+    ('nav-resources', '#quick-dialog', 'Mensagens salvas'),
+    ('open-help', '#help-dialog', 'Pronto para sua próxima conexão'),
+]
 VIEWPORTS = {'desktop': {'width': 1440, 'height': 900}, 'celular': {'width': 390, 'height': 844}}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--chromium', default=shutil.which('chromium'))
@@ -113,6 +121,33 @@ try:
                 if args.screenshots:
                     args.screenshots.mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(args.screenshots / f'{label}-{item}.png'))
+            for opener, dialog, heading in DIALOGS:
+                page.click('#nav-inbox' if label == 'desktop' else '#nav-toggle')
+                if label == 'celular':
+                    page.click('#nav-inbox')
+                page.wait_for_timeout(300)
+                if label == 'celular':
+                    page.click('#nav-toggle')
+                where = f'{label} {opener}'
+                page.click('#' + opener)
+                page.wait_for_timeout(700)
+                check(page.is_visible(dialog + '[open]'), f'{where}: diálogo {dialog} aberto')
+                check(heading in page.inner_text(dialog), f'{where}: diálogo mostra "{heading}"')
+                check(page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 0, f'{where}: sem rolagem horizontal')
+                check(page.evaluate('(d)=>{const r=document.querySelector(d).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth}', dialog), f'{where}: diálogo cabe na largura da tela')
+                page.keyboard.press('Escape')
+                page.wait_for_timeout(300)
+                check(not page.is_visible(dialog + '[open]'), f'{where}: Esc fecha o diálogo')
+            page.click('#nav-toggle') if label == 'celular' else None
+            page.click('#open-automation')
+            page.wait_for_timeout(900)
+            check(page.is_visible('#workflows-workspace'), f'{label} open-automation: estúdio de automações visível')
+            check(page.get_attribute('#open-automation', 'aria-current') == 'page', f'{label} open-automation: item atual')
+            if label == 'celular':
+                page.click('#nav-toggle')
+            page.click('#nav-inbox')
+            page.wait_for_timeout(500)
+            check(not page.is_visible('#workflows-workspace'), f'{label}: sair do estúdio volta à caixa de entrada')
             check(not problems, f'{label}: sem erros de console ({problems[:3]})')
             check(not unmocked, f'{label}: só rotas simuladas e locais ({sorted(set(unmocked))[:5]})')
             if label == 'celular':
@@ -125,5 +160,5 @@ try:
 finally:
     server.terminate()
     server.wait(timeout=5)
-print(json.dumps({'telas': len(SCREENS), 'falhas': len(failures), 'modulosNoInicio': {k: len(v) for k, v in boot_modules.items()}, 'modulosCarregadosDepoisDoInicio': {k: v for k, v in modules_by_screen.items() if any(v.values())}}, ensure_ascii=False)[:1500])
+print(json.dumps({'telas': len(SCREENS), 'dialogos': len(DIALOGS) + 1, 'falhas': len(failures), 'modulosNoInicio': {k: len(v) for k, v in boot_modules.items()}, 'modulosCarregadosDepoisDoInicio': {k: v for k, v in modules_by_screen.items() if any(v.values())}}, ensure_ascii=False)[:1500])
 sys.exit(1 if failures else 0)

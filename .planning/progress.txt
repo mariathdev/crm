@@ -1536,3 +1536,15 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Resultado: 0 falhas, local (Chrome do Windows) e no contêiner test-browser (Chromium Linux, Node 24). Teste negativo (área trocada) falha como esperado. Todos os 23 módulos JS carregam no início; nenhum é carregado depois — linha de base para o carregamento por tela.
 - Limitações: API simulada (não prova integração com o servidor); telas sem diálogos nem fluxos de escrita; "Central de leads", "Automações", "Campanhas", "Contas e usuários" e "Mensagens salvas" abrem diálogos e não foram incluídas.
 - Próxima ação: cobrir os diálogos do menu e então dividir web/app.js por área, rodando screens.py a cada corte.
+
+2026-12-03 · Documentação pós-refactor · QUAL-41 e REL-21 planejadas
+- Revisão de referência 53a818f. Separei a homologação publicada (273418c, PostgreSQL 137 e gateway f2ce038) das evidências do checkout. Registrei o aceite de Produto e Design no 05-41 e a seleção/verificação do candidato no 08-20. O 08-17 depende desses dois planos e dos aceites de provedores, Operação e Privacidade.
+- Arquivos: README, PROJECT, ARCHITECTURE, MAPA-CAMINHOS, REQUIREMENTS, SECURITY, ROADMAP, STATE, prd.json e planos 05-41, 08-20 e 08-17. As 270 histórias aceitas continuam com as evidências anteriores.
+- Verificações: GSD Core 1.23.0 roadmap analyze confirmou 262 resumos em 267 planos, 98%, quatro fases aceitas e zero conflito com o roteiro. Conferi JSON, IDs, histórico de histórias, correspondência das cinco pendências, novos links locais e git diff --check.
+- Limitações: evidências de aplicação, CI e VPS vieram do histórico. Esta sessão não repetiu testes de aplicação nem verificou a VPS.
+- Próxima ação: registrar no 08-20 qual revisão será submetida ao piloto. Se a escolha incluir os refactors, coordenar revisão independente e executar a regressão na revisão escolhida. Em paralelo, encaminhar 05-41, PROV-30 e OPS-45 aos responsáveis.
+
+2026-12-03 · screens.py: diálogos do menu
+- Cobertos agora 5 diálogos (Central de leads, Campanhas, Contas e usuários, Mensagens salvas, Primeiros passos) e o estúdio de Automações, em desktop e celular: diálogo abre, mostra o título, cabe na largura, Esc fecha; estúdio mostra o item atual e sair volta à caixa de entrada. Fixtures ampliadas com /api/accounts, /api/campaigns, /api/workflows.
+- Defeito real encontrado e corrigido (web/design.js): no celular, abrir "Primeiros passos" (ou qualquer botão do menu que não seja item de navegação) deixava a gaveta aberta atrás do diálogo e o Esc fechava a gaveta em vez do diálogo. Agora qualquer botão da gaveta, exceto o de fechar, fecha a gaveta antes.
+- Resultado: 0 falhas, local e no contêiner test-browser; assets-delivery 8/8. Ainda fora do teste: "Pipeline"/diálogos internos (editar etapas, regras de entrada), troca de empresa e canal WhatsApp.

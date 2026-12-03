@@ -2,20 +2,20 @@
 
 ## Estado atual em 03/12/2026
 
-A vers?o 1.8.1 usa um mon?lito modular em JavaScript ESM, com Node 24 no cont?iner de refer?ncia, interface web em portugu?s e PostgreSQL como caminho padr?o de execu??o. O SQLite permanece dispon?vel para caracteriza??o e recupera??o de instala??es hist?ricas, al?m dos componentes locais legados. O candidato sint?tico documentado ? `273418c` no esquema 137. A refer?ncia do checkout ap?s os refactors ? `d71252c`. [Estado](STATE.md) ? [Mapa dos m?dulos](MAPA-CAMINHOS.md)
+O CRM 1.8.1 usa um monólito modular em JavaScript ESM com interface web em português. A prévia usa PostgreSQL e a imagem de referência usa Node 24. SQLite atende à caracterização histórica e aos componentes locais legados. O candidato sintético documentado usa a imagem `273418c` no esquema 137. [Estado](STATE.md)
 
 | Camada | Responsabilidade atual |
 |---|---|
-| HTTP e interface | [Servidor](../src/server.js) comp?e autentica??o, runtime e rotas. [M?dulos HTTP](../src/http) cuidam de contexto, origem, cabe?alhos, rotas p?blicas, SSE e arquivos. [Entrega de arquivos](../src/http/assets.js) negocia gzip/Brotli, usa ETag e aplica cache privado com revalida??o aos arquivos autenticados. |
-| Identidade e acesso | [Auth](../src/auth/index.js) exp?e a fachada e delega sess?o, convite, equipe, WebAuthn e rotas. [Auth PostgreSQL](../src/db/demo/postgres-auth.js) atende o caminho nativo. [Permiss?es de rota](../src/auth/route-permissions.js), [escopo](../src/auth/scope.js) e [acesso a servi?os](../src/workspace/service-access.js) definem os limites por ator, empresa e recurso. |
-| Empresa e servi?os | [Hub](../src/workspace/hub.js) comp?e runtimes por empresa. [Servi?os](../src/workspace/services.js) delegam funil, e-mail, tarefas, agenda, reuni?es e perfil da empresa. [Workers](../src/workspace/workers.js) concentram a coordena??o das rotinas do servidor. |
-| Persist?ncia | [Escritor PostgreSQL](../src/db/demo/postgres-writer.js) comp?e dez f?bricas em [writer](../src/db/demo/writer). Mant?m autentica??o, ciclo de vida, integra??o do runtime com as rotas e importa??o de agenda legada. [CRM legado](../src/crm.js) comp?e os m?dulos SQLite de [CRM](../src/crm). [Migra??es](../db/migrations) mant?m sua numera??o. |
-| Fluxos e efeitos | [Motor](../src/workflow/index.js) comp?e armazenamento, execu??o, entrada, webhooks e migra??o legada. O caminho nativo de rascunhos e execu??o local passa por [writer/workflows.js](../src/db/demo/writer/workflows.js). Filas e adaptadores mant?m a autoriza??o e o v?nculo com a empresa ao executar efeitos. |
-| Opera??o | [Pr?via](../ops/local-postgres.mjs), [Compose](../compose.yaml) e [VPS](../ops/vps.md) separam execu??o local, ensaios e homologa??o HTTPS. A [matriz operacional](phases/07-operacao/07-VERIFICATION.md) re?ne evid?ncia sint?tica de carga, recupera??o e continuidade. |
+| HTTP e interface | [Servidor](../src/server.js) compõe autenticação, runtime e rotas. [Módulos HTTP](../src/http) cuidam de origem, contexto, rotas públicas, SSE e arquivos. [Entrega estática](../src/http/assets.js) usa gzip/Brotli, ETag e revalidação de arquivos autenticados. |
+| Identidade e acesso | [Auth](../src/auth/index.js) delega sessão, convites, equipe, MFA e rotas. [Auth PostgreSQL](../src/db/demo/postgres-auth.js) atende o caminho nativo. [Permissões de rota](../src/auth/route-permissions.js) e [escopo](../src/auth/scope.js) limitam acesso por ator, empresa e recurso. |
+| Empresa e serviços | [Hub](../src/workspace/hub.js) compõe runtimes por empresa. [Serviços](../src/workspace/services.js) delegam funis, e-mail, tarefas, agenda, reuniões e empresa. [Workers](../src/workspace/workers.js) coordenam rotinas periódicas. |
+| Persistência | [Escritor PostgreSQL](../src/db/demo/postgres-writer.js) compõe dez fábricas, além de manter integração com rotas, autenticação, ciclo de vida e importação de agenda legada. [CRM](../src/crm.js) compõe os módulos SQLite. As [migrações SQL](../db/migrations) preservam a numeração. |
+| Fluxos | [Motor](../src/workflow/index.js) compõe armazenamento, execução, entrada, webhooks e migração legada. [Fluxos no escritor](../src/db/demo/writer/workflows.js) tratam rascunhos e execução local no caminho PostgreSQL. |
+| Operação | [Prévia](../ops/local-postgres.mjs), [Compose](../compose.yaml) e [VPS](../ops/vps.md) organizam execução local, ensaios e homologação HTTPS. A [matriz operacional](phases/07-operacao/07-VERIFICATION.md) reúne evidências sintéticas de carga e recuperação. |
 
-Os refactors preservam as fachadas e a divis?o por dom?nio dentro do mesmo servi?o. O [retrato HTTP](../tests/smoke/rotas.mjs), os retratos unit?rios e o [verificador PostgreSQL](../tests/smoke/postgres-context.py) registram a compatibilidade exercitada. Para promover a revis?o refatorada, confirme a compatibilidade com o esquema publicado, revise fronteiras de permiss?o, persist?ncia e fila e verifique a imagem na revis?o escolhida. O procedimento de retorno deve preservar escritas posteriores ao corte. [Plano 08-20](phases/08-lancamento/08-20-PLAN.md)
+Para promover os refactors, conferir a compatibilidade com o esquema publicado e verificar a imagem selecionada após revisão independente das fronteiras de acesso, persistência e fila. O retorno precisa preservar escritas posteriores ao corte. [Plano 08-20](phases/08-lancamento/08-20-PLAN.md) · [Mapa de caminhos](MAPA-CAMINHOS.md)
 
-## Contratos de engenharia e crit?rios de verifica??o
+## Contratos de engenharia e critérios de verificação
 
 | Limite | Entidades e invariantes a preservar |
 |---|---|

@@ -1,6 +1,8 @@
 # Follow Leadz CRM 1.8.1
 
-CRM local para WhatsApp Business com acesso por e-mail e senha, caixa de entrada, pipeline, agentes de IA e automações visuais. A conexão WhatsApp Web usa Baileys, uma integração não oficial.
+CRM para atendimento e operação comercial com WhatsApp Business com acesso por e-mail e senha, caixa de entrada, pipeline, agentes de IA e automações visuais. A conexão WhatsApp Web usa Baileys, uma integração não oficial.
+
+A prévia de referência usa PostgreSQL. Consulte o [estado do projeto](.planning/STATE.md) para a revisão publicada em homologação e os aceites restantes do piloto.
 
 ## Estrutura
 
@@ -15,7 +17,7 @@ CRM local para WhatsApp Business com acesso por e-mail e senha, caixa de entrada
 | `docs/` | PRD, manual da marca e prévias. |
 | `.planning/` | Roteiro, estado, fila `prd.json`, `progress.txt` e `MAPA-CAMINHOS.md` (nomes antigos e novos). |
 
-`npm run rotas` sobe o servidor isolado com dados sintéticos e compara status, formato e mensagens de cerca de 550 chamadas HTTP com `tests/fixtures/rotas-retrato.json`. Use antes e depois de mexer em `src/server.js` ou nas rotas. `npm run rotas:gravar` regrava o retrato, e só deve ser usado quando a mudança de comportamento for intencional.
+`npm run rotas` sobe o servidor isolado com dados sintéticos e compara status, formato e mensagens de 560 chamadas HTTP com `tests/fixtures/rotas-retrato.json`. Use antes e depois de mexer em `src/server.js` ou nas rotas. `npm run rotas:gravar` regrava o retrato, e só deve ser usado quando a mudança de comportamento for intencional.
 
 ## Verificação de mudanças
 

@@ -4,7 +4,7 @@
 
 O Follow Leadz CRM acompanha uma oportunidade do anúncio, formulário, WhatsApp ou e-mail até a conversa, a reunião e o ganho comercial. O atendente precisa reconhecer o lead e responder pelo canal certo. A gestão precisa conciliar cada venda com seu funil, origem e responsável. Uma pessoa pode atuar em várias empresas. A empresa e as permissões ativas determinam os dados e as ações disponíveis. [PRD, pp. 1–2](../docs/prd.pdf#page=1)
 
-A versão de referência é a **1.8.1**, entregue como aplicação local em Node.js 24+, SQLite, arquivos por empresa e interface web em português. O próximo marco do PRD é homologar a jornada em staging HTTPS, com dados fictícios e contas de provedores destinadas a teste. A publicação comercial depende dos aceites de produto, design, segurança, privacidade e operação. [PRD, pp. 1 e 6–7](../docs/prd.pdf#page=6) · [Pacote](../package.json) · [Navegação do CRM](../web/index.html)
+O pacote atual é **1.8.1**, com Node 24 e PostgreSQL na execução de referência. A homologação HTTPS documentada usa dados sintéticos, esquema 137 e a revisão `273418c`. O checkout incorpora refactors posteriores em HTTP, CRM, autenticação, serviços, fluxos e escrita PostgreSQL. O próximo marco é liberar um piloto acompanhado após os aceites de Produto, Design, Provedores, Segurança, Privacidade e Operação. [Pacote](../package.json) · [Estado](STATE.md)
 
 ## Capacidades e condições de aceite
 

@@ -1,6 +1,6 @@
 # Follow Leadz CRM | Plano de produção
 
-**29 de novembro de 2026 · Distribuição de partida 1.8.1 · Fases 1 a 4 aceitas em homologação sintética.**
+**3 de dezembro de 2026 · Pacote 1.8.1 · Fases 1 a 4 aceitas em homologação sintética.**
 
 O primeiro cliente deve conseguir receber um contato, responder pelo canal correto, transferir o atendimento, agendar uma reunião e registrar uma venda. A equipe precisa recuperar essa jornada após uma falha e demonstrar exatamente quem teve acesso aos dados. Esse percurso, repetido em duas empresas com permissões diferentes, orienta o aceite das oito fases.
 
@@ -11,6 +11,14 @@ O primeiro cliente deve conseguir receber um contato, responder pelo canal corre
 | Desenho técnico, PostgreSQL, migração e decisões | [Arquitetura](ARCHITECTURE.md) |
 | Dados, chaves, privacidade e avaliação independente | [Segurança](SECURITY.md) |
 | Sessão mais recente, próxima história e regras de trabalho | [Diário](progress.txt) · [Estado GSD](STATE.md) · [Fila Ralph](prd.json) · [Convenções](../AGENTS.md) |
+
+## Caminho até o piloto
+
+1. Escolher a revisão do piloto. Se incluir os refactors, obter revisão independente nas áreas sensíveis e verificar a revisão exata. [08-20](phases/08-lancamento/08-20-PLAN.md)
+2. Concluir em paralelo o aceite de Produto e Design, a homologação externa e o exercício de Operação e Privacidade. [05-41](phases/05-qualidade/05-41-PLAN.md) · [06-30](phases/06-provedores/06-30-PLAN.md) · [07-42](phases/07-operacao/07-42-PLAN.md)
+3. Avaliar o candidato congelado, retestar as correções e liberar por empresa e funcionalidade com acompanhamento e critérios de parada. [08-17](phases/08-lancamento/08-17-PLAN.md)
+
+A imagem publicada documentada é `273418c` no esquema 137, com gateway `f2ce038`. A referência local inclui mudanças posteriores. [Estado](STATE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
 
 ## Phases
 
@@ -157,4 +165,4 @@ O [ensaio de publicação no esquema 132](phases/08-lancamento/08-12-SUMMARY.md)
 
 ## Dependências que afetam o calendário
 
-Engenharia pode antecipar fixtures, referências visuais e coleta de requisitos de volume durante as fases 1–2. Produto pode iniciar o cadastro de aplicativos e solicitar contas de teste em paralelo, pois as aprovações externas controlam parte do prazo. Estimar datas de entrega após a primeira execução reproduzível e o levantamento de volume, equipe e disponibilidade de provedores. Os papéis deste plano são responsáveis propostos até a designação nominal.
+A disponibilidade de contas e escopos externos condiciona o 06-30. As metas e os responsáveis de Operações e Privacidade condicionam o 07-42. Produto e Design podem concluir o 05-41 enquanto Engenharia prepara o candidato. O aceite final do 08-17 depende dos quatro planos listados no caminho até o piloto.

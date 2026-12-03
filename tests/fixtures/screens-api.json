@@ -2128,5 +2128,91 @@
    "synthetic": true,
    "relay": false
   }
+ },
+ "/api/campaigns": {
+  "campaigns": [],
+  "native": true,
+  "canActivate": true,
+  "canManage": true
+ },
+ "/api/accounts": {
+  "user": {
+   "id": "owner",
+   "email": "demonstracao@crm.example.test",
+   "name": "Administrador",
+   "role": "owner",
+   "workspaceId": "default",
+   "workspaceRole": "admin",
+   "jobRole": "administrador",
+   "permissions": [
+    "inbox.view",
+    "inbox.reply",
+    "inbox.assign",
+    "leads.view",
+    "leads.view_all",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "pipeline.manage",
+    "tags.manage",
+    "quickReplies.manage",
+    "automations.view",
+    "automations.manage",
+    "campaigns.view",
+    "campaigns.manage",
+    "ai.view",
+    "ai.manage",
+    "integrations.view",
+    "integrations.manage",
+    "channels.view",
+    "channels.manage",
+    "dashboard.view",
+    "dashboard.view_team",
+    "dashboard.export",
+    "tracking.view",
+    "tracking.manage",
+    "ads.view",
+    "ads.manage",
+    "email.view",
+    "email.send",
+    "email.manage",
+    "calendar.view",
+    "calendar.manage",
+    "calendar.view_team",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "tasks.manage",
+    "tasks.view_team",
+    "company.view",
+    "company.manage",
+    "team.view",
+    "team.manage",
+    "settings.view",
+    "settings.manage",
+    "audit.view"
+   ],
+   "permissionRevision": 1,
+   "workspace": {
+    "id": "default",
+    "name": "Minha empresa"
+   }
+  },
+  "currentWorkspaceId": "default",
+  "workspaces": [
+   {
+    "id": "default",
+    "name": "Minha empresa",
+    "role": "admin",
+    "jobRole": "administrador",
+    "memberName": "Administrador"
+   }
+  ],
+  "canCreate": true
+ },
+ "/api/workflows": {
+  "flows": [],
+  "nextAfter": null,
+  "archiveOnly": true
  }
 }
