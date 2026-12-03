@@ -1503,3 +1503,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 2026-12-02 · Documentação: removidas as âncoras de linha (#L..) de ARCHITECTURE, REQUIREMENTS e SECURITY (ficaram erradas após o refactor); todos os links de arquivo existem. Login Lighthouse 100/100/100/100 (desktop e celular). Tentativa de reduzir o LCP móvel (3,8 s) evitando reescrever o h1 não teve efeito e foi revertida.
 
 2026-12-02 · Tela de entrada simplificada (web/brand-system.css): removidos kicker, trilha de ícones, rodapés e logo duplicado no desktop; mantidos título, subtítulo, formulário e aviso de proteção. Conferido em desktop e celular.
+
+2026-12-03 · Refactor src/db/demo/postgres-writer.js, fatia 1
+- Decisão: dividir o objeto crm de attach() por área, em fábricas com dependências explícitas (src/db/demo/writer/). Estado de versão que só uma área usa vai para dentro da fábrica.
+- Arquivos: src/db/demo/writer/company.js (perfil, materiais e arquivos da empresa, ~65 linhas de métodos + 3 auxiliares) e saved-replies.js (biblioteca de respostas); postgres-writer.js 2596→2494 linhas.
+- Verificações: node --check; sem variáveis soltas/imports sem uso; python tests/smoke/postgres-context.py saída 0 (59 blocos "fail 0").
+- Pendências: próximas áreas candidatas em attach(): agenda (readCalendar*/mutateCalendar*), tarefas e alertas, campanhas, e-mail arquivado (maior), rascunhos de fluxo; versões leadAccessVersion/calendarAccessVersion/archiveMailVersion são compartilhadas e exigem objeto de estado.
+- Próxima ação: extrair tarefas+alertas (readOperationalTasks…tickTaskAlerts) e rodar o verificador de novo.

@@ -57,7 +57,8 @@ import { createOperationCalendarEvents } from '../operations/calendar-events.js'
 import { createCompanyArchive } from '../company/archive.js';
 import { createOperationCompanyProfile } from '../operations/company-profile.js';
 import { createOperationCompanyMaterials } from '../operations/company-materials.js';
-import { deterministicImportBatchId } from '../import/batches.js';
+import { createWriterCompany } from './writer/company.js';
+import { createWriterSavedReplies } from './writer/saved-replies.js';
 import { readArchivedWorkflowDirectory } from '../workflow/definitions.js';
 import { readArchivedWorkflowHistory } from '../workflow/runs.js';
 import { createWorkflowHttpDispatch } from '../workflow/http-dispatch.js';
@@ -70,7 +71,6 @@ import { createCampaignArchive } from '../campaigns/archive.js';
 import { createCampaignArchiveTransit } from '../campaigns/archive-transit.js';
 import { readLegacyCampaignSnapshot } from '../legacy/campaign-source.js';
 import { inspectAcceptedLegacyInbox } from '../legacy/inventory.js';
-import { createSavedReply, readSavedReplyAttachment, readSavedReplyLibrary, readSavedReplyReceipt, retireSavedReply } from '../operations/saved-replies.js';
 import { createInboxContactDisplay } from '../inbox/contact-display.js';
 import { createInboxContactAttribution } from '../inbox/contact-attribution.js';
 import { createInboxContactFirstSales } from '../inbox/contact-first-sales.js';
@@ -801,13 +801,15 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       throw unavailable();
     },
     attach({ workspaceId, auth }) {
-      let leadAccessVersion = 0, calendarAccessVersion = 0, companyMaterialsVersion = 0, savedReplyVersion = 0;
+      let leadAccessVersion = 0, calendarAccessVersion = 0;
       let pendingLeadAssignments = 0;
       let archiveMailVersion = 0, pendingArchiveLinks = 0;
       let imapSyncBusy = false;
       let outboundReconciledAt = 0;
       let conversionReconciledAt = 0;
       let archiveMailEpoch = randomUUID();
+      const savedReplies = createWriterSavedReplies({ writerPool, keyProvider, workspaceId });
+      const company = createWriterCompany({ writerPool, workspaceId, companyArchive, companyMaterials, companyProfiles });
       function withCampaignAccess(assertMember, operation, includeDisplay = false) {
         return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
           const member = await assertMember(tx);
@@ -1171,28 +1173,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           lockLeads: ids => tx.query('SELECT id FROM crm.contacts WHERE workspace_id=$1 AND id=ANY($2::bigint[]) ORDER BY id FOR SHARE',
             [workspaceId, ids])
         };
-      }
-      async function readActiveCompanyMaterials(tx){
-        const {entries}=await companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:false,includeEntries:true});
-        const archive=await companyMaterials.applyArchiveRemovals(tx,workspaceId,entries);
-        const native=await companyMaterials.catalogInTransaction(tx,workspaceId);
-        const files=native.concat(archive);
-        if(files.length>20||new Set(files.map(file=>file.id)).size!==files.length)throw new RequestError(409,'O catálogo de materiais precisa ser conciliado.');
-        return files;
-      }
-      const logoLookup=files=>id=>files.find(file=>file.id===id&&file.kind==='logo');
-      async function readCurrentCompanyProfile(tx,files){
-        const current=await companyProfiles.readInTransaction(tx,workspaceId,logoLookup(files));
-        if(current)return current;
-        const {profile}=await companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:true});
-        if(profile.logoId&&!logoLookup(files)(profile.logoId))throw new RequestError(409,'O vínculo do logotipo precisa ser conciliado.');
-        return {...profile,version:0,shareWithAgents:profile.originalShareWithAgents??false,publicationPaused:true};
-      }
-      function saveCompanyData(tx,member,input,commandId,loadFiles){
-        return companyProfiles.saveInTransaction(tx,workspaceId,member,input,commandId,{
-          loadBaseline:()=>companyArchive.readCatalogInTransaction(tx,workspaceId,{includeProfile:true,includeBaseline:true}),
-          confirmLogo:async id=>logoLookup(await loadFiles())(id)
-        });
       }
       function readEmailArchive(tx, member, query, messageBatchId, additionalMessages) {
         return archivedEmail.readInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), { messageBatchId,
@@ -1646,90 +1626,8 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
             reportWaitFailure();
           } finally { tickingWorkflowWaits=false; }
         },
-        readSavedReplyArchive({ after, id }, requireViewer) {
-          return withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-            await requireViewer(tx);
-            return id ? readSavedReplyAttachment(tx,keyProvider,workspaceId,id)
-              : readSavedReplyLibrary(tx,keyProvider,workspaceId,after);
-          });
-        },
-        savedReplyVersion: () => savedReplyVersion,
-        savedReplyReceipt(commandId, requestFingerprint, requireManager) {
-          return withWorkspaceTransaction(writerPool,workspaceId,async tx =>
-            readSavedReplyReceipt(tx,keyProvider,workspaceId,await requireManager(tx),commandId,requestFingerprint));
-        },
-        async mutateSavedReply(command, requireManager) {
-          const result = await withWorkspaceTransaction(writerPool, workspaceId, async tx => {
-            const member = await requireManager(tx);
-            return command.id ? retireSavedReply(tx,keyProvider,workspaceId,member,command.id,command.commandId)
-              : createSavedReply(tx,keyProvider,workspaceId,member,command);
-          });
-          if (command.id) savedReplyVersion++;
-          return result;
-        },
-        readCompanyArchive(options,requireViewer) {
-          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
-            await requireViewer(tx);
-            const materials=await readActiveCompanyMaterials(tx);
-            const files=materials.map(companyMaterials.publicMetadata).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)||a.id.localeCompare(b.id));
-            const profile=options.includeProfile?await readCurrentCompanyProfile(tx,materials):undefined;
-            return {files,...(options.includeProfile?{profile}:{}),storage:'postgres',archiveOnly:false,profileWritable:true,filesWritable:true};
-          });
-        },
-        saveCompanyProfile(input,commandId,requireActor) {
-          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
-            const member=await requireActor(tx);
-            let materials;
-            return saveCompanyData(tx,member,input,commandId,()=>materials??=readActiveCompanyMaterials(tx));
-          });
-        },
-        uploadCompanyMaterial(upload,commandId,profileVersion,requireActor) {
-          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
-            const member=await requireActor(tx);
-            const loadFiles=()=>readActiveCompanyMaterials(tx);
-            const {file,logo,replayed}=await companyMaterials.uploadInTransaction(tx,workspaceId,member,upload,commandId,profileVersion,loadFiles);
-            const materials=await loadFiles();
-            let profile=await readCurrentCompanyProfile(tx,materials);
-            if(logo&&!replayed&&profile.logoId!==logo.id){
-              const profileCommand=deterministicImportBatchId(['company-material-profile','upload',workspaceId,commandId]);
-              profile=await saveCompanyData(tx,member,{version:profileVersion,logoId:logo.id},profileCommand,()=>materials);
-            }
-            return { file,profile };
-          });
-        },
-        deleteCompanyMaterial(id,commandId,requireActor) {
-          return withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
-            const member=await requireActor(tx);
-            let materials;
-            const loadFiles=()=>materials??=readActiveCompanyMaterials(tx);
-            const result=await companyMaterials.deleteInTransaction(tx,workspaceId,member,id,commandId,loadFiles,async file=>{
-              const profile=await readCurrentCompanyProfile(tx,await loadFiles());
-              if(profile.logoId!==file.id)return;
-              const profileCommand=deterministicImportBatchId(['company-material-profile','remove',workspaceId,commandId]);
-              await saveCompanyData(tx,member,{version:profile.version,logoId:null},profileCommand,loadFiles);
-            });
-            companyMaterialsVersion+=1;
-            return {...result,profile:await readCurrentCompanyProfile(tx,await readActiveCompanyMaterials(tx))};
-          });
-        },
-        companyMaterialsVersion:()=>companyMaterialsVersion,
-        assertCompanyMaterialsVersion(version){
-          if(version!==companyMaterialsVersion)throw new RequestError(409,'Os materiais foram alterados. Atualize a consulta.');
-        },
-        async readCompanyArchiveFile(id,requireViewer) {
-          let file;
-          try{
-            return await withWorkspaceTransaction(writerPool,workspaceId,async tx=>{
-              await requireViewer(tx);
-              const selected=(await readActiveCompanyMaterials(tx)).find(record=>record.id===id);
-              if(!selected)throw new RequestError(404,'Arquivo indisponível para este acesso.');
-              file=selected.nativeId?await companyMaterials.downloadInTransaction(tx,workspaceId,id)
-                :await companyArchive.downloadInTransaction(tx,workspaceId,id);
-              if(!file)throw new RequestError(404,'Arquivo indisponível para este acesso.');
-              return file;
-            });
-          }catch(error){file?.bytes.fill(0);throw error;}
-        },
+        ...savedReplies,
+        ...company,
         async readMeetingArchive(query, requireViewer, options) {
           const read = (tx, member) =>
             meetingArchive.readArchiveInTransaction(tx, workspaceId, member, query, canReadArchivedLead(tx, member), options);
