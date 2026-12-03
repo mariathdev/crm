@@ -60,12 +60,15 @@ WRITES = {
     ('PUT', '/api/pipelines/default/stages'): {'ok': True},
     ('PATCH', '/api/leads/3'): {'optedOut': True},
 }
+# Telas pesadas que só baixam o JS ao serem abertas (web/lazy.js): item do menu -> módulo
+LAZY = {'nav-dashboard': '/dashboard.js', 'nav-email': '/email.js', 'nav-ai': '/agents.js',
+        'nav-ads-conversions': '/ads-conversions.js', 'nav-integrations': '/integration-connect.js'}
 VIEWPORTS = {'desktop': {'width': 1440, 'height': 900}, 'celular': {'width': 390, 'height': 844}}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--chromium', default=shutil.which('chromium'))
 parser.add_argument('--screenshots', type=Path)
 args = parser.parse_args()
-failures, modules_by_screen, boot_modules = [], {}, {}
+failures, modules_by_screen, boot_modules, boot_api = [], {}, {}, {}
 
 
 def check(condition, message):
@@ -91,7 +94,7 @@ try:
         for label, viewport in VIEWPORTS.items():
             context = browser.new_context(viewport=viewport, service_workers='block', is_mobile=label == 'celular', has_touch=label == 'celular')
             page = context.new_page()
-            problems, loaded, unmocked, writes = [], set(), [], []
+            problems, loaded, unmocked, writes, api_calls = [], set(), [], [], []
             page.on('console', lambda m: problems.append(m.text) if m.type == 'error' else None)
             page.on('pageerror', lambda e: problems.append(str(e)))
 
@@ -104,6 +107,7 @@ try:
                 if url.path == '/api/events':
                     return request_route.fulfill(status=200, content_type='text/event-stream', body='retry: 600000'+chr(10)*2)
                 if url.path.startswith('/api/'):
+                    api_calls.append(request.method + ' ' + url.path)
                     if request.method == 'GET' and url.path in FIXTURE:
                         body = FIXTURE[url.path]
                         if url.path == '/api/leads/3' and any(w['method'] == 'PATCH' for w in writes):
@@ -122,6 +126,7 @@ try:
             page.goto(base + '/', wait_until='networkidle')
             page.wait_for_timeout(500)
             boot_modules[label] = sorted(loaded)
+            boot_api[label] = sorted(set(api_calls))
             for item, area, title in SCREENS:
                 if label == 'celular':
                     page.click('#nav-toggle')
@@ -137,6 +142,9 @@ try:
                 if label == 'celular':
                     check(page.get_attribute('#nav-toggle', 'aria-expanded') == 'false', f'{where}: o menu fecha ao escolher o item')
                 modules_by_screen.setdefault(item, {})[label] = sorted(loaded - loaded_before)
+                if item in LAZY:
+                    check(LAZY[item] not in boot_modules[label], f'{where}: {LAZY[item]} não carrega no início')
+                    check(LAZY[item] in loaded, f'{where}: {LAZY[item]} carrega ao abrir a tela')
                 if args.screenshots:
                     args.screenshots.mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(args.screenshots / f'{label}-{item}.png'))
@@ -309,5 +317,5 @@ try:
 finally:
     server.terminate()
     server.wait(timeout=5)
-print(json.dumps({'telas': len(SCREENS), 'dialogos': len(DIALOGS) + 1, 'falhas': len(failures), 'modulosNoInicio': {k: len(v) for k, v in boot_modules.items()}, 'modulosCarregadosDepoisDoInicio': {k: v for k, v in modules_by_screen.items() if any(v.values())}}, ensure_ascii=False)[:1500])
+print(json.dumps({'telas': len(SCREENS), 'dialogos': len(DIALOGS) + 1, 'falhas': len(failures), 'modulosNoInicio': {k: len(v) for k, v in boot_modules.items()}, 'apiNoInicio': boot_api, 'modulosCarregadosDepoisDoInicio': {k: v for k, v in modules_by_screen.items() if any(v.values())}}, ensure_ascii=False)[:6000])
 sys.exit(1 if failures else 0)

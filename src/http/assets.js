@@ -76,6 +76,7 @@ export const assets = {
   '/app-chat.js': ['app-chat.js', 'text/javascript; charset=utf-8'],
   '/app-send.js': ['app-send.js', 'text/javascript; charset=utf-8'],
   '/app-view.js': ['app-view.js', 'text/javascript; charset=utf-8'],
+  '/lazy.js': ['lazy.js', 'text/javascript; charset=utf-8'],
   '/design.js': ['design.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/brand/poppins-regular.woff2': ['brand/poppins-regular.woff2', 'font/woff2'],
