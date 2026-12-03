@@ -1,8 +1,10 @@
 import { icon } from './icons.js';
-import { byId, api, permittedRead, report, make, option, labelKey, mediaPlayer, serializeDraft, stageRow, acceptedFiles, captureVoice, fileBase64, blockedScheduleLabels, scheduleLabels, secondsLabel } from './app-support.js';
+import { byId, api, permittedRead, report, make, option, labelKey, mediaPlayer, serializeDraft, stageRow, acceptedFiles, captureVoice, fileBase64, secondsLabel } from './app-support.js';
 import { downloadContact } from './contact-tools.js';
 import { setPipelineCatalog,getPipelineCatalog,pipelineStages,getDefaultPipelineId,loadPipelineCatalog,openPipelineCenter } from './pipelines.js';
 import { state } from './app-state.js';
+import { addFlowStep, refreshFlows } from './app-flows.js';
+import { renderSchedules } from './app-schedules.js';
 import { setAttachmentDraft, addChatFiles, stopRecording, resetRecording, stopChatRecording } from './app-attachments.js';
 import { saveQuickReply, refreshQuickReplies, openSavedReplies } from './app-saved.js';
 import { openChannel, connectWhatsApp, pollChannel } from './app-channel.js';
@@ -403,7 +405,7 @@ export function updateSend() {
   updateReplyChannelHint();
 }
 
-async function refreshLead(id) {
+export async function refreshLead(id) {
   if (state.selectedId !== id) return;
   const request = ++state.detailRequest;
   const { lead, messages, hasMore, schedules, ai } = await api('/leads/' + id);
@@ -985,90 +987,11 @@ byId('quick-form').onsubmit = async event => {
   }
 };
 
-function renumberFlowSteps() {
-  [...byId('flow-steps').children].forEach((row, index) => {
-    row.querySelector('strong').textContent = 'Passo ' + (index + 1);
-    row.querySelector('.flow-delay').hidden = index === 0;
-  });
-}
 
-function addFlowStep() {
-  const steps = byId('flow-steps');
-  if (steps.children.length >= 20) return report(flowDialog, new Error('Use até 20 passos.'));
-  const row = make('div', undefined, 'flow-step');
-  const header = make('div', undefined, 'actions');
-  header.append(make('strong'));
-  for (const [direction, name] of [[-1, 'Subir'], [1, 'Descer'], [0, 'Remover']]) {
-    const button = make('button', name);
-    button.type = 'button';
-    button.onclick = () => {
-      if (direction === -1) row.previousElementSibling?.before(row);
-      else if (direction === 1) row.nextElementSibling?.after(row);
-      else row.remove();
-      renumberFlowSteps();
-    };
-    header.append(button);
-  }
-  const select = make('select', undefined, 'flow-source');
-  select.setAttribute('aria-label', 'Mensagem do passo');
-  select.append(option('', 'Escrever texto'), ...state.flowTemplates.map(item => option(String(item.id), item.title)));
-  const body = make('textarea', undefined, 'flow-body');
-  body.setAttribute('aria-label', 'Texto do passo');
-  body.maxLength = 4000;
-  body.required = true;
-  select.onchange = () => { body.hidden = Boolean(select.value); body.required = !select.value; };
-  const delay = make('label', 'Intervalo após o passo anterior', 'flow-delay');
-  const value = make('input', undefined, 'flow-delay-value');
-  value.type = 'number';
-  value.min = 0;
-  value.max = 604800;
-  value.value = 1;
-  const units = make('select', undefined, 'flow-delay-unit');
-  units.setAttribute('aria-label', 'Unidade do intervalo');
-  units.append(option('1', 'Segundos'), option('60', 'Minutos'), option('3600', 'Horas'), option('86400', 'Dias'));
-  units.value = '60';
-  delay.append(value, units);
-  row.append(header, select, body, delay);
-  steps.append(row);
-  renumberFlowSteps();
-}
 
-async function refreshFlows() {
-  const flows = await api('/flows');
-  const list = byId('flow-list');
-  list.replaceChildren(...flows.map(flow => {
-    const row = make('div', undefined, 'saved-row');
-    const info = make('div');
-    info.append(make('strong', flow.title), make('p', flow.steps.length + ' passos'));
-    const start = make('button', 'Iniciar nesta conversa');
-    start.type = 'button';
-    start.disabled = !state.currentLead;
-    start.title = state.currentLead ? 'Iniciar nesta conversa' : 'Selecione uma conversa antes de iniciar um roteiro';
-    start.onclick = async () => {
-      const lead = state.currentLead;
-      if (!lead || !window.confirm(`Iniciar “${flow.title}” para ${lead.name}?`)) return;
-      start.disabled = true;
-      report(flowDialog);
-      try {
-        await api('/leads/' + lead.id + '/flows', 'POST', { flowId:flow.id,...(state.currentLead?.channel==='whatsapp'&&{channelId:state.selectedReplyChannel}) });
-        flowDialog.close();
-        await refreshLead(lead.id);
-        byId('send-progress').textContent = 'Roteiro iniciado. Acompanhe em Agendar.';
-      } catch (error) { report(flowDialog, error); }
-      finally { start.disabled = false; }
-    };
-    const remove = make('button', 'Excluir roteiro');
-    remove.type = 'button';
-    remove.onclick = async () => {
-      if (!window.confirm('Excluir “' + flow.title + '” da lista de roteiros?')) return;
-      try { await api('/flows/' + flow.id, 'DELETE'); await refreshFlows(); }
-      catch (error) { report(flowDialog, error); }
-    };
-    row.append(info, start, remove);
-    return row;
-  }));
-  if (!flows.length) list.append(make('p', 'Nenhum roteiro salvo.'));
-}
+
+
+
 
 byId('open-flows').onclick = async () => {
   quickDialog.close();
@@ -1117,45 +1040,7 @@ byId('flow-form').onsubmit = async event => {
 
 
 
-function renderSchedules() {
-  const count = state.currentSchedules.filter(job => !job.historical && job.status === 'pending').length;
-  byId('open-schedules').textContent = count ? 'Agendar (' + count + ')' : 'Agendar';
-  if (!scheduleDialog.open) return;
-  const list = byId('schedule-list');
-  const marker = JSON.stringify(state.currentSchedules);
-  if (list.dataset.marker === marker) return;
-  list.dataset.marker = marker;
-  const leadId = state.selectedId;
-  list.replaceChildren(...state.currentSchedules.map(job => {
-    const row = make('div', undefined, 'schedule-row');
-    const details = make('div');
-    const label = job.run_id ? 'Roteiro · Passo ' + job.step_no : '';
-    const date = job.run_id && ['waiting', 'blocked'].includes(job.status) ? '' : new Date(job.due_at).toLocaleString('pt-BR');
-    const state = job.status === 'blocked' ? blockedScheduleLabels[job.blocked_reason] || scheduleLabels.blocked : scheduleLabels[job.status];
-    const status = job.historical ? 'Histórico · ' + state : state;
-    details.append(make('strong', [label, date].filter(Boolean).join(' · ')),
-      make('p', job.body || job.attachment?.name || ''), make('small', status));
-    row.append(details);
-    if (!job.historical && (['pending', 'blocked', 'paused'].includes(job.status) || (job.run_id && job.status === 'waiting'))) {
-      const cancel = make('button', job.run_id ? 'Cancelar roteiro' : 'Cancelar');
-      cancel.type = 'button';
-      cancel.onclick = async () => {
-        cancel.disabled = true;
-        report(scheduleDialog);
-        try {
-          await api('/leads/' + leadId + '/scheduled/' + job.id, 'DELETE');
-          await refreshLead(leadId);
-        } catch (error) {
-          report(scheduleDialog, error);
-          cancel.disabled = false;
-        }
-      };
-      row.append(cancel);
-    }
-    return row;
-  }));
-  if (!state.currentSchedules.length) list.append(make('p', 'Nenhuma mensagem agendada nesta conversa.'));
-}
+
 
 byId('open-schedules').onclick = () => {
   if (!state.currentLead || state.sending || state.selectedAttachments.length > 1) return;
