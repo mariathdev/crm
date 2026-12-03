@@ -163,3 +163,21 @@ export async function sendAsset(request, response, file, type, { shared = false 
   response.writeHead(200, headers);
   return response.end(body);
 }
+
+// Pré-aquecimento: calcula na partida as variantes comprimidas e o ETag de cada arquivo, para que a primeira
+// visita depois de um deploy não pague a compressão (brotli 11 do pacote de CSS levava ~700 ms). Começa pelo que
+// a primeira tela pede, usa poucas tarefas em paralelo para não disputar o pool de threads com o login e nunca
+// falha o servidor: um arquivo com erro só continua sendo preparado na primeira requisição.
+export async function warmAssets({ concurrency = 2 } = {}) {
+  const started = performance.now();
+  const rank = ([path, [file, type]]) => (file.startsWith('bundle:') ? 0 : /^text\/(css|javascript)/.test(type) ? 1 : compressible(type) ? 2 : 3);
+  const queue = Object.entries(assets).sort((a, b) => rank(a) - rank(b));
+  let prepared_ = 0;
+  const worker = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      try { await prepared(next[1][0], next[1][1]); prepared_++; } catch { /* a primeira requisição tenta de novo */ }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  return { files: prepared_, total: Object.keys(assets).length, ms: Math.round(performance.now() - started) };
+}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { assets, sendAsset } from '../../src/http/assets.js';
+import { assets, sendAsset, warmAssets } from '../../src/http/assets.js';
 
 async function fetchAsset(path, headers = {}, options) {
   const [file, type] = assets[path];
@@ -93,4 +93,16 @@ test('o manifesto PWA aponta só para ícones servidos e as páginas o declaram'
     assert.match(html, /rel="manifest" href="\/brand\/manifest\.webmanifest"/, page);
     for (const [, href] of html.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"/g)) assert.ok(Object.hasOwn(assets, href), `${page} ${href}`);
   }
+});
+
+test('o pré-aquecimento prepara todos os arquivos e a entrega depois dele é idêntica', async () => {
+  const before = await fetchAsset('/app.css', { 'accept-encoding': 'br' });
+  const warmed = await warmAssets({ concurrency: 3 });
+  assert.equal(warmed.files, Object.keys(assets).length);
+  assert.equal(warmed.total, warmed.files);
+  const after = await fetchAsset('/app.css', { 'accept-encoding': 'br' });
+  assert.equal(after.headers.ETag, before.headers.ETag);
+  assert.deepEqual(brotliDecompressSync(after.body), brotliDecompressSync(before.body));
+  const again = await warmAssets();
+  assert.equal(again.files, warmed.files);
 });

@@ -31,7 +31,7 @@ import { handleContactRoutes } from './leads/contact-routes.js';
 import { readConfig } from './config.js';
 import { parseDemoArguments, runDemoOperation } from './demo-ops.js';
 import { readDemoProfiles } from './demo-profiles.js';
-import { assets, sendAsset } from './http/assets.js';
+import { assets, sendAsset, warmAssets } from './http/assets.js';
 import { acceptCapture, tokenMatches } from './http/capture.js';
 import { createWorkspaceHub } from './workspace/hub.js';
 import { startFirstAccess } from './auth/first-access.js';
@@ -187,6 +187,7 @@ server.once('close',releaseRuntimeWriter);
 server.listen(port,bindAddress,()=>{
  startWorkers({demoWriter,auth,getRuntime,runtimes,outboundRelay,provisionedOutbound,conversionRelay});
  console.log(`Follow Leadz CRM em ${loginOrigin}`);
+ void warmAssets().then(({files,total,ms})=>console.log(`Arquivos da interface preparados: ${files}/${total} em ${ms} ms.`),()=>{});
  if(firstAccess&&privateBootstrap)console.log('Primeiro acesso: leia o link no arquivo privado setup-private/first-access.txt na pasta de dados.');
  else if(firstAccess)console.log('Primeiro acesso: abra este link para definir sua senha (válido por 30 minutos):\n'+firstAccess);
  if(process.platform==='win32'&&!originPolicy.origin){const browser=spawn('explorer.exe',[firstAccess||`${loginOrigin}/login`],{windowsHide:true,stdio:'ignore'});browser.on('error',()=>{});browser.unref();}
