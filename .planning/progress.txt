@@ -1597,3 +1597,17 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check ok; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 31 módulos no início); assets-delivery 8/8.
 - Limitações: API simulada; criação de fluxo, passos e agendamento real não são cobertos.
 - Próxima ação: fatia 7, contexto do lead (renderLeadContext, renderLeadContact, renderContactOpposition, refreshLeadContext, refreshTeam).
+
+2026-12-03 · DOC · Expansão do BPMN ponta a ponta
+- Referência funcional ddbdf87 e contratos de .planning/REQUIREMENTS.md. A jornada geral passa por habilitação ou nova entrada de empresa ativa, atendimento, acompanhamento, ganho/perda e gestão, com tratamento de interrupções acionado à parte.
+- Arquivos: docs/processos/index.html, jornada geral BPMN/SVG, documentação dos processos de apoio e doze novos pares BPMN/SVG de identidade, conexões, dados, e-mail, agentes, reuniões, tarefas, gestão, efeitos, migração, lançamento e privacidade. A matriz do índice liga os 24 requisitos a processos, referências de teste e aceites.
+- Verificações: 21 fontes validadas pelo XSD oficial, conexões sem atravessar nós alheios, referências entre modelos e cópias de download conferidas. Edge 1440 e 390 px validou visualização do índice, matriz, links do mapa geral e download offline.
+- Limites: modelos documentais em nível de processo, com detalhes de interface e exceções em notas. Abertura no Camunda e execução dos testes do CRM não foram repetidas. Os aceites de produção permanecem no roteiro.
+- Próxima ação: revisão do mapa com os responsáveis pelos domínios e registro de exceções identificadas nessa revisão.
+
+## 2026-12-03 — web/app.js, fatia 7: contexto do lead
+- Decisão: oppositionIsCurrent, renderContactOpposition, renderLeadContact, renderLeadContext, refreshLeadContext e refreshTeam vão para web/app-lead-context.js. Importa de app.js (ciclo só em execução) refreshLead, refreshBoard, cancelContactExport e sendCommand, agora exportadas.
+- Arquivos: web/app.js, web/app-lead-context.js (novo), src/http/assets.js, progress.txt.
+- Verificações: node --check ok; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 32 módulos no início); assets-delivery 8/8; unresolved sem variáveis soltas.
+- Limitações: API simulada; ações do painel (atribuição, oposição, exportação de contato) não são cobertas.
+- Próxima ação: fatia 8, funil/quadro (renderBoard, renderNativeBoard, leadCard, replaceLeadCards, refreshBoard) e depois a conversa (renderMessages, showLead).
