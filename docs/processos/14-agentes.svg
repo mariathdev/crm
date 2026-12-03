@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1799 459" width="1799" height="459" role="img" aria-labelledby="title">
+<title id="title">Configuração e execução de agentes</title>
+<style>text{font-family:"Noto Sans",Arial,sans-serif;fill:#0c1738;text-anchor:middle;dominant-baseline:middle}.label text{paint-order:stroke;stroke:white;stroke-width:4;stroke-linejoin:round}a:hover rect,a:focus rect{stroke:#2463F4}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#0c1738"/></marker></defs>
+<rect x="12" y="22" width="1775" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="22" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 91) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Administrador</tspan></text></g>
+<rect x="12" y="160" width="1775" height="138" fill="#FFFFFF" stroke="#BCCDE4"/><rect x="12" y="160" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 229) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Agente e fila</tspan></text></g>
+<rect x="12" y="298" width="1775" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="298" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 367) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Atendimento humano</tspan></text></g>
+<polyline points="172,91 274,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="422,91 444,91 444,229 467,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="615,229 713,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="755,229 826,229 826,91 910,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="848" y="160.0" font-size="10"><tspan x="848" dy="0">Não</tspan></text></g>
+<polyline points="755,229 853,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="804" y="216.0" font-size="10"><tspan x="804" dy="0">Sim</tspan></text></g>
+<polyline points="1001,229 1046,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1194,229 1292,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1334,229 1432,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="1383" y="216.0" font-size="10"><tspan x="1383" dy="0">Resposta ou desfecho</tspan></text></g>
+<polyline points="1334,229 1389,229 1389,367 1432,367" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="1411" y="298.0" font-size="10"><tspan x="1411" dy="0">Transferência</tspan></text></g>
+<polyline points="1580,229 1682,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1580,367 1682,367" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<circle cx="155" cy="91" r="17" fill="white" stroke="#2463F4" stroke-width="2"/><text x="155" y="123.8" font-size="11"><tspan x="155" dy="0">Agente configurado ou</tspan><tspan x="155" dy="12.649999999999999">em ajuste</tspan></text>
+<rect x="274" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><path transform="translate(282 63)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738"/><text x="348" y="76.4" font-size="13"><tspan x="348" dy="0">Definir modelo,</tspan><tspan x="348" dy="14.95">instruções e</tspan><tspan x="348" dy="14.95">materiais</tspan></text>
+<rect x="467" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="541" y="221.7" font-size="13"><tspan x="541" dy="0">Validar catálogo e</tspan><tspan x="541" dy="14.95">geração</tspan></text>
+<path d="M734 208l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M727 222l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/><text x="734" y="265.8" font-size="11"><tspan x="734" dy="0">Configuração</tspan><tspan x="734" dy="12.649999999999999">aprovada?</tspan></text>
+<circle cx="927" cy="91" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="927" y="123.8" font-size="11"><tspan x="927" dy="0">Configuração anterior</tspan><tspan x="927" dy="12.649999999999999">preservada</tspan></text>
+<rect x="853" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="927" y="221.7" font-size="13"><tspan x="927" dy="0">Ativar ou testar em</tspan><tspan x="927" dy="14.95">sessão privada</tspan></text>
+<rect x="1046" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="1120" y="221.7" font-size="13"><tspan x="1120" dy="0">Reunir mensagens e</tspan><tspan x="1120" dy="14.95">consultar contexto</tspan></text>
+<path d="M1313 208l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M1306 222l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/><text x="1313" y="272.0" font-size="11"><tspan x="1313" dy="0">Resultado?</tspan></text>
+<rect x="1432" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="1506" y="221.7" font-size="13"><tspan x="1506" dy="0">Responder e</tspan><tspan x="1506" dy="14.95">registrar progresso</tspan></text>
+<rect x="1432" y="331" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><path transform="translate(1440 339)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738"/><text x="1506" y="359.7" font-size="13"><tspan x="1506" dy="0">Atender</tspan><tspan x="1506" dy="14.95">transferência</tspan></text>
+<circle cx="1699" cy="229" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="1699" y="261.8" font-size="11"><tspan x="1699" dy="0">Turno ou execução</tspan><tspan x="1699" dy="12.649999999999999">concluída</tspan></text>
+<circle cx="1699" cy="367" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="1699" y="406.0" font-size="11"><tspan x="1699" dy="0">Atendimento assumido</tspan></text>
+</svg>

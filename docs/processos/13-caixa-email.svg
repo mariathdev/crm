@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1606 459" width="1606" height="459" role="img" aria-labelledby="title">
+<title id="title">Sincronização e vínculo de e-mail</title>
+<style>text{font-family:"Noto Sans",Arial,sans-serif;fill:#0c1738;text-anchor:middle;dominant-baseline:middle}.label text{paint-order:stroke;stroke:white;stroke-width:4;stroke-linejoin:round}a:hover rect,a:focus rect{stroke:#2463F4}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#0c1738"/></marker></defs>
+<rect x="12" y="22" width="1582" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="22" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 91) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Atendimento</tspan></text></g>
+<rect x="12" y="160" width="1582" height="138" fill="#FFFFFF" stroke="#BCCDE4"/><rect x="12" y="160" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 229) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Caixa de e-mail</tspan></text></g>
+<rect x="12" y="298" width="1582" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="298" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 367) rotate(-90)" font-weight="700"><text x="0" y="-6.2" font-size="11"><tspan x="0" dy="0">Tratamento de</tspan><tspan x="0" dy="12.649999999999999">ambiguidades</tspan></text></g>
+<polyline points="172,229 274,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="422,229 467,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="615,229 713,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="755,229 853,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="804" y="216.0" font-size="10"><tspan x="804" dy="0">Sim</tspan></text></g>
+<polyline points="755,229 810,229 810,367 853,367" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="832" y="298.0" font-size="10"><tspan x="832" dy="0">Não</tspan></text></g>
+<polyline points="1001,229 1099,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1001,367 1050,367 1050,229 1099,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1141,229 1190,229 1190,91 1239,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1387,91 1489,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<circle cx="155" cy="229" r="17" fill="white" stroke="#2463F4" stroke-width="2"/><text x="155" y="261.8" font-size="11"><tspan x="155" dy="0">Ciclo de</tspan><tspan x="155" dy="12.649999999999999">sincronização</tspan></text>
+<rect x="274" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="348" y="221.7" font-size="13"><tspan x="348" dy="0">Validar caixa e ler</tspan><tspan x="348" dy="14.95">cursor</tspan></text>
+<rect x="467" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="541" y="221.7" font-size="13"><tspan x="541" dy="0">Arquivar mensagens</tspan><tspan x="541" dy="14.95">e anexos</tspan></text>
+<path d="M734 208l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M727 222l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/><text x="734" y="265.8" font-size="11"><tspan x="734" dy="0">Há vínculo</tspan><tspan x="734" dy="12.649999999999999">inequívoco?</tspan></text>
+<rect x="853" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="927" y="221.7" font-size="13"><tspan x="927" dy="0">Vincular por</tspan><tspan x="927" dy="14.95">endereço exato</tspan></text>
+<rect x="853" y="331" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><path transform="translate(861 339)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738"/><text x="927" y="359.7" font-size="13"><tspan x="927" dy="0">Revisar vínculo ou</tspan><tspan x="927" dy="14.95">criar lead</tspan></text>
+<path d="M1120 208l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M1113 222l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/>
+<rect x="1239" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><path transform="translate(1247 63)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738"/><text x="1313" y="76.4" font-size="13"><tspan x="1313" dy="0">Consultar ou</tspan><tspan x="1313" dy="14.95">responder pela</tspan><tspan x="1313" dy="14.95">caixa</tspan></text>
+<circle cx="1506" cy="91" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="1506" y="130.0" font-size="11"><tspan x="1506" dy="0">Histórico atualizado</tspan></text>
+</svg>

@@ -1641,6 +1641,25 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Limitações: API simulada. Os handlers de diálogo ainda vivem em app.js; separá-los em funções bindX exigiria cobertura dos diálogos internos, fora do teste atual.
 - Próxima ação: carregar JS por tela (import dinâmico de app-flows, app-saved, app-attachments, app-schedules, app-lead-context) e medir LCP móvel; ou ampliar screens.py para envio/respostas salvas antes de dividir os handlers.
 
+2026-12-03 · DOC · Documentação corporativa de operação e piloto
+- Base: Follow Leadz CRM 1.8.1, checkout de referência e3ffb8c e candidato sintético publicado 273418c. Decisão de usar o modelo Word oficial para preservar marca, cabeçalho, rodapé, estilos e página automática.
+- Arquivos: docs/corporativo/01 a 05 (.docx) e links no README. Entregas de operação e recuperação, homologação e piloto, implantação e integrações, uso por perfil e dados e privacidade.
+- Verificações: reabertura dos cinco DOCX, integridade ZIP/XML, estilos editáveis, logo oficial, paginação por campo e destinos de todos os links internos. A paginação visual no Word não foi renderizada nesta sessão.
+- Limites: o dossiê mantém as evidências sintéticas separadas da decisão de liberação. Metas, retenção e aceites continuam nos planos em aberto.
+- Próxima ação: registrar a revisão escolhida no dossiê após a decisão do plano 08-20 e usar a ficha de aceite durante o piloto.
+
+2026-12-03 · DOC · Catálogo, contrato de integração e decisões de arquitetura
+- Referência consultada 68e18e7. Adicionados os documentos Word 06, 07 e 08 em docs/corporativo e os links no README. O catálogo usa a matriz de provedores e mantém os aceites formais em aberto. O contrato registra as rotas genéricas observadas e a guarda do perfil PostgreSQL. Os ADRs sintetizam PostgreSQL, isolamento por empresa e reconciliação de efeitos.
+- Verificações: três DOCX reabertos, arquivo ZIP/XML íntegro, estilos editáveis, assinatura oficial, paginação como campo, 15 referências com destinos válidos, exemplos JSON analisados e limites conferidos no manipulador.
+- Limites: revisão documental e estática. Paginação visual no Word e chamadas ao ambiente publicado não foram verificadas nesta sessão.
+- Próxima ação: ao homologar uma conta ou alterar perfil e interface externa, atualizar catálogo e contrato junto com a evidência.
+
+2026-12-03 · DOC · Fichas de aceite e termo de piloto
+- Referência consultada 68e18e7. Acrescentadas fichas editáveis aos documentos Word 01, 02, 05 e 06 em docs/corporativo. Criado 09-termo-de-piloto.docx como minuta operacional para cliente externo, com referência no README.
+- Decisão: campos de candidato, RPO/RTO, plantão, dupla aprovação, contas, atribuição, retenção e descarte ficam abertos até decisão ou evidência registrada. A fila e os aceites permanecem com seus estados.
+- Verificações: cinco DOCX reabertos, XML/ZIP, logo, campo de página, links e campos editáveis conferidos. Os nove links corporativos do README resolvem. Paginação visual e aceite das partes não foram verificados.
+- Próxima ação: preencher a seleção da revisão pelo plano 08-20 e registrar as provas de provedores, recuperação e privacidade nas fichas antes da liberação do piloto.
+
 ## 2026-12-03 — tests/smoke/screens.py: envio, mensagens salvas, anexos, roteiros e agendamento
 - Decisão: a API simulada passa a aceitar escritas listadas em WRITES e registra cada chamada (caminho, corpo, Idempotency-Key). Fixtures novas: GET /api/flows e /api/leads/3/scheduled vazios. O cenário de conversa agora cobre, em desktop e celular: anexar e remover arquivo; envio (uma chamada com texto e chave de idempotência, campo limpo); mensagens salvas no modo arquivado da prévia PostgreSQL (copiar para a resposta e criar); roteiro com dois passos; agendamento com data.
 - Arquivos: tests/smoke/screens.py.

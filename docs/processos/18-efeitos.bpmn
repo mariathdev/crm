@@ -1,0 +1,184 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Definitions_Process_18_efeitos" targetNamespace="urn:followleadz:crm:processos">
+  <bpmn:process id="Process_18_efeitos" name="Fila, reentrega e reconciliação" isExecutable="false">
+    <bpmn:documentation>Controle transversal de efeitos externos e retomada após interrupção.
+
+Associar intenção a empresa, canal e chave de idempotência. Revalidar vínculo, permissão, supressão e disponibilidade antes da ação.
+Interrupção ou reserva expirada após início pode deixar efeito incerto. Qualquer nova tentativa deve seguir a regra do caso e a evidência do provedor.
+
+Requisitos: JOB-01, SEC-01, CAM-01, ADS-01</bpmn:documentation>
+    <bpmn:laneSet id="LaneSet">
+      <bpmn:lane id="Lane_0" name="Fila e adaptadores">
+        <bpmn:flowNodeRef>Node_a</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_b</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_c</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_e</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_f</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_g</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_i</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_1" name="Operação e reconciliação">
+        <bpmn:flowNodeRef>Node_d</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_h</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_j</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="Node_a" name="Intenção persistida">
+      <bpmn:outgoing>Flow_0</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="Node_b" name="Reservar trabalho e revalidar autorização">
+      <bpmn:incoming>Flow_0</bpmn:incoming>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Node_c" name="Efeito autorizado?">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="Node_d" name="Efeito bloqueado">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="Node_e" name="Acionar destino e registrar tentativa">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Node_f" name="Resultado conhecido?">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="Node_g" name="Registrar recibo ou falha definida">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:userTask id="Node_h" name="Marcar incerteza e reconciliar">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="Node_i" name="Resultado persistido">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="Node_j" name="Resultado tratado ou encaminhado">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_0" sourceRef="Node_a" targetRef="Node_b"/>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Node_b" targetRef="Node_c"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Node_c" targetRef="Node_d" name="Não"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Node_c" targetRef="Node_e" name="Sim"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Node_e" targetRef="Node_f"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="Node_f" targetRef="Node_g" name="Sim"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="Node_f" targetRef="Node_h" name="Não"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="Node_g" targetRef="Node_i"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="Node_h" targetRef="Node_j"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_Process_18_efeitos" name="Fila, reentrega e reconciliação">
+    <bpmndi:BPMNPlane id="Plane_Process_18_efeitos" bpmnElement="Process_18_efeitos">
+      <bpmndi:BPMNShape id="Lane_0_di" bpmnElement="Lane_0" isHorizontal="true">
+        <dc:Bounds x="12" y="22" width="1389" height="138"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1" isHorizontal="true">
+        <dc:Bounds x="12" y="160" width="1389" height="138"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_a" bpmnElement="Node_a">
+        <dc:Bounds x="138" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="89" y="113" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_b" bpmnElement="Node_b">
+        <dc:Bounds x="274" y="55" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_c" bpmnElement="Node_c" isMarkerVisible="true">
+        <dc:Bounds x="520" y="70" width="42" height="42"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="475" y="117" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_d" bpmnElement="Node_d">
+        <dc:Bounds x="717" y="212" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="668" y="251" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_e" bpmnElement="Node_e">
+        <dc:Bounds x="660" y="55" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_f" bpmnElement="Node_f" isMarkerVisible="true">
+        <dc:Bounds x="906" y="70" width="42" height="42"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="861" y="117" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_g" bpmnElement="Node_g">
+        <dc:Bounds x="1046" y="55" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_h" bpmnElement="Node_h">
+        <dc:Bounds x="1046" y="193" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_i" bpmnElement="Node_i">
+        <dc:Bounds x="1296" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1247" y="113" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_j" bpmnElement="Node_j">
+        <dc:Bounds x="1296" y="212" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1247" y="251" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_0" bpmnElement="Flow_0">
+        <di:waypoint x="172" y="91"/>
+        <di:waypoint x="274" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_1" bpmnElement="Flow_1">
+        <di:waypoint x="422" y="91"/>
+        <di:waypoint x="520" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_2" bpmnElement="Flow_2">
+        <di:waypoint x="562" y="91"/>
+        <di:waypoint x="645" y="91"/>
+        <di:waypoint x="645" y="229"/>
+        <di:waypoint x="717" y="229"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="617" y="152" width="100" height="16"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_3" bpmnElement="Flow_3">
+        <di:waypoint x="562" y="91"/>
+        <di:waypoint x="660" y="91"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="561" y="70" width="100" height="16"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_4" bpmnElement="Flow_4">
+        <di:waypoint x="808" y="91"/>
+        <di:waypoint x="906" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_5" bpmnElement="Flow_5">
+        <di:waypoint x="948" y="91"/>
+        <di:waypoint x="1046" y="91"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="947" y="70" width="100" height="16"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_6" bpmnElement="Flow_6">
+        <di:waypoint x="948" y="91"/>
+        <di:waypoint x="1003" y="91"/>
+        <di:waypoint x="1003" y="229"/>
+        <di:waypoint x="1046" y="229"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="975" y="152" width="100" height="16"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_7" bpmnElement="Flow_7">
+        <di:waypoint x="1194" y="91"/>
+        <di:waypoint x="1296" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_8" bpmnElement="Flow_8">
+        <di:waypoint x="1194" y="229"/>
+        <di:waypoint x="1296" y="229"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

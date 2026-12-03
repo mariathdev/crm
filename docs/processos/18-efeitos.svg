@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1413 321" width="1413" height="321" role="img" aria-labelledby="title">
+<title id="title">Fila, reentrega e reconciliação</title>
+<style>text{font-family:"Noto Sans",Arial,sans-serif;fill:#0c1738;text-anchor:middle;dominant-baseline:middle}.label text{paint-order:stroke;stroke:white;stroke-width:4;stroke-linejoin:round}a:hover rect,a:focus rect{stroke:#2463F4}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#0c1738"/></marker></defs>
+<rect x="12" y="22" width="1389" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="22" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 91) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Fila e adaptadores</tspan></text></g>
+<rect x="12" y="160" width="1389" height="138" fill="#FFFFFF" stroke="#BCCDE4"/><rect x="12" y="160" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 229) rotate(-90)" font-weight="700"><text x="0" y="-6.2" font-size="11"><tspan x="0" dy="0">Operação e</tspan><tspan x="0" dy="12.649999999999999">reconciliação</tspan></text></g>
+<polyline points="172,91 274,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="422,91 520,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="562,91 645,91 645,229 717,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="667" y="160.0" font-size="10"><tspan x="667" dy="0">Não</tspan></text></g>
+<polyline points="562,91 660,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="611" y="78.0" font-size="10"><tspan x="611" dy="0">Sim</tspan></text></g>
+<polyline points="808,91 906,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="948,91 1046,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="997" y="78.0" font-size="10"><tspan x="997" dy="0">Sim</tspan></text></g>
+<polyline points="948,91 1003,91 1003,229 1046,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="1025" y="160.0" font-size="10"><tspan x="1025" dy="0">Não</tspan></text></g>
+<polyline points="1194,91 1296,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1194,229 1296,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<circle cx="155" cy="91" r="17" fill="white" stroke="#2463F4" stroke-width="2"/><text x="155" y="130.0" font-size="11"><tspan x="155" dy="0">Intenção persistida</tspan></text>
+<rect x="274" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="348" y="76.4" font-size="13"><tspan x="348" dy="0">Reservar trabalho e</tspan><tspan x="348" dy="14.95">revalidar</tspan><tspan x="348" dy="14.95">autorização</tspan></text>
+<path d="M541 70l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M534 84l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/><text x="541" y="134.0" font-size="11"><tspan x="541" dy="0">Efeito autorizado?</tspan></text>
+<circle cx="734" cy="229" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="734" y="268.0" font-size="11"><tspan x="734" dy="0">Efeito bloqueado</tspan></text>
+<rect x="660" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="734" y="83.7" font-size="13"><tspan x="734" dy="0">Acionar destino e</tspan><tspan x="734" dy="14.95">registrar tentativa</tspan></text>
+<path d="M927 70l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M920 84l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/><text x="927" y="134.0" font-size="11"><tspan x="927" dy="0">Resultado conhecido?</tspan></text>
+<rect x="1046" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="1120" y="83.7" font-size="13"><tspan x="1120" dy="0">Registrar recibo ou</tspan><tspan x="1120" dy="14.95">falha definida</tspan></text>
+<rect x="1046" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><path transform="translate(1054 201)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738"/><text x="1120" y="221.7" font-size="13"><tspan x="1120" dy="0">Marcar incerteza e</tspan><tspan x="1120" dy="14.95">reconciliar</tspan></text>
+<circle cx="1313" cy="91" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="1313" y="130.0" font-size="11"><tspan x="1313" dy="0">Resultado persistido</tspan></text>
+<circle cx="1313" cy="229" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="1313" y="261.8" font-size="11"><tspan x="1313" dy="0">Resultado tratado ou</tspan><tspan x="1313" dy="12.649999999999999">encaminhado</tspan></text>
+</svg>

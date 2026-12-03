@@ -14,10 +14,22 @@ A prévia de referência usa PostgreSQL. Consulte o [estado do projeto](.plannin
 | `web/` | Interface servida pelo navegador. As URLs publicadas não mudam. |
 | `ops/` | Implantação, prévia local (`iniciar.cmd`) e leitor do planejamento (`acompanhar.py`). |
 | `tests/` | `unit/` e `db/` rodam com `npm test`; `smoke/` reúne jornadas e verificações em contêiner; `fixtures/` guarda apoio de teste. |
-| `docs/` | PRD, manual da marca e prévias. |
+| `docs/` | PRD, manual da marca, prévias e [mapa de processos BPMN](docs/processos/index.html). |
 | `.planning/` | Roteiro, estado, fila `prd.json`, `progress.txt` e `MAPA-CAMINHOS.md` (nomes antigos e novos). |
 
 `npm run rotas` sobe o servidor isolado com dados sintéticos e compara status, formato e mensagens de 560 chamadas HTTP com `tests/fixtures/rotas-retrato.json`. Use antes e depois de mexer em `src/server.js` ou nas rotas. `npm run rotas:gravar` regrava o retrato, e só deve ser usado quando a mudança de comportamento for intencional.
+
+## Documentação corporativa
+
+- [Manual de operação e recuperação](docs/corporativo/01-manual-de-operacao-e-recuperacao.docx)
+- [Dossiê de homologação e piloto](docs/corporativo/02-dossie-de-homologacao-e-piloto.docx)
+- [Guia de implantação e integrações](docs/corporativo/03-guia-de-implantacao-e-integracoes.docx)
+- [Manual de uso por perfil](docs/corporativo/04-manual-de-uso-por-perfil.docx)
+- [Registro de dados e privacidade](docs/corporativo/05-registro-de-dados-e-privacidade.docx)
+- [Catálogo de capacidades e integrações](docs/corporativo/06-catalogo-de-capacidades-e-integracoes.docx)
+- [Contrato de integração](docs/corporativo/07-contrato-de-integracao.docx)
+- [Registro de decisões de arquitetura](docs/corporativo/08-registro-de-decisoes-de-arquitetura.docx)
+- [Termo de piloto](docs/corporativo/09-termo-de-piloto.docx)
 
 ## Verificação de mudanças
 

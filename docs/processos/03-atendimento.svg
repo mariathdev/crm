@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1839 460" width="1839" height="460" role="img" aria-labelledby="title"><title id="title">Atendimento por WhatsApp e e-mail</title>
+<style>text{font-family:"Noto Sans",Arial,sans-serif;fill:#0C1738;dominant-baseline:middle} .edge-label{paint-order:stroke;stroke:white;stroke-width:5px;stroke-linejoin:round}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0C1738"/></marker></defs>
+<rect x="12" y="24" width="1815" height="135" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="24" width="42" height="135" fill="#D7E9FF" stroke="#BCCDE4"/>
+<g transform="translate(33 91.5) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="12" text-anchor="middle"><tspan x="0" dy="0">Atendimento</tspan></text></g>
+<rect x="12" y="159" width="1815" height="135" fill="#FFFFFF" stroke="#BCCDE4"/><rect x="12" y="159" width="42" height="135" fill="#D7E9FF" stroke="#BCCDE4"/>
+<g transform="translate(33 226.5) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="12" text-anchor="middle"><tspan x="0" dy="0">Follow Leadz CRM</tspan></text></g>
+<rect x="12" y="294" width="1815" height="135" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="294" width="42" height="135" fill="#D7E9FF" stroke="#BCCDE4"/>
+<g transform="translate(33 361.5) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="12" text-anchor="middle"><tspan x="0" dy="0">Envio</tspan></text></g>
+<polyline points="191,91 300,91" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="442,91 469,91 469,226 497,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="639,226 743,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="787,226 857,226 857,91 945,91" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<text class="edge-label" x="880" y="153" font-size="11" text-anchor="middle">Não</text>
+<polyline points="787,226 891,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<text class="edge-label" x="839" y="214" font-size="11" text-anchor="middle">Sim</text>
+<polyline points="1033,226 1060,226 1060,361 1088,361" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="1230,361 1334,361" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="1378,361 1421,361 1421,226 1482,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<text class="edge-label" x="1444" y="288" font-size="11" text-anchor="middle">Sim</text>
+<polyline points="1378,361 1482,361" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<text class="edge-label" x="1430" y="349" font-size="11" text-anchor="middle">Não</text>
+<polyline points="1624,226 1733,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="1624,361 1733,361" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<circle cx="174" cy="91" r="17" fill="white" stroke="#2463F4" stroke-width="2"/>
+<text x="174" y="131.0" font-size="12" text-anchor="middle"><tspan x="174" dy="0">Atendimento aberto</tspan></text>
+<rect x="300" y="55" width="142" height="72" rx="9" fill="#F5F8FE" stroke="#0C1738" stroke-width="1.55"/>
+<path transform="translate(309 63)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738" stroke-width="1"/>
+<text x="371" y="76.9" font-size="13" text-anchor="middle"><tspan x="371" dy="0">Selecionar</tspan><tspan x="371" dy="15.209999999999999">conversa, canal e</tspan><tspan x="371" dy="15.209999999999999">resposta</tspan></text>
+<rect x="497" y="190" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="568" y="219.5" font-size="13" text-anchor="middle"><tspan x="568" dy="0">Revalidar lead,</tspan><tspan x="568" dy="15.209999999999999">caixa e canal</tspan></text>
+<path d="M765 204l22 22-22 22-22-22z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.65"/><path d="M758 219l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2.3"/>
+<text x="765" y="271.0" font-size="12" text-anchor="middle"><tspan x="765" dy="0">Pode enviar?</tspan></text>
+<circle cx="962" cy="91" r="17" fill="white" stroke="#0C1738" stroke-width="4"/>
+<text x="962" y="131.0" font-size="12" text-anchor="middle"><tspan x="962" dy="0">Envio bloqueado</tspan></text>
+<rect x="891" y="190" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="962" y="219.5" font-size="13" text-anchor="middle"><tspan x="962" dy="0">Registrar intenção</tspan><tspan x="962" dy="15.209999999999999">de envio</tspan></text>
+<rect x="1088" y="325" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="1159" y="354.5" font-size="13" text-anchor="middle"><tspan x="1159" dy="0">Enviar pelo canal</tspan><tspan x="1159" dy="15.209999999999999">escolhido</tspan></text>
+<path d="M1356 339l22 22-22 22-22-22z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.65"/><path d="M1349 354l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2.3"/>
+<text x="1356" y="406.0" font-size="12" text-anchor="middle"><tspan x="1356" dy="0">Houve confirmação?</tspan></text>
+<rect x="1482" y="190" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="1553" y="219.5" font-size="13" text-anchor="middle"><tspan x="1553" dy="0">Atualizar histórico</tspan><tspan x="1553" dy="15.209999999999999">e recibo</tspan></text>
+<rect x="1482" y="325" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="1553" y="354.5" font-size="13" text-anchor="middle"><tspan x="1553" dy="0">Registrar falha ou</tspan><tspan x="1553" dy="15.209999999999999">estado incerto</tspan></text>
+<circle cx="1750" cy="226" r="17" fill="white" stroke="#0C1738" stroke-width="4"/>
+<text x="1750" y="266.0" font-size="12" text-anchor="middle"><tspan x="1750" dy="0">Envio confirmado</tspan></text>
+<circle cx="1750" cy="361" r="17" fill="white" stroke="#0C1738" stroke-width="4"/>
+<text x="1750" y="394.0" font-size="12" text-anchor="middle"><tspan x="1750" dy="0">Resultado para</tspan><tspan x="1750" dy="14.04">tratamento</tspan></text>
+</svg>

@@ -1,0 +1,219 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Definitions_Process_03_atendimento" targetNamespace="urn:followleadz:crm:processos">
+  <bpmn:process id="Process_03_atendimento" name="Atendimento por WhatsApp e e-mail" isExecutable="false">
+    <bpmn:documentation>Resposta humana com escopo de carteira, caixa e canal.
+
+WhatsApp offline bloqueia envio pelo número escolhido. Respostas salvas e mídias respeitam o canal e o acesso.
+E-mail arquivado pode ser vinculado por endereço exato, com revisão de ambiguidades e criação de lead autorizada. Confirmação do provedor e entrega observada são evidências distintas.
+
+Requisitos: INB-01, EML-01, JOB-01</bpmn:documentation>
+    <bpmn:laneSet id="LaneSet">
+      <bpmn:lane id="Lane_0" name="Atendimento">
+        <bpmn:flowNodeRef>Node_a</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_b</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_e</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_1" name="Follow Leadz CRM">
+        <bpmn:flowNodeRef>Node_c</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_d</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_f</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_i</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_k</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_2" name="Envio">
+        <bpmn:flowNodeRef>Node_g</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_h</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_j</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_l</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="Node_a" name="Atendimento aberto">
+      <bpmn:outgoing>Flow_0</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="Node_b" name="Selecionar conversa, canal e resposta">
+      <bpmn:incoming>Flow_0</bpmn:incoming>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:task id="Node_c" name="Revalidar lead, caixa e canal">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Node_d" name="Pode enviar?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="Node_e" name="Envio bloqueado">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:task id="Node_f" name="Registrar intenção de envio">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Node_g" name="Enviar pelo canal escolhido">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Node_h" name="Houve confirmação?">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="Node_i" name="Atualizar histórico e recibo">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Node_j" name="Registrar falha ou estado incerto">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="Node_k" name="Envio confirmado">
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="Node_l" name="Resultado para tratamento">
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_0" sourceRef="Node_a" targetRef="Node_b"/>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Node_b" targetRef="Node_c"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Node_c" targetRef="Node_d"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Node_d" targetRef="Node_e" name="Não"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Node_d" targetRef="Node_f" name="Sim"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="Node_f" targetRef="Node_g"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="Node_g" targetRef="Node_h"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="Node_h" targetRef="Node_i" name="Sim"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="Node_h" targetRef="Node_j" name="Não"/>
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="Node_i" targetRef="Node_k"/>
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="Node_j" targetRef="Node_l"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_Process_03_atendimento" name="Atendimento por WhatsApp e e-mail">
+    <bpmndi:BPMNPlane id="Plane_Process_03_atendimento" bpmnElement="Process_03_atendimento">
+      <bpmndi:BPMNShape id="Lane_0_di" bpmnElement="Lane_0" isHorizontal="true">
+        <dc:Bounds x="12" y="24" width="1815" height="135"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1" isHorizontal="true">
+        <dc:Bounds x="12" y="159" width="1815" height="135"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_2_di" bpmnElement="Lane_2" isHorizontal="true">
+        <dc:Bounds x="12" y="294" width="1815" height="135"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_a" bpmnElement="Node_a">
+        <dc:Bounds x="157" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="108" y="115" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_b" bpmnElement="Node_b">
+        <dc:Bounds x="300" y="55" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_c" bpmnElement="Node_c">
+        <dc:Bounds x="497" y="190" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_d" bpmnElement="Node_d" isMarkerVisible="true">
+        <dc:Bounds x="743" y="204" width="44" height="44"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="699" y="255" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_e" bpmnElement="Node_e">
+        <dc:Bounds x="945" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="896" y="115" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_f" bpmnElement="Node_f">
+        <dc:Bounds x="891" y="190" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_g" bpmnElement="Node_g">
+        <dc:Bounds x="1088" y="325" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_h" bpmnElement="Node_h" isMarkerVisible="true">
+        <dc:Bounds x="1334" y="339" width="44" height="44"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1290" y="390" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_i" bpmnElement="Node_i">
+        <dc:Bounds x="1482" y="190" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_j" bpmnElement="Node_j">
+        <dc:Bounds x="1482" y="325" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_k" bpmnElement="Node_k">
+        <dc:Bounds x="1733" y="209" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1684" y="250" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_l" bpmnElement="Node_l">
+        <dc:Bounds x="1733" y="344" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1684" y="385" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_0" bpmnElement="Flow_0">
+        <di:waypoint x="191" y="91"/>
+        <di:waypoint x="300" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_1" bpmnElement="Flow_1">
+        <di:waypoint x="442" y="91"/>
+        <di:waypoint x="469" y="91"/>
+        <di:waypoint x="469" y="226"/>
+        <di:waypoint x="497" y="226"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_2" bpmnElement="Flow_2">
+        <di:waypoint x="639" y="226"/>
+        <di:waypoint x="743" y="226"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_3" bpmnElement="Flow_3">
+        <di:waypoint x="787" y="226"/>
+        <di:waypoint x="857" y="226"/>
+        <di:waypoint x="857" y="91"/>
+        <di:waypoint x="945" y="91"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="832" y="146" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_4" bpmnElement="Flow_4">
+        <di:waypoint x="787" y="226"/>
+        <di:waypoint x="891" y="226"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="791" y="207" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_5" bpmnElement="Flow_5">
+        <di:waypoint x="1033" y="226"/>
+        <di:waypoint x="1060" y="226"/>
+        <di:waypoint x="1060" y="361"/>
+        <di:waypoint x="1088" y="361"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_6" bpmnElement="Flow_6">
+        <di:waypoint x="1230" y="361"/>
+        <di:waypoint x="1334" y="361"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_7" bpmnElement="Flow_7">
+        <di:waypoint x="1378" y="361"/>
+        <di:waypoint x="1421" y="361"/>
+        <di:waypoint x="1421" y="226"/>
+        <di:waypoint x="1482" y="226"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1396" y="281" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_8" bpmnElement="Flow_8">
+        <di:waypoint x="1378" y="361"/>
+        <di:waypoint x="1482" y="361"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1382" y="342" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_9" bpmnElement="Flow_9">
+        <di:waypoint x="1624" y="226"/>
+        <di:waypoint x="1733" y="226"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_10" bpmnElement="Flow_10">
+        <di:waypoint x="1624" y="361"/>
+        <di:waypoint x="1733" y="361"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

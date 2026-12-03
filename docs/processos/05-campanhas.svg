@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1445 325" width="1445" height="325" role="img" aria-labelledby="title"><title id="title">Campanhas, roteiros e agendamentos</title>
+<style>text{font-family:"Noto Sans",Arial,sans-serif;fill:#0C1738;dominant-baseline:middle} .edge-label{paint-order:stroke;stroke:white;stroke-width:5px;stroke-linejoin:round}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0C1738"/></marker></defs>
+<rect x="12" y="24" width="1421" height="135" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="24" width="42" height="135" fill="#D7E9FF" stroke="#BCCDE4"/>
+<g transform="translate(33 91.5) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="12" text-anchor="middle"><tspan x="0" dy="0">Equipe comercial</tspan></text></g>
+<rect x="12" y="159" width="1421" height="135" fill="#FFFFFF" stroke="#BCCDE4"/><rect x="12" y="159" width="42" height="135" fill="#D7E9FF" stroke="#BCCDE4"/>
+<g transform="translate(33 226.5) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="12" text-anchor="middle"><tspan x="0" dy="0">Fila de envio</tspan></text></g>
+<polyline points="191,91 300,91" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="442,91 469,91 469,226 497,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="639,226 694,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="836,226 940,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="984,226 1088,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<text class="edge-label" x="1036" y="214" font-size="11" text-anchor="middle">Sim</text>
+<polyline points="984,226 1027,226 1027,91 1088,91" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<text class="edge-label" x="1050" y="153" font-size="11" text-anchor="middle">Não</text>
+<polyline points="1230,226 1339,226" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<polyline points="1230,91 1339,91" fill="none" stroke="#0C1738" stroke-width="1.7" marker-end="url(#arrow)"/>
+<circle cx="174" cy="91" r="17" fill="white" stroke="#2463F4" stroke-width="2"/>
+<text x="174" y="131.0" font-size="12" text-anchor="middle"><tspan x="174" dy="0">Envio preparado</tspan></text>
+<rect x="300" y="55" width="142" height="72" rx="9" fill="#F5F8FE" stroke="#0C1738" stroke-width="1.55"/>
+<path transform="translate(309 63)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738" stroke-width="1"/>
+<text x="371" y="84.5" font-size="13" text-anchor="middle"><tspan x="371" dy="0">Definir público,</tspan><tspan x="371" dy="15.209999999999999">canal e janela</tspan></text>
+<rect x="497" y="190" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="568" y="219.5" font-size="13" text-anchor="middle"><tspan x="568" dy="0">Persistir intenção</tspan><tspan x="568" dy="15.209999999999999">e horário</tspan></text>
+<rect x="694" y="190" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="765" y="219.5" font-size="13" text-anchor="middle"><tspan x="765" dy="0">Revalidar acesso,</tspan><tspan x="765" dy="15.209999999999999">opt-out e canal</tspan></text>
+<path d="M962 204l22 22-22 22-22-22z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.65"/><path d="M955 219l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2.3"/>
+<text x="962" y="264.0" font-size="12" text-anchor="middle"><tspan x="962" dy="0">Envio permitido</tspan><tspan x="962" dy="14.04">agora?</tspan></text>
+<rect x="1088" y="190" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="1159" y="219.5" font-size="13" text-anchor="middle"><tspan x="1159" dy="0">Enviar e registrar</tspan><tspan x="1159" dy="15.209999999999999">resultado</tspan></text>
+<rect x="1088" y="55" width="142" height="72" rx="9" fill="#FFFFFF" stroke="#0C1738" stroke-width="1.55"/>
+<text x="1159" y="84.5" font-size="13" text-anchor="middle"><tspan x="1159" dy="0">Tratar bloqueio ou</tspan><tspan x="1159" dy="15.209999999999999">reagendar</tspan></text>
+<circle cx="1356" cy="226" r="17" fill="white" stroke="#0C1738" stroke-width="4"/>
+<text x="1356" y="266.0" font-size="12" text-anchor="middle"><tspan x="1356" dy="0">Tentativa registrada</tspan></text>
+<circle cx="1356" cy="91" r="17" fill="white" stroke="#0C1738" stroke-width="4"/>
+<text x="1356" y="124.0" font-size="12" text-anchor="middle"><tspan x="1356" dy="0">Sem envio nesta</tspan><tspan x="1356" dy="14.04">tentativa</tspan></text>
+</svg>

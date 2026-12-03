@@ -1,0 +1,172 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Definitions_Process_04_automacoes" targetNamespace="urn:followleadz:crm:processos">
+  <bpmn:process id="Process_04_automacoes" name="Automações e agentes de IA" isExecutable="false">
+    <bpmn:documentation>Do gatilho à execução, com espera, transferência e continuidade.
+
+Gatilhos: primeira mensagem, palavra-chave, execução manual e webhook. O fluxo pode conter condições, mídias, esperas, regras de funil e ações HTTP.
+A resposta comum mantém a IA no bloco. Sucesso, perda e transferência liberam a saída. Após aviso de transferência da IA, seguem os blocos não-IA. O bloco humano explícito encerra a execução.
+A espera é retomável. A sessão privada de simulação usa efeitos externos simulados.
+A gestão do editor inclui criar, duplicar, conectar e validar blocos antes de ativar a revisão. A IA em transferência pode continuar pelos blocos não-IA. A execução manual, por palavra-chave, por primeira mensagem e por webhook passa pela mesma validação de revisão e escopo.
+
+Requisitos: IAG-01, AUTO-01, JOB-01</bpmn:documentation>
+    <bpmn:laneSet id="LaneSet">
+      <bpmn:lane id="Lane_0" name="Motor de fluxos">
+        <bpmn:flowNodeRef>Node_a</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_b</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_c</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_d</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_e</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_g</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_1" name="Atendimento">
+        <bpmn:flowNodeRef>Node_f</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_h</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="Node_a" name="Gatilho recebido">
+      <bpmn:outgoing>Flow_0</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="Node_b" name="Validar revisão, gatilho e escopo">
+      <bpmn:incoming>Flow_0</bpmn:incoming>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Node_c" name="Executar bloco e persistir progresso">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Node_d" name="Próximo passo?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="Node_e" name="Continuar blocos autorizados">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Node_f" name="Transferir ao atendimento">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="Node_g" name="Execução encerrada">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="Node_h" name="Atendimento assumido">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_0" sourceRef="Node_a" targetRef="Node_b"/>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Node_b" targetRef="Node_c"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Node_c" targetRef="Node_d"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Node_d" targetRef="Node_c" name="Continuar"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Node_d" targetRef="Node_e" name="Saída da IA"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="Node_d" targetRef="Node_f" name="Bloco humano"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="Node_d" targetRef="Node_g" name="Fim"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="Node_e" targetRef="Node_g"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="Node_f" targetRef="Node_h"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_Process_04_automacoes" name="Automações e agentes de IA">
+    <bpmndi:BPMNPlane id="Plane_Process_04_automacoes" bpmnElement="Process_04_automacoes">
+      <bpmndi:BPMNShape id="Lane_0_di" bpmnElement="Lane_0" isHorizontal="true">
+        <dc:Bounds x="12" y="24" width="1224" height="135"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1" isHorizontal="true">
+        <dc:Bounds x="12" y="159" width="1224" height="135"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_a" bpmnElement="Node_a">
+        <dc:Bounds x="157" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="108" y="115" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_b" bpmnElement="Node_b">
+        <dc:Bounds x="300" y="55" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_c" bpmnElement="Node_c">
+        <dc:Bounds x="497" y="55" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_d" bpmnElement="Node_d" isMarkerVisible="true">
+        <dc:Bounds x="743" y="69" width="44" height="44"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="699" y="120" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_e" bpmnElement="Node_e">
+        <dc:Bounds x="891" y="55" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_f" bpmnElement="Node_f">
+        <dc:Bounds x="891" y="190" width="142" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_g" bpmnElement="Node_g">
+        <dc:Bounds x="1142" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1093" y="115" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_h" bpmnElement="Node_h">
+        <dc:Bounds x="1142" y="209" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1093" y="250" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_0" bpmnElement="Flow_0">
+        <di:waypoint x="191" y="91"/>
+        <di:waypoint x="300" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_1" bpmnElement="Flow_1">
+        <di:waypoint x="442" y="91"/>
+        <di:waypoint x="497" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_2" bpmnElement="Flow_2">
+        <di:waypoint x="639" y="91"/>
+        <di:waypoint x="743" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_3" bpmnElement="Flow_3">
+        <di:waypoint x="765" y="69"/>
+        <di:waypoint x="765" y="38"/>
+        <di:waypoint x="568" y="38"/>
+        <di:waypoint x="568" y="55"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="618" y="21" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_4" bpmnElement="Flow_4">
+        <di:waypoint x="787" y="91"/>
+        <di:waypoint x="891" y="91"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="791" y="72" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_5" bpmnElement="Flow_5">
+        <di:waypoint x="787" y="91"/>
+        <di:waypoint x="884" y="91"/>
+        <di:waypoint x="884" y="226"/>
+        <di:waypoint x="891" y="226"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="859" y="146" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_6" bpmnElement="Flow_6">
+        <di:waypoint x="787" y="91"/>
+        <di:waypoint x="801" y="91"/>
+        <di:waypoint x="801" y="38"/>
+        <di:waypoint x="1128" y="38"/>
+        <di:waypoint x="1128" y="91"/>
+        <di:waypoint x="1142" y="91"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="914" y="21" width="96" height="15"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_7" bpmnElement="Flow_7">
+        <di:waypoint x="1033" y="91"/>
+        <di:waypoint x="1142" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_8" bpmnElement="Flow_8">
+        <di:waypoint x="1033" y="226"/>
+        <di:waypoint x="1142" y="226"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

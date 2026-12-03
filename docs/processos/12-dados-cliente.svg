@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1413 459" width="1413" height="459" role="img" aria-labelledby="title">
+<title id="title">Cadastro, importação e portabilidade</title>
+<style>text{font-family:"Noto Sans",Arial,sans-serif;fill:#0c1738;text-anchor:middle;dominant-baseline:middle}.label text{paint-order:stroke;stroke:white;stroke-width:4;stroke-linejoin:round}a:hover rect,a:focus rect{stroke:#2463F4}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#0c1738"/></marker></defs>
+<rect x="12" y="22" width="1389" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="22" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 91) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Operador</tspan></text></g>
+<rect x="12" y="160" width="1389" height="138" fill="#FFFFFF" stroke="#BCCDE4"/><rect x="12" y="160" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 229) rotate(-90)" font-weight="700"><text x="0" y="0.0" font-size="11"><tspan x="0" dy="0">Controle de acesso</tspan></text></g>
+<rect x="12" y="298" width="1389" height="138" fill="#F5F8FE" stroke="#BCCDE4"/><rect x="12" y="298" width="43" height="138" fill="#D7E9FF" stroke="#BCCDE4"/><g transform="translate(33 367) rotate(-90)" font-weight="700"><text x="0" y="-6.2" font-size="11"><tspan x="0" dy="0">Tratamento de</tspan><tspan x="0" dy="12.649999999999999">exportação</tspan></text></g>
+<polyline points="172,91 223,91 223,229 274,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="422,229 520,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="562,229 605,229 605,91 660,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="627" y="160.0" font-size="10"><tspan x="627" dy="0">Entrada</tspan></text></g>
+<polyline points="562,229 660,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="611" y="216.0" font-size="10"><tspan x="611" dy="0">Consulta</tspan></text></g>
+<polyline points="562,229 629,229 629,367 660,367" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<g class="label"><text x="651" y="298.0" font-size="10"><tspan x="651" dy="0">Exportação</tspan></text></g>
+<polyline points="808,91 853,91" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="808,229 853,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="808,367 853,367" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1001,91 1050,91 1050,229 1099,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1001,229 1099,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1001,367 1050,367 1050,229 1099,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<polyline points="1141,229 1296,229" fill="none" stroke="#0C1738" stroke-width="1.65" marker-end="url(#arrow)"/>
+<circle cx="155" cy="91" r="17" fill="white" stroke="#2463F4" stroke-width="2"/><text x="155" y="130.0" font-size="11"><tspan x="155" dy="0">Operação solicitada</tspan></text>
+<rect x="274" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="348" y="214.4" font-size="13"><tspan x="348" dy="0">Validar sessão,</tspan><tspan x="348" dy="14.95">empresa e</tspan><tspan x="348" dy="14.95">capacidade</tspan></text>
+<path d="M541 208l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M534 222l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/><text x="541" y="272.0" font-size="11"><tspan x="541" dy="0">Qual operação?</tspan></text>
+<rect x="660" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><path transform="translate(668 63)" d="M5 5a2 2 0 1 0 0-4a2 2 0 0 0 0 4zm-4 6V9c0-4 8-4 8 0v2z" fill="none" stroke="#0C1738"/><text x="734" y="83.7" font-size="13"><tspan x="734" dy="0">Cadastrar ou enviar</tspan><tspan x="734" dy="14.95">CSV e JSON</tspan></text>
+<rect x="660" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="734" y="221.7" font-size="13"><tspan x="734" dy="0">Carregar contato e</tspan><tspan x="734" dy="14.95">histórico paginado</tspan></text>
+<rect x="660" y="331" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="734" y="352.4" font-size="13"><tspan x="734" dy="0">Montar exportação</tspan><tspan x="734" dy="14.95">no escopo</tspan><tspan x="734" dy="14.95">autorizado</tspan></text>
+<rect x="853" y="55" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="927" y="76.4" font-size="13"><tspan x="927" dy="0">Normalizar e</tspan><tspan x="927" dy="14.95">reconciliar</tspan><tspan x="927" dy="14.95">contatos</tspan></text>
+<rect x="853" y="193" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="927" y="221.7" font-size="13"><tspan x="927" dy="0">Filtrar caixa,</tspan><tspan x="927" dy="14.95">mídia e anexos</tspan></text>
+<rect x="853" y="331" width="148" height="72" rx="9" fill="white" stroke="#0C1738" stroke-width="1.4"/><text x="927" y="359.7" font-size="13"><tspan x="927" dy="0">Gerar CSV ou JSON</tspan><tspan x="927" dy="14.95">com metadados</tspan></text>
+<path d="M1120 208l21 21-21 21-21-21z" fill="#D7E9FF" stroke="#0C1738" stroke-width="1.6"/><path d="M1113 222l14 14m0-14l-14 14" stroke="#0C1738" stroke-width="2"/>
+<circle cx="1313" cy="229" r="17" fill="white" stroke="#0C1738" stroke-width="4"/><text x="1313" y="261.8" font-size="11"><tspan x="1313" dy="0">Resultado disponível</tspan><tspan x="1313" dy="12.649999999999999">ao ator</tspan></text>
+</svg>

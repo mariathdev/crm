@@ -1,0 +1,170 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Definitions_Process_13_caixa_email" targetNamespace="urn:followleadz:crm:processos">
+  <bpmn:process id="Process_13_caixa_email" name="Sincronização e vínculo de e-mail" isExecutable="false">
+    <bpmn:documentation>Da caixa autorizada ao arquivo e ao histórico do lead.
+
+Gmail, Outlook/Microsoft 365 e IMAP/SMTP seguem os recursos e o acesso da caixa. Caixa privada exige autorização do titular ou vínculo de acesso aplicável.
+Página, anexos, criação de lead e envio têm verificações próprias. A sincronização preserva cursores, e a entrega externa é detalhada no atendimento.
+
+Requisitos: EML-01, CRM-01, SEC-01</bpmn:documentation>
+    <bpmn:laneSet id="LaneSet">
+      <bpmn:lane id="Lane_0" name="Atendimento">
+        <bpmn:flowNodeRef>Node_h</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_i</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_1" name="Caixa de e-mail">
+        <bpmn:flowNodeRef>Node_a</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_b</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_c</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_d</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_e</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Node_g</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_2" name="Tratamento de ambiguidades">
+        <bpmn:flowNodeRef>Node_f</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="Node_a" name="Ciclo de sincronização">
+      <bpmn:outgoing>Flow_0</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="Node_b" name="Validar caixa e ler cursor">
+      <bpmn:incoming>Flow_0</bpmn:incoming>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Node_c" name="Arquivar mensagens e anexos">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:exclusiveGateway id="Node_d" name="Há vínculo inequívoco?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:task id="Node_e" name="Vincular por endereço exato">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:userTask id="Node_f" name="Revisar vínculo ou criar lead">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="Node_g">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="Node_h" name="Consultar ou responder pela caixa">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="Node_i" name="Histórico atualizado">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_0" sourceRef="Node_a" targetRef="Node_b"/>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Node_b" targetRef="Node_c"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Node_c" targetRef="Node_d"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Node_d" targetRef="Node_e" name="Sim"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Node_d" targetRef="Node_f" name="Não"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="Node_e" targetRef="Node_g"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="Node_f" targetRef="Node_g"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="Node_g" targetRef="Node_h"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="Node_h" targetRef="Node_i"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_Process_13_caixa_email" name="Sincronização e vínculo de e-mail">
+    <bpmndi:BPMNPlane id="Plane_Process_13_caixa_email" bpmnElement="Process_13_caixa_email">
+      <bpmndi:BPMNShape id="Lane_0_di" bpmnElement="Lane_0" isHorizontal="true">
+        <dc:Bounds x="12" y="22" width="1582" height="138"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1" isHorizontal="true">
+        <dc:Bounds x="12" y="160" width="1582" height="138"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Lane_2_di" bpmnElement="Lane_2" isHorizontal="true">
+        <dc:Bounds x="12" y="298" width="1582" height="138"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_a" bpmnElement="Node_a">
+        <dc:Bounds x="138" y="212" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="89" y="251" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_b" bpmnElement="Node_b">
+        <dc:Bounds x="274" y="193" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_c" bpmnElement="Node_c">
+        <dc:Bounds x="467" y="193" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_d" bpmnElement="Node_d" isMarkerVisible="true">
+        <dc:Bounds x="713" y="208" width="42" height="42"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="668" y="255" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_e" bpmnElement="Node_e">
+        <dc:Bounds x="853" y="193" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_f" bpmnElement="Node_f">
+        <dc:Bounds x="853" y="331" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_g" bpmnElement="Node_g" isMarkerVisible="true">
+        <dc:Bounds x="1099" y="208" width="42" height="42"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_h" bpmnElement="Node_h">
+        <dc:Bounds x="1239" y="55" width="148" height="72"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_i" bpmnElement="Node_i">
+        <dc:Bounds x="1489" y="74" width="34" height="34"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1440" y="113" width="132" height="30"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_0" bpmnElement="Flow_0">
+        <di:waypoint x="172" y="229"/>
+        <di:waypoint x="274" y="229"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_1" bpmnElement="Flow_1">
+        <di:waypoint x="422" y="229"/>
+        <di:waypoint x="467" y="229"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_2" bpmnElement="Flow_2">
+        <di:waypoint x="615" y="229"/>
+        <di:waypoint x="713" y="229"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_3" bpmnElement="Flow_3">
+        <di:waypoint x="755" y="229"/>
+        <di:waypoint x="853" y="229"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="754" y="208" width="100" height="16"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_4" bpmnElement="Flow_4">
+        <di:waypoint x="755" y="229"/>
+        <di:waypoint x="810" y="229"/>
+        <di:waypoint x="810" y="367"/>
+        <di:waypoint x="853" y="367"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="782" y="290" width="100" height="16"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_5" bpmnElement="Flow_5">
+        <di:waypoint x="1001" y="229"/>
+        <di:waypoint x="1099" y="229"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_6" bpmnElement="Flow_6">
+        <di:waypoint x="1001" y="367"/>
+        <di:waypoint x="1050" y="367"/>
+        <di:waypoint x="1050" y="229"/>
+        <di:waypoint x="1099" y="229"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_7" bpmnElement="Flow_7">
+        <di:waypoint x="1141" y="229"/>
+        <di:waypoint x="1190" y="229"/>
+        <di:waypoint x="1190" y="91"/>
+        <di:waypoint x="1239" y="91"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_8" bpmnElement="Flow_8">
+        <di:waypoint x="1387" y="91"/>
+        <di:waypoint x="1489" y="91"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
