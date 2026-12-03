@@ -1680,3 +1680,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Teste de sensibilidade: gravar opposition=false e cortar uma etapa no payload; o teste falhou nos dois casos (desktop e celular). Código restaurado.
 - Limitações: segue sem cobertura gravação de voz, salvar mensagem do chat, pareamento do WhatsApp, troca de empresa e exclusão de resposta salva.
 - Próxima ação: cobrir salvar mensagem do chat e exclusão de resposta salva; depois carregar JS por tela.
+
+## 2026-12-03 — tests/smoke/screens.py: exclusão de resposta salva e salvar mensagem do chat
+- Decisão: a simulação aceita DELETE /api/quick-replies/1. Novos cenários em desktop e celular: excluir (recusar a confirmação não envia nada; aceitar envia um DELETE com Idempotency-Key) e salvar a mensagem do chat (sem texto não abre o diálogo; com texto pede o nome, grava nome e texto em POST /api/quick-replies, fecha o diálogo e abre a biblioteca).
+- Arquivos: tests/smoke/screens.py.
+- Verificações: 1 execução local e 3 no contêiner com 0 falhas. Teste de sensibilidade: chave de idempotência vazia na exclusão e payload do rascunho sem o texto; o teste falhou nos dois casos em desktop e celular. Código restaurado.
+- Limitações: segue sem cobertura gravação de voz, pareamento do WhatsApp e troca de empresa. A exclusão cobre o modo arquivado da prévia PostgreSQL, não o modo legado (sem chave de idempotência).
+- Próxima ação: carregar JS por tela (import dinâmico) e medir o LCP móvel; a rede de testes agora cobre os fluxos de escrita da conversa.

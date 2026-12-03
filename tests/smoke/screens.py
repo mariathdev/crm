@@ -56,6 +56,7 @@ WRITES = {
     ('POST', '/api/leads/3/scheduled'): {'ok': True},
     ('POST', '/api/quick-replies'): {'ok': True},
     ('POST', '/api/flows'): {'ok': True},
+    ('DELETE', '/api/quick-replies/1'): {'ok': True},
     ('PUT', '/api/pipelines/default/stages'): {'ok': True},
     ('PATCH', '/api/leads/3'): {'optedOut': True},
 }
@@ -244,6 +245,34 @@ try:
             page.wait_for_timeout(200)
             if page.is_visible('#quick-dialog[open]'):
                 page.keyboard.press('Escape')
+            # Excluir mensagem salva: recusar a confirmação não apaga; aceitar envia um DELETE idempotente
+            page.evaluate("document.querySelector('#quick-menu').click()")
+            page.wait_for_selector('#quick-list .saved-row')
+            page.once('dialog', lambda d: d.dismiss())
+            page.get_by_role('button', name='Excluir Modelo sintético 01').click()
+            page.wait_for_timeout(300)
+            check(not [w for w in writes if w['method'] == 'DELETE'], f'{label} salvas: recusar a confirmação não exclui')
+            page.once('dialog', lambda d: d.accept())
+            page.get_by_role('button', name='Excluir Modelo sintético 01').click()
+            page.wait_for_timeout(500)
+            deleted = [w for w in writes if w['method'] == 'DELETE']
+            check(len(deleted) == 1 and deleted[0]['path'] == '/api/quick-replies/1' and deleted[0]['key'], f'{label} salvas: exclui com chave de idempotência ({deleted})')
+            page.keyboard.press('Escape')
+            # Salvar a mensagem do chat: pede um nome, grava o texto e abre a biblioteca
+            page.fill('#reply', '')
+            page.click('#save-composer')
+            check(not page.is_visible('#save-draft-dialog[open]'), f'{label} rascunho: sem texto não abre o diálogo')
+            page.fill('#reply', 'Texto para reutilizar')
+            page.click('#save-composer')
+            check(page.is_visible('#save-draft-dialog[open]'), f'{label} rascunho: o diálogo de nome abre')
+            before_saved = len([w for w in writes if w['path'] == '/api/quick-replies'])
+            page.fill('#save-draft-name', 'Rascunho do chat')
+            page.click('#save-draft-form [type=submit]')
+            page.wait_for_timeout(600)
+            saved_draft = [w for w in writes if w['path'] == '/api/quick-replies'][before_saved:]
+            check(len(saved_draft) == 1 and 'Rascunho do chat' in saved_draft[0]['body'] and 'Texto para reutilizar' in saved_draft[0]['body'], f'{label} rascunho: grava nome e texto ({saved_draft})')
+            check(not page.is_visible('#save-draft-dialog[open]') and page.is_visible('#quick-dialog[open]'), f'{label} rascunho: fecha o diálogo e abre a biblioteca')
+            page.keyboard.press('Escape')
             # Agendamento: usa o texto da resposta e envia a data escolhida
             page.fill('#reply', 'Mensagem agendada')
             page.evaluate("document.querySelector('#open-schedules').click()")
