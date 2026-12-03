@@ -312,8 +312,9 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
     // A prova encadeia importação, corte, dump, restauro e novas consultas no mesmo banco descartável.
+    // Medições de 2026-12-03: 186 a 198 s em condições normais e até 215 s com o Docker sob carga; o limite precisa de folga.
     skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.',
-    timeout: process.env.CRM_TEST_RUNTIME_RESTORE === '1' ? 340_000 : 210_000
+    timeout: process.env.CRM_TEST_RUNTIME_RESTORE === '1' ? 340_000 : 330_000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();

@@ -56,6 +56,17 @@ AI_PROVIDER_ARCHIVE_RESTORE_READY = "PostgreSQL: configurações de provedores d
 AI_ACTION_RUN_ARCHIVE_RESTORE_READY = "PostgreSQL: execuções de ações de IA prontas para exportação."
 
 
+def marker_is_readable(marker, lowered_dump):
+    """Procura o marcador em texto legível ou em hexadecimal.
+
+    Marcadores só com dígitos e curtos (como 520322) aparecem por acaso dentro de bytes cifrados em hexadecimal;
+    nesses casos exige-se um vizinho que não seja dígito hexadecimal, o que só ocorre em texto legível.
+    """
+    if marker.isdigit() and len(marker) < 10:
+        return re.search(rb"(?<![0-9a-f])" + marker + rb"(?![0-9a-f])", lowered_dump) is not None
+    return marker.lower() in lowered_dump or marker.hex().encode("ascii") in lowered_dump
+
+
 def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=False, task_archive_only=False,
            calendar_archive_only=False, meeting_archive_only=False, company_archive_only=False, workflow_archive_only=False,
            whatsapp_catalog_only=False, selective_restore_only=False, webauthn_browser_only=False, transport_only=False,
@@ -1714,7 +1725,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         counts = (("email_messages", 19), ("email_cursors", 11), ("email_mailboxes", 5), ("oauth_grants", 1), ("contacts", 2))
         if (any(dump.count(f"INSERT INTO crm.{table} ".encode()) != count for table, count in counts)
                 or dump.count(b"'mensagens-email'") != 19 or dump.count(b"'cursores-email'") != 11 or dump.count(b"'concessoes-oauth'") != 1
-                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
+                or any(marker_is_readable(marker, lower_dump) for marker in markers)):
             raise RuntimeError("A cópia das coordenadas remotas diverge dos arquivos ou contém dados privados legíveis.")
         run(*psql, "-d", "crm_email_remote_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada preservou 19 mensagens de e-mail, 11 cursores, cinco caixas, dois contatos e uma concessão.")
@@ -1731,9 +1742,12 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
         markers = (b"MIG57_COPIA_PRIVADA", b"MIG47_PRIVADO", b"1759507313", b"520322", b"mig57-secondary@example.test")
         lower_dump = dump.lower()
         counts = (("email_messages", 28), ("email_cursors", 6), ("email_mailboxes", 4), ("email_attachments", 3))
-        if (any(dump.count(f"INSERT INTO crm.{table} ".encode()) != count for table, count in counts)
-                or any(marker.lower() in lower_dump or marker.hex().encode("ascii") in lower_dump for marker in markers)):
-            raise RuntimeError("A cópia do histórico de envio diverge dos arquivos ou contém dados privados legíveis.")
+        found = {table: dump.count(f"INSERT INTO crm.{table} ".encode()) for table, _ in counts}
+        readable = [marker.decode("ascii") for marker in markers if marker_is_readable(marker, lower_dump)]
+        if any(found[table] != count for table, count in counts) or readable:
+            divergent = {table: (found[table], count) for table, count in counts if found[table] != count}
+            raise RuntimeError("A cópia do histórico de envio diverge dos arquivos ou contém dados privados legíveis. "
+                               f"Contagens divergentes (obtido, esperado): {divergent}; marcadores legíveis: {len(readable)}.")
         run(*psql, "-d", "crm_email_delivery_restore_fixture", "--single-transaction", "-f", "-", input=dump, stdout=subprocess.PIPE)
         print("PostgreSQL: cópia cifrada preservou 28 mensagens de e-mail, seis cursores, quatro caixas e três anexos.")
         run(*psql, "-d", "crm_email_delivery_restore_fixture", "-c", "NOTIFY crm_test_email_delivery_restore_complete")
