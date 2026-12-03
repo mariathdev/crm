@@ -1745,3 +1745,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: postgres-product.py --brand-only passa a 1440/390/640/320 px na prévia PG 4211; screens.py 0 falhas (2 execuções); assets-delivery 9/9.
 - Limitações: o trecho de papéis (crm-permission-denied por papel) exige Compose descartável e não foi executado; ui.py/integration.py não rodados.
 - Próxima ação: subir Compose descartável e rodar postgres-product.py completo e ui.py; depois reduzir JS inicial (operations.js).
+
+## 2026-12-03 — Compose descartável e papéis (postgres-product.py completo)
+- Decisões e motivo: prévia descartável na porta 4212 (CRM_PREVIEW_PORT=4212 node ops/local-postgres.mjs up), derrubada ao final; a 4211 não foi tocada. O smoke ganhou open_nav() para acionar itens do menu na gaveta móvel (#nav-inbox/#nav-tasks/#nav-calendar/#nav-resources).
+- Arquivos: tests/smoke/postgres-product.py.
+- Verificações: --provision-synthetic-roles --simulate-operations --simulate-connection-loss --send-synthetic-attachment passou inteiro: três papéis com crm-permission-denied correto (desktop e 390 px), isolamento por empresa, biblioteca, tarefas/alertas/reunião, offline com repetição idempotente, anexo. Nenhuma mudança de código de produto.
+- Limitações: ui.py e integration.py ainda não rodados; escritas na prévia 4211 seguem 409.
+- Próxima ação: rodar ui.py/integration.py em servidor isolado; depois reduzir JS inicial (operations.js).

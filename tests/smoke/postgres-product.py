@@ -132,6 +132,14 @@ def check_access_brand(page, origin):
     page.close()
 
 
+def open_nav(page, selector):
+    """Aciona um item do menu; no celular o menu é uma gaveta que precisa ser aberta antes."""
+    toggle = page.locator("#nav-toggle")
+    if toggle.is_visible() and toggle.get_attribute("aria-expanded") != "true":
+        toggle.click()
+    page.locator(selector).press("Enter")
+
+
 def check_compact_reflow(page):
     skip = page.locator(".skip-link")
     skip.focus()
@@ -161,6 +169,8 @@ def check_compact_reflow(page):
 
 def message_library(page, expected, writable):
     if writable:
+        if page.viewport_size["width"] <= 960:
+            page.locator("#nav-toggle").click()
         page.locator("#nav-resources").press("Enter")
     else:
         page.locator("#quick-menu").press("Enter")
@@ -213,7 +223,7 @@ def workflow_preview(page, title, expected_text):
 def open_demo_conversation(page, context, origin):
     lead = next(lead for lead in api(context, origin, "/board")["leads"] if lead["channel"] == "demo")
     path = f"/leads/{lead['id']}"
-    page.locator("#nav-inbox").press("Enter")
+    open_nav(page, "#nav-inbox")
     page.locator("#channel-filter").select_option("demo")
     page.locator(f'#chat-list button[data-lead-id="{lead["id"]}"]').press("Enter")
     expect(page.locator("#lead-name")).to_have_text(lead["name"])
@@ -538,7 +548,7 @@ def task_and_appointment(owner, attendant, origin):
         page.wait_for_timeout(250)
     else:
         raise AssertionError("Alerta de atraso da tarefa delegada não encontrado.")
-    page.locator("#nav-tasks").press("Enter")
+    open_nav(page, "#nav-tasks")
     page.get_by_role("combobox", name="Status das tarefas").select_option("overdue")
     row = page.locator(".ops-task-row").filter(has_text=title)
     expect(row).to_have_attribute("data-overdue", "true")
@@ -548,7 +558,7 @@ def task_and_appointment(owner, attendant, origin):
     page.keyboard.press("Escape")
 
     management = open_page(owner, origin)
-    management.locator("#nav-tasks").press("Enter")
+    open_nav(management, "#nav-tasks")
     management.get_by_role("button", name=title, exact=True).press("Enter")
     editor = management.locator(".ops-task-dialog")
     new_due = (datetime.now().astimezone() + timedelta(days=2)).replace(second=0, microsecond=0)
@@ -560,7 +570,7 @@ def task_and_appointment(owner, attendant, origin):
     assert rescheduled["leadId"] == lead["id"] and rescheduled["assigneeId"] == attendant_user["id"]
 
     page.reload(wait_until="load")
-    page.locator("#nav-tasks").press("Enter")
+    open_nav(page, "#nav-tasks")
     page.get_by_role("combobox", name="Status das tarefas").select_option("open")
     row.get_by_role("checkbox", name="Concluir tarefa " + title).press("Space")
     page.get_by_role("combobox", name="Status das tarefas").select_option("done")
@@ -568,7 +578,7 @@ def task_and_appointment(owner, attendant, origin):
     assert api(owner, origin, task_path)["task"]["status"] == "done"
 
     calendar = api(owner, origin, "/calendars", "POST", {"name": "Agenda sintética " + suffix}, status=201)["calendar"]
-    management.locator("#nav-calendar").press("Enter")
+    open_nav(management, "#nav-calendar")
     management.get_by_role("combobox", name="Selecionar agenda").select_option(calendar["id"])
     management.get_by_role("button", name="Nova reunião", exact=True).press("Enter")
     event = management.locator(".ops-event-dialog")
