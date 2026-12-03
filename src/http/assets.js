@@ -89,7 +89,9 @@ export const assets = {
 // Pacotes: um único arquivo no lugar de várias folhas, na mesma ordem do HTML original, para preservar a cascata.
 // Cada folha continua disponível na sua própria URL.
 export const bundles = {
-  'app.css': ['style.css', 'automations.css', 'agents.css', 'accounts.css', 'dashboard.css', 'workflows.css', 'team.css', 'access.css', 'pipelines.css', 'email.css', 'operations.css', 'meeting-capture.css', 'ads-conversions.css', 'integration-connect.css', 'calendar-ai-actions.css', 'brand-system.css']
+  // Só o que a primeira tela precisa. As folhas das telas grandes (dashboard, e-mail, agentes, workflows, anúncios e
+  // integrações) ficam fora e chegam com o módulo de cada tela (web/lazy.js), antes de brand-system.css.
+  'app.css': ['style.css', 'automations.css', 'accounts.css', 'team.css', 'access.css', 'pipelines.css', 'operations.css', 'meeting-capture.css', 'calendar-ai-actions.css']
 };
 
 // Entrega: compressão negociada, validação por ETag e política de cache por tipo de arquivo.

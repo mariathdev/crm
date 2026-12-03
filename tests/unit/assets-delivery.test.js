@@ -64,7 +64,7 @@ test('arquivos autenticados sempre revalidam e só a marca pública fica em cach
   assert.equal((await fetchAsset('/brand/crm-logo.svg', {}, { shared: true })).headers['Cache-Control'], 'public, max-age=86400, must-revalidate');
 });
 
-test('o pacote de CSS é a concatenação, na mesma ordem, das folhas que o HTML carregava antes', async () => {
+test('o pacote de CSS é a concatenação, na mesma ordem, das folhas da primeira tela', async () => {
   const { bundles } = await import('../../src/http/assets.js');
   const expected = Buffer.concat(bundles['app.css'].map(name => Buffer.concat([readFileSync(new URL('../../web/' + name, import.meta.url)), Buffer.from('\n')])));
   const bundle = await fetchAsset('/app.css');
@@ -75,10 +75,24 @@ test('o pacote de CSS é a concatenação, na mesma ordem, das folhas que o HTML
   for (const name of bundles['app.css']) assert.ok(assets['/' + name], name + ' continua com URL própria');
 });
 
-test('o HTML do app carrega o pacote e nenhuma folha que não esteja nele', () => {
+test('o HTML do app carrega o pacote e a marca, e as folhas das telas grandes chegam com o módulo', async () => {
   const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
-  const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(match => match[1]);
-  assert.deepEqual(links, ['/app.css']);
+  const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"[^>]*>/g)].map(match => match[1]);
+  assert.deepEqual(links, ['/app.css', '/brand-system.css']);
+  // A marca precisa ser a última da cascata: as folhas carregadas depois entram antes dela.
+  assert.match(html, /<link rel="stylesheet" href="\/brand-system.css" id="brand-css">/);
+  const { bundles } = await import('../../src/http/assets.js');
+  const lazy = readFileSync(new URL('../../web/lazy.js', import.meta.url), 'utf8');
+  const sheets = [...lazy.slice(lazy.indexOf('const sheets')).matchAll(/'(\/[\w-]+\.css)'/g)].map(match => match[1]);
+  assert.equal(sheets.length, 6);
+  for (const sheet of sheets) {
+    assert.ok(assets[sheet], sheet + ' tem URL');
+    assert.ok(!bundles['app.css'].includes(sheet.slice(1)), sheet + ' não pode estar no pacote inicial e no módulo');
+  }
+  // Nenhuma folha do app se perde: pacote + marca + folhas sob demanda cobrem o conjunto original.
+  const original = ['style', 'automations', 'agents', 'accounts', 'dashboard', 'workflows', 'team', 'access', 'pipelines', 'email', 'operations', 'meeting-capture', 'ads-conversions', 'integration-connect', 'calendar-ai-actions', 'brand-system'];
+  const covered = new Set([...bundles['app.css'], ...sheets.map(sheet => sheet.slice(1)), 'brand-system.css'].map(name => name.replace(/\.css$/, '')));
+  assert.deepEqual([...covered].sort(), [...original].sort());
 });
 
 test('o manifesto PWA aponta só para ícones servidos e as páginas o declaram', async () => {

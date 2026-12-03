@@ -9,6 +9,13 @@ const modules = {
   '/ads-conversions.js': ['openAdsConversionsCenter'],
   '/integration-connect.js': ['openIntegrationConnectCenter'],
 };
+// Folha de estilos de cada tela, baixada junto com o módulo. Entra antes de brand-system.css, que continua sendo a
+// última da cascata, como no pacote original.
+const sheets = {
+  '/dashboard.js': '/dashboard.css', '/email.js': '/email.css', '/agents.js': '/agents.css',
+  '/workflows.js': '/workflows.css', '/ads-conversions.js': '/ads-conversions.css',
+  '/integration-connect.js': '/integration-connect.css',
+};
 // Itens do menu que antecipam o download ao receber o ponteiro ou o foco.
 const warmUp = {
   'nav-dashboard': '/dashboard.js', 'nav-email': '/email.js', 'nav-ai': '/agents.js',
@@ -18,9 +25,25 @@ const warmUp = {
 const requests = new Map();
 const loaded = new Set();
 
+function loadSheet(href) {
+  return new Promise(resolve => {
+    if (document.querySelector(`link[rel=stylesheet][href="${href}"]`)) return resolve();
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    // Sem folha a tela ainda funciona, só sem acabamento: nunca bloqueia a abertura.
+    link.onload = link.onerror = () => resolve();
+    const brand = document.getElementById('brand-css');
+    if (brand) brand.before(link);
+    else document.head.append(link);
+  });
+}
+
 function load(url) {
   if (!requests.has(url)) {
-    requests.set(url, import(url).then(() => { loaded.add(url); }, error => { requests.delete(url); throw error; }));
+    const parts = [import(url)];
+    if (sheets[url]) parts.push(loadSheet(sheets[url]));
+    requests.set(url, Promise.all(parts).then(() => { loaded.add(url); }, error => { requests.delete(url); throw error; }));
   }
   return requests.get(url);
 }
