@@ -62,7 +62,10 @@ function mapControls() {
 
 function applyNode(node) {
   const permitted = allowed(node), disable = node.dataset.permissionMode === 'disable';
-  node.classList.toggle('crm-permission-denied', !permitted && !disable);
+  // Antes de conhecer as permissões o controle fica invisível, mas ocupa o mesmo espaço: ocultá-lo de vez
+  // (display:none) e depois mostrá-lo faria o menu e o conteúdo abaixo saltarem de posição.
+  node.classList.toggle('crm-permission-pending', !ready && !disable);
+  node.classList.toggle('crm-permission-denied', ready && !permitted && !disable);
   if (!permitted && disable) {
     if (node.dataset.accessReadonly !== 'true') node.dataset.accessReadonly = 'true';
     if (node.getAttribute('aria-disabled') !== 'true') node.setAttribute('aria-disabled', 'true');

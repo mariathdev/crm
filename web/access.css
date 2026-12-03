@@ -1,5 +1,6 @@
 /* Navigation affordances supplement the permission checks on every API. */
 .crm-permission-denied { display: none !important; }
+.crm-permission-pending { visibility: hidden !important; }
 [data-access-readonly="true"] { cursor: not-allowed; }
 [data-access-readonly="true"]:is(input, textarea, select) { opacity: .68; }
 html:not([data-access-ready="true"]) .workspace,

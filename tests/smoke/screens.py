@@ -123,8 +123,12 @@ try:
                     loaded.add(url.path)
                 return request_route.continue_()
             page.route('**/*', route)
+            # Salto de layout na carga: deve ficar abaixo do limite "bom" do navegador (0,1) com folga
+            page.add_init_script("window.__cls=0;new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput)window.__cls+=e.value}).observe({type:'layout-shift',buffered:true});")
             page.goto(base + '/', wait_until='networkidle')
             page.wait_for_timeout(500)
+            cls = page.evaluate('window.__cls')
+            check(cls < 0.01, f'{label}: salto de layout na carga abaixo de 0,01 ({cls:.4f})')
             boot_modules[label] = sorted(loaded)
             boot_api[label] = sorted(set(api_calls))
             # Sem salto de layout: a barra do funil vem no HTML, então o resumo fica no mesmo lugar antes e depois do JS
