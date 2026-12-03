@@ -1766,3 +1766,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Arquivos: nenhum alterado (web/index.html e web/session.js restaurados). Prévia 4211 reiniciada.
 - Conclusão: o LCP simulado de 3,3 s é o tempo até a sessão ficar pronta sob 1,6 Mbps, com a trava data-access-ready intencional; o que sobra de ganho exige reduzir bytes do pacote inicial como um todo (fontes 63 KB, CSS 34 KB, scripts ~150 KB), com retorno pequeno. Sugiro encerrar esta frente de LCP.
 - Próxima ação: revisões independentes pendentes (contrato /api/auth/connected, auth/serviços/fluxos/cache) e reportar enterNode/audio_id em src/crm/automation.js.
+
+## 2026-12-03 — Achado enterNode/audio_id (src/crm/automation.js)
+- Causa: o node:sqlite do Node 24.16 (produção) recusa `undefined` como parâmetro ("Provided value cannot be bound to SQLite parameter"), confirmado no contêiner da prévia; o do Node 26 (local) converte em NULL e escondia o defeito. O grafo de automação vem de JSON configurável (auto_configs.config), então um nó sem audio_id derrubaria o tratamento da mensagem recebida (handleAutomation -> enterNode). O mesmo padrão existia em enqueueFlow (step.audio_id) e na chamada da IA (mediaId).
+- Mudança: `?? null` nesses três pontos. Teste novo tests/unit/automation-audio.test.js (3 casos, vermelho antes, verde depois; usa a fila simulada para afirmar que nenhum argumento ligado é undefined, o que vale em qualquer versão do Node).
+- Verificações: automation-audio 3/3; `node --test` completo: 660 passam, 20 falham em tests/db/legacy-* (RangeError com IDs de 64 bits no node:sqlite do Node 26); as mesmas 20 falham sem esta mudança (conferido com stash).
+- Limitações: as 20 falhas locais são pré-existentes e só reproduzem no Node 26; rodar tests/db no contêiner Node 24 para confirmar. Sem revisão independente (mudança de fila é pequena, mas AGENTS.md pede revisão para fila).
+- Próxima ação: revisão independente desta correção e do contrato /api/auth/connected; rodar tests/db no Node 24.

@@ -19,7 +19,7 @@ export function createAutomation({ readConfig, readSession, updateSchedule, stop
       ? [node.body, '', ...node.options.map((option, index) => (index + 1) + '. ' + option.label),
         '', 'Responda com o número da opção.'].join('\n')
       : node.body;
-    const { lastInsertRowid } = enqueue.run(id, now, body, node.audio_id, account, 'graph');
+    const { lastInsertRowid } = enqueue.run(id, now, body, node.audio_id ?? null, account, 'graph');
     db.prepare(`
       INSERT INTO auto_sessions VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(lead_id) DO UPDATE SET account=excluded.account, graph=excluded.graph,
@@ -60,7 +60,7 @@ export function createAutomation({ readConfig, readSession, updateSchedule, stop
     }
     if (config.ai?.enabled && !(first && config.welcomeEnabled && config.welcome)) {
       if (mediaUnavailable) { setHandoff.run(1, lead.id); cancelAutomation(lead.id); return; }
-      enqueue.run(lead.id, new Date().toISOString(), body, mediaId, account, 'ai');
+      enqueue.run(lead.id, new Date().toISOString(), body, mediaId ?? null, account, 'ai');
     }
   }
 
@@ -70,7 +70,7 @@ export function createAutomation({ readConfig, readSession, updateSchedule, stop
       INSERT INTO scheduled_messages (lead_id, due_at, body, audio_id, account, status, run_id, step_no, delay_seconds, campaign_id, channel_id, sender_user_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    steps.forEach((step, index) => add.run(leadId, now, step.body, step.audio_id, account,
+    steps.forEach((step, index) => add.run(leadId, now, step.body, step.audio_id ?? null, account,
       index ? 'waiting' : 'pending', runId, index + 1, step.delay, campaignId, channelId, userId));
     return runId;
   }
