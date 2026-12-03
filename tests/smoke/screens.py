@@ -21,6 +21,8 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = json.loads((ROOT / 'tests/fixtures/screens-api.json').read_text(encoding='utf-8'))
 # Respostas que a prévia PostgreSQL recusa por ser um ensaio de escrita; aqui entram vazias e válidas.
+FIXTURE.setdefault('/api/flows', [])
+FIXTURE.setdefault('/api/leads/3/scheduled', [])
 FIXTURE.setdefault('/api/ai/agents', {'agents': []})
 FIXTURE.setdefault('/api/ai/providers', {'providers': []})
 FIXTURE.setdefault('/api/ai/actions', {'actions': []})
@@ -48,6 +50,13 @@ DIALOGS = [
     ('nav-resources', '#quick-dialog', 'Mensagens salvas'),
     ('open-help', '#help-dialog', 'Pronto para sua próxima conexão'),
 ]
+# Escritas aceitas pela simulação: (método, caminho) -> corpo da resposta. Cada chamada fica em `writes` para conferência.
+WRITES = {
+    ('POST', '/api/leads/3'): {'ok': True},
+    ('POST', '/api/leads/3/scheduled'): {'ok': True},
+    ('POST', '/api/quick-replies'): {'ok': True},
+    ('POST', '/api/flows'): {'ok': True},
+}
 VIEWPORTS = {'desktop': {'width': 1440, 'height': 900}, 'celular': {'width': 390, 'height': 844}}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--chromium', default=shutil.which('chromium'))
@@ -79,7 +88,7 @@ try:
         for label, viewport in VIEWPORTS.items():
             context = browser.new_context(viewport=viewport, service_workers='block', is_mobile=label == 'celular', has_touch=label == 'celular')
             page = context.new_page()
-            problems, loaded, unmocked = [], set(), []
+            problems, loaded, unmocked, writes = [], set(), [], []
             page.on('console', lambda m: problems.append(m.text) if m.type == 'error' else None)
             page.on('pageerror', lambda e: problems.append(str(e)))
 
@@ -94,6 +103,9 @@ try:
                 if url.path.startswith('/api/'):
                     if request.method == 'GET' and url.path in FIXTURE:
                         return request_route.fulfill(status=200, content_type='application/json', body=json.dumps(FIXTURE[url.path]))
+                    if (request.method, url.path) in WRITES:
+                        writes.append({'path': url.path, 'body': request.post_data or '', 'key': request.headers.get('idempotency-key')})
+                        return request_route.fulfill(status=200, content_type='application/json', body=json.dumps(WRITES[(request.method, url.path)]))
                     unmocked.append(f'{request.method} {url.path}')
                     return request_route.fulfill(status=404, content_type='application/json', body='{"error":"Fora da simulação."}')
                 if url.path.endswith('.js'):
@@ -163,6 +175,63 @@ try:
             page.wait_for_timeout(200)
             check(not page.is_disabled('#send'), f'{label} conversa: envio habilitado com texto')
             page.fill('#reply', '')
+            # Anexo: escolher um arquivo mostra o rascunho e permite remover
+            page.select_option('#attachment-mode', 'document')
+            page.set_input_files('#chat-file', files=[{'name': 'proposta.txt', 'mimeType': 'text/plain', 'buffer': b'Proposta sintetica'}])
+            page.wait_for_timeout(300)
+            check(page.is_visible('#audio-draft') and 'proposta.txt' in page.inner_text('#attachment-preview'), f'{label} anexo: arquivo aparece no rascunho')
+            page.click('#attachment-preview button')
+            check(not page.is_visible('#audio-draft'), f'{label} anexo: remover esvazia o rascunho')
+            # Envio: grava um comando idempotente e limpa o campo
+            page.fill('#reply', 'Mensagem de teste')
+            page.click('#send')
+            page.wait_for_timeout(800)
+            sent = [w for w in writes if w['path'] == '/api/leads/3']
+            check(len(sent) == 1 and 'Mensagem de teste' in sent[0]['body'] and sent[0]['key'], f'{label} envio: uma chamada com o texto e chave de idempotência ({sent})')
+            check(page.input_value('#reply') == '', f'{label} envio: o campo é limpo depois da confirmação')
+            # Mensagens salvas (a prévia PostgreSQL responde no modo arquivado): lista, cópia para a resposta e criação
+            page.evaluate("document.querySelector('#quick-menu').click()")
+            page.wait_for_selector('#quick-list .saved-row')
+            check(page.locator('#quick-list .saved-row').count() >= 3, f'{label} salvas: lista as mensagens')
+            page.get_by_role('button', name='Copiar para a resposta').first.click()
+            page.wait_for_timeout(300)
+            check(not page.is_visible('#quick-dialog[open]'), f'{label} salvas: copiar fecha o diálogo')
+            check(page.input_value('#reply') == FIXTURE['/api/quick-replies']['replies'][0]['body'], f'{label} salvas: o texto vai para a resposta')
+            page.fill('#reply', '')
+            page.evaluate("document.querySelector('#quick-menu').click()")
+            page.wait_for_selector('#quick-list .saved-row')
+            page.fill('#quick-name', 'Boas-vindas de teste')
+            page.fill('#quick-text', 'Olá, tudo bem?')
+            page.click('#quick-form [type=submit]')
+            page.wait_for_timeout(500)
+            created = [w for w in writes if w['path'] == '/api/quick-replies']
+            check(len(created) == 1 and 'Boas-vindas de teste' in created[0]['body'], f'{label} salvas: cria a mensagem salva ({created})')
+            # Roteiros: abre a partir das mensagens salvas e cria um roteiro com dois passos
+            page.click('#open-flows')
+            page.wait_for_selector('#flow-dialog[open] #flow-steps > *')
+            check(page.locator('#flow-steps > *').count() == 2, f'{label} roteiros: começa com dois passos')
+            page.fill('#flow-name', 'Roteiro de teste')
+            for position, box in enumerate(page.locator('#flow-steps .flow-body').all()):
+                box.fill(f'Passo {position + 1}')
+            page.click('#flow-form [type=submit]')
+            page.wait_for_timeout(500)
+            flows = [w for w in writes if w['path'] == '/api/flows']
+            check(len(flows) == 1 and 'Roteiro de teste' in flows[0]['body'] and 'Passo 2' in flows[0]['body'], f'{label} roteiros: cria o roteiro ({flows})')
+            page.keyboard.press('Escape')
+            page.wait_for_timeout(200)
+            if page.is_visible('#quick-dialog[open]'):
+                page.keyboard.press('Escape')
+            # Agendamento: usa o texto da resposta e envia a data escolhida
+            page.fill('#reply', 'Mensagem agendada')
+            page.evaluate("document.querySelector('#open-schedules').click()")
+            page.wait_for_selector('#schedule-dialog[open]')
+            check(page.input_value('#schedule-text') == 'Mensagem agendada', f'{label} agendamento: leva o texto da resposta')
+            page.fill('#schedule-date', '2031-01-15T10:30')
+            page.click('#schedule-form [type=submit]')
+            page.wait_for_timeout(500)
+            scheduled = [w for w in writes if w['path'] == '/api/leads/3/scheduled']
+            check(len(scheduled) == 1 and 'Mensagem agendada' in scheduled[0]['body'] and 'dueAt' in scheduled[0]['body'], f'{label} agendamento: cria o agendamento ({scheduled})')
+            page.keyboard.press('Escape')
             check(not problems, f'{label}: sem erros de console ({problems[:3]})')
             check(not unmocked, f'{label}: só rotas simuladas e locais ({sorted(set(unmocked))[:5]})')
             if label == 'celular':

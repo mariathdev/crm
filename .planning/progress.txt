@@ -1640,3 +1640,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check de todos; nenhum import de './app.js'; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 36 módulos no início); assets-delivery 8/8.
 - Limitações: API simulada. Os handlers de diálogo ainda vivem em app.js; separá-los em funções bindX exigiria cobertura dos diálogos internos, fora do teste atual.
 - Próxima ação: carregar JS por tela (import dinâmico de app-flows, app-saved, app-attachments, app-schedules, app-lead-context) e medir LCP móvel; ou ampliar screens.py para envio/respostas salvas antes de dividir os handlers.
+
+## 2026-12-03 — tests/smoke/screens.py: envio, mensagens salvas, anexos, roteiros e agendamento
+- Decisão: a API simulada passa a aceitar escritas listadas em WRITES e registra cada chamada (caminho, corpo, Idempotency-Key). Fixtures novas: GET /api/flows e /api/leads/3/scheduled vazios. O cenário de conversa agora cobre, em desktop e celular: anexar e remover arquivo; envio (uma chamada com texto e chave de idempotência, campo limpo); mensagens salvas no modo arquivado da prévia PostgreSQL (copiar para a resposta e criar); roteiro com dois passos; agendamento com data.
+- Arquivos: tests/smoke/screens.py.
+- Verificações: screens.py local e em contêiner com 0 falhas. Teste de sensibilidade: troquei o cabeçalho Idempotency-Key e anulei o uso da resposta salva; o teste falhou nos dois casos (envio e salvas, em desktop e celular). Código restaurado.
+- Limitações: ainda sem gravação de voz, pareamento do WhatsApp, troca de empresa, diálogos internos do funil e exclusão de resposta salva.
+- Próxima ação: dividir os handlers de diálogo de app.js em funções bindX, uma por vez, com este teste como rede; ou carregar JS por tela.
