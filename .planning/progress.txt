@@ -1561,3 +1561,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Teste: tests/smoke/screens.py ganhou o cenário de conversa (filtro do ambiente de teste, abrir lead, nome visível, composição); fixtures com /api/leads/3, /metrics, /transcripts, /ads-conversions/deliveries. Verificado A/B: o cenário passa com o app.js anterior e com o novo. 0 falhas local e no contêiner; assets-delivery 8/8.
 - Ainda não coberto pelo teste: envio real, gravação de voz, agendamentos, respostas salvas, pareamento do WhatsApp (canal em modo arquivo na prévia).
 - Próximos cortes de app.js (agora por áreas): canal/WhatsApp (refreshChannel, openChannel, connectWhatsApp, pollChannel), respostas salvas, gravação de voz e rascunhos, agendamentos/fluxos, contexto do lead (renderLeadContext/Contact/Opposition) e funil/quadro.
+
+## 2026-12-03 — web/app.js, fatia 3: canal de WhatsApp
+- Decisão: refreshChannel, openChannel, connectWhatsApp e pollChannel saem para web/app-channel.js. Motivo: área coesa (conexão, QR, consulta periódica). O módulo importa refreshReplyChannels, renderNativeLabels e updateSend de app.js por ciclo (só são chamadas em execução, nunca na carga); por isso essas três agora são exportadas.
+- Arquivos: web/app.js, web/app-channel.js (novo), src/http/assets.js (rota /app-channel.js), .planning/progress.txt.
+- Verificações: node --check ok; screens.py local e em contêiner (12 telas, 6 diálogos, 0 falhas, 27 módulos no início); assets-delivery 8/8.
+- Limitações: o teste de telas usa API simulada e não cobre pareamento real do WhatsApp. O ciclo app.js <-> app-channel.js é temporário; some quando as funções de resposta saírem de app.js.
+- Próxima ação: fatia 4, respostas salvas e rascunhos (voz) fora de app.js; rodar screens.py a cada corte.
