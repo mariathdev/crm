@@ -1780,3 +1780,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Explicação das falhas locais: no Node 26 (SQLite 3.54.1) as 20 falhas de tests/db/legacy-* são RangeError de IDs de 64 bits. No Node 24.23 (SQLite 3.54.1) sobram 2: legacy-email (ALTER TABLE ... ADD COLUMN rowid recusado com "cannot add rowid alias", o fixture depende do SQLite 3.53) e postgres-runtime-selection (timeout de 10 s ao subir o servidor com montagem somente leitura). Ambas passam em 24.16/SQLite 3.53.
 - Limitações: os 65 testes pulados exigem o PostgreSQL do verificador Compose (variáveis de senha) e não rodaram; os testes locais no Node 26 não são referência para produção. O fixture de legacy-email vai quebrar quando a produção subir para SQLite 3.54: registrar antes de atualizar o Node.
 - Próxima ação: rodar os 65 pulados pelo perfil de teste do Compose (PostgreSQL); revisão independente da correção de audio_id e do contrato /api/auth/connected.
+
+## 2026-12-03 — Testes de tests/db pulados, executados no Compose PostgreSQL
+- Método: `python tests/smoke/postgres-context.py` (perfil test-postgres, PostgreSQL 18.7 em rede privada com armazenamento temporário, senhas geradas pelo próprio orquestrador, imagem de teste com Node 24.16). Executa em Compose os arquivos tests/db/postgres-* que são pulados sem CRM_TEST_PG_PASSWORD.
+- Resultado: EXIT=0. 59 execuções de `node --test` dentro do Compose somam 311 testes, 311 passam, 0 falham, 0 pulados (nenhuma falha ✖, nenhum Traceback). Projeto e rede removidos ao final (nenhum contêiner pg-context remanescente).
+- Cobertura: restauro cifrado, arquivos legados (e-mail, tarefas, alertas, agenda, empresa, OAuth, agentes e ações de IA, fluxos), cutover e isolamento entre duas empresas sintéticas.
+- Limitações: não rodei as variantes --*-only isoladas (já incluídas na execução completa); WebAuthn em navegador e transporte seguem os blocos do mesmo script. Sem mudança de código.
+- Próxima ação: revisão independente da correção de audio_id e do contrato /api/auth/connected; ajustar o fixture de legacy-email antes de subir a produção para SQLite 3.54.
