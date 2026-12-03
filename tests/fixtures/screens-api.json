@@ -2214,5 +2214,96 @@
   "flows": [],
   "nextAfter": null,
   "archiveOnly": true
+ },
+ "/api/leads/3": {
+  "lead": {
+   "handoff": false,
+   "draft": null,
+   "created_at": "2026-12-02T18:09:24.736Z",
+   "created_source": "postgres:demo",
+   "labels": [],
+   "id": 3,
+   "assigned_user_id": "owner",
+   "optedOut": false,
+   "channel": "demo",
+   "attribution": {
+    "firstTouch": null,
+    "lastTouch": null
+   },
+   "trackingHistoryReady": true,
+   "name": "Oficina do Horizonte",
+   "address": "contato-demo-3",
+   "email": null,
+   "assigned_user_name": "Administrador",
+   "pipeline_id": "default",
+   "stage": "novo",
+   "outcome": "open",
+   "canMoveWithinPipeline": true,
+   "handoffResumesRules": false,
+   "pipeline_pinned": false,
+   "pipeline_routing_state": "pending",
+   "routed_rule_id": null,
+   "lost_reason": null,
+   "value": null,
+   "pipeline_source": "demo",
+   "pipeline_channel_id": "demo",
+   "pipeline_email_account_id": null,
+   "contactOpposition": true,
+   "pipelineStages": [
+    [
+     "novo",
+     "Nova oportunidade"
+    ],
+    [
+     "qualificacao",
+     "Em qualificação"
+    ],
+    [
+     "proposta",
+     "Proposta"
+    ],
+    [
+     "ganho",
+     "Ganho"
+    ]
+   ],
+   "channels": [],
+   "nativeLabels": []
+  },
+  "messages": [
+   {
+    "id": 3,
+    "lead_id": 3,
+    "direction": "in",
+    "created_at": "2026-12-02T18:09:24.736Z",
+    "body": "Olá! Gostaria de saber mais sobre o atendimento comercial.",
+    "external_id": "63438558-ecc0-4af1-bf13-09717c4c9606",
+    "account": "demo",
+    "channel_id": "demo",
+    "channel_name": null
+   }
+  ],
+  "hasMore": false,
+  "schedules": []
+ },
+ "/api/transcripts": {
+  "transcripts": [],
+  "archiveOnly": true
+ },
+ "/api/leads/3/metrics": {
+  "leadId": 3,
+  "firstResponseSeconds": null,
+  "averageResponseSeconds": null,
+  "responseSamples": 0,
+  "firstResponseSamples": 0,
+  "handlingSeconds": null,
+  "handlingSamples": 0,
+  "coverage": "native_demo_chat"
+ },
+ "/api/ads-conversions/deliveries": {
+  "archiveOnly": true,
+  "dispatchPaused": true,
+  "deliveries": [],
+  "sales": []
  }
 }

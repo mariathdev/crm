@@ -148,6 +148,21 @@ try:
             page.click('#nav-inbox')
             page.wait_for_timeout(500)
             check(not page.is_visible('#workflows-workspace'), f'{label}: sair do estúdio volta à caixa de entrada')
+            # Conversa: filtro do ambiente de teste, abertura do lead, composição e envio habilitado
+            page.click('#nav-inbox' if label == 'desktop' else '#nav-toggle')
+            if label == 'celular':
+                page.click('#nav-inbox')
+            page.select_option('#channel-filter', 'demo')
+            page.wait_for_timeout(500)
+            check(page.locator('.card').count() >= 1, f'{label} conversa: cartões do ambiente de teste aparecem')
+            page.locator('.card').first.click()
+            page.wait_for_timeout(1000)
+            check(page.is_visible('#conversation'), f'{label} conversa: a conversa abre')
+            check(page.inner_text('#lead-name').strip() != '', f'{label} conversa: nome do contato visível')
+            page.fill('#reply', 'Mensagem de teste')
+            page.wait_for_timeout(200)
+            check(not page.is_disabled('#send'), f'{label} conversa: envio habilitado com texto')
+            page.fill('#reply', '')
             check(not problems, f'{label}: sem erros de console ({problems[:3]})')
             check(not unmocked, f'{label}: só rotas simuladas e locais ({sorted(set(unmocked))[:5]})')
             if label == 'celular':

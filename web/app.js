@@ -2,69 +2,71 @@ import { icon } from './icons.js';
 import { byId, api, permittedRead, report, make, option, labelKey, mediaPlayer, channelLabels, serializeDraft, stageRow, mediaLabels, maxAttachments, acceptedFiles, savedReplyMediaKind, captureVoice, fileBase64, blockedScheduleLabels, scheduleLabels, secondsLabel } from './app-support.js';
 import { downloadContact } from './contact-tools.js';
 import { setPipelineCatalog,getPipelineCatalog,pipelineStages,getDefaultPipelineId,loadPipelineCatalog,openPipelineCenter } from './pipelines.js';
+import { state } from './app-state.js';
+import { demo, conversation, channel, reply, stage, sendCommands, pipelineEditor, quickDialog, flowDialog, scheduleDialog, saveDraftDialog, oppositionDialog, draftPreviewUrls } from './app-dom.js';
 
-const demo = byId('demo');
-const conversation = byId('conversation');
-const channel = byId('channel');
-const reply = byId('reply');
-const stage = byId('lead-stage');
-let currentLead;
-let contactExport;
-let selectedId;
-let view = 'inbox';
-let selectedPipelineId='';
-let inboxPipelineFilter='all';
-let currentLeadStages=[];
-let inboxFilter = 'all';
-let channelState = 'offline';
-let channelArchiveOnly = false;
-let whatsappChannels = [];
-let defaultReplyChannel = '';
-let selectedReplyChannel = '';
-let replyChannelLead;
-let channelChoicesRequest = 0;
-let leadContextRequest = 0;
-let teamMembers = [];
-let leadMetrics;
-let currentAiState;
-let attributionView = 'first';
-let olderMessages = [];
-let oldestHasMore = false;
-let currentMessages = [];
-let sending = false;
-let boardData;
-let boardRequest = 0;
-let detailRequest = 0;
-let channelRequest = 0;
-let draggedLead;
-let selectedAttachments = [];
-let currentSchedules = [];
-let scheduledAttachment;
-const sendCommands = new Map();
-const pipelineEditor = byId('pipeline-editor');
-const quickDialog = byId('quick-dialog');
-let quickReplyRequest = 0;
-let quickReplyAudience = 0;
-let pendingQuickReply;
-let quickAttachmentRequest;
-const flowDialog = byId('flow-dialog');
-let flowTemplates = [];
-let changingNativeLabel = false;
-const scheduleDialog = byId('schedule-dialog');
-const saveDraftDialog = byId('save-draft-dialog');
-const oppositionDialog = byId('contact-opposition-dialog');
-let oppositionTarget;
-const draftPreviewUrls = [];
 
-let chatRecorder;
-let recorder;
-let recording;
-let recordedUrl;
-let recordingTimer;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 function cancelContactExport() {
-  contactExport?.abort();
-  contactExport = undefined;
+  state.contactExport?.abort();
+  state.contactExport = undefined;
 }
 for (const event of ['crm:permissions-changed','crm:permissions-invalidated','crm:archived-email-updated','crm:audience-changing']) {
   document.addEventListener(event, cancelContactExport);
@@ -116,45 +118,45 @@ async function changeStage(id, value) {
 
 async function refreshBoard() {
   if(!await permittedRead('leads.view','inbox.view'))return;
-  const request = ++boardRequest;
-  const data = await api('/board'+(selectedPipelineId?'?pipelineId='+encodeURIComponent(selectedPipelineId):''));
-  if(request!==boardRequest)return;
+  const request = ++state.boardRequest;
+  const data = await api('/board'+(state.selectedPipelineId?'?pipelineId='+encodeURIComponent(state.selectedPipelineId):''));
+  if(request!==state.boardRequest)return;
   if(data.pipelines)setPipelineCatalog(data,data.defaultPipelineId);
   else if(!getPipelineCatalog().length)setPipelineCatalog([{id:data.selectedPipelineId||data.pipelineId||'default',name:'Funil principal',isDefault:true,active:true,stages:data.stages||[]}]);
-  if(!selectedPipelineId||!getPipelineCatalog().some(item=>item.id===selectedPipelineId))selectedPipelineId=data.selectedPipelineId||data.pipelineId||getDefaultPipelineId();
-  if (request !== boardRequest || JSON.stringify(boardData) === JSON.stringify(data)) return;
-  boardData = data;
-  if(selectedId&&!data.leads.some(lead=>lead.id===selectedId)){closeChat();report(null,new Error("Esta conversa não está mais disponível para o seu acesso."));}
+  if(!state.selectedPipelineId||!getPipelineCatalog().some(item=>item.id===state.selectedPipelineId))state.selectedPipelineId=data.selectedPipelineId||data.pipelineId||getDefaultPipelineId();
+  if (request !== state.boardRequest || JSON.stringify(state.boardData) === JSON.stringify(data)) return;
+  state.boardData = data;
+  if(state.selectedId&&!data.leads.some(lead=>lead.id===state.selectedId)){closeChat();report(null,new Error("Esta conversa não está mais disponível para o seu acesso."));}
   renderBoard();
 }
 
 function initPipelineContext(){
- const bar=make('section',undefined,'pipeline-context');bar.id='pipeline-context';bar.setAttribute('aria-label','Selecionar funil comercial');const left=make('div',undefined,'pipeline-context-label'),symbol=make('span',undefined,'pipeline-context-symbol');symbol.append(icon('columns'));const label=make('label','Funil comercial'),select=make('select');select.id='pipeline-switch';select.setAttribute('aria-label','Funil comercial');select.onchange=async()=>{if(view==='inbox'){inboxPipelineFilter=select.value;if(select.value!=='all')selectedPipelineId=select.value;}else selectedPipelineId=select.value;try{await refreshBoard();renderBoard();}catch(error){report(null,error);}};label.append(select);left.append(symbol,label);const hint=make('p','Uma visão comercial para cada área. As conversas continuam reunidas na caixa de entrada.','pipeline-context-copy'),actions=make('div',undefined,'pipeline-context-actions');const manage=make('button','Gerenciar funis');manage.type='button';manage.id='manage-pipelines';manage.dataset.permission='pipeline.manage';manage.prepend(icon('columns'));manage.onclick=()=>openPipelineCenter();const routing=make('button','Regras de entrada');routing.type='button';routing.id='manage-pipeline-routing';routing.dataset.permission='pipeline.manage';routing.dataset.permissionAny='tracking.view tracking.manage';routing.prepend(icon('workflow'));routing.onclick=()=>openPipelineCenter('routing');actions.append(manage,routing);bar.append(left,hint,actions);document.querySelector('.workspace > .intro')?.after(bar);
+ const bar=make('section',undefined,'pipeline-context');bar.id='pipeline-context';bar.setAttribute('aria-label','Selecionar funil comercial');const left=make('div',undefined,'pipeline-context-label'),symbol=make('span',undefined,'pipeline-context-symbol');symbol.append(icon('columns'));const label=make('label','Funil comercial'),select=make('select');select.id='pipeline-switch';select.setAttribute('aria-label','Funil comercial');select.onchange=async()=>{if(state.view==='inbox'){state.inboxPipelineFilter=select.value;if(select.value!=='all')state.selectedPipelineId=select.value;}else state.selectedPipelineId=select.value;try{await refreshBoard();renderBoard();}catch(error){report(null,error);}};label.append(select);left.append(symbol,label);const hint=make('p','Uma visão comercial para cada área. As conversas continuam reunidas na caixa de entrada.','pipeline-context-copy'),actions=make('div',undefined,'pipeline-context-actions');const manage=make('button','Gerenciar funis');manage.type='button';manage.id='manage-pipelines';manage.dataset.permission='pipeline.manage';manage.prepend(icon('columns'));manage.onclick=()=>openPipelineCenter();const routing=make('button','Regras de entrada');routing.type='button';routing.id='manage-pipeline-routing';routing.dataset.permission='pipeline.manage';routing.dataset.permissionAny='tracking.view tracking.manage';routing.prepend(icon('workflow'));routing.onclick=()=>openPipelineCenter('routing');actions.append(manage,routing);bar.append(left,hint,actions);document.querySelector('.workspace > .intro')?.after(bar);
  const channelFilter=byId('channel-filter');if(!channelFilter.querySelector('option[value=all]'))channelFilter.prepend(option('all','Todas as origens'));if(!channelFilter.querySelector('option[value=email]'))channelFilter.append(option('email','E-mail'));
 }
 function renderPipelineContext(){
- const bar=byId('pipeline-context'),select=byId('pipeline-switch');if(!bar||!select)return;bar.hidden=view==='native';const pipelines=getPipelineCatalog();const selected=view==='inbox'?inboxPipelineFilter:selectedPipelineId;const marker=JSON.stringify([view,pipelines.map(item=>[item.id,item.name]),selected]);if(select.dataset.marker!==marker){select.dataset.marker=marker;select.replaceChildren(...(view==='inbox'?[option('all','Todos os funis')]:[]),...pipelines.map(item=>option(item.id,item.name)));select.value=selected||getDefaultPipelineId();}bar.querySelector('label').firstChild.textContent=view==='inbox'?'Organização comercial':'Funil comercial';
+ const bar=byId('pipeline-context'),select=byId('pipeline-switch');if(!bar||!select)return;bar.hidden=state.view==='native';const pipelines=getPipelineCatalog();const selected=state.view==='inbox'?state.inboxPipelineFilter:state.selectedPipelineId;const marker=JSON.stringify([state.view,pipelines.map(item=>[item.id,item.name]),selected]);if(select.dataset.marker!==marker){select.dataset.marker=marker;select.replaceChildren(...(state.view==='inbox'?[option('all','Todos os funis')]:[]),...pipelines.map(item=>option(item.id,item.name)));select.value=selected||getDefaultPipelineId();}bar.querySelector('label').firstChild.textContent=state.view==='inbox'?'Organização comercial':'Funil comercial';
 }
 
 function setView(nextView) {
   if (nextView !== 'inbox') stopChatRecording();
-  view = nextView;
-  const inboxVisible = view === 'inbox';
-  const title = inboxVisible ? 'Caixa de entrada' : view === 'native' ? 'Funil WhatsApp' : 'Pipeline comercial';
+  state.view = nextView;
+  const inboxVisible = state.view === 'inbox';
+  const title = inboxVisible ? 'Caixa de entrada' : state.view === 'native' ? 'Funil WhatsApp' : 'Pipeline comercial';
   byId('page-title').textContent = title;
   byId('section-name').textContent = title;
   byId('page-description').textContent = inboxVisible
     ? 'Todas as suas conversas. Uma experiência mais inteligente.'
-    : view === 'native' ? 'Cada coluna corresponde a uma etiqueta nativa. Um contato pode aparecer em várias colunas.'
+    : state.view === 'native' ? 'Cada coluna corresponde a uma etiqueta nativa. Um contato pode aparecer em várias colunas.'
       : 'Arraste os cartões ou altere a etapa dentro de uma conversa.';
   byId('overview').hidden = false;
   byId('inbox').hidden = !inboxVisible;
   byId('board').hidden = inboxVisible;
-  byId('edit-pipeline').hidden = view !== 'board';
-  byId('channel-filter').parentElement.hidden = view === 'native';
+  byId('edit-pipeline').hidden = state.view !== 'board';
+  byId('channel-filter').parentElement.hidden = state.view === 'native';
   byId('nav-inbox').setAttribute('aria-current', inboxVisible ? 'page' : 'false');
-  byId('nav-board').setAttribute('aria-current', view === 'board' ? 'page' : 'false');
-  byId('nav-native').setAttribute('aria-current', view === 'native' ? 'page' : 'false');
+  byId('nav-board').setAttribute('aria-current', state.view === 'board' ? 'page' : 'false');
+  byId('nav-native').setAttribute('aria-current', state.view === 'native' ? 'page' : 'false');
   renderPipelineContext();
   renderBoard();
 }
@@ -173,14 +175,14 @@ function replaceLeadCards(container, ...children) {
 }
 
 function renderBoard() {
-  if (!boardData) return;
+  if (!state.boardData) return;
   updateStageOptions();
   renderNativeLabels();
   renderPipelineContext();
-  const { leads } = boardData;
-  const stages=pipelineStages(selectedPipelineId,boardData.stages);
-  const activeChannel = view === 'native' ? 'whatsapp' : byId('channel-filter').value;
-  const activePipeline=view==='board'?selectedPipelineId:view==='inbox'?inboxPipelineFilter:'all';
+  const { leads } = state.boardData;
+  const stages=pipelineStages(state.selectedPipelineId,state.boardData.stages);
+  const activeChannel = state.view === 'native' ? 'whatsapp' : byId('channel-filter').value;
+  const activePipeline=state.view==='board'?state.selectedPipelineId:state.view==='inbox'?state.inboxPipelineFilter:'all';
   const defaultPipelineId = getDefaultPipelineId();
   const source = leads.filter(lead => (activeChannel==='all'||lead.channel===activeChannel)&&(!activePipeline||activePipeline==='all'||(lead.pipeline_id||defaultPipelineId)===activePipeline));
   byId('demo-button').hidden = activeChannel !== 'demo';
@@ -197,24 +199,24 @@ function renderBoard() {
   const query = byId('lead-search').value.trim().toLocaleLowerCase('pt-BR');
   const visible = source.filter(lead =>
     (!filter.value || lead.labels.some(label => labelKey(label) === filter.value))
-    && (view !== 'inbox' || inboxFilter === 'all' || (inboxFilter === 'human' ? lead.handoff : !lead.handoff))
+    && (state.view !== 'inbox' || state.inboxFilter === 'all' || (state.inboxFilter === 'human' ? lead.handoff : !lead.handoff))
     && [lead.name, lead.address, lead.last_message].some(value => value?.toLocaleLowerCase('pt-BR').includes(query))
   );
   byId('board-count').textContent = String(visible.length);
-  if (view === 'inbox') {
+  if (state.view === 'inbox') {
     const list = byId('chat-list');
     const cards = visible.map(lead => leadCard(lead, false));
     if (!visible.length) {
       const empty = make('div', undefined, 'list-empty');
-      const filtered = query || filter.value || inboxFilter !== 'all';
+      const filtered = query || filter.value || state.inboxFilter !== 'all';
       empty.append(icon(filtered ? 'search' : 'messages'), make('strong', filtered ? 'Nenhuma conversa encontrada' : 'Tudo pronto para o primeiro olá'), make('p', filtered ? 'Tente outro nome, etiqueta ou tipo de atendimento.' : activeChannel === 'demo' ? 'Crie uma conversa de teste e explore seu novo Inbox.' : 'Suas conversas aparecem aqui quando o WhatsApp estiver conectado.'));
       cards.push(empty);
     }
     replaceLeadCards(list, ...cards);
     return;
   }
-  if (draggedLead) return;
-  if (view === 'native') {
+  if (state.draggedLead) return;
+  if (state.view === 'native') {
     renderNativeBoard(visible);
     return;
   }
@@ -231,17 +233,17 @@ function renderBoard() {
     for (const lead of cards) column.append(leadCard(lead, lead.canMoveWithinPipeline !== false));
     if (id === null) return column;
     column.dataset.stage = id;
-    column.ondragover = event => { if (draggedLead) event.preventDefault(); };
+    column.ondragover = event => { if (state.draggedLead) event.preventDefault(); };
     column.ondrop = event => {
       event.preventDefault();
-      if (draggedLead) changeStage(draggedLead, id).catch(error => report(null, error));
+      if (state.draggedLead) changeStage(state.draggedLead, id).catch(error => report(null, error));
     };
     return column;
   }));
 }
 
 function renderNativeBoard(leads) {
-  const catalog = boardData.nativeLabels;
+  const catalog = state.boardData.nativeLabels;
   const board = byId('board');
   if (!catalog.length) {
     board.replaceChildren(make('p', 'Nenhuma etiqueta nativa recebida. Conecte o WhatsApp Business e aguarde a sincronização.', 'empty'));
@@ -260,15 +262,15 @@ function renderNativeBoard(leads) {
 }
 
 function renderNativeLabels() {
-  const lead = currentLead;
+  const lead = state.currentLead;
   const editor = byId('native-label-editor');
   editor.hidden = lead?.channel !== 'whatsapp';
   if (editor.hidden) return;
-  const catalog = (boardData?.nativeLabels ?? []).filter(item=>!(item.channelId||item.channel_id)||(item.channelId||item.channel_id)===selectedReplyChannel);
+  const catalog = (state.boardData?.nativeLabels ?? []).filter(item=>!(item.channelId||item.channel_id)||(item.channelId||item.channel_id)===state.selectedReplyChannel);
   const selected = new Set(lead.nativeLabels.map(label => label.id));
   byId('native-label-empty').textContent = catalog.length ? '' : 'Aguardando as etiquetas da sua conta.';
   const list = byId('native-label-options');
-  const disabled = !whatsappChannels.some(item=>item.id===selectedReplyChannel&&item.state==='online') || changingNativeLabel;
+  const disabled = !state.whatsappChannels.some(item=>item.id===state.selectedReplyChannel&&item.state==='online') || state.changingNativeLabel;
   const marker = JSON.stringify([lead.id, catalog, [...selected], disabled]);
   if (list.dataset.marker === marker) return;
   list.dataset.marker = marker;
@@ -279,16 +281,16 @@ function renderNativeLabels() {
     checkbox.checked = selected.has(label.id);
     checkbox.disabled = disabled;
     checkbox.onchange = async () => {
-      changingNativeLabel = true;
+      state.changingNativeLabel = true;
       renderNativeLabels();
       report(conversation);
       try {
-        const updated = await api('/leads/' + lead.id, 'PATCH', { nativeLabel: { id: label.id, active: checkbox.checked }, channelId: selectedReplyChannel });
+        const updated = await api('/leads/' + lead.id, 'PATCH', { nativeLabel: { id: label.id, active: checkbox.checked }, channelId: state.selectedReplyChannel });
         await refreshBoard();
-        if (selectedId === lead.id && updated.id !== lead.id) await showLead(updated.id);
+        if (state.selectedId === lead.id && updated.id !== lead.id) await showLead(updated.id);
         else await refreshLead(lead.id);
-      } catch (error) { if (selectedId === lead.id) report(conversation, error); }
-      finally { changingNativeLabel = false; renderNativeLabels(); }
+      } catch (error) { if (state.selectedId === lead.id) report(conversation, error); }
+      finally { state.changingNativeLabel = false; renderNativeLabels(); }
     };
     row.append(checkbox, make('span', label.name));
     return row;
@@ -302,7 +304,7 @@ function leadCard(lead, draggable) {
   card.type = 'button';
   card.dataset.leadId = String(lead.id);
   card.draggable = draggable;
-  card.setAttribute('aria-pressed', String(lead.id === selectedId));
+  card.setAttribute('aria-pressed', String(lead.id === state.selectedId));
   const header = make('span', undefined, 'card-header');
   header.append(make('strong', lead.name));
   if (lead.last_activity) {
@@ -320,18 +322,18 @@ function leadCard(lead, draggable) {
     for (const label of lead.labels) chips.append(make('span', label, 'chip'));
     for (const label of lead.nativeLabels) chips.append(make('span', label.name, 'chip native-chip'));
     const origin = [...(lead.channels || [])].sort((a,b)=>String(b.lastActivity||'').localeCompare(String(a.lastActivity||'')))[0];
-    if(origin){ const channel=whatsappChannels.find(item=>item.id===(origin.channelId||origin.channel_id)); if(channel)chips.append(make('span',channel.name,'chip lead-origin-chip')); }
+    if(origin){ const channel=state.whatsappChannels.find(item=>item.id===(origin.channelId||origin.channel_id)); if(channel)chips.append(make('span',channel.name,'chip lead-origin-chip')); }
     if(lead.assigned_user_name)chips.append(make('span',lead.assigned_user_name,'chip lead-assignee-chip'));
     if(lead.outcome === 'lost')chips.append(make('span','Perdido','chip lead-lost-chip'));
     card.append(chips);
   }
   card.onclick = () => showLead(lead.id).catch(error => report(conversation, error));
   card.ondragstart = event => {
-    draggedLead = lead.id;
+    state.draggedLead = lead.id;
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', String(lead.id));
   };
-  card.ondragend = () => { draggedLead = undefined; renderBoard(); };
+  card.ondragend = () => { state.draggedLead = undefined; renderBoard(); };
   return card;
 }
 
@@ -340,7 +342,7 @@ function renderMessages(messages, hasMore, preserveTop = false) {
   const offset = history.scrollHeight - history.scrollTop;
   const atBottom = offset <= history.clientHeight + 35;
   const previousTop = history.scrollTop;
-  const unique = new Map([...olderMessages, ...messages].map(message => [message.id, message]));
+  const unique = new Map([...state.olderMessages, ...messages].map(message => [message.id, message]));
   const ordered = [...unique.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
   byId('load-older').hidden = !hasMore;
   const marker = ordered.map(message => message.id + ':' + (message.audio_id ?? '')).join(',');
@@ -351,69 +353,69 @@ function renderMessages(messages, hasMore, preserveTop = false) {
     bubble.append(make('p', message.body));
     if (message.attachment) bubble.append(mediaPlayer(message.attachment, '/api/media/' + message.audio_id));
     const metadata=make('small',new Date(message.created_at).toLocaleString('pt-BR'));
-    const number=whatsappChannels.find(item=>item.id===message.channel_id);
+    const number=state.whatsappChannels.find(item=>item.id===message.channel_id);
     const sender=message.sender_kind==='human'?(message.sender_user_name||message.sender_name||'Equipe'):message.sender_kind==='ai'?'Agente de IA':message.sender_kind==='automation'?'Automação':'';
     if(number||message.channel_name||sender)metadata.append(make('span',[number?.name||message.channel_name,sender].filter(Boolean).join(' · '),'message-channel'));
     bubble.append(metadata);
     return bubble;
   }));
-  if (!ordered.length&&currentLead?.channel!=='email') history.append(make('p', 'O WhatsApp ainda não enviou mensagens desta conversa.', 'empty'));
+  if (!ordered.length&&state.currentLead?.channel!=='email') history.append(make('p', 'O WhatsApp ainda não enviou mensagens desta conversa.', 'empty'));
   history.scrollTop = preserveTop ? history.scrollHeight - offset
     : atBottom || !previousTop && ordered.length === 1 ? history.scrollHeight : previousTop;
 }
 
 function replyChannel() {
-  return whatsappChannels.find(item => item.id === selectedReplyChannel);
+  return state.whatsappChannels.find(item => item.id === state.selectedReplyChannel);
 }
 
 function acceptsReplyMedia() {
-  return currentLead?.channel !== 'whatsapp' || !replyChannel()?.validation;
+  return state.currentLead?.channel !== 'whatsapp' || !replyChannel()?.validation;
 }
 
 function updateSend() {
   const button = byId('send');
-  const recordingNow = chatRecorder?.state === 'recording';
+  const recordingNow = state.chatRecorder?.state === 'recording';
   const acceptsMedia = acceptsReplyMedia();
-  const incompatibleAttachment = !acceptsMedia && selectedAttachments.length > 0;
-  byId('reply-form').hidden=currentLead?.channel==='email';
-  byId('history').hidden=currentLead?.channel==='email';
-  byId('handoff').hidden=currentLead?.channel==='email';
-  byId('open-schedules').hidden=currentLead?.channel==='email';
-  byId('save-composer').disabled = sending || recordingNow || selectedAttachments.length > 1;
-  byId('open-schedules').disabled = sending || recordingNow || Boolean(currentLead?.optedOut) || incompatibleAttachment || selectedAttachments.length > 1;
+  const incompatibleAttachment = !acceptsMedia && state.selectedAttachments.length > 0;
+  byId('reply-form').hidden=state.currentLead?.channel==='email';
+  byId('history').hidden=state.currentLead?.channel==='email';
+  byId('handoff').hidden=state.currentLead?.channel==='email';
+  byId('open-schedules').hidden=state.currentLead?.channel==='email';
+  byId('save-composer').disabled = state.sending || recordingNow || state.selectedAttachments.length > 1;
+  byId('open-schedules').disabled = state.sending || recordingNow || Boolean(state.currentLead?.optedOut) || incompatibleAttachment || state.selectedAttachments.length > 1;
   for (const id of ['quick-menu', 'close-chat', 'channel-filter',
-    'nav-board', 'nav-inbox', 'nav-native', 'demo-button', 'use-draft', 'nav-resources']) byId(id).disabled = sending;
-  byId('attach-file').disabled = sending || !acceptsMedia;
-  byId('attachment-mode').disabled = sending || !acceptsMedia;
-  byId('chat-record').disabled = sending || (!acceptsMedia && !recordingNow) || byId('chat-record').dataset.requesting === 'true';
-  reply.readOnly = sending;
-  for (const control of byId('attachment-preview').querySelectorAll('button')) control.disabled = sending;
+    'nav-board', 'nav-inbox', 'nav-native', 'demo-button', 'use-draft', 'nav-resources']) byId(id).disabled = state.sending;
+  byId('attach-file').disabled = state.sending || !acceptsMedia;
+  byId('attachment-mode').disabled = state.sending || !acceptsMedia;
+  byId('chat-record').disabled = state.sending || (!acceptsMedia && !recordingNow) || byId('chat-record').dataset.requesting === 'true';
+  reply.readOnly = state.sending;
+  for (const control of byId('attachment-preview').querySelectorAll('button')) control.disabled = state.sending;
   const outgoing = replyChannel();
   const outgoingReady=outgoing?.state==='online';
-  if(byId('reply-channel'))byId('reply-channel').disabled=sending||currentLead?.channel!=='whatsapp';
-  button.disabled = sending || recordingNow || incompatibleAttachment || !currentLead || currentLead.optedOut || (currentLead.channel === 'whatsapp' && !outgoingReady);
-  if (currentLead?.optedOut) button.textContent = 'Envio bloqueado por oposição';
-  else if (currentLead?.channel === 'demo') button.textContent = 'Registrar resposta simulada';
+  if(byId('reply-channel'))byId('reply-channel').disabled=state.sending||state.currentLead?.channel!=='whatsapp';
+  button.disabled = state.sending || recordingNow || incompatibleAttachment || !state.currentLead || state.currentLead.optedOut || (state.currentLead.channel === 'whatsapp' && !outgoingReady);
+  if (state.currentLead?.optedOut) button.textContent = 'Envio bloqueado por oposição';
+  else if (state.currentLead?.channel === 'demo') button.textContent = 'Registrar resposta simulada';
   else button.textContent = outgoingReady ? 'Enviar pelo WhatsApp' : 'Escolha um WhatsApp conectado';
   updateReplyChannelHint();
 }
 
 async function refreshLead(id) {
-  if (selectedId !== id) return;
-  const request = ++detailRequest;
+  if (state.selectedId !== id) return;
+  const request = ++state.detailRequest;
   const { lead, messages, hasMore, schedules, ai } = await api('/leads/' + id);
-  if (request !== detailRequest || selectedId !== id) return;
-  currentLead = lead;currentLeadStages=pipelineStages(lead.pipeline_id||'default',lead.pipelineStages||boardData?.stages||[]);currentAiState=ai;renderAiState();
+  if (request !== state.detailRequest || state.selectedId !== id) return;
+  state.currentLead = lead;state.currentLeadStages=pipelineStages(lead.pipeline_id||'default',lead.pipelineStages||state.boardData?.stages||[]);state.currentAiState=ai;renderAiState();
   renderNativeLabels();
-  currentSchedules = schedules||[];
+  state.currentSchedules = schedules||[];
   renderSchedules();
-  if (olderMessages.length && messages.length) {
-    const loaded = new Set(olderMessages.map(message => message.id));
+  if (state.olderMessages.length && messages.length) {
+    const loaded = new Set(state.olderMessages.map(message => message.id));
     const cutoff = messages[0];
-    olderMessages.push(...currentMessages.filter(message => !loaded.has(message.id) &&
+    state.olderMessages.push(...state.currentMessages.filter(message => !loaded.has(message.id) &&
       (message.created_at < cutoff.created_at || (message.created_at === cutoff.created_at && message.id < cutoff.id))));
   }
-  currentMessages = messages;
+  state.currentMessages = messages;
   renderReplyChannels();
   renderLeadContext();
   void refreshLeadContext(id);
@@ -439,13 +441,13 @@ async function refreshLead(id) {
     }));
   }
   updateSend();
-  renderMessages(messages, olderMessages.length ? oldestHasMore : hasMore);
+  renderMessages(messages, state.olderMessages.length ? state.oldestHasMore : hasMore);
   document.dispatchEvent(new CustomEvent('crm:lead-open',{detail:{lead,container:conversation}}));
 }
 
 async function showLead(id) {
-  if (sending) return;
-  if (selectedId === id) {
+  if (state.sending) return;
+  if (state.selectedId === id) {
     setView('inbox');
     return;
   }
@@ -453,13 +455,13 @@ async function showLead(id) {
   resetChatCommands();
   document.dispatchEvent(new CustomEvent('crm:lead-closed'));
   cancelContactExport();
-  selectedId = id;
-  if(replyChannelLead!==id){selectedReplyChannel='';replyChannelLead=id;}
-  currentLead = undefined;
+  state.selectedId = id;
+  if(state.replyChannelLead!==id){state.selectedReplyChannel='';state.replyChannelLead=id;}
+  state.currentLead = undefined;
   renderNativeLabels();
-  currentMessages = [];
-  currentSchedules = [];
-  olderMessages = [];
+  state.currentMessages = [];
+  state.currentSchedules = [];
+  state.olderMessages = [];
   reply.value = '';
   byId('send-progress').textContent = '';
   setAttachmentDraft();
@@ -480,7 +482,7 @@ async function showLead(id) {
   updateSend();
   setView('inbox');
   await refreshLead(id);
-  if (window.matchMedia('(max-width: 720px)').matches && selectedId === id) {
+  if (window.matchMedia('(max-width: 720px)').matches && state.selectedId === id) {
     conversation.scrollIntoView({ block: 'start' });
   }
 }
@@ -490,9 +492,9 @@ function closeChat() {
   stopChatRecording();
   resetChatCommands();
   setAttachmentDraft();
-  selectedId = undefined;
-  currentLead = undefined;
-  currentMessages=[];currentSchedules=[];olderMessages=[];leadMetrics=undefined;currentAiState=undefined;renderAiState();
+  state.selectedId = undefined;
+  state.currentLead = undefined;
+  state.currentMessages=[];state.currentSchedules=[];state.olderMessages=[];state.leadMetrics=undefined;state.currentAiState=undefined;renderAiState();
   byId('history').replaceChildren();
   const profile = byId('lead-profile-body');
   if (profile) {
@@ -515,7 +517,7 @@ async function updateLabel(id, action, value) {
 
 byId('label-form').onsubmit = async event => {
   event.preventDefault();
-  const id = selectedId;
+  const id = state.selectedId;
   if (!id) return;
   const input = byId('label-value');
   const button = event.currentTarget.querySelector('button');
@@ -523,9 +525,9 @@ byId('label-form').onsubmit = async event => {
   report(conversation);
   try {
     await updateLabel(id, 'add', input.value);
-    if (selectedId === id) input.value = '';
+    if (state.selectedId === id) input.value = '';
   } catch (error) {
-    if (selectedId === id) report(conversation, error);
+    if (state.selectedId === id) report(conversation, error);
   } finally {
     button.disabled = false;
   }
@@ -533,19 +535,19 @@ byId('label-form').onsubmit = async event => {
 
 byId('load-older').onclick = async event => {
   const button = event.currentTarget;
-  const id = selectedId;
-  const anchor = olderMessages[0] ?? currentMessages[0];
+  const id = state.selectedId;
+  const anchor = state.olderMessages[0] ?? state.currentMessages[0];
   if (!id || !anchor) return;
   button.disabled = true;
   report(conversation);
   try {
     const { messages, hasMore } = await api('/leads/' + id + '?before=' + anchor.id);
-    if (selectedId !== id) return;
-    olderMessages = [...messages, ...olderMessages];
-    oldestHasMore = hasMore;
-    renderMessages(currentMessages, hasMore, true);
+    if (state.selectedId !== id) return;
+    state.olderMessages = [...messages, ...state.olderMessages];
+    state.oldestHasMore = hasMore;
+    renderMessages(state.currentMessages, hasMore, true);
   } catch (error) {
-    if (selectedId === id) report(conversation, error);
+    if (state.selectedId === id) report(conversation, error);
   } finally {
     button.disabled = false;
   }
@@ -555,56 +557,56 @@ byId('load-older').onclick = async event => {
 
 async function refreshChannel() {
   if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
-  const request = ++channelRequest;
-  const pairing=channel.open&&!channelArchiveOnly&&window.crmAccess?.can('channels.manage');
+  const request = ++state.channelRequest;
+  const pairing=channel.open&&!state.channelArchiveOnly&&window.crmAccess?.can('channels.manage');
   const result = await api(pairing ? '/channel?pairing=1' : '/channel');
-  if (request !== channelRequest) return;
-  channelArchiveOnly = result.archiveOnly === true;
-  const [short, description] = channelArchiveOnly
+  if (request !== state.channelRequest) return;
+  state.channelArchiveOnly = result.archiveOnly === true;
+  const [short, description] = state.channelArchiveOnly
     ? result.validation ? ['Validação', 'Canal de texto disponível para a validação do Inbox.']
       : ['Em migração', 'Os números recuperados aguardam a homologação do pareamento.']
     : channelLabels[result.state];
-  channelState = result.state;
+  state.channelState = result.state;
   await refreshReplyChannels();
-  if (request !== channelRequest) return;
+  if (request !== state.channelRequest) return;
   renderNativeLabels();
   updateSend();
   const sync = result.history;
   const syncText = sync?.state === 'received' ? 'Histórico disponível recebido. Novas mensagens aparecem automaticamente.'
     : sync?.state === 'receiving' ? 'Recebendo histórico do WhatsApp…' + (Number.isFinite(sync.progress) ? ' ' + sync.progress + '%' : '')
     : sync?.state === 'error' ? 'Falha ao gravar parte do histórico. Confira o terminal do Inbox.'
-    : boardData?.leads.some(lead => lead.channel === 'whatsapp')
+    : state.boardData?.leads.some(lead => lead.channel === 'whatsapp')
       ? 'WhatsApp conectado. Novas mensagens aparecem automaticamente.'
       : 'Conectado. Aguardando o histórico do aparelho. Se você atualizou da versão anterior, veja como parear novamente no README.';
   const historyStatus = byId('history-status');
-  const text = channelArchiveOnly ? result.validation ? description
+  const text = state.channelArchiveOnly ? result.validation ? description
     : 'Os números de WhatsApp estão em migração. O histórico recuperado continua disponível.'
     : (result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} números conectados. Os leads de todos os números ficam neste mesmo painel.`
     : result.state === 'online' ? syncText : short + '. As conversas já sincronizadas continuam disponíveis.';
   if (historyStatus.textContent !== text) historyStatus.textContent = text;
   historyStatus.hidden = byId('channel-filter').value === 'demo';
-  byId('channel-pill').textContent = !channelArchiveOnly&&(result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} conectados` : short;
+  byId('channel-pill').textContent = !state.channelArchiveOnly&&(result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} conectados` : short;
   byId('channel-dot').dataset.state = result.onlineCount>0 ? 'online' : result.state;
-  byId('channel-cta').textContent = channelArchiveOnly ? 'Ver status do WhatsApp'
+  byId('channel-cta').textContent = state.channelArchiveOnly ? 'Ver status do WhatsApp'
     : (result.totalChannels||1)>1 ? 'Gerenciar números' : result.state === 'online' ? 'Ver conexão do WhatsApp' : 'Conectar WhatsApp';
   if (!channel.open) return;
-  channel.querySelector('.pairing-steps').hidden=channelArchiveOnly;
-  channel.querySelector('.channel-intro').textContent=channelArchiveOnly
+  channel.querySelector('.pairing-steps').hidden=state.channelArchiveOnly;
+  channel.querySelector('.channel-intro').textContent=state.channelArchiveOnly
     ? 'O histórico recuperado está disponível para consulta.' : 'Conecte sua conta para transformar conversas em relacionamentos.';
-  byId('qr-frame').hidden=channelArchiveOnly;
+  byId('qr-frame').hidden=state.channelArchiveOnly;
   const status = byId('channel-status');
   const message = [result.detail ?? description, result.code && 'Código da conexão: ' + result.code + '.'].filter(Boolean).join(' ');
   if (status.textContent !== message) status.textContent = message;
-  const offline = result.state === 'offline' && !channelArchiveOnly;
+  const offline = result.state === 'offline' && !state.channelArchiveOnly;
   const needsFresh = offline && result.savedSession;
   byId('connect').hidden = !offline || (needsFresh && result.code === 401);
   byId('connect').textContent = needsFresh ? 'Tentar reconectar' : 'Gerar QR do WhatsApp';
   byId('fresh-connect').hidden = !needsFresh;
   byId('fresh-note').hidden = !needsFresh;
   const qr = byId('channel-qr');
-  const code = channelArchiveOnly ? null : result.qr;
+  const code = state.channelArchiveOnly ? null : result.qr;
   qr.hidden = !code;
-  byId('qr-placeholder').hidden = channelArchiveOnly || Boolean(code);
+  byId('qr-placeholder').hidden = state.channelArchiveOnly || Boolean(code);
   byId('qr-placeholder').textContent = result.state === 'online' ? '✓ Aparelho vinculado' : 'O QR aparece aqui quando o WhatsApp Web enviar o código.';
   if (code && qr.getAttribute('src') !== code) qr.src = code;
   if (!code) qr.removeAttribute('src');
@@ -633,7 +635,7 @@ byId('channel-cta').onclick = openChannel;
 byId('lead-search').oninput = renderBoard;
 for (const button of document.querySelectorAll('[data-inbox-filter]')) {
   button.onclick = () => {
-    inboxFilter = button.dataset.inboxFilter;
+    state.inboxFilter = button.dataset.inboxFilter;
     for (const tab of document.querySelectorAll('[data-inbox-filter]')) tab.setAttribute('aria-pressed', String(tab === button));
     renderBoard();
   };
@@ -680,7 +682,7 @@ byId('demo-form').onsubmit = async event => {
 };
 
 async function connectWhatsApp(fresh) {
-  if(channelArchiveOnly)return;
+  if(state.channelArchiveOnly)return;
   const buttons = [byId('connect'), byId('fresh-connect')];
   for (const button of buttons) button.disabled = true;
   report(channel);
@@ -698,9 +700,9 @@ byId('connect').onclick = () => connectWhatsApp(false);
 byId('fresh-connect').onclick = () => connectWhatsApp(true);
 
 stage.onchange = async () => {
-  if (!currentLead) return;
-  const { id } = currentLead;
-  const previousStage = currentLead.stage;
+  if (!state.currentLead) return;
+  const { id } = state.currentLead;
+  const previousStage = state.currentLead.stage;
   stage.disabled = true;
   report(conversation);
   try {
@@ -710,15 +712,15 @@ stage.onchange = async () => {
     report(conversation, error);
   } finally {
     stage.disabled = false;
-    if (selectedId === id) {
+    if (state.selectedId === id) {
       await refreshLead(id).catch(error => report(conversation, error));
     }
   }
 };
 
 byId('handoff').onclick = async event => {
-  if (!currentLead) return;
-  const { id, handoff } = currentLead;
+  if (!state.currentLead) return;
+  const { id, handoff } = state.currentLead;
   const button = event.currentTarget;
   button.disabled = true;
   report(conversation);
@@ -734,9 +736,9 @@ byId('handoff').onclick = async event => {
 };
 
 byId('use-draft').onclick = () => {
-  if (currentLead?.draft) {
+  if (state.currentLead?.draft) {
     setAttachmentDraft();
-    reply.value = currentLead.draft;
+    reply.value = state.currentLead.draft;
     reply.focus();
   }
 };
@@ -747,20 +749,20 @@ reply.onkeydown = event => {
 };
 byId('reply-form').onsubmit = async event => {
   event.preventDefault();
-  if (!currentLead || sending || chatRecorder?.state === 'recording') return;
-  if (!acceptsReplyMedia() && selectedAttachments.length) {
+  if (!state.currentLead || state.sending || state.chatRecorder?.state === 'recording') return;
+  if (!acceptsReplyMedia() && state.selectedAttachments.length) {
     report(conversation, new Error('Remova os anexos para enviar por este canal de validação.'));
     return;
   }
-  const { id, draft } = currentLead;
-  const sendChannelId=currentLead.channel==='whatsapp'?selectedReplyChannel:undefined;
-  if(currentLead.channel==='whatsapp'&&!whatsappChannels.some(item=>item.id===sendChannelId&&item.state==='online')){report(conversation,new Error('Selecione um número de WhatsApp conectado antes de enviar.'));return;}
+  const { id, draft } = state.currentLead;
+  const sendChannelId=state.currentLead.channel==='whatsapp'?state.selectedReplyChannel:undefined;
+  if(state.currentLead.channel==='whatsapp'&&!state.whatsappChannels.some(item=>item.id===sendChannelId&&item.state==='online')){report(conversation,new Error('Selecione um número de WhatsApp conectado antes de enviar.'));return;}
   const batch = buildSendBatch();
   if (!batch.length) {
     report(conversation, new Error('Digite uma mensagem ou selecione um anexo.'));
     return;
   }
-  sending = true;
+  state.sending = true;
   updateSend();
   report(conversation);
   const progress = byId('send-progress');
@@ -784,8 +786,8 @@ byId('reply-form').onsubmit = async event => {
     const completed = batch.slice(0, confirmed);
     if (completed.some(payload => payload.body && reply.value.trim() === payload.body)) reply.value = '';
     const completedAttachments = new Set(completed.map(payload => payload.attachment));
-    sending = false;
-    setAttachmentDraft(selectedAttachments.filter(attachment => !completedAttachments.has(attachment)));
+    state.sending = false;
+    setAttachmentDraft(state.selectedAttachments.filter(attachment => !completedAttachments.has(attachment)));
   }
   try {
     await refreshLead(id);
@@ -796,22 +798,22 @@ byId('reply-form').onsubmit = async event => {
 };
 
 function updateStageOptions() {
-  if (!boardData || stage.disabled&&stage.dataset.accessReadonly!=='true') return;
-  const stages=currentLead?pipelineStages(currentLead.pipeline_id||'default',currentLeadStages.length?currentLeadStages:boardData.stages):pipelineStages(selectedPipelineId,boardData.stages);
+  if (!state.boardData || stage.disabled&&stage.dataset.accessReadonly!=='true') return;
+  const stages=state.currentLead?pipelineStages(state.currentLead.pipeline_id||'default',state.currentLeadStages.length?state.currentLeadStages:state.boardData.stages):pipelineStages(state.selectedPipelineId,state.boardData.stages);
   const marker = JSON.stringify(stages);
   if (stage.dataset.marker !== marker) {
     stage.dataset.marker = marker;
     stage.replaceChildren(...stages.map(([id, name]) => option(id, name)));
   }
-  if (currentLead) stage.value = currentLead.stage;
+  if (state.currentLead) stage.value = state.currentLead.stage;
 }
 
 
 
 byId('edit-pipeline').onclick = () => {
-  if (!boardData) return;
+  if (!state.boardData) return;
   report(pipelineEditor);
-  byId('stage-rows').replaceChildren(...pipelineStages(selectedPipelineId,boardData.stages).map(([id,name])=>stageRow(id,name)));
+  byId('stage-rows').replaceChildren(...pipelineStages(state.selectedPipelineId,state.boardData.stages).map(([id,name])=>stageRow(id,name)));
   pipelineEditor.showModal();
 };
 byId('add-stage').onclick = () => {
@@ -830,7 +832,7 @@ byId('pipeline-form').onsubmit = async event => {
   button.disabled = true;
   report(pipelineEditor);
   try {
-    await api('/pipelines/'+encodeURIComponent(selectedPipelineId||getDefaultPipelineId())+'/stages','PUT',{stages});
+    await api('/pipelines/'+encodeURIComponent(state.selectedPipelineId||getDefaultPipelineId())+'/stages','PUT',{stages});
     await loadPipelineCatalog();
     await refreshBoard();
     pipelineEditor.close();
@@ -847,7 +849,7 @@ byId('pipeline-form').onsubmit = async event => {
 
 
 function setAttachmentDraft(items = []) {
-  selectedAttachments = items;
+  state.selectedAttachments = items;
   const count = items.length;
   const voiceOnly = count > 0 && items.every(item => item.attachment.kind === 'audio');
   byId('audio-draft').hidden = !count;
@@ -877,8 +879,8 @@ function setAttachmentDraft(items = []) {
 }
 
 function addChatFiles(files, mode) {
-  if (!files.length || sending) return;
-  if (selectedAttachments.length + files.length > maxAttachments) {
+  if (!files.length || state.sending) return;
+  if (state.selectedAttachments.length + files.length > maxAttachments) {
     return report(conversation, new Error(`Selecione até ${maxAttachments} anexos por envio.`));
   }
   const maxMB = mode === 'audio' ? 8 : 24;
@@ -894,13 +896,13 @@ function addChatFiles(files, mode) {
   });
   report(conversation);
   byId('send-progress').textContent = '';
-  setAttachmentDraft([...selectedAttachments, ...additions]);
+  setAttachmentDraft([...state.selectedAttachments, ...additions]);
 }
 
 function buildSendBatch() {
-  if (!selectedAttachments.length) return [composerPayload()].filter(Boolean);
-  const captionIndex = selectedAttachments.findIndex(item => item.attachment.kind !== 'audio');
-  return selectedAttachments.map((attachment, index) =>
+  if (!state.selectedAttachments.length) return [composerPayload()].filter(Boolean);
+  const captionIndex = state.selectedAttachments.findIndex(item => item.attachment.kind !== 'audio');
+  return state.selectedAttachments.map((attachment, index) =>
     composerPayload(index === captionIndex ? reply.value.trim() : '', attachment));
 }
 
@@ -915,7 +917,7 @@ byId('chat-file').onchange = event => {
   input.value = '';
 };
 
-function composerPayload(body = reply.value.trim(), attachment = selectedAttachments[0]) {
+function composerPayload(body = reply.value.trim(), attachment = state.selectedAttachments[0]) {
   if (!attachment) return body ? { body } : null;
   return { body: attachment.attachment.kind === 'audio' ? '' : body, attachment };
 }
@@ -923,12 +925,12 @@ function composerPayload(body = reply.value.trim(), attachment = selectedAttachm
 
 
 function clearComposer(payload) {
-  if (payload.attachment) setAttachmentDraft(selectedAttachments.filter(item => item !== payload.attachment));
+  if (payload.attachment) setAttachmentDraft(state.selectedAttachments.filter(item => item !== payload.attachment));
   if (payload.body && reply.value.trim() === payload.body) reply.value = '';
 }
 
 byId('save-composer').onclick = () => {
-  if (sending || selectedAttachments.length > 1) return;
+  if (state.sending || state.selectedAttachments.length > 1) return;
   if (!composerPayload()) return report(conversation, new Error('Digite uma mensagem ou selecione um anexo.'));
   byId('save-draft-form').reset();
   report(saveDraftDialog);
@@ -936,21 +938,21 @@ byId('save-composer').onclick = () => {
 };
 byId('save-draft-form').onsubmit = async event => {
   event.preventDefault();
-  if (selectedAttachments.length > 1) return;
+  if (state.selectedAttachments.length > 1) return;
   const payload = composerPayload();
   if (!payload) return;
-  const audience = quickReplyAudience;
+  const audience = state.quickReplyAudience;
   const button = event.currentTarget.querySelector('[type=submit]');
   button.disabled = true;
   report(saveDraftDialog);
   try {
     const content = { title: byId('save-draft-name').value, ...await serializeDraft(payload) };
-    if (audience !== quickReplyAudience || !saveDraftDialog.open) return;
+    if (audience !== state.quickReplyAudience || !saveDraftDialog.open) return;
     await saveQuickReply(content,audience);
-    if (audience !== quickReplyAudience || !saveDraftDialog.open) return;
+    if (audience !== state.quickReplyAudience || !saveDraftDialog.open) return;
     saveDraftDialog.close();
     openSavedReplies();
-  } catch (error) { if (audience === quickReplyAudience && saveDraftDialog.open) report(saveDraftDialog, error); }
+  } catch (error) { if (audience === state.quickReplyAudience && saveDraftDialog.open) report(saveDraftDialog, error); }
   finally { button.disabled = false; }
 };
 
@@ -959,7 +961,7 @@ async function downloadSavedReply(saved, button, request) {
   try {
     const response = await fetch('/api/quick-replies/' + encodeURIComponent(saved.id) + '/attachment', { redirect:'error' });
     if (!response.ok) throw new Error('Anexo indisponível para este acesso.');
-    const current = () => request === quickReplyRequest && quickDialog.open;
+    const current = () => request === state.quickReplyRequest && quickDialog.open;
     if (!current()) { await response.body?.cancel(); return; }
     const blob = await response.blob();
     if (!current()) return;
@@ -970,14 +972,14 @@ async function downloadSavedReply(saved, button, request) {
     download.click();
     setTimeout(() => URL.revokeObjectURL(localUrl), 1000);
   } catch (error) {
-    if (quickDialog.open && request === quickReplyRequest) report(quickDialog,error);
+    if (quickDialog.open && request === state.quickReplyRequest) report(quickDialog,error);
   } finally {
     if (button.isConnected) button.disabled = false;
   }
 }
 
 function canUseSavedReply() {
-  return view === 'inbox' && !conversation.hidden && !byId('reply-form').hidden
+  return state.view === 'inbox' && !conversation.hidden && !byId('reply-form').hidden
     && !document.body.matches('.crm-studio-open,.workflow-studio-open,.agent-studio-open,.team-studio-open')
     && window.crmAccess?.can('inbox.view') && window.crmAccess.can('inbox.reply');
 }
@@ -985,12 +987,12 @@ function canUseSavedReply() {
 
 
 async function useSavedReply(saved, button, request, leadId, channelId) {
-  const current = () => request === quickReplyRequest && quickDialog.open && canUseSavedReply()
-    && selectedId === leadId && currentLead?.id === leadId && selectedReplyChannel === channelId && !sending
+  const current = () => request === state.quickReplyRequest && quickDialog.open && canUseSavedReply()
+    && state.selectedId === leadId && state.currentLead?.id === leadId && state.selectedReplyChannel === channelId && !state.sending
     && (!saved.attachment || acceptsReplyMedia());
-  if (!current() || quickAttachmentRequest) return;
+  if (!current() || state.quickAttachmentRequest) return;
   const controller = new AbortController();
-  quickAttachmentRequest = controller;
+  state.quickAttachmentRequest = controller;
   button.disabled = true;
   report(quickDialog);
   try {
@@ -998,7 +1000,7 @@ async function useSavedReply(saved, button, request, leadId, channelId) {
       throw new Error('O texto salvo excede o limite de 4000 caracteres da resposta.');
     }
     if (saved.attachment) {
-      if (selectedAttachments.length >= maxAttachments) throw new Error(`Use até ${maxAttachments} anexos.`);
+      if (state.selectedAttachments.length >= maxAttachments) throw new Error(`Use até ${maxAttachments} anexos.`);
       const { name, mime, size } = saved.attachment;
       const kind = savedReplyMediaKind(saved.attachment);
       const mode = kind === 'image' || kind === 'video' ? 'media' : kind;
@@ -1017,9 +1019,9 @@ async function useSavedReply(saved, button, request, leadId, channelId) {
       const blob = await response.blob();
       if (!current()) return;
       if (blob.size !== size) throw new Error('O arquivo foi recebido incompleto.');
-      if (selectedAttachments.length >= maxAttachments) throw new Error(`Use até ${maxAttachments} anexos.`);
+      if (state.selectedAttachments.length >= maxAttachments) throw new Error(`Use até ${maxAttachments} anexos.`);
       const file = new File([blob], name, { type:mime });
-      setAttachmentDraft([...selectedAttachments, { file, mode, attachment:{ kind, name } }]);
+      setAttachmentDraft([...state.selectedAttachments, { file, mode, attachment:{ kind, name } }]);
     }
     if (saved.body && saved.attachment?.kind !== 'audio' && (!saved.attachment || !reply.value.trim())) reply.value = saved.body;
     quickDialog.close();
@@ -1027,7 +1029,7 @@ async function useSavedReply(saved, button, request, leadId, channelId) {
   } catch (error) {
     if (!controller.signal.aborted && current()) report(quickDialog, error);
   } finally {
-    if (quickAttachmentRequest === controller) quickAttachmentRequest = undefined;
+    if (state.quickAttachmentRequest === controller) state.quickAttachmentRequest = undefined;
     if (button.isConnected) button.disabled = false;
   }
 }
@@ -1038,20 +1040,20 @@ async function saveQuickReply(payload, audience) {
   let digest;
   try { digest = await crypto.subtle.digest('SHA-256', input); }
   finally { input.fill(0); }
-  if (audience !== quickReplyAudience) return;
+  if (audience !== state.quickReplyAudience) return;
   const signature = Array.from(new Uint8Array(digest)).join(',');
-  if (pendingQuickReply?.signature !== signature) pendingQuickReply = { signature, commandId:crypto.randomUUID() };
-  const { commandId } = pendingQuickReply;
+  if (state.pendingQuickReply?.signature !== signature) state.pendingQuickReply = { signature, commandId:crypto.randomUUID() };
+  const { commandId } = state.pendingQuickReply;
   const result = await api('/quick-replies','POST',payload,{'Idempotency-Key':commandId});
-  if (pendingQuickReply?.commandId === commandId) pendingQuickReply = undefined;
+  if (state.pendingQuickReply?.commandId === commandId) state.pendingQuickReply = undefined;
   return result;
 }
 
 async function refreshQuickReplies(cursors = ['0']) {
-  quickAttachmentRequest?.abort();
-  const request = ++quickReplyRequest, after = cursors.at(-1);
+  state.quickAttachmentRequest?.abort();
+  const request = ++state.quickReplyRequest, after = cursors.at(-1);
   const snapshot = await api('/quick-replies' + (after === '0' ? '' : '?after=' + encodeURIComponent(after)));
-  if (request !== quickReplyRequest || !quickDialog.open) return;
+  if (request !== state.quickReplyRequest || !quickDialog.open) return;
   const savedMessages = Array.isArray(snapshot) ? snapshot : snapshot.replies;
   const list = byId('quick-list');
   const archived = snapshot.archiveOnly === true;
@@ -1069,14 +1071,14 @@ async function refreshQuickReplies(cursors = ['0']) {
         details.append(download);
       }
       row.append(details);
-      if (currentLead && canUseSavedReply() && (saved.attachment ? acceptsReplyMedia() : saved.body)) {
+      if (state.currentLead && canUseSavedReply() && (saved.attachment ? acceptsReplyMedia() : saved.body)) {
         const asDocument = saved.attachment && saved.attachment.kind !== 'document'
           && savedReplyMediaKind(saved.attachment) === 'document';
         const label = asDocument ? 'Anexar como arquivo' : 'Anexar à resposta';
         const use = make('button', saved.attachment ? label : 'Copiar para a resposta');
         use.type = 'button';
-        const leadId = currentLead.id;
-        const channelId = selectedReplyChannel;
+        const leadId = state.currentLead.id;
+        const channelId = state.selectedReplyChannel;
         use.onclick = () => useSavedReply(saved, use, request, leadId, channelId);
         row.append(use);
       }
@@ -1092,9 +1094,9 @@ async function refreshQuickReplies(cursors = ['0']) {
           remove.disabled = true;
           try {
             await api('/quick-replies/'+encodeURIComponent(saved.id),'DELETE',undefined,{'Idempotency-Key':commandId});
-            if (request === quickReplyRequest && quickDialog.open) await refreshQuickReplies(cursors);
+            if (request === state.quickReplyRequest && quickDialog.open) await refreshQuickReplies(cursors);
           } catch(error) {
-            if (request === quickReplyRequest && quickDialog.open) report(quickDialog,error);
+            if (request === state.quickReplyRequest && quickDialog.open) report(quickDialog,error);
           } finally { if(remove.isConnected)remove.disabled=false; }
         };
         row.append(remove);
@@ -1103,14 +1105,14 @@ async function refreshQuickReplies(cursors = ['0']) {
     }
     const choose = make('button', saved.title + ' · ' + (mediaLabels[saved.attachment?.kind] ?? 'Texto'), 'saved-choice');
     choose.type = 'button';
-    choose.disabled = !currentLead;
-    choose.title = currentLead ? 'Usar na conversa' : 'Selecione uma conversa para usar esta mensagem';
+    choose.disabled = !state.currentLead;
+    choose.title = state.currentLead ? 'Usar na conversa' : 'Selecione uma conversa para usar esta mensagem';
     choose.onclick = () => {
       if (saved.audio_id) {
-        if (selectedAttachments.length >= maxAttachments) return report(quickDialog, new Error(`Use até ${maxAttachments} anexos.`));
-        setAttachmentDraft([...selectedAttachments, saved]);
+        if (state.selectedAttachments.length >= maxAttachments) return report(quickDialog, new Error(`Use até ${maxAttachments} anexos.`));
+        setAttachmentDraft([...state.selectedAttachments, saved]);
       }
-      if (saved.attachment?.kind !== 'audio' && (!saved.audio_id || selectedAttachments.length === 1)) reply.value = saved.body;
+      if (saved.attachment?.kind !== 'audio' && (!saved.audio_id || state.selectedAttachments.length === 1)) reply.value = saved.body;
       quickDialog.close();
       if (!saved.audio_id) reply.focus();
     };
@@ -1123,7 +1125,7 @@ async function refreshQuickReplies(cursors = ['0']) {
       remove.disabled = true;
       try {
         await api('/quick-replies/' + saved.id, 'DELETE');
-        setAttachmentDraft(selectedAttachments.filter(item => item.id !== saved.id));
+        setAttachmentDraft(state.selectedAttachments.filter(item => item.id !== saved.id));
         await refreshQuickReplies();
       } catch (error) {
         report(quickDialog, error);
@@ -1154,38 +1156,38 @@ function openSavedReplies() {
 window.openSavedReplies = openSavedReplies;
 byId('quick-menu').onclick = openSavedReplies;
 quickDialog.addEventListener('close', () => {
-  quickAttachmentRequest?.abort();
-  quickReplyRequest++;
+  state.quickAttachmentRequest?.abort();
+  state.quickReplyRequest++;
   byId('quick-list').replaceChildren();
 });
 for (const event of ['crm:lead-closed','crm:workspace-open']) {
   document.addEventListener(event, () => { if (quickDialog.open) quickDialog.close(); });
 }
 document.addEventListener('crm:permissions-changed', () => {
-  quickReplyAudience++;
+  state.quickReplyAudience++;
   sendCommands.delete('demo-inbound');
   if(demo.open)demo.close();
-  pendingQuickReply = undefined;
+  state.pendingQuickReply = undefined;
   if (quickDialog.open) quickDialog.close();
   if (saveDraftDialog.open) saveDraftDialog.close();
-  channelRequest++;
-  channelChoicesRequest++;
-  channelArchiveOnly=false;
-  whatsappChannels=[];
-  defaultReplyChannel='';
-  selectedReplyChannel='';
+  state.channelRequest++;
+  state.channelChoicesRequest++;
+  state.channelArchiveOnly=false;
+  state.whatsappChannels=[];
+  state.defaultReplyChannel='';
+  state.selectedReplyChannel='';
   if(channel.open)channel.close();
   renderReplyChannels();
 });
 
 function stopRecording() {
-  if (recorder?.state === 'recording') recorder.stop();
+  if (state.recorder?.state === 'recording') state.recorder.stop();
 }
 
 function resetRecording() {
-  recording = undefined;
-  if (recordedUrl) URL.revokeObjectURL(recordedUrl);
-  recordedUrl = undefined;
+  state.recording = undefined;
+  if (state.recordedUrl) URL.revokeObjectURL(state.recordedUrl);
+  state.recordedUrl = undefined;
   byId('record-preview').removeAttribute('src');
   byId('record-preview').hidden = true;
   byId('record-status').textContent = '';
@@ -1215,23 +1217,23 @@ byId('record-audio').onclick = async () => {
   report(quickDialog);
   resetRecording();
   const done = clip => {
-    recorder = undefined;
+    state.recorder = undefined;
     button.disabled = false;
     byId('stop-record').disabled = true;
     byId('quick-file').disabled = false;
     if (!clip) return;
     byId('quick-file').value = '';
-    recording = clip;
-    recordedUrl = URL.createObjectURL(clip);
+    state.recording = clip;
+    state.recordedUrl = URL.createObjectURL(clip);
     const preview = byId('record-preview');
-    preview.src = recordedUrl;
+    preview.src = state.recordedUrl;
     preview.hidden = false;
     byId('record-status').textContent = 'Gravação pronta para salvar.';
   };
   try {
-    recorder = await captureVoice(() => quickDialog.open && byId('quick-type').value === 'audio', done,
+    state.recorder = await captureVoice(() => quickDialog.open && byId('quick-type').value === 'audio', done,
       error => report(quickDialog, error));
-    if (!recorder) return done();
+    if (!state.recorder) return done();
     byId('stop-record').disabled = false;
     byId('quick-file').disabled = true;
     byId('record-status').textContent = 'Gravando…';
@@ -1239,20 +1241,20 @@ byId('record-audio').onclick = async () => {
 };
 
 function stopChatRecording() {
-  if (chatRecorder?.state === 'recording') chatRecorder.stop();
+  if (state.chatRecorder?.state === 'recording') state.chatRecorder.stop();
 }
 
 byId('chat-record').onclick = async () => {
-  if (chatRecorder?.state === 'recording') return stopChatRecording();
+  if (state.chatRecorder?.state === 'recording') return stopChatRecording();
   if (!acceptsReplyMedia()) return;
-  const id = selectedId;
+  const id = state.selectedId;
   if (!id) return;
   const button = byId('chat-record');
   button.disabled = true;
   button.dataset.requesting = 'true';
   const status = byId('chat-record-status');
   const done = clip => {
-    chatRecorder = undefined;
+    state.chatRecorder = undefined;
     button.disabled = false;
     button.textContent = 'Gravar áudio';
     status.textContent = '';
@@ -1261,9 +1263,9 @@ byId('chat-record').onclick = async () => {
     updateSend();
   };
   try {
-    chatRecorder = await captureVoice(() => selectedId === id && view === 'inbox', done,
+    state.chatRecorder = await captureVoice(() => state.selectedId === id && state.view === 'inbox', done,
       error => report(conversation, error));
-    if (!chatRecorder) return done();
+    if (!state.chatRecorder) return done();
     delete button.dataset.requesting;
     button.disabled = false;
     button.textContent = 'Parar gravação';
@@ -1277,7 +1279,7 @@ byId('stop-record').onclick = stopRecording;
 
 byId('quick-form').onsubmit = async event => {
   event.preventDefault();
-  const audience = quickReplyAudience;
+  const audience = state.quickReplyAudience;
   const form = event.currentTarget;
   const button = form.querySelector('[type=submit]');
   button.disabled = true;
@@ -1285,20 +1287,20 @@ byId('quick-form').onsubmit = async event => {
   try {
     const title = byId('quick-name').value;
     const mode = byId('quick-type').value;
-    const file = (mode === 'audio' && recording) || byId('quick-file').files[0];
+    const file = (mode === 'audio' && state.recording) || byId('quick-file').files[0];
     const body = byId('quick-text').value;
     const payload = mode === 'text' ? { title, body } : { title, body, upload: {
       data: await fileBase64(file, mode === 'audio' ? 8 : 24), name: file.name || 'Gravação.ogg', mime: file.type, mode
     } };
-    if (audience !== quickReplyAudience || !quickDialog.open) return;
+    if (audience !== state.quickReplyAudience || !quickDialog.open) return;
     await saveQuickReply(payload,audience);
-    if (audience !== quickReplyAudience || !quickDialog.open) return;
+    if (audience !== state.quickReplyAudience || !quickDialog.open) return;
     form.reset();
     resetRecording();
     byId('quick-type').onchange();
     await refreshQuickReplies();
   } catch (error) {
-    if (audience === quickReplyAudience && quickDialog.open) report(quickDialog, error);
+    if (audience === state.quickReplyAudience && quickDialog.open) report(quickDialog, error);
   } finally {
     button.disabled = false;
   }
@@ -1330,7 +1332,7 @@ function addFlowStep() {
   }
   const select = make('select', undefined, 'flow-source');
   select.setAttribute('aria-label', 'Mensagem do passo');
-  select.append(option('', 'Escrever texto'), ...flowTemplates.map(item => option(String(item.id), item.title)));
+  select.append(option('', 'Escrever texto'), ...state.flowTemplates.map(item => option(String(item.id), item.title)));
   const body = make('textarea', undefined, 'flow-body');
   body.setAttribute('aria-label', 'Texto do passo');
   body.maxLength = 4000;
@@ -1361,15 +1363,15 @@ async function refreshFlows() {
     info.append(make('strong', flow.title), make('p', flow.steps.length + ' passos'));
     const start = make('button', 'Iniciar nesta conversa');
     start.type = 'button';
-    start.disabled = !currentLead;
-    start.title = currentLead ? 'Iniciar nesta conversa' : 'Selecione uma conversa antes de iniciar um roteiro';
+    start.disabled = !state.currentLead;
+    start.title = state.currentLead ? 'Iniciar nesta conversa' : 'Selecione uma conversa antes de iniciar um roteiro';
     start.onclick = async () => {
-      const lead = currentLead;
+      const lead = state.currentLead;
       if (!lead || !window.confirm(`Iniciar “${flow.title}” para ${lead.name}?`)) return;
       start.disabled = true;
       report(flowDialog);
       try {
-        await api('/leads/' + lead.id + '/flows', 'POST', { flowId:flow.id,...(currentLead?.channel==='whatsapp'&&{channelId:selectedReplyChannel}) });
+        await api('/leads/' + lead.id + '/flows', 'POST', { flowId:flow.id,...(state.currentLead?.channel==='whatsapp'&&{channelId:state.selectedReplyChannel}) });
         flowDialog.close();
         await refreshLead(lead.id);
         byId('send-progress').textContent = 'Roteiro iniciado. Acompanhe em Agendar.';
@@ -1395,16 +1397,16 @@ byId('open-flows').onclick = async () => {
   flowDialog.showModal();
   try {
     const saved = await api('/quick-replies');
-    flowTemplates = Array.isArray(saved) ? saved : saved.replies;
+    state.flowTemplates = Array.isArray(saved) ? saved : saved.replies;
     if (!byId('flow-steps').children.length) {
       addFlowStep();
       addFlowStep();
     } else {
-      const options = flowTemplates.map(item => option(String(item.id), item.title));
+      const options = state.flowTemplates.map(item => option(String(item.id), item.title));
       for (const select of byId('flow-steps').querySelectorAll('.flow-source')) {
         const value = select.value;
         select.replaceChildren(option('', 'Escrever texto'), ...options.map(item => item.cloneNode(true)));
-        select.value = flowTemplates.some(item => String(item.id) === value) ? value : '';
+        select.value = state.flowTemplates.some(item => String(item.id) === value) ? value : '';
         select.onchange();
       }
     }
@@ -1437,15 +1439,15 @@ byId('flow-form').onsubmit = async event => {
 
 
 function renderSchedules() {
-  const count = currentSchedules.filter(job => !job.historical && job.status === 'pending').length;
+  const count = state.currentSchedules.filter(job => !job.historical && job.status === 'pending').length;
   byId('open-schedules').textContent = count ? 'Agendar (' + count + ')' : 'Agendar';
   if (!scheduleDialog.open) return;
   const list = byId('schedule-list');
-  const marker = JSON.stringify(currentSchedules);
+  const marker = JSON.stringify(state.currentSchedules);
   if (list.dataset.marker === marker) return;
   list.dataset.marker = marker;
-  const leadId = selectedId;
-  list.replaceChildren(...currentSchedules.map(job => {
+  const leadId = state.selectedId;
+  list.replaceChildren(...state.currentSchedules.map(job => {
     const row = make('div', undefined, 'schedule-row');
     const details = make('div');
     const label = job.run_id ? 'Roteiro · Passo ' + job.step_no : '';
@@ -1473,19 +1475,19 @@ function renderSchedules() {
     }
     return row;
   }));
-  if (!currentSchedules.length) list.append(make('p', 'Nenhuma mensagem agendada nesta conversa.'));
+  if (!state.currentSchedules.length) list.append(make('p', 'Nenhuma mensagem agendada nesta conversa.'));
 }
 
 byId('open-schedules').onclick = () => {
-  if (!currentLead || sending || selectedAttachments.length > 1) return;
+  if (!state.currentLead || state.sending || state.selectedAttachments.length > 1) return;
   report(scheduleDialog);
   const form = byId('schedule-form');
   form.reset();
   form.hidden = false;
-  scheduledAttachment = selectedAttachments[0];
-  byId('schedule-content').hidden = !scheduledAttachment;
-  byId('schedule-text-row').hidden = scheduledAttachment?.attachment.kind === 'audio';
-  byId('schedule-content').textContent = scheduledAttachment?.attachment.name ?? '';
+  state.scheduledAttachment = state.selectedAttachments[0];
+  byId('schedule-content').hidden = !state.scheduledAttachment;
+  byId('schedule-text-row').hidden = state.scheduledAttachment?.attachment.kind === 'audio';
+  byId('schedule-content').textContent = state.scheduledAttachment?.attachment.name ?? '';
   byId('schedule-text').value = reply.value;
   delete byId('schedule-list').dataset.marker;
   scheduleDialog.showModal();
@@ -1493,9 +1495,9 @@ byId('open-schedules').onclick = () => {
 };
 byId('schedule-form').onsubmit = async event => {
   event.preventDefault();
-  const id = selectedId;
+  const id = state.selectedId;
   if (!id) return;
-  const payload = composerPayload(byId('schedule-text').value.trim(), scheduledAttachment ?? null);
+  const payload = composerPayload(byId('schedule-text').value.trim(), state.scheduledAttachment ?? null);
   if (!payload) {
     report(scheduleDialog, new Error('Digite a mensagem a agendar.'));
     return;
@@ -1510,7 +1512,7 @@ byId('schedule-form').onsubmit = async event => {
   report(scheduleDialog);
   try {
     const dueAt = date.toISOString();
-    const channelId = currentLead?.channel === 'whatsapp' ? selectedReplyChannel : undefined;
+    const channelId = state.currentLead?.channel === 'whatsapp' ? state.selectedReplyChannel : undefined;
     await postSend('schedule', '/leads/' + id + '/scheduled',
       { ...await serializeDraft(payload), ...(channelId && { channelId }), dueAt },
       [id, channelId, payload.body, dueAt], payload.attachment);
@@ -1526,8 +1528,8 @@ byId('schedule-form').onsubmit = async event => {
 
 function renderAiState(){
   const target=byId('lead-ai-state');if(!target)return;
-  const pending=!currentLead?.handoff?(currentAiState?.pending||[]):[];
-  const warnings=(currentAiState?.warnings||[]).slice(0,2);
+  const pending=!state.currentLead?.handoff?(state.currentAiState?.pending||[]):[];
+  const warnings=(state.currentAiState?.warnings||[]).slice(0,2);
   const items=[];
   if(pending.length){
     const job=pending[0],seconds=Math.max(0,Math.ceil((Date.parse(job.dueAt)-Date.now())/1000));
@@ -1538,11 +1540,11 @@ function renderAiState(){
   target.hidden=!items.length;target.replaceChildren();
   for(const item of items){const line=make('p',undefined,'lead-ai-state-'+item.kind);line.append(icon(item.kind==='warning'?'help':'sparkles'),make('span',item.text));target.append(line);}
 }
-setInterval(()=>{if(selectedId)renderAiState();},1000);
+setInterval(()=>{if(state.selectedId)renderAiState();},1000);
 function initChatContext() {
   const row=make('div',undefined,'reply-channel-row');row.id='reply-channel-row';row.append(icon('whatsapp'));
   const label=make('label','Responder usando');const select=make('select');select.id='reply-channel';select.setAttribute('aria-label','Número de WhatsApp para esta resposta');
-  select.onchange=()=>{selectedReplyChannel=select.value;renderNativeLabels();updateSend();};label.append(select);const hint=make('span',undefined,'reply-channel-hint');hint.id='reply-channel-hint';row.append(label,hint);conversation.querySelector('.controls').before(row);
+  select.onchange=()=>{state.selectedReplyChannel=select.value;renderNativeLabels();updateSend();};label.append(select);const hint=make('span',undefined,'reply-channel-hint');hint.id='reply-channel-hint';row.append(label,hint);conversation.querySelector('.controls').before(row);
   const aiState=make('aside',undefined,'lead-ai-state');aiState.id='lead-ai-state';aiState.hidden=true;aiState.dataset.permission='inbox.view';aiState.setAttribute('role','note');aiState.setAttribute('aria-label','Estado do atendimento pela IA');byId('history').before(aiState);
   const details=make('details',undefined,'lead-profile');details.id='lead-profile';const summary=make('summary');summary.append(icon('trend'),make('span','Dados, funil, responsável e origem'));const body=make('div',undefined,'lead-profile-body');body.id='lead-profile-body';details.append(summary,body);byId('history').before(details);
   details.addEventListener('toggle',()=>{ if(!details.open) cancelContactExport(); });
@@ -1550,15 +1552,15 @@ function initChatContext() {
 
 function oppositionIsCurrent(target) {
   const user = window.crmSessionUser?.();
-  return oppositionTarget === target && oppositionDialog.open && selectedId === target.id
-    && currentLead?.id === target.id && window.crmAccess?.can('leads.edit')
+  return state.oppositionTarget === target && oppositionDialog.open && state.selectedId === target.id
+    && state.currentLead?.id === target.id && window.crmAccess?.can('leads.edit')
     && user?.id === target.userId && user?.workspaceId === target.workspaceId;
 }
 
 byId('cancel-contact-opposition').onclick = () => oppositionDialog.close();
 oppositionDialog.querySelector('form').onsubmit = async event => {
   event.preventDefault();
-  const target = oppositionTarget;
+  const target = state.oppositionTarget;
   const submit = oppositionDialog.querySelector('[type=submit]');
   if (!target || !oppositionIsCurrent(target) || submit.disabled) return;
   submit.disabled = true;
@@ -1568,22 +1570,22 @@ oppositionDialog.querySelector('form').onsubmit = async event => {
     if (!oppositionIsCurrent(target)) return;
     if (updated.optedOut !== true) throw new Error('Reabra a ficha para conferir a oposição.');
     oppositionDialog.close();
-    currentLead = { ...currentLead, optedOut: true };
-    detailRequest++;
+    state.currentLead = { ...state.currentLead, optedOut: true };
+    state.detailRequest++;
     renderLeadContext();
     updateSend();
     byId('lead-opposition-status')?.focus();
     void refreshBoard().catch(error => {
-      if (selectedId === target.id) report(conversation, error);
+      if (state.selectedId === target.id) report(conversation, error);
     });
   } catch (error) {
     if (oppositionIsCurrent(target)) report(oppositionDialog, error);
   } finally {
-    if (oppositionTarget === target) submit.disabled = false;
+    if (state.oppositionTarget === target) submit.disabled = false;
   }
 };
 oppositionDialog.addEventListener('close', () => {
-  if (!oppositionDialog.open) oppositionTarget = undefined;
+  if (!oppositionDialog.open) state.oppositionTarget = undefined;
 });
 for (const type of ['crm:lead-closed', 'crm:audience-changing', 'crm:permissions-invalidated', 'crm:permissions-changed']) {
   document.addEventListener(type, () => {
@@ -1593,20 +1595,20 @@ for (const type of ['crm:lead-closed', 'crm:audience-changing', 'crm:permissions
 
 async function refreshReplyChannels(){
   if(!await permittedRead('channels.view','channels.manage','inbox.view','inbox.reply'))return;
-  const request=++channelChoicesRequest;const data=await api('/channels');if(request!==channelChoicesRequest)return;
+  const request=++state.channelChoicesRequest;const data=await api('/channels');if(request!==state.channelChoicesRequest)return;
   const next=Array.isArray(data)?data:data.channels||[];
   const validationChannel=next.find(item=>item.validation&&item.state==='online'&&item.id===data.defaultChannelId);
-  defaultReplyChannel=data.archiveOnly?validationChannel?.id||'':data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
-  const changed=JSON.stringify(next)!==JSON.stringify(whatsappChannels);whatsappChannels=next;if(changed){renderReplyChannels();renderNativeLabels();renderBoard();updateSend();if(currentLead){delete byId('history').dataset.marker;renderMessages(currentMessages,oldestHasMore);}}
+  state.defaultReplyChannel=data.archiveOnly?validationChannel?.id||'':data.defaultChannelId||next.find(item=>item.isDefault)?.id||next[0]?.id||'';
+  const changed=JSON.stringify(next)!==JSON.stringify(state.whatsappChannels);state.whatsappChannels=next;if(changed){renderReplyChannels();renderNativeLabels();renderBoard();updateSend();if(state.currentLead){delete byId('history').dataset.marker;renderMessages(state.currentMessages,state.oldestHasMore);}}
 }
 function renderReplyChannels(){
-  const select=byId('reply-channel');if(!select)return;byId('reply-channel-row').hidden=currentLead?.channel!=='whatsapp';
-  if(currentLead?.channel==='whatsapp'&&!selectedReplyChannel){
-    const inbound=[...currentMessages].reverse().find(message=>message.direction==='in'&&message.channel_id);
-    const linked=[...(currentLead.channels||[])].sort((a,b)=>String(b.lastActivity||'').localeCompare(String(a.lastActivity||'')))[0];
-    selectedReplyChannel=inbound?.channel_id||linked?.channelId||linked?.channel_id||defaultReplyChannel;
+  const select=byId('reply-channel');if(!select)return;byId('reply-channel-row').hidden=state.currentLead?.channel!=='whatsapp';
+  if(state.currentLead?.channel==='whatsapp'&&!state.selectedReplyChannel){
+    const inbound=[...state.currentMessages].reverse().find(message=>message.direction==='in'&&message.channel_id);
+    const linked=[...(state.currentLead.channels||[])].sort((a,b)=>String(b.lastActivity||'').localeCompare(String(a.lastActivity||'')))[0];
+    state.selectedReplyChannel=inbound?.channel_id||linked?.channelId||linked?.channel_id||state.defaultReplyChannel;
   }
-  const marker=JSON.stringify([selectedReplyChannel,whatsappChannels.map(item=>[item.id,item.name,item.number,item.state])]);if(select.dataset.marker!==marker){select.dataset.marker=marker;select.replaceChildren(option('','Selecione um número conectado'));for(const item of whatsappChannels){const name=item.name+(item.number?' · +'+item.number:'')+(item.state==='online'?'':' · desconectado');const entry=option(item.id,name);entry.disabled=item.state!=='online';select.append(entry);}if(selectedReplyChannel&&!whatsappChannels.some(item=>item.id===selectedReplyChannel)){const gone=option(selectedReplyChannel,'Número original indisponível');gone.disabled=true;select.append(gone);}select.value=selectedReplyChannel;}
+  const marker=JSON.stringify([state.selectedReplyChannel,state.whatsappChannels.map(item=>[item.id,item.name,item.number,item.state])]);if(select.dataset.marker!==marker){select.dataset.marker=marker;select.replaceChildren(option('','Selecione um número conectado'));for(const item of state.whatsappChannels){const name=item.name+(item.number?' · +'+item.number:'')+(item.state==='online'?'':' · desconectado');const entry=option(item.id,name);entry.disabled=item.state!=='online';select.append(entry);}if(state.selectedReplyChannel&&!state.whatsappChannels.some(item=>item.id===state.selectedReplyChannel)){const gone=option(state.selectedReplyChannel,'Número original indisponível');gone.disabled=true;select.append(gone);}select.value=state.selectedReplyChannel;}
   updateReplyChannelHint();
 }
 function updateReplyChannelHint() {
@@ -1615,15 +1617,15 @@ function updateReplyChannelHint() {
   const selected = replyChannel();
   if (selected?.state === 'online' && selected.validation) {
     hint.textContent = selected.name + ' aceita apenas texto na validação.'
-      + (selectedAttachments.length ? ' Remova os anexos para enviar.' : '');
+      + (state.selectedAttachments.length ? ' Remova os anexos para enviar.' : '');
   } else {
     hint.textContent = selected?.state === 'online' ? 'Esta mensagem sairá por ' + selected.name
-      : currentLead?.channel === 'whatsapp' ? 'Escolha um número conectado para responder.' : '';
+      : state.currentLead?.channel === 'whatsapp' ? 'Escolha um número conectado para responder.' : '';
   }
 }
 
-async function refreshLeadContext(id){if(!await permittedRead('dashboard.view','dashboard.view_team'))return;const request=++leadContextRequest;try{const result=await api('/leads/'+id+'/metrics');if(request!==leadContextRequest||selectedId!==id)return;leadMetrics=result;renderLeadContext();}catch{if(request===leadContextRequest&&selectedId===id){leadMetrics=undefined;renderLeadContext();}}}
-async function refreshTeam(){if(!await permittedRead('inbox.view','inbox.assign'))return;try{const result=await api('/team/directory');teamMembers=Array.isArray(result)?result:result.members||[];renderLeadContext();}catch{teamMembers=[];}}
+async function refreshLeadContext(id){if(!await permittedRead('dashboard.view','dashboard.view_team'))return;const request=++state.leadContextRequest;try{const result=await api('/leads/'+id+'/metrics');if(request!==state.leadContextRequest||state.selectedId!==id)return;state.leadMetrics=result;renderLeadContext();}catch{if(request===state.leadContextRequest&&state.selectedId===id){state.leadMetrics=undefined;renderLeadContext();}}}
+async function refreshTeam(){if(!await permittedRead('inbox.view','inbox.assign'))return;try{const result=await api('/team/directory');state.teamMembers=Array.isArray(result)?result:result.members||[];renderLeadContext();}catch{state.teamMembers=[];}}
 function renderContactOpposition(container, lead) {
  const marker = JSON.stringify([lead.id, lead.optedOut, lead.contactOpposition]);
  if (container.dataset.marker === marker) return;
@@ -1641,8 +1643,8 @@ function renderContactOpposition(container, lead) {
   oppose.dataset.permission = 'leads.edit';
   oppose.onclick = () => {
    const user = window.crmSessionUser?.();
-   if (!user?.id || !window.crmAccess?.can('leads.edit') || selectedId !== lead.id || currentLead?.optedOut) return;
-   oppositionTarget = { id: lead.id, userId: user.id, workspaceId: user.workspaceId };
+   if (!user?.id || !window.crmAccess?.can('leads.edit') || state.selectedId !== lead.id || state.currentLead?.optedOut) return;
+   state.oppositionTarget = { id: lead.id, userId: user.id, workspaceId: user.workspaceId };
    report(oppositionDialog);
    oppositionDialog.querySelector('[type=submit]').disabled = false;
    oppositionDialog.showModal();
@@ -1651,7 +1653,7 @@ function renderContactOpposition(container, lead) {
  }
 }
 function renderLeadContact(body){
- if(!currentLead)return;const lead=currentLead;
+ if(!state.currentLead)return;const lead=state.currentLead;
  const profile=make('section',undefined,'lead-contact-editor');profile.append(make('h4','Dados de contato'));const grid=make('div',undefined,'lead-contact-grid'),name=make('input'),email=make('input');name.value=lead.name||'';name.maxLength=100;name.required=true;name.id='lead-contact-name';name.dataset.permission='leads.edit';name.dataset.permissionMode='disable';email.type='email';email.value=lead.email||(lead.channel==='email'?lead.address:'');email.maxLength=254;email.id='lead-contact-email';email.dataset.permission='leads.edit';email.dataset.permissionMode='disable';email.placeholder='nome@empresa.com';const nameLabel=make('label','Nome'),emailLabel=make('label','E-mail');nameLabel.append(name);emailLabel.append(email);grid.append(nameLabel,emailLabel);const save=make('button','Salvar contato');save.type='button';save.dataset.permission='leads.edit';save.onclick=async()=>{if(!name.reportValidity()||!email.reportValidity())return;save.disabled=true;try{await api('/leads/'+lead.id,'PATCH',{profile:{name:name.value.trim(),email:email.value.trim()}});await Promise.all([refreshLead(lead.id),refreshBoard()]);}catch(error){report(conversation,error);}finally{save.disabled=false;}};profile.append(grid,save);
  if (lead.contactExport) {
   const download = make('button', 'Baixar dados deste contato');
@@ -1661,13 +1663,13 @@ function renderLeadContact(body){
    const user = window.crmSessionUser?.();
    const isCurrent = () => {
     const session = window.crmSessionUser?.();
-    return download.isConnected && download.closest('details')?.open && selectedId === lead.id && currentLead?.id === lead.id
+    return download.isConnected && download.closest('details')?.open && state.selectedId === lead.id && state.currentLead?.id === lead.id
       && user?.id && user.id === session?.id && user.workspaceId === session.workspaceId
       && window.crmAccess?.can('dashboard.export');
    };
    if (!isCurrent()) return;
    cancelContactExport();
-   const controller = contactExport = new AbortController();
+   const controller = state.contactExport = new AbortController();
    download.disabled = true;
    report(conversation);
    try {
@@ -1675,7 +1677,7 @@ function renderLeadContact(body){
    } catch (error) {
     if (error.name !== 'AbortError' && isCurrent()) report(conversation, error);
    } finally {
-    if (contactExport === controller) contactExport = undefined;
+    if (state.contactExport === controller) state.contactExport = undefined;
     download.disabled = false;
    }
   };
@@ -1695,25 +1697,25 @@ function renderLeadContact(body){
  body.append(pipeline);
 }
 function renderLeadContext(){
-  const body=byId('lead-profile-body');if(!body||!currentLead)return;
-  if (body.dataset.lead === String(currentLead.id)) {
+  const body=byId('lead-profile-body');if(!body||!state.currentLead)return;
+  if (body.dataset.lead === String(state.currentLead.id)) {
     const editing = body.contains(document.activeElement) && document.activeElement.matches('input,textarea,select');
     const unsavedOrigin = [...body.querySelectorAll('.lead-traffic-form input')].some(input => input.value.trim());
     if (editing || unsavedOrigin) {
       const opposition = byId('lead-opposition');
-      if (opposition) renderContactOpposition(opposition, currentLead);
+      if (opposition) renderContactOpposition(opposition, state.currentLead);
       return;
     }
   }
-  const attribution=(leadMetrics?.leadId===currentLead.id?leadMetrics.attribution:undefined)??currentLead.attribution;
-  const marker=JSON.stringify([currentLead.id,currentLead.name,currentLead.email,currentLead.contactExport,currentLead.contactOpposition,currentLead.optedOut,currentLead.pipeline_id,currentLead.stage,getPipelineCatalog().map(item=>[item.id,item.name,item.stages]),currentLead.assigned_user_id,currentLead.outcome,currentLead.lost_reason,currentLead.value,teamMembers,leadMetrics?.leadId===currentLead.id?leadMetrics:null,attribution]);if(body.dataset.marker===marker)return;body.dataset.marker=marker;body.dataset.lead=String(currentLead.id);body.replaceChildren();
+  const attribution=(state.leadMetrics?.leadId===state.currentLead.id?state.leadMetrics.attribution:undefined)??state.currentLead.attribution;
+  const marker=JSON.stringify([state.currentLead.id,state.currentLead.name,state.currentLead.email,state.currentLead.contactExport,state.currentLead.contactOpposition,state.currentLead.optedOut,state.currentLead.pipeline_id,state.currentLead.stage,getPipelineCatalog().map(item=>[item.id,item.name,item.stages]),state.currentLead.assigned_user_id,state.currentLead.outcome,state.currentLead.lost_reason,state.currentLead.value,state.teamMembers,state.leadMetrics?.leadId===state.currentLead.id?state.leadMetrics:null,attribution]);if(body.dataset.marker===marker)return;body.dataset.marker=marker;body.dataset.lead=String(state.currentLead.id);body.replaceChildren();
   renderLeadContact(body);
-  const leadId=currentLead.id;const controls=make('div',undefined,'lead-profile-controls');const assigned=make('select');assigned.id='lead-assignee';assigned.append(option('','Não atribuído'));for(const user of teamMembers.filter(item=>item.active!==false))assigned.append(option(user.id,user.name||user.email));if(currentLead.assigned_user_id&&!teamMembers.some(item=>item.id===currentLead.assigned_user_id))assigned.append(option(currentLead.assigned_user_id,currentLead.assigned_user_name||'Usuário anterior'));assigned.value=currentLead.assigned_user_id||'';assigned.onchange=async()=>{assigned.disabled=true;try{await api('/leads/'+leadId,'PATCH',{assignment:{userId:assigned.value||null}});await Promise.all([refreshLead(leadId),refreshBoard()]);}catch(error){report(conversation,error);assigned.value=currentLead?.assigned_user_id||'';}finally{assigned.disabled=false;}};const assignment=make('label','Responsável pelo atendimento');assignment.dataset.permission='inbox.assign';assignment.append(assigned);controls.append(assignment);
-  const canRecordOutcome = currentLead.canMoveWithinPipeline !== false;
+  const leadId=state.currentLead.id;const controls=make('div',undefined,'lead-profile-controls');const assigned=make('select');assigned.id='lead-assignee';assigned.append(option('','Não atribuído'));for(const user of state.teamMembers.filter(item=>item.active!==false))assigned.append(option(user.id,user.name||user.email));if(state.currentLead.assigned_user_id&&!state.teamMembers.some(item=>item.id===state.currentLead.assigned_user_id))assigned.append(option(state.currentLead.assigned_user_id,state.currentLead.assigned_user_name||'Usuário anterior'));assigned.value=state.currentLead.assigned_user_id||'';assigned.onchange=async()=>{assigned.disabled=true;try{await api('/leads/'+leadId,'PATCH',{assignment:{userId:assigned.value||null}});await Promise.all([refreshLead(leadId),refreshBoard()]);}catch(error){report(conversation,error);assigned.value=state.currentLead?.assigned_user_id||'';}finally{assigned.disabled=false;}};const assignment=make('label','Responsável pelo atendimento');assignment.dataset.permission='inbox.assign';assignment.append(assigned);controls.append(assignment);
+  const canRecordOutcome = state.currentLead.canMoveWithinPipeline !== false;
   const outcome = make('select');
   outcome.id = 'lead-outcome';
   outcome.append(option('open','Em andamento'), option('won','Ganho'), option('lost','Perdido'));
-  outcome.value = currentLead.outcome || 'open';
+  outcome.value = state.currentLead.outcome || 'open';
   outcome.disabled = !canRecordOutcome;
   const outcomeLabel = make('label','Resultado comercial');
   outcomeLabel.dataset.permission = 'leads.edit';
@@ -1727,7 +1729,7 @@ function renderLeadContext(){
   reason.maxLength = 200;
   reason.disabled = !canRecordOutcome;
   reason.placeholder = 'Ex.: prazo, orçamento, concorrente';
-  reason.value = currentLead.lost_reason || '';
+  reason.value = state.currentLead.lost_reason || '';
   const reasonLabel = make('label', 'Motivo da perda');
   reasonLabel.append(reason);
   reasonLabel.hidden = outcome.value !== 'lost';
@@ -1740,7 +1742,7 @@ function renderLeadContext(){
   value.step = 'any';
   value.disabled = !canRecordOutcome;
   value.placeholder = 'Opcional';
-  value.value = currentLead.value ?? '';
+  value.value = state.currentLead.value ?? '';
   const valueLabel = make('label', 'Valor do negócio (R$)');
   valueLabel.append(value);
   const save = make('button', 'Atualizar resultado');
@@ -1756,13 +1758,13 @@ function renderLeadContext(){
       } });
       await Promise.all([refreshLead(leadId), refreshBoard()]);
     } catch (error) {
-      if (selectedId === leadId) report(conversation, error);
+      if (state.selectedId === leadId) report(conversation, error);
     } finally { save.disabled = false; }
   };
   outcomeActions.append(reasonLabel, valueLabel, save);
   if (!canRecordOutcome) outcomeActions.append(make('p', 'Vincule o contato a um funil para registrar o resultado.'));
   body.append(outcomeActions);
-  const metrics = leadMetrics?.leadId === leadId ? leadMetrics : null;
+  const metrics = state.leadMetrics?.leadId === leadId ? state.leadMetrics : null;
   const summary = make('div', undefined, 'lead-response-metrics');
   summary.dataset.permissionAny = 'dashboard.view dashboard.view_team';
   const measures = [
@@ -1779,33 +1781,33 @@ function renderLeadContext(){
     summary.append(item);
   }
   body.append(summary);
-  const tabs=make('div',undefined,'lead-attribution-tabs');tabs.dataset.permission='tracking.view';const table=make('dl',undefined,'lead-attribution-table');table.dataset.permission='tracking.view';const renderTraffic=()=>{table.replaceChildren();const touch=attributionView==='first'?attribution?.firstTouch:attribution?.lastTouch;const labels=[['utm_source','Origem'],['utm_medium','Mídia'],['utm_campaign','Campanha'],['utm_content','Conteúdo'],['utm_term','Termo'],['utm_id','ID da campanha'],['landing_url','Página de entrada'],['referrer','Referência'],['gclid','Google — GCLID'],['gbraid','Google — GBRAID'],['wbraid','Google — WBRAID'],['fbclid','Meta — FBCLID'],['fbc','Meta — identificador de clique (fbc)'],['fbp','Meta — identificador do navegador (fbp)']];if(!touch){table.append(make('p',currentLead.trackingHistoryReady===false?'A origem deste contato aguarda a conciliação do histórico.':'Origem ainda não registrada. WhatsApp não envia UTMs automaticamente.','ac-muted'));return;}for(const [key,label]of labels){if(!touch[key]&&!['utm_source','utm_medium','utm_campaign'].includes(key))continue;const item=make('div');item.append(make('dt',label),make('dd',touch[key]||'Não informado'));table.append(item);}if(touch.occurred_at){const item=make('div');item.append(make('dt','Registrado em'),make('dd',new Date(touch.occurred_at).toLocaleString('pt-BR')));table.append(item);}};for(const [id,text]of [['first','Primeira origem'],['last','Última origem']]){const button=make('button',text);button.type='button';button.setAttribute('aria-pressed',String(attributionView===id));button.onclick=()=>{attributionView=id;for(const child of tabs.children)child.setAttribute('aria-pressed',String(child===button));renderTraffic();};tabs.append(button);}body.append(tabs,table);renderTraffic();
-  const details=make('details',undefined,'lead-traffic-editor');details.dataset.permission='tracking.manage';details.hidden=currentLead.trackingHistoryReady===false;details.append(make('summary','Registrar origem de uma interação'));const form=make('form',undefined,'lead-traffic-form');const fields={};for(const [key,label]of [['utm_source','Origem (utm_source)'],['utm_medium','Mídia (utm_medium)'],['utm_campaign','Campanha (utm_campaign)'],['utm_content','Conteúdo (utm_content)'],['utm_term','Termo (utm_term)'],['utm_id','ID da campanha (utm_id)'],['landing_url','URL da página de entrada'],['referrer','Página de referência'],['gclid','Google — GCLID'],['gbraid','Google — GBRAID'],['wbraid','Google — WBRAID'],['fbclid','Meta — FBCLID'],['fbc','Meta — identificador de clique (fbc)'],['fbp','Meta — identificador do navegador (fbp)']]){const control=make('input');control.maxLength=['landing_url','referrer'].includes(key)?2000:500;control.name=key;fields[key]=control;const labelElement=make('label',label);labelElement.append(control);form.append(labelElement);}form.append(make('p','Cada registro adiciona uma interação. A primeira origem é preservada e a última é atualizada. A captura pode receber UTMs e identificadores de clique da página. Informe os identificadores reais; UTMs sozinhas não comprovam a atribuição de uma venda.'));const record=make('button','Registrar origem');record.type='submit';form.append(record);form.onsubmit=async event=>{event.preventDefault();const traffic=Object.fromEntries(Object.entries(fields).map(([key,control])=>[key,control.value.trim()]).filter(([,value])=>value));if(!Object.keys(traffic).length){report(conversation,new Error('Preencha a origem ou a URL antes de registrar.'));return;}record.disabled = true;
+  const tabs=make('div',undefined,'lead-attribution-tabs');tabs.dataset.permission='tracking.view';const table=make('dl',undefined,'lead-attribution-table');table.dataset.permission='tracking.view';const renderTraffic=()=>{table.replaceChildren();const touch=state.attributionView==='first'?attribution?.firstTouch:attribution?.lastTouch;const labels=[['utm_source','Origem'],['utm_medium','Mídia'],['utm_campaign','Campanha'],['utm_content','Conteúdo'],['utm_term','Termo'],['utm_id','ID da campanha'],['landing_url','Página de entrada'],['referrer','Referência'],['gclid','Google — GCLID'],['gbraid','Google — GBRAID'],['wbraid','Google — WBRAID'],['fbclid','Meta — FBCLID'],['fbc','Meta — identificador de clique (fbc)'],['fbp','Meta — identificador do navegador (fbp)']];if(!touch){table.append(make('p',state.currentLead.trackingHistoryReady===false?'A origem deste contato aguarda a conciliação do histórico.':'Origem ainda não registrada. WhatsApp não envia UTMs automaticamente.','ac-muted'));return;}for(const [key,label]of labels){if(!touch[key]&&!['utm_source','utm_medium','utm_campaign'].includes(key))continue;const item=make('div');item.append(make('dt',label),make('dd',touch[key]||'Não informado'));table.append(item);}if(touch.occurred_at){const item=make('div');item.append(make('dt','Registrado em'),make('dd',new Date(touch.occurred_at).toLocaleString('pt-BR')));table.append(item);}};for(const [id,text]of [['first','Primeira origem'],['last','Última origem']]){const button=make('button',text);button.type='button';button.setAttribute('aria-pressed',String(state.attributionView===id));button.onclick=()=>{state.attributionView=id;for(const child of tabs.children)child.setAttribute('aria-pressed',String(child===button));renderTraffic();};tabs.append(button);}body.append(tabs,table);renderTraffic();
+  const details=make('details',undefined,'lead-traffic-editor');details.dataset.permission='tracking.manage';details.hidden=state.currentLead.trackingHistoryReady===false;details.append(make('summary','Registrar origem de uma interação'));const form=make('form',undefined,'lead-traffic-form');const fields={};for(const [key,label]of [['utm_source','Origem (utm_source)'],['utm_medium','Mídia (utm_medium)'],['utm_campaign','Campanha (utm_campaign)'],['utm_content','Conteúdo (utm_content)'],['utm_term','Termo (utm_term)'],['utm_id','ID da campanha (utm_id)'],['landing_url','URL da página de entrada'],['referrer','Página de referência'],['gclid','Google — GCLID'],['gbraid','Google — GBRAID'],['wbraid','Google — WBRAID'],['fbclid','Meta — FBCLID'],['fbc','Meta — identificador de clique (fbc)'],['fbp','Meta — identificador do navegador (fbp)']]){const control=make('input');control.maxLength=['landing_url','referrer'].includes(key)?2000:500;control.name=key;fields[key]=control;const labelElement=make('label',label);labelElement.append(control);form.append(labelElement);}form.append(make('p','Cada registro adiciona uma interação. A primeira origem é preservada e a última é atualizada. A captura pode receber UTMs e identificadores de clique da página. Informe os identificadores reais; UTMs sozinhas não comprovam a atribuição de uma venda.'));const record=make('button','Registrar origem');record.type='submit';form.append(record);form.onsubmit=async event=>{event.preventDefault();const traffic=Object.fromEntries(Object.entries(fields).map(([key,control])=>[key,control.value.trim()]).filter(([,value])=>value));if(!Object.keys(traffic).length){report(conversation,new Error('Preencha a origem ou a URL antes de registrar.'));return;}record.disabled = true;
   report(conversation);
   const { key } = sendCommand('tracking', [leadId, traffic]);
   try {
     await api('/leads/'+leadId, 'PATCH', { traffic }, key ? { 'Idempotency-Key':key } : {});
     if (sendCommands.get('tracking')?.key === key) sendCommands.delete('tracking');
-    if (selectedId === leadId) {
+    if (state.selectedId === leadId) {
       const edited = Object.entries(fields).some(([name, control]) => control.value.trim() !== (traffic[name] ?? ''));
       if (!edited) form.reset();
       await refreshLead(leadId);
     }
   } catch (error) {
-    if (selectedId === leadId) report(conversation, error);
+    if (state.selectedId === leadId) report(conversation, error);
   } finally { record.disabled = false; }};details.append(form);body.append(details);
 }
 initPipelineContext();
 initChatContext();
 void refreshTeam();
-window.crmOpenLead=async id=>{const leadId=Number(id);if(!Number.isSafeInteger(leadId)||leadId<1)return;document.dispatchEvent(new Event('crm:exit-studios'));const nav=window.crmAccess?.can('inbox.view')?'nav-inbox':'nav-board';byId(nav)?.click();byId('channel-filter').value='all';inboxPipelineFilter='all';try{await refreshBoard();await showLead(leadId);}catch(error){closeChat();report(null,error);}};
-window.addEventListener('crm:pipelines-changed',()=>{if(!getPipelineCatalog().some(item=>item.id===selectedPipelineId))selectedPipelineId=getDefaultPipelineId();void refreshBoard().then(()=>selectedId&&refreshLead(selectedId)).catch(error=>report(null,error));});
-window.addEventListener('crm:lead-updated',()=>{void refreshBoard();if(selectedId)void refreshLead(selectedId);});
+window.crmOpenLead=async id=>{const leadId=Number(id);if(!Number.isSafeInteger(leadId)||leadId<1)return;document.dispatchEvent(new Event('crm:exit-studios'));const nav=window.crmAccess?.can('inbox.view')?'nav-inbox':'nav-board';byId(nav)?.click();byId('channel-filter').value='all';state.inboxPipelineFilter='all';try{await refreshBoard();await showLead(leadId);}catch(error){closeChat();report(null,error);}};
+window.addEventListener('crm:pipelines-changed',()=>{if(!getPipelineCatalog().some(item=>item.id===state.selectedPipelineId))state.selectedPipelineId=getDefaultPipelineId();void refreshBoard().then(()=>state.selectedId&&refreshLead(state.selectedId)).catch(error=>report(null,error));});
+window.addEventListener('crm:lead-updated',()=>{void refreshBoard();if(state.selectedId)void refreshLead(state.selectedId);});
 window.addEventListener('crm:channels-changed',()=>{void refreshReplyChannels().catch(()=>{});});
 window.addEventListener('crm:team-changed',()=>{void refreshTeam();});
 
 function pollChannel() {
-  if(channelArchiveOnly)return;
+  if(state.channelArchiveOnly)return;
   refreshChannel().catch(error => {
     if (channel.open) report(channel, error);
     else byId('channel-pill').textContent = 'Servidor indisponível';
@@ -1813,16 +1815,16 @@ function pollChannel() {
 }
 function refreshInbox() {
   refreshBoard().catch(error => report(null, error));
-  if (selectedId) refreshLead(selectedId).catch(error => report(conversation, error));
+  if (state.selectedId) refreshLead(state.selectedId).catch(error => report(conversation, error));
 }
 refreshInbox();
 pollChannel();
 const events = new EventSource('/api/events');
 events.addEventListener('inbox',()=>{refreshInbox();document.dispatchEvent(new Event('crm:data-updated'));});
-let archiveMailEpoch;
+
 events.addEventListener('archived-email',event=>{
- if(event.data===archiveMailEpoch)return;
- archiveMailEpoch=event.data;
+ if(event.data===state.archiveMailEpoch)return;
+ state.archiveMailEpoch=event.data;
  document.dispatchEvent(new Event('crm:archived-email-updated'));
 });
 setInterval(pollChannel, 2000);

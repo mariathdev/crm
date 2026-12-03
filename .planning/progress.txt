@@ -1548,3 +1548,16 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Cobertos agora 5 diálogos (Central de leads, Campanhas, Contas e usuários, Mensagens salvas, Primeiros passos) e o estúdio de Automações, em desktop e celular: diálogo abre, mostra o título, cabe na largura, Esc fecha; estúdio mostra o item atual e sair volta à caixa de entrada. Fixtures ampliadas com /api/accounts, /api/campaigns, /api/workflows.
 - Defeito real encontrado e corrigido (web/design.js): no celular, abrir "Primeiros passos" (ou qualquer botão do menu que não seja item de navegação) deixava a gaveta aberta atrás do diálogo e o Esc fechava a gaveta em vez do diálogo. Agora qualquer botão da gaveta, exceto o de fechar, fecha a gaveta antes.
 - Resultado: 0 falhas, local e no contêiner test-browser; assets-delivery 8/8. Ainda fora do teste: "Pipeline"/diálogos internos (editar etapas, regras de entrada), troca de empresa e canal WhatsApp.
+
+2026-12-03 · DOC · Modelo corporativo editável do Follow Leadz CRM
+- Entrega: docs/Modelo de documento - Follow Leadz CRM.docx. Layout A4 com assinatura horizontal oficial em PNG, paleta do manual, Noto Sans com Arial de reserva, estilos nativos do Word, metadados editáveis e campo de página.
+- Verificações: reabertura pelo leitor DOCX, integridade ZIP/XML, logo idêntico ao asset, quatro títulos nativos, campo de página e ausência de proteção de edição. A automação do Word não concluiu a exportação visual.
+- Pendência: validação visual no Word na primeira edição. Próxima ação do projeto: condensar os resultados de homologação dos planos em aberto conforme STATE.md.
+
+2026-12-03 · web/app.js, fatias 1 e 2
+- Fatia 1: auxiliares sem estado (byId, api, make, report, option, rótulos, mediaPlayer, captureVoice, fileBase64, etc.) movidos para web/app-support.js (20 exportações).
+- Fatia 2: os 45 `let` de topo viraram propriedades de `state` (web/app-state.js, transformação por AST com análise de escopo; 487 trocas) e as 13 constantes de DOM/coleções foram para web/app-dom.js. Efeito: qualquer área de app.js pode agora virar módulo próprio importando `state`, sem variáveis de módulo compartilhadas.
+- Rotas novas em src/http/assets.js: /app-support.js, /app-state.js, /app-dom.js.
+- Teste: tests/smoke/screens.py ganhou o cenário de conversa (filtro do ambiente de teste, abrir lead, nome visível, composição); fixtures com /api/leads/3, /metrics, /transcripts, /ads-conversions/deliveries. Verificado A/B: o cenário passa com o app.js anterior e com o novo. 0 falhas local e no contêiner; assets-delivery 8/8.
+- Ainda não coberto pelo teste: envio real, gravação de voz, agendamentos, respostas salvas, pareamento do WhatsApp (canal em modo arquivo na prévia).
+- Próximos cortes de app.js (agora por áreas): canal/WhatsApp (refreshChannel, openChannel, connectWhatsApp, pollChannel), respostas salvas, gravação de voz e rascunhos, agendamentos/fluxos, contexto do lead (renderLeadContext/Contact/Opposition) e funil/quadro.
