@@ -1582,3 +1582,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: node --check ok; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 28 módulos no início); assets-delivery 8/8.
 - Limitações: API simulada; uso real de resposta salva com anexo, exclusão e paginação não são cobertos pelo teste de telas.
 - Próxima ação: fatia 5, gravação de voz e rascunho de anexos (setAttachmentDraft e afins), que desfaz o ciclo com app-saved.js.
+
+## 2026-12-03 — web/app.js, fatia 5: anexos do rascunho e gravação de voz
+- Decisão: setAttachmentDraft, addChatFiles, stopRecording, resetRecording e stopChatRecording saem para web/app-attachments.js. app-saved.js passa a importar setAttachmentDraft de lá (um ciclo a menos). Restou o ciclo com app.js por updateSend/acceptsReplyMedia. Imports sem uso removidos de app.js.
+- Arquivos: web/app.js, web/app-attachments.js (novo), web/app-saved.js, src/http/assets.js (rota /app-attachments.js), progress.txt.
+- Verificações: node --check ok; screens.py local e em contêiner com 0 falhas (12 telas, 6 diálogos, 29 módulos no início); assets-delivery 8/8. Após a limpeza de imports, só screens.py local foi repetido.
+- Limitações: API simulada; gravação de voz real (microfone) e pré-visualização de anexos não são cobertas.
+- Próxima ação: fatia 6, agendamentos e fluxos (flowDialog/scheduleDialog: renderSchedules, refreshFlows, addFlowStep).
