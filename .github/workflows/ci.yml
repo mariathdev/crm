@@ -57,3 +57,4 @@ jobs:
         run: |
           docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/team-invitations.py
           docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/mfa.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/screens.py

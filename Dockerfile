@@ -43,7 +43,8 @@ COPY --from=dependencies /app/node_modules/ ./node_modules/
 COPY --from=source /app/ ./
 COPY tests/smoke/integration.py tests/smoke/mfa.py tests/smoke/team-invitations.py tests/smoke/smtp_fixture.py tests/smoke/ad_conversion_relay_fixture.py tests/smoke/oauth_validation_fixture.py tests/smoke/publication_validation_fixture.py ./tests/smoke/
 COPY tests/fixtures/postgres-webauthn-browser-seed.mjs tests/fixtures/imap-fixture.mjs tests/fixtures/postgres-whatsapp-browser-port.mjs ./tests/fixtures/
-COPY tests/smoke/postgres-imap-inbound-check.mjs ./tests/smoke/
+COPY tests/smoke/postgres-imap-inbound-check.mjs tests/smoke/screens.py tests/smoke/screens-web.mjs ./tests/smoke/
+COPY tests/fixtures/screens-api.json ./tests/fixtures/
 USER node
 CMD ["/opt/crm-browser/bin/python", "/app/tests/smoke/integration.py"]
 

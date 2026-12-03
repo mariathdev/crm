@@ -1,0 +1,2132 @@
+{
+ "/api/auth/me": {
+  "user": {
+   "id": "owner",
+   "email": "demonstracao@crm.example.test",
+   "name": "Administrador",
+   "role": "owner",
+   "workspaceId": "default",
+   "workspaceRole": "admin",
+   "jobRole": "administrador",
+   "permissions": [
+    "inbox.view",
+    "inbox.reply",
+    "inbox.assign",
+    "leads.view",
+    "leads.view_all",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "pipeline.manage",
+    "tags.manage",
+    "quickReplies.manage",
+    "automations.view",
+    "automations.manage",
+    "campaigns.view",
+    "campaigns.manage",
+    "ai.view",
+    "ai.manage",
+    "integrations.view",
+    "integrations.manage",
+    "channels.view",
+    "channels.manage",
+    "dashboard.view",
+    "dashboard.view_team",
+    "dashboard.export",
+    "tracking.view",
+    "tracking.manage",
+    "ads.view",
+    "ads.manage",
+    "email.view",
+    "email.send",
+    "email.manage",
+    "calendar.view",
+    "calendar.manage",
+    "calendar.view_team",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "tasks.manage",
+    "tasks.view_team",
+    "company.view",
+    "company.manage",
+    "team.view",
+    "team.manage",
+    "settings.view",
+    "settings.manage",
+    "audit.view"
+   ],
+   "permissionRevision": 1,
+   "workspace": {
+    "id": "default",
+    "name": "Minha empresa"
+   }
+  }
+ },
+ "/api/team/directory": {
+  "members": [
+   {
+    "id": "owner",
+    "name": "Administrador"
+   }
+  ]
+ },
+ "/api/channel": {
+  "state": "offline",
+  "channelId": null,
+  "onlineCount": 0,
+  "totalChannels": 0,
+  "archiveOnly": true
+ },
+ "/api/channels": {
+  "channels": [],
+  "defaultChannelId": null,
+  "historicalDefaultChannelId": null,
+  "archiveOnly": true,
+  "needsReview": false,
+  "canConfigure": true
+ },
+ "/api/board": {
+  "stages": [
+   [
+    "novo",
+    "Nova oportunidade"
+   ],
+   [
+    "qualificacao",
+    "Em qualificação"
+   ],
+   [
+    "proposta",
+    "Proposta"
+   ],
+   [
+    "ganho",
+    "Ganho"
+   ]
+  ],
+  "selectedPipelineId": "default",
+  "defaultPipelineId": "default",
+  "leads": [
+   {
+    "handoff": false,
+    "draft": null,
+    "created_at": "2026-12-02T18:09:24.736Z",
+    "created_source": "postgres:demo",
+    "labels": [],
+    "id": 3,
+    "assigned_user_id": "owner",
+    "optedOut": false,
+    "channel": "demo",
+    "trackingHistoryReady": true,
+    "name": "Oficina do Horizonte",
+    "address": "contato-demo-3",
+    "email": null,
+    "assigned_user_name": "Administrador",
+    "pipeline_id": "default",
+    "stage": "novo",
+    "outcome": "open",
+    "canMoveWithinPipeline": true,
+    "handoffResumesRules": false,
+    "pipeline_pinned": false,
+    "pipeline_routing_state": "pending",
+    "routed_rule_id": null,
+    "lost_reason": null,
+    "value": null,
+    "pipeline_source": "demo",
+    "pipeline_channel_id": "demo",
+    "pipeline_email_account_id": null,
+    "channels": [],
+    "nativeLabels": [],
+    "last_message": "Olá! Gostaria de saber mais sobre o atendimento comercial.",
+    "last_activity": "2026-12-02T18:09:24.736Z"
+   },
+   {
+    "handoff": false,
+    "draft": null,
+    "created_at": "2026-12-02T18:09:24.713Z",
+    "created_source": "postgres:demo",
+    "labels": [],
+    "id": 2,
+    "assigned_user_id": "owner",
+    "optedOut": false,
+    "channel": "demo",
+    "trackingHistoryReady": true,
+    "name": "Estúdio Maré",
+    "address": "contato-demo-2",
+    "email": null,
+    "assigned_user_name": "Administrador",
+    "pipeline_id": "default",
+    "stage": "novo",
+    "outcome": "open",
+    "canMoveWithinPipeline": true,
+    "handoffResumesRules": false,
+    "pipeline_pinned": false,
+    "pipeline_routing_state": "pending",
+    "routed_rule_id": null,
+    "lost_reason": null,
+    "value": null,
+    "pipeline_source": "demo",
+    "pipeline_channel_id": "demo",
+    "pipeline_email_account_id": null,
+    "channels": [],
+    "nativeLabels": [],
+    "last_message": "Olá! Gostaria de saber mais sobre o atendimento comercial.",
+    "last_activity": "2026-12-02T18:09:24.713Z"
+   },
+   {
+    "handoff": false,
+    "draft": null,
+    "created_at": "2026-12-02T18:09:24.679Z",
+    "created_source": "postgres:demo",
+    "labels": [],
+    "id": 1,
+    "assigned_user_id": "owner",
+    "optedOut": false,
+    "channel": "demo",
+    "trackingHistoryReady": true,
+    "name": "Empresa Aurora",
+    "address": "contato-demo-1",
+    "email": null,
+    "assigned_user_name": "Administrador",
+    "pipeline_id": "default",
+    "stage": "novo",
+    "outcome": "open",
+    "canMoveWithinPipeline": true,
+    "handoffResumesRules": false,
+    "pipeline_pinned": false,
+    "pipeline_routing_state": "pending",
+    "routed_rule_id": null,
+    "lost_reason": null,
+    "value": null,
+    "pipeline_source": "demo",
+    "pipeline_channel_id": "demo",
+    "pipeline_email_account_id": null,
+    "channels": [],
+    "nativeLabels": [],
+    "last_message": "Olá! Gostaria de saber mais sobre o atendimento comercial.",
+    "last_activity": "2026-12-02T18:09:24.679Z"
+   }
+  ],
+  "pipelines": [
+   {
+    "id": "default",
+    "name": "Funil comercial",
+    "description": "Dados fictícios para validação local",
+    "color": "#2463F4",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": true,
+    "synthesized": false,
+    "stages": [
+     [
+      "novo",
+      "Nova oportunidade"
+     ],
+     [
+      "qualificacao",
+      "Em qualificação"
+     ],
+     [
+      "proposta",
+      "Proposta"
+     ],
+     [
+      "ganho",
+      "Ganho"
+     ]
+    ],
+    "stageDetails": [
+     {
+      "id": "novo",
+      "name": "Nova oportunidade",
+      "position": 0,
+      "outcome": null
+     },
+     {
+      "id": "qualificacao",
+      "name": "Em qualificação",
+      "position": 1,
+      "outcome": null
+     },
+     {
+      "id": "proposta",
+      "name": "Proposta",
+      "position": 2,
+      "outcome": null
+     },
+     {
+      "id": "ganho",
+      "name": "Ganho",
+      "position": 3,
+      "outcome": "won"
+     }
+    ],
+    "leadCount": 3
+   },
+   {
+    "id": "pos-venda",
+    "name": "Pós-venda",
+    "description": "Acompanhamento sintético",
+    "color": "#193CC5",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": false,
+    "synthesized": false,
+    "stages": [
+     [
+      "pos-venda-inicio",
+      "Em acompanhamento"
+     ],
+     [
+      "pos-venda-concluido",
+      "Concluído"
+     ]
+    ],
+    "stageDetails": [
+     {
+      "id": "pos-venda-inicio",
+      "name": "Em acompanhamento",
+      "position": 0,
+      "outcome": null
+     },
+     {
+      "id": "pos-venda-concluido",
+      "name": "Concluído",
+      "position": 1,
+      "outcome": "won"
+     }
+    ],
+    "leadCount": 0
+   }
+  ],
+  "nativeLabels": [],
+  "channels": [],
+  "defaultChannelId": null,
+  "canManageCatalog": false,
+  "canManageRouting": false,
+  "routingArchive": true
+ },
+ "/api/workspace-context": {
+  "members": [
+   {
+    "id": "owner",
+    "name": "Administrador"
+   }
+  ],
+  "leads": [
+   {
+    "id": 3,
+    "name": "Oficina do Horizonte",
+    "email": null,
+    "pipeline_id": "default",
+    "stage": "novo"
+   },
+   {
+    "id": 2,
+    "name": "Estúdio Maré",
+    "email": null,
+    "pipeline_id": "default",
+    "stage": "novo"
+   },
+   {
+    "id": 1,
+    "name": "Empresa Aurora",
+    "email": null,
+    "pipeline_id": "default",
+    "stage": "novo"
+   }
+  ],
+  "pipelines": [
+   {
+    "id": "default",
+    "name": "Funil comercial",
+    "description": "Dados fictícios para validação local",
+    "color": "#2463F4",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": true,
+    "synthesized": false,
+    "stages": [
+     [
+      "novo",
+      "Nova oportunidade"
+     ],
+     [
+      "qualificacao",
+      "Em qualificação"
+     ],
+     [
+      "proposta",
+      "Proposta"
+     ],
+     [
+      "ganho",
+      "Ganho"
+     ]
+    ],
+    "stageDetails": [
+     {
+      "id": "novo",
+      "name": "Nova oportunidade",
+      "position": 0,
+      "outcome": null
+     },
+     {
+      "id": "qualificacao",
+      "name": "Em qualificação",
+      "position": 1,
+      "outcome": null
+     },
+     {
+      "id": "proposta",
+      "name": "Proposta",
+      "position": 2,
+      "outcome": null
+     },
+     {
+      "id": "ganho",
+      "name": "Ganho",
+      "position": 3,
+      "outcome": "won"
+     }
+    ],
+    "leadCount": 3
+   },
+   {
+    "id": "pos-venda",
+    "name": "Pós-venda",
+    "description": "Acompanhamento sintético",
+    "color": "#193CC5",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": false,
+    "synthesized": false,
+    "stages": [
+     [
+      "pos-venda-inicio",
+      "Em acompanhamento"
+     ],
+     [
+      "pos-venda-concluido",
+      "Concluído"
+     ]
+    ],
+    "stageDetails": [
+     {
+      "id": "pos-venda-inicio",
+      "name": "Em acompanhamento",
+      "position": 0,
+      "outcome": null
+     },
+     {
+      "id": "pos-venda-concluido",
+      "name": "Concluído",
+      "position": 1,
+      "outcome": "won"
+     }
+    ],
+    "leadCount": 0
+   }
+  ],
+  "taskArchive": true,
+  "taskAlertsArchived": true,
+  "taskWrite": true,
+  "calendarArchive": true,
+  "calendarWrite": true,
+  "calendarEventWrite": true,
+  "meetingArchive": true
+ },
+ "/api/task-alerts": {
+  "alerts": [],
+  "notifications": [],
+  "unreadCount": 0,
+  "archiveOnly": false
+ },
+ "/api/team": {
+  "members": [
+   {
+    "id": "owner",
+    "email": "demonstracao@crm.example.test",
+    "workspaceId": "default",
+    "name": "Administrador",
+    "role": "admin",
+    "jobRole": "administrador",
+    "permissions": [
+     "inbox.view",
+     "inbox.reply",
+     "inbox.assign",
+     "leads.view",
+     "leads.view_all",
+     "leads.view_unassigned",
+     "leads.create",
+     "leads.edit",
+     "pipeline.manage",
+     "tags.manage",
+     "quickReplies.manage",
+     "automations.view",
+     "automations.manage",
+     "campaigns.view",
+     "campaigns.manage",
+     "ai.view",
+     "ai.manage",
+     "integrations.view",
+     "integrations.manage",
+     "channels.view",
+     "channels.manage",
+     "dashboard.view",
+     "dashboard.view_team",
+     "dashboard.export",
+     "tracking.view",
+     "tracking.manage",
+     "ads.view",
+     "ads.manage",
+     "email.view",
+     "email.send",
+     "email.manage",
+     "calendar.view",
+     "calendar.manage",
+     "calendar.view_team",
+     "meetings.transcribe",
+     "tasks.view",
+     "tasks.create",
+     "tasks.manage",
+     "tasks.view_team",
+     "company.view",
+     "company.manage",
+     "team.view",
+     "team.manage",
+     "settings.view",
+     "settings.manage",
+     "audit.view"
+    ],
+    "permissionRevision": 1,
+    "active": true,
+    "protectedOwner": true
+   }
+  ],
+  "canManage": true,
+  "grantablePermissions": [
+   "inbox.view",
+   "inbox.reply",
+   "inbox.assign",
+   "leads.view",
+   "leads.view_all",
+   "leads.view_unassigned",
+   "leads.create",
+   "leads.edit",
+   "pipeline.manage",
+   "tags.manage",
+   "quickReplies.manage",
+   "automations.view",
+   "automations.manage",
+   "campaigns.view",
+   "campaigns.manage",
+   "ai.view",
+   "ai.manage",
+   "integrations.view",
+   "integrations.manage",
+   "channels.view",
+   "channels.manage",
+   "dashboard.view",
+   "dashboard.view_team",
+   "dashboard.export",
+   "tracking.view",
+   "tracking.manage",
+   "ads.view",
+   "ads.manage",
+   "email.view",
+   "email.send",
+   "email.manage",
+   "calendar.view",
+   "calendar.manage",
+   "calendar.view_team",
+   "meetings.transcribe",
+   "tasks.view",
+   "tasks.create",
+   "tasks.manage",
+   "tasks.view_team",
+   "company.view",
+   "company.manage",
+   "team.view",
+   "team.manage",
+   "settings.view",
+   "settings.manage",
+   "audit.view"
+  ],
+  "invitationsAvailable": true
+ },
+ "/api/pipelines": {
+  "pipelines": [
+   {
+    "id": "default",
+    "name": "Funil comercial",
+    "description": "Dados fictícios para validação local",
+    "color": "#2463F4",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": true,
+    "synthesized": false,
+    "stages": [
+     [
+      "novo",
+      "Nova oportunidade"
+     ],
+     [
+      "qualificacao",
+      "Em qualificação"
+     ],
+     [
+      "proposta",
+      "Proposta"
+     ],
+     [
+      "ganho",
+      "Ganho"
+     ]
+    ],
+    "stageDetails": [
+     {
+      "id": "novo",
+      "name": "Nova oportunidade",
+      "position": 0,
+      "outcome": null
+     },
+     {
+      "id": "qualificacao",
+      "name": "Em qualificação",
+      "position": 1,
+      "outcome": null
+     },
+     {
+      "id": "proposta",
+      "name": "Proposta",
+      "position": 2,
+      "outcome": null
+     },
+     {
+      "id": "ganho",
+      "name": "Ganho",
+      "position": 3,
+      "outcome": "won"
+     }
+    ],
+    "leadCount": 3
+   },
+   {
+    "id": "pos-venda",
+    "name": "Pós-venda",
+    "description": "Acompanhamento sintético",
+    "color": "#193CC5",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": false,
+    "synthesized": false,
+    "stages": [
+     [
+      "pos-venda-inicio",
+      "Em acompanhamento"
+     ],
+     [
+      "pos-venda-concluido",
+      "Concluído"
+     ]
+    ],
+    "stageDetails": [
+     {
+      "id": "pos-venda-inicio",
+      "name": "Em acompanhamento",
+      "position": 0,
+      "outcome": null
+     },
+     {
+      "id": "pos-venda-concluido",
+      "name": "Concluído",
+      "position": 1,
+      "outcome": "won"
+     }
+    ],
+    "leadCount": 0
+   }
+  ],
+  "defaultPipelineId": "default",
+  "canManageCatalog": false,
+  "canManageRouting": false,
+  "routingArchive": true
+ },
+ "/api/dashboard": {
+  "pipelineId": "default",
+  "pipelines": [
+   {
+    "id": "default",
+    "name": "Funil comercial",
+    "description": "Dados fictícios para validação local",
+    "color": "#2463F4",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": true,
+    "synthesized": false,
+    "stages": [
+     [
+      "novo",
+      "Nova oportunidade"
+     ],
+     [
+      "qualificacao",
+      "Em qualificação"
+     ],
+     [
+      "proposta",
+      "Proposta"
+     ],
+     [
+      "ganho",
+      "Ganho"
+     ]
+    ],
+    "leadCount": 3
+   },
+   {
+    "id": "pos-venda",
+    "name": "Pós-venda",
+    "description": "Acompanhamento sintético",
+    "color": "#193CC5",
+    "createdAt": "2026-12-02T18:09:23.705Z",
+    "updatedAt": "2026-12-02T18:09:23.705Z",
+    "active": true,
+    "isDefault": false,
+    "synthesized": false,
+    "stages": [
+     [
+      "pos-venda-inicio",
+      "Em acompanhamento"
+     ],
+     [
+      "pos-venda-concluido",
+      "Concluído"
+     ]
+    ],
+    "leadCount": 0
+   }
+  ],
+  "range": {
+   "from": "2026-11-04",
+   "to": "2026-12-03",
+   "timezone": "America/Sao_Paulo",
+   "dateOnlyToInclusive": true
+  },
+  "summary": {
+   "leadsReceived": 3,
+   "totalLeads": 3,
+   "firstResponseSeconds": null,
+   "averageResponseSeconds": null,
+   "firstResponseMedianSeconds": null,
+   "firstResponseP90Seconds": null,
+   "responseSamples": 0,
+   "firstResponseSamples": 0,
+   "receivedResponseLeads": 0,
+   "won": 0,
+   "lost": 0,
+   "open": 3,
+   "cohortWon": 0,
+   "conversionRate": 0,
+   "handleSeconds": null,
+   "handlingSamples": 0,
+   "humanMessages": 0,
+   "inboundMessages": 3
+  },
+  "series": [
+   {
+    "date": "2026-11-04",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-05",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-06",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-07",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-08",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-09",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-10",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-11",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-12",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-13",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-14",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-15",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-16",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-17",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-18",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-19",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-20",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-21",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-22",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-23",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-24",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-25",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-26",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-27",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-28",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-29",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-11-30",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-12-01",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-12-02",
+    "leads": 3,
+    "won": 0,
+    "lost": 0
+   },
+   {
+    "date": "2026-12-03",
+    "leads": 0,
+    "won": 0,
+    "lost": 0
+   }
+  ],
+  "funnel": [
+   {
+    "id": "novo",
+    "name": "Nova oportunidade",
+    "current": 3,
+    "entered": 3,
+    "progressed": 0,
+    "won": 0,
+    "lost": 0,
+    "pending": 3,
+    "conversionRate": 0,
+    "dropoffRate": 0,
+    "notAdvanced": 3
+   },
+   {
+    "id": "qualificacao",
+    "name": "Em qualificação",
+    "current": 0,
+    "entered": 0,
+    "progressed": 0,
+    "won": 0,
+    "lost": 0,
+    "pending": 0,
+    "conversionRate": null,
+    "dropoffRate": null,
+    "notAdvanced": 0
+   },
+   {
+    "id": "proposta",
+    "name": "Proposta",
+    "current": 0,
+    "entered": 0,
+    "progressed": 0,
+    "won": 0,
+    "lost": 0,
+    "pending": 0,
+    "conversionRate": null,
+    "dropoffRate": null,
+    "notAdvanced": 0
+   },
+   {
+    "id": "ganho",
+    "name": "Ganho",
+    "current": 0,
+    "entered": 0,
+    "progressed": 0,
+    "won": 0,
+    "lost": 0,
+    "pending": 0,
+    "conversionRate": null,
+    "dropoffRate": null,
+    "notAdvanced": 0
+   }
+  ],
+  "attendants": [],
+  "sources": [
+   {
+    "source": "Sem atribuição",
+    "medium": "",
+    "campaign": "",
+    "leads": 3,
+    "won": 0,
+    "value": 0,
+    "conversionRate": 0
+   }
+  ],
+  "leads": [
+   {
+    "id": 3,
+    "leadId": 3,
+    "pipelineId": "default",
+    "currentPipelineId": "default",
+    "pipelineName": "Funil comercial",
+    "name": "Oficina do Horizonte",
+    "createdAt": "2026-12-02T18:09:24.736Z",
+    "createdSource": "postgres:demo",
+    "assignedUserId": "owner",
+    "assignedUserName": "Administrador",
+    "stageId": "novo",
+    "stageName": "Nova oportunidade",
+    "outcome": "open",
+    "won": false,
+    "lost": false,
+    "value": null,
+    "channelName": "Demonstração",
+    "channels": [
+     {
+      "channelId": "demo",
+      "name": "Demonstração"
+     }
+    ],
+    "firstResponseSeconds": null,
+    "averageResponseSeconds": null,
+    "responseSamples": 0,
+    "firstResponseSamples": 0,
+    "handlingSeconds": null,
+    "handlingSamples": 0,
+    "humanMessages": 0,
+    "inboundMessages": 1,
+    "stageHistory": [
+     {
+      "lead_id": 3,
+      "pipeline_id": "default",
+      "user_id": "owner",
+      "created_at": "2026-12-02T18:09:24.736Z",
+      "channel_id": "demo",
+      "type": "created",
+      "to_stage": "novo"
+     }
+    ],
+    "attribution": {
+     "firstTouch": null,
+     "lastTouch": null,
+     "touches": []
+    }
+   },
+   {
+    "id": 2,
+    "leadId": 2,
+    "pipelineId": "default",
+    "currentPipelineId": "default",
+    "pipelineName": "Funil comercial",
+    "name": "Estúdio Maré",
+    "createdAt": "2026-12-02T18:09:24.713Z",
+    "createdSource": "postgres:demo",
+    "assignedUserId": "owner",
+    "assignedUserName": "Administrador",
+    "stageId": "novo",
+    "stageName": "Nova oportunidade",
+    "outcome": "open",
+    "won": false,
+    "lost": false,
+    "value": null,
+    "channelName": "Demonstração",
+    "channels": [
+     {
+      "channelId": "demo",
+      "name": "Demonstração"
+     }
+    ],
+    "firstResponseSeconds": null,
+    "averageResponseSeconds": null,
+    "responseSamples": 0,
+    "firstResponseSamples": 0,
+    "handlingSeconds": null,
+    "handlingSamples": 0,
+    "humanMessages": 0,
+    "inboundMessages": 1,
+    "stageHistory": [
+     {
+      "lead_id": 2,
+      "pipeline_id": "default",
+      "user_id": "owner",
+      "created_at": "2026-12-02T18:09:24.713Z",
+      "channel_id": "demo",
+      "type": "created",
+      "to_stage": "novo"
+     }
+    ],
+    "attribution": {
+     "firstTouch": null,
+     "lastTouch": null,
+     "touches": []
+    }
+   },
+   {
+    "id": 1,
+    "leadId": 1,
+    "pipelineId": "default",
+    "currentPipelineId": "default",
+    "pipelineName": "Funil comercial",
+    "name": "Empresa Aurora",
+    "createdAt": "2026-12-02T18:09:24.679Z",
+    "createdSource": "postgres:demo",
+    "assignedUserId": "owner",
+    "assignedUserName": "Administrador",
+    "stageId": "novo",
+    "stageName": "Nova oportunidade",
+    "outcome": "open",
+    "won": false,
+    "lost": false,
+    "value": null,
+    "channelName": "Demonstração",
+    "channels": [
+     {
+      "channelId": "demo",
+      "name": "Demonstração"
+     }
+    ],
+    "firstResponseSeconds": null,
+    "averageResponseSeconds": null,
+    "responseSamples": 0,
+    "firstResponseSamples": 0,
+    "handlingSeconds": null,
+    "handlingSamples": 0,
+    "humanMessages": 0,
+    "inboundMessages": 1,
+    "stageHistory": [
+     {
+      "lead_id": 1,
+      "pipeline_id": "default",
+      "user_id": "owner",
+      "created_at": "2026-12-02T18:09:24.679Z",
+      "channel_id": "demo",
+      "type": "created",
+      "to_stage": "novo"
+     }
+    ],
+    "attribution": {
+     "firstTouch": null,
+     "lastTouch": null,
+     "touches": []
+    }
+   }
+  ],
+  "traffic": {
+   "attribution": "first",
+   "leadsAttributed": 0,
+   "adSpend": null,
+   "impressions": null,
+   "clicks": null,
+   "roas": null
+  },
+  "quality": {
+   "legacyEstimated": 0,
+   "imported": 0,
+   "notes": [
+    "Este painel usa contatos e mensagens de demonstração criados no PostgreSQL.",
+    "O tempo em atendimento soma sessões registradas e pode incluir pausas. Períodos sem sessões disponíveis aparecem como Sem dados."
+   ],
+   "coverage": "native_postgres_demo"
+  },
+  "accessScope": "team"
+ },
+ "/api/email/accounts": {
+  "accounts": [],
+  "canManage": false,
+  "archiveOnly": true
+ },
+ "/api/email/messages": {
+  "messages": [],
+  "total": 0,
+  "hasMore": false,
+  "page": 1,
+  "limit": 40,
+  "archiveOnly": true
+ },
+ "/api/calendars": {
+  "calendars": [],
+  "archiveOnly": false
+ },
+ "/api/calendar-events": {
+  "events": [],
+  "archiveOnly": false
+ },
+ "/api/tasks": {
+  "tasks": [],
+  "archiveOnly": false
+ },
+ "/api/company-profile": {
+  "files": [],
+  "profile": {
+   "name": "",
+   "description": "",
+   "website": "",
+   "services": "",
+   "billingModels": "",
+   "prospectingGoals": "",
+   "idealCustomer": "",
+   "differentiators": "",
+   "objections": "",
+   "tone": "",
+   "guidelines": "",
+   "shareWithAgents": false,
+   "originalShareWithAgents": null,
+   "logoId": null,
+   "updatedAt": null,
+   "archiveOnly": true,
+   "needsReview": false,
+   "version": 0,
+   "publicationPaused": true
+  },
+  "storage": "postgres",
+  "archiveOnly": false,
+  "profileWritable": true,
+  "filesWritable": true
+ },
+ "/api/quick-replies": {
+  "replies": [
+   {
+    "id": 1,
+    "title": "Modelo sintético 01",
+    "body": "Resposta sintética do PostgreSQL número 1.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 2,
+    "title": "Modelo sintético 02",
+    "body": "Resposta sintética do PostgreSQL número 2.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 3,
+    "title": "Modelo sintético 03",
+    "body": "Resposta sintética do PostgreSQL número 3.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 4,
+    "title": "Modelo sintético 04",
+    "body": "Resposta sintética do PostgreSQL número 4.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 5,
+    "title": "Modelo sintético 05",
+    "body": "Resposta sintética do PostgreSQL número 5.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 6,
+    "title": "Modelo sintético 06",
+    "body": "Resposta sintética do PostgreSQL número 6.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 7,
+    "title": "Modelo sintético 07",
+    "body": "Resposta sintética do PostgreSQL número 7.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 8,
+    "title": "Modelo sintético 08",
+    "body": "Resposta sintética do PostgreSQL número 8.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 9,
+    "title": "Modelo sintético 09",
+    "body": "Resposta sintética do PostgreSQL número 9.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 10,
+    "title": "Modelo sintético 10",
+    "body": "Resposta sintética do PostgreSQL número 10.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 11,
+    "title": "Modelo sintético 11",
+    "body": "Resposta sintética do PostgreSQL número 11.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 12,
+    "title": "Modelo sintético 12",
+    "body": "Resposta sintética do PostgreSQL número 12.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 13,
+    "title": "Modelo sintético 13",
+    "body": "Resposta sintética do PostgreSQL número 13.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 14,
+    "title": "Modelo sintético 14",
+    "body": "Resposta sintética do PostgreSQL número 14.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 15,
+    "title": "Modelo sintético 15",
+    "body": "Resposta sintética do PostgreSQL número 15.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 16,
+    "title": "Modelo sintético 16",
+    "body": "Resposta sintética do PostgreSQL número 16.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 17,
+    "title": "Modelo sintético 17",
+    "body": "Resposta sintética do PostgreSQL número 17.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 18,
+    "title": "Modelo sintético 18",
+    "body": "Resposta sintética do PostgreSQL número 18.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 19,
+    "title": "Modelo sintético 19",
+    "body": "Resposta sintética do PostgreSQL número 19.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 20,
+    "title": "Modelo sintético 20",
+    "body": "Resposta sintética do PostgreSQL número 20.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 21,
+    "title": "Modelo sintético 21",
+    "body": "Resposta sintética do PostgreSQL número 21.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 22,
+    "title": "Modelo sintético 22",
+    "body": "Resposta sintética do PostgreSQL número 22.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 23,
+    "title": "Modelo sintético 23",
+    "body": "Resposta sintética do PostgreSQL número 23.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 24,
+    "title": "Modelo sintético 24",
+    "body": "Resposta sintética do PostgreSQL número 24.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 25,
+    "title": "Modelo sintético 25",
+    "body": "Resposta sintética do PostgreSQL número 25.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 26,
+    "title": "Modelo sintético 26",
+    "body": "Resposta sintética do PostgreSQL número 26.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 27,
+    "title": "Modelo sintético 27",
+    "body": "Resposta sintética do PostgreSQL número 27.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 28,
+    "title": "Modelo sintético 28",
+    "body": "Resposta sintética do PostgreSQL número 28.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 29,
+    "title": "Modelo sintético 29",
+    "body": "Resposta sintética do PostgreSQL número 29.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 30,
+    "title": "Modelo sintético 30",
+    "body": "Resposta sintética do PostgreSQL número 30.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 31,
+    "title": "Modelo sintético 31",
+    "body": "Resposta sintética do PostgreSQL número 31.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 32,
+    "title": "Modelo sintético 32",
+    "body": "Resposta sintética do PostgreSQL número 32.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 33,
+    "title": "Modelo sintético 33",
+    "body": "Resposta sintética do PostgreSQL número 33.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 34,
+    "title": "Modelo sintético 34",
+    "body": "Resposta sintética do PostgreSQL número 34.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 35,
+    "title": "Modelo sintético 35",
+    "body": "Resposta sintética do PostgreSQL número 35.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 36,
+    "title": "Modelo sintético 36",
+    "body": "Resposta sintética do PostgreSQL número 36.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 37,
+    "title": "Modelo sintético 37",
+    "body": "Resposta sintética do PostgreSQL número 37.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 38,
+    "title": "Modelo sintético 38",
+    "body": "Resposta sintética do PostgreSQL número 38.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 39,
+    "title": "Modelo sintético 39",
+    "body": "Resposta sintética do PostgreSQL número 39.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 40,
+    "title": "Modelo sintético 40",
+    "body": "Resposta sintética do PostgreSQL número 40.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 41,
+    "title": "Modelo sintético 41",
+    "body": "Resposta sintética do PostgreSQL número 41.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 42,
+    "title": "Modelo sintético 42",
+    "body": "Resposta sintética do PostgreSQL número 42.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 43,
+    "title": "Modelo sintético 43",
+    "body": "Resposta sintética do PostgreSQL número 43.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 44,
+    "title": "Modelo sintético 44",
+    "body": "Resposta sintética do PostgreSQL número 44.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 45,
+    "title": "Modelo sintético 45",
+    "body": "Resposta sintética do PostgreSQL número 45.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 46,
+    "title": "Modelo sintético 46",
+    "body": "Resposta sintética do PostgreSQL número 46.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 47,
+    "title": "Modelo sintético 47",
+    "body": "Resposta sintética do PostgreSQL número 47.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 48,
+    "title": "Modelo sintético 48",
+    "body": "Resposta sintética do PostgreSQL número 48.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 49,
+    "title": "Modelo sintético 49",
+    "body": "Resposta sintética do PostgreSQL número 49.",
+    "attachment": null,
+    "archived": false
+   },
+   {
+    "id": 50,
+    "title": "Modelo sintético 50",
+    "body": "Resposta sintética do PostgreSQL número 50.",
+    "attachment": null,
+    "archived": false
+   }
+  ],
+  "nextAfter": "50",
+  "archiveOnly": true,
+  "writable": true
+ },
+ "/api/ads-conversions": {
+  "archiveOnly": true,
+  "archivePresent": false,
+  "connections": [],
+  "rules": [],
+  "dispatchPaused": true,
+  "showRules": true
+ },
+ "/api/permissions": {
+  "catalog": [
+   {
+    "id": "inbox.view",
+    "label": "Visualizar conversas",
+    "description": "Consultar conversas e seu histórico.",
+    "group": "attendance"
+   },
+   {
+    "id": "inbox.reply",
+    "label": "Responder conversas",
+    "description": "Enviar mensagens e anexos aos leads.",
+    "group": "attendance"
+   },
+   {
+    "id": "inbox.assign",
+    "label": "Distribuir atendimentos",
+    "description": "Atribuir conversas a outros atendentes.",
+    "group": "attendance"
+   },
+   {
+    "id": "leads.view",
+    "label": "Visualizar leads atribuídos",
+    "description": "Consultar os próprios leads, dados e etapas do funil.",
+    "group": "attendance"
+   },
+   {
+    "id": "leads.view_all",
+    "label": "Visualizar todos os leads da empresa",
+    "description": "Consultar também leads atribuídos a outros usuários.",
+    "group": "attendance"
+   },
+   {
+    "id": "leads.view_unassigned",
+    "label": "Visualizar leads sem responsável",
+    "description": "Consultar também leads ainda não atribuídos a um atendente.",
+    "group": "attendance"
+   },
+   {
+    "id": "leads.create",
+    "label": "Criar leads",
+    "description": "Cadastrar novos leads nesta empresa.",
+    "group": "attendance"
+   },
+   {
+    "id": "leads.edit",
+    "label": "Editar leads e etapas",
+    "description": "Alterar dados e movimentar leads no funil.",
+    "group": "attendance"
+   },
+   {
+    "id": "pipeline.manage",
+    "label": "Configurar o funil",
+    "description": "Criar, renomear e organizar etapas do funil.",
+    "group": "attendance"
+   },
+   {
+    "id": "tags.manage",
+    "label": "Gerenciar etiquetas",
+    "description": "Criar e alterar etiquetas dos leads.",
+    "group": "attendance"
+   },
+   {
+    "id": "quickReplies.manage",
+    "label": "Gerenciar respostas salvas",
+    "description": "Criar e editar mensagens compartilhadas.",
+    "group": "attendance"
+   },
+   {
+    "id": "automations.view",
+    "label": "Visualizar automações",
+    "description": "Consultar fluxos e suas configurações.",
+    "group": "automation"
+   },
+   {
+    "id": "automations.manage",
+    "label": "Gerenciar automações",
+    "description": "Criar, alterar, publicar e executar fluxos.",
+    "group": "automation"
+   },
+   {
+    "id": "campaigns.view",
+    "label": "Visualizar campanhas",
+    "description": "Consultar campanhas e seus resultados.",
+    "group": "automation"
+   },
+   {
+    "id": "campaigns.manage",
+    "label": "Gerenciar campanhas",
+    "description": "Criar, enviar e interromper campanhas.",
+    "group": "automation"
+   },
+   {
+    "id": "ai.view",
+    "label": "Visualizar agentes de IA",
+    "description": "Consultar agentes, modelos e conhecimentos.",
+    "group": "automation"
+   },
+   {
+    "id": "ai.manage",
+    "label": "Gerenciar agentes de IA",
+    "description": "Editar agentes, conhecimentos e credenciais de IA.",
+    "group": "automation"
+   },
+   {
+    "id": "integrations.view",
+    "label": "Visualizar integrações",
+    "description": "Consultar integrações e webhooks.",
+    "group": "connections"
+   },
+   {
+    "id": "integrations.manage",
+    "label": "Gerenciar integrações",
+    "description": "Configurar ferramentas, credenciais e webhooks.",
+    "group": "connections"
+   },
+   {
+    "id": "channels.view",
+    "label": "Visualizar números de WhatsApp",
+    "description": "Consultar os canais conectados da empresa.",
+    "group": "connections"
+   },
+   {
+    "id": "channels.manage",
+    "label": "Gerenciar números de WhatsApp",
+    "description": "Conectar, desconectar e configurar números.",
+    "group": "connections"
+   },
+   {
+    "id": "dashboard.view",
+    "label": "Visualizar dashboards pessoais",
+    "description": "Acompanhar os indicadores dos seus atendimentos.",
+    "group": "analytics"
+   },
+   {
+    "id": "dashboard.view_team",
+    "label": "Visualizar indicadores da equipe",
+    "description": "Acompanhar métricas de outros atendentes e da empresa.",
+    "group": "analytics"
+   },
+   {
+    "id": "dashboard.export",
+    "label": "Exportar indicadores",
+    "description": "Baixar relatórios e dados dos dashboards.",
+    "group": "analytics"
+   },
+   {
+    "id": "tracking.view",
+    "label": "Visualizar atribuição de tráfego",
+    "description": "Consultar origens, UTMs e configuração de captura.",
+    "group": "analytics"
+   },
+   {
+    "id": "tracking.manage",
+    "label": "Gerenciar captura de leads",
+    "description": "Configurar e renovar integrações de atribuição.",
+    "group": "analytics"
+   },
+   {
+    "id": "ads.view",
+    "label": "Visualizar conversões de tráfego",
+    "description": "Consultar os envios de vendas dos leads acessíveis às plataformas de anúncios.",
+    "group": "analytics"
+   },
+   {
+    "id": "ads.manage",
+    "label": "Gerenciar conversões de tráfego",
+    "description": "Configurar contas de anúncios, regras e reenvios com a permissão adicional de gerenciar integrações.",
+    "group": "analytics"
+   },
+   {
+    "id": "email.view",
+    "label": "Visualizar e-mails",
+    "description": "Consultar e-mails das contas liberadas e dos leads acessíveis.",
+    "group": "productivity"
+   },
+   {
+    "id": "email.send",
+    "label": "Enviar e-mails",
+    "description": "Enviar mensagens aos leads pelas contas de e-mail liberadas.",
+    "group": "productivity"
+   },
+   {
+    "id": "email.manage",
+    "label": "Gerenciar contas de e-mail",
+    "description": "Configurar contas de e-mail com a permissão adicional de gerenciar integrações.",
+    "group": "productivity"
+   },
+   {
+    "id": "calendar.view",
+    "label": "Visualizar agendas",
+    "description": "Consultar as próprias agendas e agendas compartilhadas.",
+    "group": "productivity"
+   },
+   {
+    "id": "calendar.manage",
+    "label": "Gerenciar agendas e reuniões",
+    "description": "Criar reuniões e editar agendas liberadas. Conectores exigem gerenciar integrações.",
+    "group": "productivity"
+   },
+   {
+    "id": "calendar.view_team",
+    "label": "Visualizar agendas da equipe",
+    "description": "Consultar agendas da equipe, respeitando o acesso aos leads vinculados.",
+    "group": "productivity"
+   },
+   {
+    "id": "meetings.transcribe",
+    "label": "Transcrever reuniões",
+    "description": "Capturar ou enviar áudio para transcrever usando o provedor configurado.",
+    "group": "productivity"
+   },
+   {
+    "id": "tasks.view",
+    "label": "Visualizar tarefas",
+    "description": "Consultar tarefas próprias e vinculadas aos leads acessíveis.",
+    "group": "productivity"
+   },
+   {
+    "id": "tasks.create",
+    "label": "Criar e concluir tarefas próprias",
+    "description": "Criar tarefas para si e atualizar o andamento das próprias tarefas.",
+    "group": "productivity"
+   },
+   {
+    "id": "tasks.manage",
+    "label": "Gerenciar tarefas da equipe",
+    "description": "Distribuir, editar e acompanhar tarefas liberadas da equipe.",
+    "group": "productivity"
+   },
+   {
+    "id": "tasks.view_team",
+    "label": "Visualizar tarefas da equipe",
+    "description": "Consultar tarefas de toda a equipe, respeitando a visibilidade dos leads.",
+    "group": "productivity"
+   },
+   {
+    "id": "company.view",
+    "label": "Visualizar inteligência da empresa",
+    "description": "Consultar informações, materiais e orientações aprovadas da empresa.",
+    "group": "productivity"
+   },
+   {
+    "id": "company.manage",
+    "label": "Editar inteligência da empresa",
+    "description": "Atualizar perfil, logo, serviços, objetivos e materiais da empresa.",
+    "group": "productivity"
+   },
+   {
+    "id": "team.view",
+    "label": "Visualizar equipe",
+    "description": "Consultar os usuários e acessos desta empresa.",
+    "group": "administration"
+   },
+   {
+    "id": "team.manage",
+    "label": "Gerenciar equipe e permissões",
+    "description": "Convidar usuários e alterar os acessos que você pode conceder.",
+    "group": "administration"
+   },
+   {
+    "id": "settings.view",
+    "label": "Visualizar configurações",
+    "description": "Consultar as configurações operacionais da empresa.",
+    "group": "administration"
+   },
+   {
+    "id": "settings.manage",
+    "label": "Gerenciar configurações",
+    "description": "Alterar configurações operacionais da empresa.",
+    "group": "administration"
+   },
+   {
+    "id": "audit.view",
+    "label": "Visualizar registros de atividade",
+    "description": "Consultar registros de operações e eventos.",
+    "group": "administration"
+   }
+  ],
+  "groups": [
+   {
+    "id": "attendance",
+    "label": "Atendimento e leads"
+   },
+   {
+    "id": "automation",
+    "label": "Automações e inteligência artificial"
+   },
+   {
+    "id": "connections",
+    "label": "Conexões e integrações"
+   },
+   {
+    "id": "analytics",
+    "label": "Dashboards e atribuição"
+   },
+   {
+    "id": "productivity",
+    "label": "E-mail, agenda e produtividade"
+   },
+   {
+    "id": "administration",
+    "label": "Equipe e administração"
+   }
+  ],
+  "roles": [
+   {
+    "id": "atendente",
+    "label": "Atendente"
+   },
+   {
+    "id": "sdr",
+    "label": "SDR"
+   },
+   {
+    "id": "comercial",
+    "label": "Comercial"
+   },
+   {
+    "id": "closer",
+    "label": "Closer"
+   },
+   {
+    "id": "administrador",
+    "label": "Administrador"
+   },
+   {
+    "id": "gerente",
+    "label": "Gerente"
+   },
+   {
+    "id": "regional",
+    "label": "Regional"
+   }
+  ],
+  "presets": {
+   "atendente": [
+    "inbox.view",
+    "inbox.reply",
+    "leads.view",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "channels.view",
+    "email.view",
+    "email.send",
+    "calendar.view",
+    "calendar.manage",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "company.view"
+   ],
+   "sdr": [
+    "inbox.view",
+    "inbox.reply",
+    "leads.view",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "channels.view",
+    "email.view",
+    "email.send",
+    "calendar.view",
+    "calendar.manage",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "company.view",
+    "tags.manage",
+    "quickReplies.manage"
+   ],
+   "comercial": [
+    "inbox.view",
+    "inbox.reply",
+    "leads.view",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "channels.view",
+    "email.view",
+    "email.send",
+    "calendar.view",
+    "calendar.manage",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "company.view",
+    "tags.manage",
+    "quickReplies.manage",
+    "campaigns.view",
+    "dashboard.view"
+   ],
+   "closer": [
+    "inbox.view",
+    "inbox.reply",
+    "leads.view",
+    "leads.create",
+    "leads.edit",
+    "channels.view",
+    "email.view",
+    "email.send",
+    "calendar.view",
+    "calendar.manage",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "company.view",
+    "tags.manage",
+    "quickReplies.manage",
+    "campaigns.view",
+    "dashboard.view",
+    "inbox.assign"
+   ],
+   "administrador": [
+    "inbox.view",
+    "inbox.reply",
+    "inbox.assign",
+    "leads.view",
+    "leads.view_all",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "pipeline.manage",
+    "tags.manage",
+    "quickReplies.manage",
+    "automations.view",
+    "automations.manage",
+    "campaigns.view",
+    "campaigns.manage",
+    "ai.view",
+    "ai.manage",
+    "integrations.view",
+    "integrations.manage",
+    "channels.view",
+    "channels.manage",
+    "dashboard.view",
+    "dashboard.view_team",
+    "dashboard.export",
+    "tracking.view",
+    "tracking.manage",
+    "ads.view",
+    "ads.manage",
+    "email.view",
+    "email.send",
+    "email.manage",
+    "calendar.view",
+    "calendar.manage",
+    "calendar.view_team",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "tasks.manage",
+    "tasks.view_team",
+    "company.view",
+    "company.manage",
+    "team.view",
+    "team.manage",
+    "settings.view",
+    "settings.manage",
+    "audit.view"
+   ],
+   "gerente": [
+    "inbox.view",
+    "inbox.reply",
+    "leads.view",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "channels.view",
+    "email.view",
+    "email.send",
+    "calendar.view",
+    "calendar.manage",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "company.view",
+    "tags.manage",
+    "quickReplies.manage",
+    "campaigns.view",
+    "dashboard.view",
+    "inbox.assign",
+    "pipeline.manage",
+    "automations.view",
+    "campaigns.manage",
+    "ai.view",
+    "integrations.view",
+    "dashboard.export",
+    "tracking.view",
+    "ads.view",
+    "team.view",
+    "settings.view",
+    "audit.view",
+    "leads.view_all",
+    "dashboard.view_team",
+    "tasks.manage",
+    "tasks.view_team",
+    "calendar.view_team",
+    "company.manage"
+   ],
+   "regional": [
+    "inbox.view",
+    "inbox.reply",
+    "leads.view",
+    "leads.view_unassigned",
+    "leads.create",
+    "leads.edit",
+    "channels.view",
+    "email.view",
+    "email.send",
+    "calendar.view",
+    "calendar.manage",
+    "meetings.transcribe",
+    "tasks.view",
+    "tasks.create",
+    "company.view",
+    "tags.manage",
+    "quickReplies.manage",
+    "campaigns.view",
+    "dashboard.view",
+    "inbox.assign",
+    "pipeline.manage",
+    "automations.view",
+    "campaigns.manage",
+    "ai.view",
+    "integrations.view",
+    "dashboard.export",
+    "tracking.view",
+    "ads.view",
+    "team.view",
+    "settings.view",
+    "audit.view",
+    "leads.view_all",
+    "dashboard.view_team",
+    "tasks.manage",
+    "tasks.view_team",
+    "calendar.view_team",
+    "company.manage",
+    "team.manage"
+   ]
+  }
+ },
+ "/api/team/invitations": {
+  "invitations": [],
+  "mail": {
+   "configured": true,
+   "verified": true,
+   "localOnly": true,
+   "synthetic": true,
+   "relay": false
+  }
+ }
+}
