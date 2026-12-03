@@ -1773,3 +1773,10 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: automation-audio 3/3; `node --test` completo: 660 passam, 20 falham em tests/db/legacy-* (RangeError com IDs de 64 bits no node:sqlite do Node 26); as mesmas 20 falham sem esta mudança (conferido com stash).
 - Limitações: as 20 falhas locais são pré-existentes e só reproduzem no Node 26; rodar tests/db no contêiner Node 24 para confirmar. Sem revisão independente (mudança de fila é pequena, mas AGENTS.md pede revisão para fila).
 - Próxima ação: revisão independente desta correção e do contrato /api/auth/connected; rodar tests/db no Node 24.
+
+## 2026-12-03 — tests/db e suíte completa no Node 24.16 (versão de produção)
+- Método: imagem follow-leadz-postgres-preview:4211 (Node 24.16.0, SQLite 3.53.0, a mesma de produção), repositório copiado para /tmp/app (somente leitura em /src), `node --test` com glob "tests/db/**/*.test.js" (no Node 24 um diretório como argumento não é expandido).
+- Resultados: tests/db 255 testes, 190 passam, 0 falham, 65 pulados; suíte completa 749 testes, 684 passam, 0 falham, 65 pulados. Inclui tests/unit/automation-audio.test.js.
+- Explicação das falhas locais: no Node 26 (SQLite 3.54.1) as 20 falhas de tests/db/legacy-* são RangeError de IDs de 64 bits. No Node 24.23 (SQLite 3.54.1) sobram 2: legacy-email (ALTER TABLE ... ADD COLUMN rowid recusado com "cannot add rowid alias", o fixture depende do SQLite 3.53) e postgres-runtime-selection (timeout de 10 s ao subir o servidor com montagem somente leitura). Ambas passam em 24.16/SQLite 3.53.
+- Limitações: os 65 testes pulados exigem o PostgreSQL do verificador Compose (variáveis de senha) e não rodaram; os testes locais no Node 26 não são referência para produção. O fixture de legacy-email vai quebrar quando a produção subir para SQLite 3.54: registrar antes de atualizar o Node.
+- Próxima ação: rodar os 65 pulados pelo perfil de teste do Compose (PostgreSQL); revisão independente da correção de audio_id e do contrato /api/auth/connected.
