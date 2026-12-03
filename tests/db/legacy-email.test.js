@@ -467,7 +467,10 @@ test('opens an attachment in historical order and withholds orphaned, invalid an
     assertPrivate(result, source, [orphan, invalidPayload, invalidName, foreign]);
   }
   edit(directory, filename, db => {
-    db.exec('ALTER TABLE email_attachments ADD COLUMN rowid INTEGER; UPDATE email_attachments SET rowid=3');
+    // Ordem física diferente da ordem por id. O rowid nativo é gravável em qualquer versão do SQLite; o SQLite 3.54
+    // recusa ADD COLUMN rowid ("cannot add rowid alias"), que era a forma anterior. Primeiro afasta todos para
+    // evitar colisão, depois posiciona os dois anexos da mesma mensagem.
+    db.exec('UPDATE email_attachments SET rowid=rowid+1000');
     db.prepare('UPDATE email_attachments SET rowid=2 WHERE id=?').run(received);
     db.prepare("UPDATE email_attachments SET name='   ',rowid=1 WHERE id=?").run(extra);
   });

@@ -1787,3 +1787,9 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Cobertura: restauro cifrado, arquivos legados (e-mail, tarefas, alertas, agenda, empresa, OAuth, agentes e ações de IA, fluxos), cutover e isolamento entre duas empresas sintéticas.
 - Limitações: não rodei as variantes --*-only isoladas (já incluídas na execução completa); WebAuthn em navegador e transporte seguem os blocos do mesmo script. Sem mudança de código.
 - Próxima ação: revisão independente da correção de audio_id e do contrato /api/auth/connected; ajustar o fixture de legacy-email antes de subir a produção para SQLite 3.54.
+
+## 2026-12-03 — Fixture do legacy-email compatível com SQLite 3.54
+- Causa: o teste "opens an attachment in historical order..." usava ALTER TABLE ADD COLUMN rowid, recusado pelo SQLite 3.54 ("cannot add rowid alias"). Troca: UPDATE ... SET rowid (afasta todos com +1000 e posiciona os dois anexos), que produz a mesma ordem física em qualquer versão; o leitor (src/db/legacy/email.js, attachmentOrder) trata tabela com rowid nativo como "recorded".
+- Arquivos: tests/db/legacy-email.test.js.
+- Verificações: legacy-email 11/11 no Node 26 (SQLite 3.54.1). NÃO concluí a conferência de tests/db inteiro em 24.16 (SQLite 3.53) e 24.23 (SQLite 3.54): a execução foi interrompida pelo usuário.
+- Próxima ação: rodar tests/db nos contêineres 24.16 e 24.23 para confirmar; revisão independente de audio_id e /api/auth/connected.
