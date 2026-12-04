@@ -143,8 +143,8 @@ function invitationMessage(settings, workspaceId, { to, name, workspaceName, inv
   const permissions = summaries.length
     ? `<ul style="padding-left:22px;margin:8px 0 0">${summaries.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
     : '';
-  const content = `<p style="margin:0 0 14px">Olá, <strong>${escapeHtml(person || 'você')}</strong>.</p>
-          <p style="margin:0 0 18px">${escapeHtml(inviter || 'A administração')} convidou você para acessar o CRM de <strong>${escapeHtml(company || 'uma equipe')}</strong>. Defina sua senha para ativar a conta.</p>
+  const content = `<p style="margin:0 0 14px;overflow-wrap:anywhere;word-break:break-word">Olá, <strong>${escapeHtml(person || 'você')}</strong>.</p>
+          <p style="margin:0 0 18px;overflow-wrap:anywhere;word-break:break-word">${escapeHtml(inviter || 'A administração')} convidou você para acessar o CRM de <strong>${escapeHtml(company || 'uma equipe')}</strong>. Defina sua senha para ativar a conta.</p>
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px">
             <tr><td bgcolor="#eff3fc" style="padding:12px 16px;border:1px solid #d6ddea;border-radius:6px;font-size:14px;overflow-wrap:anywhere">
               Função na equipe <strong>${escapeHtml(role || 'Integrante da equipe')}</strong>

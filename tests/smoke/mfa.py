@@ -2619,6 +2619,8 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
         try:
             with crm(directory, backend, origin, **settings):
                 page.goto(origin + '/')
+                empty = api(owner, origin, invite_path, 400, data={**invite(accepted), 'permissions': []})
+                assert empty['code'] == 'invitation_no_permissions'
                 page.evaluate('async () => { await window.crmAccessReady; return window.openTeamCenter(); }')
                 team = page.locator('#team-workspace')
                 team.get_by_role('button', name='Convidar pessoa', exact=True).press('Enter')
@@ -2626,16 +2628,33 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
                 dialog.get_by_placeholder('Nome e sobrenome').fill(invite(accepted)['name'])
                 dialog.get_by_placeholder('nome@empresa.com.br').fill(accepted)
                 expect(dialog.get_by_text('O relay desta homologação', exact=False)).to_be_visible()
-                dialog.get_by_role('button', name='Enviar convite', exact=True).press('Enter')
+                dialog.get_by_role('button', name='Selecionar todos', exact=True).click()
+                dialog.get_by_role('button', name='Desmarcar todos', exact=True).click()
+                send_invite = dialog.get_by_role('button', name='Enviar convite', exact=True)
+                expect(send_invite).to_be_disabled()
+                expect(dialog.get_by_text('Selecione pelo menos uma permissão para enviar o convite.')).to_be_visible()
+                dialog.locator('input[value="inbox.view"]').check()
+                expect(send_invite).to_be_enabled()
+                send_invite.press('Enter')
                 expect(team.get_by_text('enviado ao servidor de e-mail', exact=False)).to_be_visible()
                 assert status(accepted)['deliveryStatus'] == 'sent'
                 link, first_payload = smtp_invitation_payload(sink, origin, accepted)
                 invite_page.goto(link, wait_until='domcontentloaded')
                 expect(invite_page.locator('#invite-email')).to_have_value(accepted)
                 assert not urlsplit(invite_page.url).fragment
+                assert invite_page.locator('.invite-art').bounding_box()['x'] > invite_page.locator('.invite-main').bounding_box()['x']
+                invite_page.set_viewport_size({'width': 320, 'height': 740})
+                expect(invite_page.locator('.invite-art')).to_be_hidden()
+                assert invite_page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
                 new_password = secrets.token_urlsafe(24)
+                invite_page.locator('#invite-password').fill('uma senha')
+                expect(invite_page.locator('#password-length')).to_contain_text('Faltam')
                 invite_page.locator('#invite-password').fill(new_password)
+                expect(invite_page.locator('#password-length')).to_contain_text('adequado')
+                invite_page.locator('#invite-password-confirm').fill('diferente')
+                expect(invite_page.locator('#password-match')).to_contain_text('ainda não coincidem')
                 invite_page.locator('#invite-password-confirm').fill(new_password)
+                expect(invite_page.locator('#password-match')).to_have_text('As senhas coincidem.')
                 invite_page.locator('#invite-submit').press('Enter')
                 invite_page.wait_for_url(origin + '/')
                 assert api(recipient, origin, '/auth/me')['user']['workspaceId'] == 'default'

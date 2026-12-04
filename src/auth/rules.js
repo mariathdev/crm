@@ -45,6 +45,7 @@ export function delegate(actor, permissions) {
 export function invitationGrant(actor, data) {
   if (data.jobRole === undefined || data.permissions === undefined) fail(400, 'Informe a função e selecione explicitamente as permissões do convite.');
   const jobRole = roleFor(data.jobRole), permissions = permissionsFor(data.permissions);
+  if (!permissions.length) fail(400, 'Selecione pelo menos uma permissão para enviar o convite.', 'invitation_no_permissions');
   delegate(actor, permissions);
   return { jobRole, permissions };
 }

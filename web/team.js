@@ -109,9 +109,14 @@ function renderInvitations(){
     }
     const actions=el('div',undefined,'tc-invitation-actions');
     if(state.canManage&&['pending','expired'].includes(invitation.status)){
-      const resend=button('Reenviar',()=>invitationAction(invitation,'resend'),'tc-button tc-ghost');
-      resend.disabled=invitation.deliveryStatus==='sending';
-      actions.append(resend,button('Revogar',()=>confirmRevoke(invitation),'tc-button tc-danger'));
+      if(invitation.permissions?.length){
+        const resend=button('Reenviar',()=>invitationAction(invitation,'resend'),'tc-button tc-ghost');
+        resend.disabled=invitation.deliveryStatus==='sending';
+        actions.append(resend);
+      }else{
+        status.append(el('small','Revogue e crie um convite com permissões.'));
+      }
+      actions.append(button('Revogar',()=>confirmRevoke(invitation),'tc-button tc-danger'));
     }
     row.append(identity,meta,status,actions);
     if(['failed','uncertain'].includes(invitation.deliveryStatus)&&invitation.deliveryError){
@@ -164,7 +169,7 @@ async function openMemberEditor(person){
   const isEdit=Boolean(person),readOnly=!state.canManage,protectedMember=Boolean(person?.protectedOwner);
   const panel=modal(isEdit?(readOnly?'Permissões da pessoa':'Editar pessoa e acessos'):'Convide alguém para o seu time',isEdit?'Função, identificação e permissões dentro desta conta de trabalho.':'Você define os acessos. A pessoa recebe um link e cria a própria senha.','tc-member-dialog');editor=panel;
   const form=el('form'),body=el('div',undefined,'tc-dialog-body'),identity=el('div',undefined,'tc-identity-fields');
-  const name=input('text','Nome e sobrenome');name.name='name';name.required=true;name.maxLength=100;name.autocomplete='name';name.value=person?.name||'';name.readOnly=readOnly;
+  const name=input('text','Nome e sobrenome');name.name='name';name.required=true;name.maxLength=80;name.autocomplete='name';name.value=person?.name||'';name.readOnly=readOnly;
   const email=input('email','nome@empresa.com.br');email.name='email';email.required=true;email.maxLength=254;email.autocomplete='email';email.value=person?.email||'';email.readOnly=isEdit;
   const role=makeSelect([['','Selecione uma função'],...state.roles.map(item=>[item.id,item.label])],'Função desta pessoa');role.name='jobRole';role.required=true;role.value=isEdit?memberRole(person):'atendente';role.disabled=readOnly;
   identity.append(field('Nome completo *',name),field('E-mail *',email,isEdit?'O e-mail identifica o usuário e não pode ser alterado aqui.':'O convite será enviado para este endereço.'),field('Função na empresa *',role,'A função sugere um perfil. As caixas abaixo definem o acesso real.'));
@@ -179,27 +184,36 @@ async function openMemberEditor(person){
       if(readiness?.synthetic){text.textContent=readiness.relay?'Use um endereço .test. O relay desta homologação aceita e-mails localmente.':'Use um endereço .test. O link fica na captura privada da homologação local.';return;}
       text.textContent=mailReady?'O link de acesso será enviado por e-mail. O convite tem validade e pode ser revogado.':canEditMail()?'Configure o servidor de e-mail e o domínio HTTPS para enviar convites.':'O envio de convites precisa ser configurado por alguém com a permissão “Gerenciar configurações”.';
       if(!mailReady&&canEditMail())notices.append(button('Configurar envio',()=>openMailSettings(),'tc-button tc-ghost'));else if(!mailReady)notices.append(button('Atualizar status',refreshMailNotice,'tc-button tc-ghost'));
-    }catch{mailReady=false;text.textContent=canEditMail()?'Não foi possível consultar o envio de e-mail. Verifique a configuração antes de convidar.':'Não foi possível verificar o envio de e-mail. Tente atualizar o status ou peça ao administrador para conferir a configuração.';notices.append(button('Atualizar status',refreshMailNotice,'tc-button tc-ghost'));}finally{if(panel.open)save.disabled=!mailReady;}}
+    }catch{mailReady=false;text.textContent=canEditMail()?'Não foi possível consultar o envio de e-mail. Verifique a configuração antes de convidar.':'Não foi possível verificar o envio de e-mail. Tente atualizar o status ou peça ao administrador para conferir a configuração.';notices.append(button('Atualizar status',refreshMailNotice,'tc-button tc-ghost'));}finally{if(panel.open)updateSummary();}}
   const active=input('checkbox');active.checked=person?.active!==false;active.disabled=readOnly||protectedMember;
   const activeLabel=el('label',undefined,'tc-active-toggle');activeLabel.append(active,el('span','Acesso ativo a esta conta'));
   body.append(identity,notices,permissions.node);if(isEdit)body.append(activeLabel);
   const status=el('p',undefined,'tc-feedback');status.hidden=true;status.setAttribute('role','status');
   const footer=el('div',undefined,'tc-editor-footer'),summary=el('p',undefined,'tc-submit-summary'),actions=el('div',undefined,'tc-dialog-actions');
-  const save=el('button',isEdit?'Salvar alterações':'Enviar convite','tc-button tc-primary');save.type='submit';save.disabled=!mailReady;
+  const save=el('button',isEdit?'Salvar alterações':'Enviar convite','tc-button tc-primary');save.type='submit';
   actions.append(button(readOnly?'Fechar':'Cancelar',()=>panel.close(),'tc-button tc-secondary'));if(!readOnly)actions.append(save);
-  const updateSummary=()=>{summary.textContent=isEdit?'As alterações passam a valer nos próximos acessos à conta.':`Convite para ${roleLabel(role.value)} com ${permissions.values().length} permissões.`;};permissions.setChange(updateSummary);updateSummary();
+  let busy=false, invitationRecorded=false;
+  function updateSummary(){
+    const count=permissions.values().length;
+    if(isEdit)summary.textContent='As alterações passam a valer nos próximos acessos à conta.';
+    else if(!count)summary.textContent='Selecione pelo menos uma permissão para enviar o convite.';
+    else summary.textContent=`Convite para ${roleLabel(role.value)} com ${count} permissões.`;
+    save.disabled=busy||!mailReady||invitationRecorded||(!isEdit&&!count);
+  }
+  summary.setAttribute('aria-live','polite');
+  permissions.setChange(updateSummary);updateSummary();
   footer.append(summary,status,actions);form.append(body,footer);panel.append(form);
-  let busy=false;form.addEventListener('submit',async event=>{event.preventDefault();if(busy||readOnly||!mailReady)return;if(!form.reportValidity())return;
+  form.addEventListener('submit',async event=>{event.preventDefault();if(save.disabled||readOnly)return;if(!form.reportValidity())return;
     const payload={name:name.value.trim(),jobRole:role.value,permissions:permissions.values()};if(!payload.name){name.setCustomValidity('Informe o nome completo.');name.reportValidity();name.setCustomValidity('');return;}if(isEdit)payload.active=active.checked;else payload.email=email.value.trim();
     busy=true;save.disabled=true;save.textContent=isEdit?'Salvando…':'Enviando convite…';message(status);
     try{const result=await api(isEdit?'/team/'+encodeURIComponent(person.id):'/team/invitations',isEdit?'PATCH':'POST',payload);const invitation=result.invitation||result;
-      if(!isEdit&&invitation.deliveryStatus!=='sent'){await load({silent:true});message(status,invitation.deliveryError||'O convite foi registrado, mas o e-mail não foi enviado. Verifique a configuração e reenvie na aba Convites.',true);save.textContent='Convite registrado';save.disabled=true;const existing=actions.querySelector('[data-view-invites]');if(!existing){const view=button('Ver convites',()=>{panel.close();tab='invitations';render();},'tc-button tc-secondary');view.dataset.viewInvites='true';actions.prepend(view);}return;}
+      if(!isEdit&&invitation.deliveryStatus!=='sent'){await load({silent:true});message(status,invitation.deliveryError||'O convite foi registrado, mas o e-mail não foi enviado. Verifique a configuração e reenvie na aba Convites.',true);invitationRecorded=true;save.textContent='Convite registrado';const existing=actions.querySelector('[data-view-invites]');if(!existing){const view=button('Ver convites',()=>{panel.close();tab='invitations';render();},'tc-button tc-secondary');view.dataset.viewInvites='true';actions.prepend(view);}return;}
       panel.close();if(!isEdit)tab='invitations';await load({silent:true});
       const capture=state.mailReadiness?.synthetic&&!state.mailReadiness.relay;
       const inviteConfirmation=capture?`Convite de ${payload.name} capturado para homologação.`:`Convite de ${payload.name} enviado ao servidor de e-mail. A entrega na caixa de entrada depende do provedor.`;
       report(isEdit?'Dados e permissões atualizados.':inviteConfirmation);window.dispatchEvent(new CustomEvent('crm:team-changed'));
-    }catch(error){message(status,error.message,true);save.disabled=false;save.textContent=isEdit?'Salvar alterações':'Enviar convite';}
-    finally{busy=false;}
+    }catch(error){message(status,error.message,true);save.textContent=isEdit?'Salvar alterações':'Enviar convite';}
+    finally{busy=false;updateSummary();}
   });panel.showModal();name.focus();
   if(!isEdit){void refreshMailNotice();window.addEventListener('crm:mail-settings-changed',refreshMailNotice);panel.addEventListener('close',()=>window.removeEventListener('crm:mail-settings-changed',refreshMailNotice),{once:true});}
 }

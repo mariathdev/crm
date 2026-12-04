@@ -41,6 +41,7 @@ async function request(path, data) {
 function clearPasswords() {
   byId('invite-password').value = '';
   byId('invite-password-confirm').value = '';
+  updatePasswordFeedback();
 }
 
 function formError(message) {
@@ -54,6 +55,8 @@ function unavailableMessage(code) {
     case 'invitation_revoked': return 'Este convite foi cancelado. Fale com o administrador da empresa para conferir seu acesso.';
     case 'invitation_used':
     case 'invitation_already_used': return 'Este convite já foi utilizado. Se você já criou seu acesso, entre com seu e-mail e sua senha.';
+    case 'already_member': return 'Seu e-mail já faz parte desta equipe. Entre com seu e-mail e a senha da sua conta.';
+    case 'invitation_no_permissions': return 'Peça ao administrador um novo convite com as permissões para acessar o CRM.';
     case 'invitation_invalid': return 'Este link de convite não é válido. Abra o link completo recebido por e-mail ou peça um novo convite ao administrador.';
     default: return 'Este convite expirou, foi cancelado ou já foi utilizado. Se você ainda não tem acesso, peça um novo convite ao administrador da empresa.';
   }
@@ -77,7 +80,49 @@ function showStatus(title, message, { retry = false, focus = false, discard = fa
 }
 
 function setText(id, value) {
-  byId(id).textContent = typeof value === 'string' ? value : '';
+  const target = byId(id);
+  const text = typeof value === 'string' ? value : '';
+  if (target.textContent !== text) target.textContent = text;
+}
+
+function updatePasswordFeedback() {
+  const lengthHint = byId('password-length');
+  const matchHint = byId('password-match');
+  const password = byId('invite-password');
+  const confirmation = byId('invite-password-confirm');
+  lengthHint.hidden = matchHint.hidden = existingUser;
+  if (existingUser) {
+    password.removeAttribute('aria-invalid');
+    confirmation.removeAttribute('aria-invalid');
+    return;
+  }
+  const length = password.value.length;
+  const longEnough = length >= 12 && length <= 256;
+  const match = confirmation.value && password.value === confirmation.value;
+  lengthHint.dataset.state = length === 0 ? 'empty' : longEnough ? 'valid' : 'invalid';
+  matchHint.dataset.state = !confirmation.value ? 'empty' : match ? 'valid' : 'invalid';
+  setText('password-length', length === 0 ? 'Pelo menos 12 caracteres.'
+    : longEnough ? 'O tamanho da senha está adequado.'
+      : length < 12 ? `Faltam ${12 - length} para atingir 12 caracteres.` : 'Use até 256 caracteres.');
+  setText('password-match', !confirmation.value ? 'Digite a mesma senha.'
+    : match ? 'As senhas coincidem.' : 'As senhas ainda não coincidem.');
+  password.setAttribute('aria-invalid', String(length > 0 && !longEnough));
+  confirmation.setAttribute('aria-invalid', String(Boolean(confirmation.value && !match)));
+}
+
+function acceptanceError(error) {
+  if (error.code === 'mfa_origin_required' || error.status === 403) {
+    return 'Abra o link recebido por e-mail diretamente no endereço oficial do CRM.';
+  }
+  if (error.status === 401) return 'A senha atual não confere. Confira a senha da sua conta.';
+  if (error.status === 429) return 'Foram feitas muitas tentativas. Aguarde alguns minutos antes de tentar novamente.';
+  if (error.code === 'invalid_invitation_name') return 'Confira seu nome. Use de 2 a 80 caracteres.';
+  if (error.code === 'invalid_invitation_password') return 'Escolha uma senha de 12 a 256 caracteres.';
+  if (error.status === 400 || error.status === 422) {
+    return 'Confira o nome e a senha. Use de 2 a 80 caracteres no nome e de 12 a 256 na nova senha.';
+  }
+  if (error.status === 409) return 'Seu acesso mudou durante a tentativa. Abra o convite novamente para conferir o estado.';
+  return 'O CRM não confirmou o aceite. Se você acabou de definir sua senha, tente entrar com ela. Se a conta não estiver ativa, abra o convite novamente.';
 }
 
 function renderInvitation(result) {
@@ -112,16 +157,19 @@ function renderInvitation(result) {
   byId('invite-password').minLength = existingUser ? 1 : 12;
   byId('invite-password').autocomplete = existingUser ? 'current-password' : 'new-password';
   byId('invite-password').placeholder = existingUser ? 'Sua senha atual de acesso' : 'Pelo menos 12 caracteres';
+  byId('invite-password').setAttribute('aria-describedby', existingUser ? 'password-help' : 'password-length');
   setText('password-label', existingUser ? 'Sua senha atual' : 'Crie sua senha');
-  setText('password-help', existingUser ? 'Use a mesma senha que você já utiliza para entrar no Follow Leadz CRM.' : 'Use pelo menos 12 caracteres. Uma frase fácil de lembrar funciona bem.');
+  byId('password-help').hidden = !existingUser;
+  setText('password-help', existingUser ? 'Use a mesma senha que você já utiliza para entrar no Follow Leadz CRM.' : '');
   byId('confirm-password-row').hidden = existingUser;
   byId('invite-password-confirm').required = !existingUser;
   setText('submit-label', authenticatedAsRecipient ? 'Aceitar convite e entrar' : existingUser ? 'Entrar e aceitar convite' : 'Criar meu acesso e entrar');
   setText('invite-description', existingUser ? 'Sua conta pode fazer parte de mais uma equipe. Confira seus acessos.' : 'Confira os detalhes e crie uma senha só sua para começar.');
   const expiresAt = new Date(invitation.expiresAt || NaN);
   setText('invite-expiration', Number.isFinite(expiresAt.getTime())
-    ? 'Convite válido até ' + new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(expiresAt) + '.'
+    ? 'Convite válido até ' + new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(expiresAt) + ' (horário de Brasília).'
     : '');
+  updatePasswordFeedback();
   byId('invite-content').hidden = false;
   byId('invite-status').hidden = true;
 }
@@ -146,7 +194,7 @@ async function inspectInvitation() {
     renderInvitation(result);
   } catch (error) {
     if (version !== inspectionVersion) return;
-    if ([400, 404, 410].includes(error.status)) {
+    if ([400, 404, 410].includes(error.status) || error.code === 'invitation_no_permissions') {
       showStatus('Convite indisponível', unavailableMessage(error.code), { discard: true });
     } else {
       showStatus('Não conseguimos conferir o convite', error.status === 429
@@ -159,6 +207,10 @@ async function inspectInvitation() {
 }
 
 byId('retry-invite').addEventListener('click', inspectInvitation);
+byId('invite-form').addEventListener('input', () => {
+  updatePasswordFeedback();
+  formError('');
+});
 byId('toggle-password').addEventListener('click', event => {
   const shown = byId('invite-password').type === 'text';
   byId('invite-password').type = shown ? 'password' : 'text';
@@ -174,13 +226,13 @@ byId('invite-form').addEventListener('submit', async event => {
   formError('');
   const name = byId('invite-name').value.trim();
   const password = byId('invite-password').value;
-  if (name.length < 2) {
-    formError('Informe seu nome com pelo menos 2 caracteres.');
+  if (name.length < 2 || name.length > 80) {
+    formError('Informe seu nome com 2 a 80 caracteres.');
     byId('invite-name').focus();
     return;
   }
-  if (!existingUser && password.length < 12) {
-    formError('Crie uma senha com pelo menos 12 caracteres.');
+  if (!existingUser && (password.length < 12 || password.length > 256)) {
+    formError('Crie uma senha com 12 a 256 caracteres.');
     byId('invite-password').focus();
     return;
   }
@@ -201,6 +253,7 @@ byId('invite-form').addEventListener('submit', async event => {
   byId('invite-form').setAttribute('aria-busy', 'true');
   try {
     const result = await request('accept', { workspaceId, token: invitationToken, name, ...(!authenticatedAsRecipient && { password }) });
+    if (!result.mfa && !result.user?.id) throw new InvitationError(502, 'invitation_response_invalid');
     invitationToken = '';
     clearPasswords();
     if (result.mfa) {
@@ -216,16 +269,10 @@ byId('invite-form').addEventListener('submit', async event => {
     location.replace('/');
   } catch (error) {
     clearPasswords();
-    if ([404, 410].includes(error.status)) {
+    if ([404, 410].includes(error.status) || ['invitation_no_permissions', 'already_member'].includes(error.code)) {
       showStatus('Convite indisponível', unavailableMessage(error.code), { discard: true, focus: true });
     } else {
-      formError(error.status === 401
-        ? 'A senha não confere. Use a senha atual da sua conta para aceitar este convite.'
-        : error.status === 429
-          ? 'Foram feitas muitas tentativas. Aguarde alguns minutos antes de tentar novamente.'
-          : [400, 422].includes(error.status)
-            ? 'Confira seu nome e a senha informada. A nova senha precisa ter pelo menos 12 caracteres.'
-            : 'Não foi possível confirmar seu acesso. Confira sua conexão e tente novamente.');
+      formError(acceptanceError(error));
       if (!authenticatedAsRecipient) byId('invite-password').focus();
     }
     submitting = false;

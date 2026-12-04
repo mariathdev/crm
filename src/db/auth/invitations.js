@@ -143,6 +143,9 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, al
       const value = await open(row);
       if (value.deliveredAt === null || !await checkInviter(tx, row, value)) return reject();
       if (row.delivery_attempt_id && await deliveryState(tx, row) !== 'accepted') return reject();
+      if (!value.permissions.length) {
+        return reject(new AuthError(409, 'Peça um novo convite com permissões de acesso.', 'invitation_no_permissions'));
+      }
       const profile = await identity.invitationProfile(tx, value.email);
       return action(tx, row, value, profile, workspace, attempt, reject);
     });
@@ -188,7 +191,7 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, al
         return reject(new AuthError(409, 'Você já está na equipe. Consulte o responsável pela empresa.', 'already_member'));
       }
       const name = data.name === undefined ? value.name : nameFor(data.name);
-      if (!name.isWellFormed()) throw new AuthError(400, 'Informe um nome válido.');
+      if (!name.isWellFormed()) throw new AuthError(400, 'Informe um nome válido.', 'invalid_invitation_name');
       const member = await identity.acceptInvitation(tx, workspace.id, { ...value, name }, profile, data.password);
       await save(tx, { ...row, status: 'accepted', accepted_by: member.user.id }, { ...value, token: null, acceptedAt: clock() }, row);
       await attempt.clear();

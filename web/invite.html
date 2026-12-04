@@ -12,34 +12,20 @@
   <link rel="icon" href="/brand/crm-favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
   <link rel="manifest" href="/brand/manifest.webmanifest">
-  <link rel="stylesheet" href="/invite.css">
   <link rel="stylesheet" href="/brand-system.css">
+  <link rel="stylesheet" href="/invite.css">
   <script type="module" src="/invite.js"></script>
 </head>
 <body>
   <main class="invite-layout">
-    <aside class="invite-story" aria-labelledby="story-title">
-      <a class="story-brand" href="/login" aria-label="Follow Leadz CRM — entrar"><img src="/brand/crm-logo-dark.svg" alt="Follow Leadz CRM" width="264" height="60"></a>
-      <div class="story-content">
-        <span class="story-kicker">SUA PRÓXIMA CONEXÃO COMEÇA AQUI</span>
-        <h1 id="story-title">Um time conectado.<br><span>Mais possibilidades.</span></h1>
-        <p>Seu lugar nas conversas, nas oportunidades e nos próximos resultados da equipe.</p>
-        <ol class="invite-journey" aria-label="Como funciona seu acesso">
-          <li class="journey-current"><span class="journey-number">01</span><div><strong>Confira seu convite</strong><span>Conheça a empresa e os seus acessos.</span></div></li>
-          <li><span class="journey-number">02</span><div><strong>Confirme sua identidade</strong><span>Uma conta pessoal, uma senha só sua.</span></div></li>
-          <li><span class="journey-number">03</span><div><strong>Faça parte da equipe</strong><span>Tudo pronto para começar no CRM.</span></div></li>
-        </ol>
-      </div>
-      <p class="story-footer">ESTRATÉGIA + TECNOLOGIA + RELACIONAMENTO</p>
-    </aside>
-
     <section class="invite-main" aria-labelledby="invite-title">
       <div class="invite-card">
-        <img class="invite-logo" src="/brand/crm-logo.svg" alt="Follow Leadz CRM" width="224" height="51">
+        <a class="invite-brand" href="/login" aria-label="Follow Leadz CRM — entrar">
+          <img src="/brand/crm-logo.svg" alt="Follow Leadz CRM" width="224" height="51">
+        </a>
         <div class="invite-heading">
-          <span class="form-kicker">SEU CONVITE PARA A EQUIPE</span>
-          <h2 id="invite-title">Vamos trabalhar juntos?</h2>
-          <p id="invite-description">Confira os detalhes e prepare seu acesso pessoal.</p>
+          <h1 id="invite-title">Aceite seu convite</h1>
+          <p id="invite-description">Confira seu acesso e defina uma senha para entrar no CRM.</p>
         </div>
 
         <div id="invite-loading" class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span> Conferindo seu convite…</div>
@@ -67,12 +53,14 @@
           <div id="identity-note" class="identity-note" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m12-14a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg><p id="identity-note-text"></p></div>
 
           <form id="invite-form">
-            <label for="invite-name">Seu nome<input id="invite-name" name="name" autocomplete="name" required minlength="2" maxlength="120" placeholder="Como podemos chamar você?"></label>
+            <label for="invite-name">Seu nome<input id="invite-name" name="name" autocomplete="name" required minlength="2" maxlength="80"></label>
             <label for="invite-email">E-mail do convite<span class="readonly-field"><input id="invite-email" name="email" type="email" autocomplete="username" readonly aria-describedby="email-help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z"/></svg></span><span id="email-help" class="field-help">Este acesso está vinculado ao e-mail que recebeu o convite.</span></label>
             <div id="password-section" class="password-section">
-              <label for="invite-password"><span id="password-label">Crie sua senha</span><span class="password-field"><input id="invite-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" placeholder="Pelo menos 12 caracteres" aria-describedby="password-help"><button id="toggle-password" type="button" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button></span></label>
-              <label id="confirm-password-row" for="invite-password-confirm">Confirme a senha<input id="invite-password-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="256" placeholder="Digite a senha novamente"></label>
-              <p id="password-help" class="field-help">Use pelo menos 12 caracteres. Uma frase fácil de lembrar funciona bem.</p>
+              <label for="invite-password"><span id="password-label">Crie sua senha</span><span class="password-field"><input id="invite-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" placeholder="Pelo menos 12 caracteres" aria-describedby="password-help password-length"><button id="toggle-password" type="button" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button></span></label>
+              <p id="password-length" class="password-feedback" aria-live="polite">Pelo menos 12 caracteres.</p>
+              <label id="confirm-password-row" for="invite-password-confirm">Confirme a senha<input id="invite-password-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="password-match"></label>
+              <p id="password-match" class="password-feedback" aria-live="polite">Digite a mesma senha.</p>
+              <p id="password-help" class="field-help" hidden></p>
             </div>
             <div id="form-message" class="form-message" role="alert" hidden></div>
             <button id="invite-submit" class="primary-button" type="submit"><span id="submit-label">Criar meu acesso e entrar</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>
@@ -84,8 +72,15 @@
         <p class="invite-privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5zM12 15v2"/></svg><span>Seu acesso é pessoal. Não compartilhe sua senha nem o link do convite.</span></p>
         <noscript><p class="form-message">Ative o JavaScript no navegador para conferir e aceitar seu convite com segurança.</p></noscript>
       </div>
-      <p class="invite-copyright">Follow Leadz CRM <span aria-hidden="true">·</span> Conexões que fazem seu negócio avançar.</p>
     </section>
+    <div class="invite-art" aria-hidden="true">
+      <div class="invite-art-frame">
+        <div class="invite-drawing">
+          <img class="invite-illustration" src="/brand/conversa-grande.webp" alt="" width="1254" height="1254">
+          <img class="invite-art-mark" src="/brand/login-simbolo.svg" alt="" width="104" height="104">
+        </div>
+      </div>
+    </div>
   </main>
 </body>
 </html>

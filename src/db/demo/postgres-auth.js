@@ -129,7 +129,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
         localOnly: synthetic, synthetic, relay: Boolean(invitationRelay), ...(!synthetic && { managed: true }) } });
     } else if (actions && !actions[2] && method === 'DELETE') {
       const result = await invitations.revoke(actions[1], requireActor);
-      captureInvitation?.clear(result.invitation);
+      captureInvitation?.clear?.(result.invitation);
       json(response, 200, result);
     } else if (method === 'POST' && (path === '/api/team/invitations' || actions?.[2])) {
       mfa?.requireHttps(request, true);
@@ -172,7 +172,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
             : await issueLogin(member, request, undefined, tx);
           return { ...result, cookies: [result.cookie] };
         });
-        captureInvitation?.clear(acceptedInvitation);
+        captureInvitation?.clear?.(acceptedInvitation);
         return result;
       }
     }),

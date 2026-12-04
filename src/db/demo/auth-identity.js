@@ -316,7 +316,7 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
         let profile = existing;
         if (!profile) {
           if (typeof password !== 'string' || password.length < 12 || password.length > 256) {
-            throw new AuthError(400, 'Escolha uma senha de 12 a 256 caracteres.');
+            throw new AuthError(400, 'Escolha uma senha de 12 a 256 caracteres.', 'invalid_invitation_password');
           }
           const salt = randomBytes(16).toString('hex');
           profile = { id: randomUUID(), email, name, salt, passwordHash: passwordHash(password, salt), globalRole: 'user', active: true };
