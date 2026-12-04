@@ -160,7 +160,8 @@ byId('access-form').onsubmit = async event => {
       byId('recovery-help').hidden = true;
       byId('access-description').hidden = false;
       byId('access-title').textContent = 'Confirme seu acesso';
-      byId('access-description').textContent = 'Sua conta exige uma chave de acesso.';
+      byId('access-description').textContent = result.mfa.type === 'totp'
+        ? 'Sua conta exige o código do autenticador.' : 'Sua conta exige uma chave de acesso.';
       const prompt = mountMfaPrompt(byId('access-form').parentElement, result.mfa, {
         submitClass: 'login-primary', alertClass: 'login-error', cancelClass: 'login-secondary', before: byId('access-form'),
         onComplete: () => location.replace('/'), onCancel: () => location.replace(returnToLogin)

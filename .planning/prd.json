@@ -3606,6 +3606,19 @@
       "priority": 279,
       "passes": true,
       "notes": "Plano 08-24. CI 47385634682 aprovado. VPS 710fa1c, PostgreSQL 139, backup restaurado e Chromium público verificados. A entrega em caixa real depende da ativação individual no 08-22."
+    },
+    {
+      "id": "REL-26",
+      "title": "Autenticar o titular por aplicativo sem depender de USB",
+      "description": "Oferecer TOTP após a senha no perfil protegido quando o titular técnico não tem chave WebAuthn ativa.",
+      "acceptanceCriteria": [
+        "Exigir segredo provisionado por canal privado, conferir vínculo do desafio e rejeitar reutilização no PostgreSQL.",
+        "Validar origem, reinício, recuperação administrativa e preservação de WebAuthn no navegador.",
+        "Publicar a revisão verificada com plano de retorno e entregar a configuração ao titular em canal privado."
+      ],
+      "priority": 280,
+      "passes": false,
+      "notes": "Plano 08-25. O aceite dos convites permanece no 08-22."
     }
   ]
 }

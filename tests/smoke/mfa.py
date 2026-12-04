@@ -130,7 +130,7 @@ def tls_fixture(directory, backend, hostname='localhost'):
 
 @contextmanager
 def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, outbound=False, ads_currency=None,
-        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None, workflow_input_profile=None, workflow_inbox_profile=None):
+        ads_relay=None, imap_profile=None, oauth_provider=None, whatsapp_fixture=None, calendar_profile=None, workflow_profile=None, mailbox_smtp=None, workflow_input_profile=None, workflow_inbox_profile=None, owner_totp=None):
     system_keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ')
     env = {key: os.environ[key] for key in system_keys if key in os.environ}
     env.update({'CRM_OWNER_EMAIL': OWNER, 'PORT': str(backend), 'DATA_DIR': str(directory),
@@ -140,6 +140,8 @@ def crm(directory, backend, origin, *, setup=False, postgres=False, relay=None, 
         env.update({'CRM_REQUIRE_POSTGRES': '1', 'CRM_DEMO_POSTGRES': '1'})
     else:
         env['CRM_LEGACY_SQLITE_CHARACTERIZATION'] = '1'
+    if owner_totp:
+        env['CRM_OWNER_TOTP_FILE'] = str(owner_totp)
     if ads_currency:
         env['CRM_DEMO_AD_CONVERSION_CURRENCY'] = ads_currency
     if ads_relay:
@@ -3291,11 +3293,77 @@ def check_security(browser, origin, alternate, directory, backend, certificate):
     owner.close()
 
 
+def check_owner_totp(browser, origin, alternate, directory, backend, password):
+    seed = secrets.token_bytes(20)
+    key_file = directory / 'owner-authenticator.json'
+    key_file.touch(mode=0o600)
+    key_file.write_text(json.dumps({'secret': base64.b32encode(seed).decode()}), encoding='utf-8')
+
+    def code_at(step):
+        value = hmac_digest(seed, step.to_bytes(8, 'big'), 'sha1')
+        offset = value[-1] & 15
+        return f"{(int.from_bytes(value[offset:offset + 4], 'big') & 0x7fffffff) % 1_000_000:06d}"
+
+    login = {'email': OWNER, 'password': password}
+    with browser.new_context(viewport={'width': 390, 'height': 820}) as account, browser.new_context() as parallel:
+        with crm(directory, backend, origin, postgres=True, owner_totp=key_file):
+            page = account.new_page()
+            page.goto(origin + '/login', wait_until='domcontentloaded')
+            login_form(page, OWNER, password)
+            field = page.get_by_label('Código do autenticador')
+            expect(field).to_be_focused()
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+            api(account, origin, '/auth/me', 401)
+            challenge = api(parallel, origin, '/auth/login', 202, data=login)['mfa']
+            assert challenge['type'] == 'totp' and 'publicKey' not in challenge
+            seconds = time.time() % 30
+            if seconds > 14:
+                time.sleep(30 - seconds + .1)
+            step = int(time.time()) // 30 - 1
+            code = code_at(step)
+            proof = {'id': challenge['id'], 'code': code}
+            api(parallel, origin, '/auth/mfa/finish', 403, data=proof, request_origin=alternate)
+            field.fill(code)
+            field.press('Enter')
+            page.wait_for_url(origin + '/')
+            assert api(account, origin, '/auth/me')['user']['id'] == 'owner'
+            api(account, origin, '/auth/mfa/credentials', 409)
+            api(parallel, origin, '/auth/mfa/finish', 400, data=proof)
+            api(parallel, origin, '/auth/me', 401)
+        with crm(directory, backend, origin, postgres=True, owner_totp=key_file) as (_, environment):
+            assert api(account, origin, '/auth/me')['user']['id'] == 'owner'
+            challenge = api(parallel, origin, '/auth/login', 202, data=login)['mfa']
+            assert int(time.time()) // 30 - step == 1
+            api(parallel, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'code': code})
+        subprocess.run(['node', 'src/server.js', '--prepare-demo-auth-recovery'], cwd=ROOT, env=environment,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        new_password = secrets.token_urlsafe(24)
+        with crm(directory, backend, origin, postgres=True, owner_totp=key_file) as (link, _):
+            assert link.startswith(origin + '/login#recovery=')
+            recovery_page = parallel.new_page()
+            recovery_page.goto(link, wait_until='domcontentloaded')
+            login_form(recovery_page, OWNER, new_password, setup=True)
+            recovery_field = recovery_page.get_by_label('Código do autenticador')
+            expect(recovery_field).to_be_focused()
+            recovery_field.fill(code_at(int(time.time()) // 30))
+            recovery_field.press('Enter')
+            recovery_page.wait_for_url(origin + '/')
+            assert api(parallel, origin, '/auth/me')['user']['id'] == 'owner'
+            api(account, origin, '/auth/me', 401)
+            api(account, origin, '/auth/login', 401, data=login)
+        with crm(directory, backend, origin, postgres=True):
+            api(parallel, origin, '/auth/me', 401)
+    key_file.unlink()
+    print('HTTPS PostgreSQL: titular usou aplicativo, recusou outra origem e repetição após reinício e recuperou o acesso pelo operador.')
+    return new_password
+
+
 def check_postgres_security(browser, origin, alternate, directory, backend, certificate):
     password = secrets.token_urlsafe(24)
     directory.mkdir(mode=0o700)
     subprocess.run(['node', 'tests/fixtures/postgres-webauthn-browser-seed.mjs', str(directory)], cwd=ROOT,
                    input=json.dumps({'email': OWNER, 'ownerPassword': password}), encoding='utf-8', check=True)
+    password = check_owner_totp(browser, origin, alternate, directory, backend, password)
     owner, page, _, _ = browser_session(browser, [origin, alternate])
     try:
         with crm(directory, backend, origin, postgres=True) as (_, environment):

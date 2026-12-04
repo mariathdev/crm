@@ -16,6 +16,7 @@ export function readConfig(env = process.env, platform = process.platform) {
   const syntheticInvites = env.CRM_DEMO_INVITATION_CAPTURE ?? '0';
   const vpsValidation = env.CRM_VPS_SYNTHETIC_STAGING ?? '0';
   const accountMailFile = env.CRM_VPS_ACCOUNT_MAIL_FILE;
+  const ownerTotpFile = env.CRM_OWNER_TOTP_FILE;
   const invitationRelayPort = env.CRM_DEMO_INVITATION_SMTP_PORT;
   const outboundRelayPort = env.CRM_DEMO_OUTBOUND_SMTP_PORT;
   const conversionCurrency = env.CRM_DEMO_AD_CONVERSION_CURRENCY;
@@ -44,6 +45,12 @@ export function readConfig(env = process.env, platform = process.platform) {
   if (accountMailFile !== undefined && (!accountMailFile || vpsValidation !== '1' || postgresTlsRequired !== '1' || mfaSetting !== '1'
     || originPolicy.origin !== 'https://crm.followleadz.com.br' || syntheticInvites === '1' || invitationRelayPort !== undefined)) {
     throw new Error('O SMTP de contas exige o perfil HTTPS PostgreSQL da VPS.');
+  }
+  if (ownerTotpFile !== undefined && (!ownerTotpFile || postgresSetting !== '1' || mfaSetting !== '1'
+    || !originPolicy.origin || (vpsValidation === '1'
+      ? postgresTlsRequired !== '1' || originPolicy.origin !== 'https://crm.followleadz.com.br'
+      : !new URL(originPolicy.origin).hostname.endsWith('.test')))) {
+    throw new Error('O autenticador do titular exige o perfil HTTPS PostgreSQL autorizado.');
   }
   if (invitationRelayPort !== undefined && (syntheticInvites !== '1' || mfaSetting !== '1')) {
     throw new Error('O relay SMTP sintético exige convite PostgreSQL e WebAuthn ativos.');
@@ -92,5 +99,5 @@ export function readConfig(env = process.env, platform = process.platform) {
   if (postgresSetting === '1' && platform !== 'linux') {
     throw new Error('O escritor PostgreSQL exige Linux. Use a prévia pelo Docker Compose.');
   }
-  return {directory, port, bindAddress, originPolicy, mfaSetting, postgresRequired, postgresTlsRequired, syntheticInvites, vpsValidation, accountMailFile, invitationRelayPort, outboundRelayPort, conversionCurrency, conversionRelayPort, conversionRelayCertificate, imapValidationFile, mailboxSmtpValidationFile, calendarValidationFile, workflowValidationFile, workflowInputFile, workflowInboxFile, oauthValidationPort, oauthValidationCertificate, usesOAuthValidation, postgresSetting};
+  return {directory, port, bindAddress, originPolicy, mfaSetting, postgresRequired, postgresTlsRequired, syntheticInvites, vpsValidation, accountMailFile, ownerTotpFile, invitationRelayPort, outboundRelayPort, conversionCurrency, conversionRelayPort, conversionRelayCertificate, imapValidationFile, mailboxSmtpValidationFile, calendarValidationFile, workflowValidationFile, workflowInputFile, workflowInboxFile, oauthValidationPort, oauthValidationCertificate, usesOAuthValidation, postgresSetting};
 }

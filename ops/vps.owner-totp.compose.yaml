@@ -1,0 +1,11 @@
+services:
+  app:
+    environment:
+      CRM_OWNER_TOTP_FILE: /run/crm-owner-totp.json
+    volumes:
+      - type: bind
+        source: ${CRM_OWNER_TOTP_FILE:?Informe o arquivo privado do autenticador do titular}
+        target: /run/crm-owner-totp.json
+        read_only: true
+        bind:
+          create_host_path: false

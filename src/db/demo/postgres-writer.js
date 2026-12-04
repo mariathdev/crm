@@ -113,7 +113,7 @@ const unavailable = () => new RequestError(409, 'Operação fora do ensaio de es
 const leadEmail = contact => canonicalEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, accountRelay, recoveryRelay, passwordChangeRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
+  requireTls = false, captureInvitations = false, invitationRelay, accountRelay, ownerTotp, recoveryRelay, passwordChangeRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -398,6 +398,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         await conversionDispatch.reconcile(id, true);
       }
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
+      if (ownerTotp) {
+        await withPostgresTransaction(writerPool, tx => tx.query('SELECT last_step FROM crm.auth_owner_totp_steps LIMIT 0'));
+      }
       const emailRecoveryRelay = accountRelay?.recovery ?? recoveryRelay;
       const emailRecovery = emailRecoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
         relay: emailRecoveryRelay, resolveIdentity: (tx, email) => {
@@ -408,7 +411,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const changeRelay = accountRelay?.passwordChange ?? passwordChangeRelay;
       const passwordChanges = changeRelay && createPasswordChanges({ writePool: writerPool, identity, relay: changeRelay });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
-        identity, sessions, emailRecovery, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
+        identity, sessions, emailRecovery, ownerTotp, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
       if (emailRecovery) await emailRecovery.reclaimOnStartup();
       const invitations = (captureInvitations || accountRelay) && createPostgresInvitations({
         writePool: writerPool, keyProvider, identity, allowsRecipient: accountRelay?.allowsRecipient,

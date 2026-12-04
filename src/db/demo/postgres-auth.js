@@ -304,7 +304,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
             issue: (member, proof, tx) => issueLogin(member, request, proof, tx),
             readManagement: tx => readManagement(request, tx)
           });
-          if (!result) throw new AuthError(400, 'Não foi possível verificar a chave de acesso. Entre novamente e confirme com seu dispositivo.', 'mfa_invalid');
+          if (!result) throw new AuthError(400, 'Não foi possível verificar o segundo fator. Entre novamente e confirme com seu dispositivo.', 'mfa_invalid');
           if (result.mfa) {
             response.setHeader('Set-Cookie', result.cookie);
             json(response, 202, { mfa: result.mfa });

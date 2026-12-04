@@ -1127,3 +1127,11 @@ SELECT NOT EXISTS (
   \ir 139-auth-member-recovery.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (139, 'auth-member-recovery');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT FROM crm.schema_migrations WHERE version = 140
+) AS apply_140 \gset
+\if :apply_140
+  \ir 140-auth-owner-totp.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (140, 'auth-owner-totp');
+\endif
