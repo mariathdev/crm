@@ -3578,7 +3578,7 @@
       ],
       "priority": 277,
       "passes": false,
-      "notes": "Plano 08-22. O ambiente atual só autoriza identidades sintéticas e a recuperação existente é exclusiva do titular com WebAuthn."
+      "notes": "Plano 08-22. A VPS tem transporte restrito nas caixas autorizadas e recuperação habilitada em 710fa1c. A empresa e os papéis dos convites, a ativação e a entrega nas caixas reais permanecem pendentes."
     },
     {
       "id": "REL-24",
@@ -3604,8 +3604,8 @@
         "Verificar a disponibilidade no endereço público e registrar o estado das contas autorizadas."
       ],
       "priority": 279,
-      "passes": false,
-      "notes": "Plano 08-24. Entrega em caixa real depende da ativação individual no 08-22."
+      "passes": true,
+      "notes": "Plano 08-24. CI 47385634682 aprovado. VPS 710fa1c, PostgreSQL 139, backup restaurado e Chromium público verificados. A entrega em caixa real depende da ativação individual no 08-22."
     }
   ]
 }

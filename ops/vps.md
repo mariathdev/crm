@@ -1,12 +1,12 @@
 # Homologação do CRM na VPS
 
-A imagem do aplicativo na homologação usa a revisão `308dda13f238190ca4ed59883c627fecba2e7d55`, PostgreSQL 18.7 e esquema 137. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa uma rede interna com TLS 1.3 verificado nas conexões da publicação. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-15](../.planning/phases/08-lancamento/08-15-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A imagem do aplicativo na homologação usa a revisão `710fa1c720f8416ebf33e8b5869fe62ea3304909`, PostgreSQL 18.7 e esquema 139. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa rede interna com TLS 1.3 verificado. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-24](../.planning/phases/08-lancamento/08-24-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. A rota HTTPS abre diretamente no formulário do CRM. O gateway preserva a origem canônica e mantém os cabeçalhos de segurança. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:49bb12d4b25185da82423880822e3368feb8e5a171336f5ece29d2433f610e89`. O CI aprovou as verificações da revisão. As sondas confirmaram HTTP 200 com HSTS no formulário, HTTP 401 na API de sessão anônima, WebAuthn exigido e prontidão privada 204. A atualização preservou a identidade e os volumes. O backup anterior à troca do aplicativo foi restaurado em um contêiner isolado. O esquema permaneceu no 137. Ao extrair a distribuição conferida, preserve os modos do arquivo Git dentro da pasta privada da revisão e verifique os módulos como usuário da imagem antes da promoção. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/47369116808) · [Atualização](../.planning/phases/08-lancamento/08-15-SUMMARY.md)
+A imagem executada é `sha256:419c51492491f3135c8f8b47c4d1890be7ae4c2a053379396cf5e79226d464fe`. As sondas confirmaram HTTP 200 e HSTS no formulário, HTTP 401 nas APIs privadas e prontidão interna 204. A atualização preservou as identidades e os volumes. O backup do esquema 137 foi restaurado em contêiner isolado antes da aplicação das migrações 138 e 139. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/47385634682) · [Atualização](../.planning/phases/08-lancamento/08-24-SUMMARY.md)
 
-A imagem e a configuração de entrada usam os arquivos de `308dda1`. Para uma alteração exclusiva de gateway, use os dois arquivos Compose da revisão de configuração e o ambiente da imagem ativa. Recrie o gateway com `up -d --no-deps --force-recreate --no-build --pull never gateway`. O retorno desta publicação usa a imagem e os arquivos Compose de `c48680d`, que também abrem a interface diretamente. Preserve o mesmo volume e banco no esquema 137. [Verificação da publicação](../.planning/phases/08-lancamento/08-21-SUMMARY.md)
+A configuração ativa usa os arquivos de `710fa1c` e o complemento `vps.account-mail.compose.yaml`. Para recriar só o gateway, mantenha o conjunto de arquivos e o ambiente da revisão ativa e execute `up -d --no-deps --force-recreate --no-build --pull never gateway`. O retorno do aplicativo usa a imagem, o ambiente e os dois arquivos Compose de `308dda1`. Preserve o banco no esquema 139 e o mesmo volume. O SMTP de conta fica desativado durante esse retorno.
 
 ## Primeiro acesso
 
@@ -22,17 +22,20 @@ $crmSenhaInicial = Get-Content -Raw -LiteralPath (Join-Path $crmCredenciais 'CRM
 
 O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chave na sessão dele. Após a inscrição, siga o procedimento de recuperação documentado no README e a política WebAuthn para trocar a senha.
 
+Para membros, o administrador autenticado abre **Equipe e permissões → Convidar pessoa**, seleciona a empresa e o papel e usa um dos destinatários autorizados. A pessoa aceita o link e define a senha. Depois da ativação, pode solicitar um link em **Esqueci minha senha** na tela de login. O aplicativo preserva as chaves cadastradas e exige WebAuthn conforme os privilégios. [Transporte de contas](dominio-email.md) · [Aceite das contas](../.planning/phases/08-lancamento/08-22-PLAN.md)
+
 ## Recuperação do titular
 
 Na pasta da revisão publicada, selecione o arquivo de ambiente ativo. Confira se ele aponta para a imagem que está em execução antes de parar o gateway e o aplicativo. Preserve o banco e o volume de dados.
 
 ```bash
-crm_release_env=/opt/followleadz-crm/pg-validation/release-308dda1.env
+crm_release_env=/opt/followleadz-crm/pg-validation/release-710fa1c.env
 crm_image_id=$(docker inspect --format '{{.Image}}' followleadz-crm-vps-app-1) || exit 1
 grep -Fxq "CRM_APPROVED_IMAGE=$crm_image_id" "$crm_release_env" || exit 1
 crm_vps() {
   CRM_APPROVED_IMAGE="$crm_image_id" docker compose --env-file "$crm_release_env" \
-    -f ops/vps.compose.yaml -f ops/vps.postgres-app.compose.yaml "$@"
+    -f ops/vps.compose.yaml -f ops/vps.postgres-app.compose.yaml \
+    -f ops/vps.account-mail.compose.yaml "$@"
 }
 crm_vps stop gateway app
 crm_vps run --rm --no-deps --pull never app node src/server.js --prepare-demo-auth-recovery
@@ -43,7 +46,7 @@ O aplicativo grava o link em `DATA_DIR/setup-private/first-access.txt` com acess
 
 ## Atualização e reversão
 
-A configuração privada da publicação ativa está indicada no procedimento de recuperação. Use os dois arquivos Compose da aplicação para operar essa distribuição. O banco e a custódia continuam na composição própria. [Recuperação do titular](#recuperação-do-titular)
+A configuração privada da publicação ativa está indicada no procedimento de recuperação. A variável `CRM_VPS_ACCOUNT_MAIL_FILE` do ambiente aponta para o arquivo de SMTP na VPS. O complemento Compose monta esse arquivo somente para leitura. O arquivo usa modo `0600` e pertence ao UID do aplicativo. O banco e a custódia continuam na composição própria. [Recuperação do titular](#recuperação-do-titular) · [Compose de e-mail](vps.account-mail.compose.yaml)
 
 Envie uma revisão específica do repositório privado. Gere o pacote com `git --no-replace-objects -c tar.umask=0002 archive --format=tar --output=crm-release.tar <revisão>`. Na estação do operador, use o verificador revisado e o GitHub CLI com leitura de Actions no repositório privado. Execute `python3 ops/release-fingerprint.py --revision <revisão> --verify-archive crm-release.tar --verify-ci-run <id-da-execução> --trusted-ci-sha256 <hash-do-workflow-aprovado>` e preserve o manifesto. Obtenha o hash de `.github/workflows/ci.yml` do registro de revisão de lançamento independente. Calcule-o sobre o blob Git aprovado para evitar diferenças de quebra de linha do checkout. O campo `ci` identifica o workflow, a tentativa concluída e as etapas obrigatórias da execução na branch `main`.
 

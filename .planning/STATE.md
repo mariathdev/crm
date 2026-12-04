@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 270
-  completed_plans: 264
+  total_plans: 271
+  completed_plans: 265
   percent: 98
 ---
 
@@ -18,14 +18,14 @@ progress:
 ## Current Position
 
 Phase: 8 of 8 (Avaliação independente e lançamento)
-Plan: 08-20 · seleção e verificação do candidato
-Last activity: 2026-12-04 · Convite por link preservado. Troca de senha com código por e-mail verificada no PostgreSQL 138 local. A VPS segue com 308dda1 e o transporte real de contas está no 08-22.
+Plan: 08-22 · ativação das contas e conferência da entrega
+Last activity: 2026-12-04 · Recuperação sem sessão publicada em 710fa1c na VPS com PostgreSQL 139, CI aprovado e formulário público verificado.
 
-O pacote continua em **1.8.1**. A homologação sintética documentada usa a revisão `308dda1` e PostgreSQL 18.7 no esquema 137. O CI exato 47369116808, o restauro privado e o Chromium sustentam a publicação sintética. [Evidências da VPS](phases/08-lancamento/08-21-SUMMARY.md) Há 264 de 270 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
+O pacote continua em **1.8.1**. A homologação sintética documentada usa a revisão `710fa1c` e PostgreSQL 18.7 no esquema 139. O CI 47385634682, o restauro privado e o Chromium sustentam a publicação. [Evidências da VPS](phases/08-lancamento/08-24-SUMMARY.md) Há 265 de 271 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
 
 | Plano | Resultado pendente |
 |---|---|
-| [08-22](phases/08-lancamento/08-22-PLAN.md) · REL-23 | Convites e recuperação para membros reais. A recuperação existente é exclusiva do titular sintético com WebAuthn. |
+| [08-22](phases/08-lancamento/08-22-PLAN.md) · REL-23 | Registrar os papéis, ativar as contas individuais por convite e verificar a entrega nas caixas autorizadas. |
 | [08-20](phases/08-lancamento/08-20-PLAN.md) · REL-21 | Definir a revisão do piloto. Se incluir os refactors, revisar as áreas sensíveis e verificar a revisão exata. |
 | [05-41](phases/05-qualidade/05-41-PLAN.md) · QUAL-41 | Obter o aceite de Produto e Design nas jornadas e na marca. |
 | [06-30](phases/06-provedores/06-30-PLAN.md) · PROV-30 | Validar contas, escopos, atribuição Meta CTWA e Google e decidir a modalidade de WhatsApp. |
