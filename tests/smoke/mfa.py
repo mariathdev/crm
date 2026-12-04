@@ -2850,6 +2850,8 @@ try {
 def check_restored_authentication(browser, origin, directory, backend, environment, owner, page, previous, requested,
                                   challenge, admin_token, email_token, admin_link_bytes, password, staged_invite,
                                   invitation_id, pending_invitations, sink, certificate, imap_link, workflow_workspace):
+    # Keep the virtual authenticator in the original tab, but detach the previous application's scripts.
+    page.goto('about:blank')
     with TemporaryDirectory(prefix='crm-before-recovery-') as temp:
         restored = Path(temp)
         config = write_fixture_database_configuration(directory, restored, 'crm_auth_before_recovery')
@@ -2877,6 +2879,8 @@ def check_restored_authentication(browser, origin, directory, backend, environme
             with crm(restored, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
                 stale.add_cookies([previous])
                 api(stale, origin, '/auth/me', 401)
+                # A public, script-free asset gives the assertion the CRM origin without triggering app navigation.
+                page.goto(origin + '/brand/crm-logo.svg', wait_until='load')
                 api(requested, origin, '/auth/mfa/finish', 400, data={'id': challenge['id'], 'credential': native_assertion(page, challenge)})
                 for token in (admin_token, email_token):
                     api(stale, origin, '/auth/setup', 400, data={'token': token, 'email': OWNER, 'password': password})
@@ -2910,6 +2914,7 @@ def check_restored_authentication(browser, origin, directory, backend, environme
                 api(owner, origin, '/accounts/switch', data={'workspaceId': 'default'})
         finally:
             stale.close()
+            page.goto('about:blank')
             owner.clear_cookies()
             owner.add_cookies(starting_cookies)
         print('Autenticação PostgreSQL restaurada: preparo repetível revogou sessão, links e desafio e preservou WebAuthn.')
