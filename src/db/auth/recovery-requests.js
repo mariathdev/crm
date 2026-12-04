@@ -8,13 +8,13 @@ const workspaceId = 'default';
 const cooldown = 5 * 60 * 1000;
 const lifetime = 30 * 60 * 1000;
 const terminalLifetime = 24 * 60 * 60 * 1000;
-const columns = 'id,subject_digest,state,created_at,token_hash,expires_at,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
+const columns = 'id,subject_digest,state,created_at,token_hash,expires_at,user_id,envelope_version AS version,key_id AS "keyId",nonce,tag,ciphertext';
 const values = ({ version, keyId, nonce, tag, ciphertext }) => [version, keyId, nonce, tag, ciphertext];
 const context = row => ({ workspaceId, purpose: 'auth-email-recovery', recordId: JSON.stringify([
-  row.id, row.subject_digest, row.state, String(row.created_at), row.token_hash, row.expires_at === null ? null : String(row.expires_at)
+  row.id, row.subject_digest, row.state, String(row.created_at), row.token_hash, row.expires_at === null ? null : String(row.expires_at), ...(row.user_id ? [row.user_id] : [])
 ]) });
 
-export function createEmailRecoveryRequests({ writePool, identity, keyProvider, relay, canRecover, clock = Date.now }) {
+export function createEmailRecoveryRequests({ writePool, identity, keyProvider, relay, resolveIdentity, canRecover, clock = Date.now }) {
   const encryption = createRecordEncryption(keyProvider);
   let processing = false;
   let cleanupAt = 0;
@@ -29,8 +29,8 @@ export function createEmailRecoveryRequests({ writePool, identity, keyProvider, 
     const replacement = { ...row, ...fields, state };
     const envelope = await encryption.seal(context(replacement), payload);
     const result = await tx.query(`UPDATE crm.auth_recovery_requests SET state=$2,token_hash=$3,expires_at=$4,
-      envelope_version=$5,key_id=$6,nonce=$7,tag=$8,ciphertext=$9 WHERE id=$1 AND state=$10`,
-    [row.id, state, replacement.token_hash, replacement.expires_at, ...values(envelope), row.state]);
+      envelope_version=$5,key_id=$6,nonce=$7,tag=$8,ciphertext=$9,user_id=$11 WHERE id=$1 AND state=$10`,
+    [row.id, state, replacement.token_hash, replacement.expires_at, ...values(envelope), row.state, replacement.user_id ?? null]);
     if (result.rowCount !== 1) throw new Error('A solicitação de recuperação mudou.');
     return replacement;
   }
@@ -48,15 +48,16 @@ export function createEmailRecoveryRequests({ writePool, identity, keyProvider, 
         WHERE state='queued' ORDER BY created_at,id LIMIT 1`);
       if (!row) return null;
       const { email } = await encryption.open(context(row), row);
-      const owner = await identity.browserIdentity(workspaceId, 'owner', tx);
-      if (!owner || owner.user.email !== email || Number(row.created_at) + lifetime <= clock() || !await canRecover(tx)) {
+      const member = await resolveIdentity(tx, email);
+      if (!member || Number(row.created_at) + lifetime <= clock() || !await canRecover(tx, member)) {
         await change(tx, row, 'skipped', {}, {});
         return null;
       }
       const token = randomBytes(32).toString('base64url');
       const expiresAt = clock() + lifetime;
-      const version = { accessVersion: owner.accessVersion };
-      const entry = await change(tx, row, 'sending', { token_hash: hashAuthToken(token), expires_at: expiresAt }, version);
+      const version = { accessVersion: member.accessVersion, workspaceId: member.user.workspaceId };
+      const userId = member.user.id;
+      const entry = await change(tx, row, 'sending', { token_hash: hashAuthToken(token), expires_at: expiresAt, user_id: userId }, version);
       return { entry, version, message: { email, token, expiresAt } };
     });
   }
@@ -64,8 +65,8 @@ export function createEmailRecoveryRequests({ writePool, identity, keyProvider, 
   return {
     async request(emailInput, request) {
       const email = normalizedEmail(emailInput);
-      if (email.length > 254 || !isCanonicalIdentityEmail(email) || !email.endsWith('.test')) {
-        throw new AuthError(400, 'Informe um endereço sintético válido.');
+      if (email.length > 254 || !isCanonicalIdentityEmail(email)) {
+        throw new AuthError(400, 'Informe um endereço de e-mail válido.');
       }
       const subjectDigest = await subject(email);
       await withPostgresTransaction(writePool, async tx => {
@@ -97,24 +98,30 @@ export function createEmailRecoveryRequests({ writePool, identity, keyProvider, 
       try {
         const item = await claim();
         if (!item) return;
-        let accepted = false;
-        try { accepted = (await relay(item.message))?.accepted === true; }
+      async function stillEligible(tx) {
+        const member = await resolveIdentity(tx, item.message.email);
+        return member?.user.id === item.entry.user_id && member.user.workspaceId === item.version.workspaceId
+          && member.accessVersion === item.version.accessVersion && Number(item.entry.expires_at) > clock() && await canRecover(tx, member);
+      }
+      let accepted = false;
+      try {
+        accepted = (await relay({ ...item.message, authorize: () => withPostgresTransaction(writePool, stillEligible) }))?.accepted === true;
+      }
         catch { /* O resultado sem confirmação permanece inconclusivo. */ }
         await withPostgresTransaction(writePool, async tx => {
           const row = item.entry;
-          const owner = await identity.browserIdentity(workspaceId, 'owner', tx);
-          const current = owner?.accessVersion === item.version.accessVersion && owner.user.email === item.message.email
-            && Number(row.expires_at) > clock() && await canRecover(tx);
-          await change(tx, row, accepted && current ? 'sent' : 'uncertain', {}, item.version);
+          await change(tx, row, accepted && await stillEligible(tx) ? 'sent' : 'uncertain', {}, item.version);
         });
       } finally { processing = false; }
     },
-    async live(tx, hash, accessVersion) {
+    async live(tx, hash, member) {
       const { rows: [row] } = await tx.query(`SELECT ${columns} FROM crm.auth_recovery_requests
         WHERE token_hash=$1 AND state='sent' AND expires_at>$2`, [hash, clock()]);
       if (!row) return null;
       const payload = await encryption.open(context(row), row);
-      return payload.accessVersion === accessVersion ? { row, payload } : null;
+      const matches = row.user_id === member.user.id && payload.workspaceId === member.user.workspaceId;
+      const legacyOwner = row.user_id === null && member.user.id === 'owner' && member.user.workspaceId === workspaceId;
+      return (matches || legacyOwner) && payload.accessVersion === member.accessVersion ? { row, payload } : null;
     },
     consume(tx, { row, payload }) {
       return change(tx, row, 'consumed', {}, payload);

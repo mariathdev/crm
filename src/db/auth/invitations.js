@@ -43,7 +43,7 @@ function metadata(row, value, workspace, now, publicView) {
     lastSentAt: deliveredAt, deliveryError: deliveryErrors[row.delivery_state] ?? null };
 }
 
-export function createPostgresInvitations({ writePool, keyProvider, identity, clock = Date.now }) {
+export function createPostgresInvitations({ writePool, keyProvider, identity, allowsRecipient = address => address.endsWith('.test'), clock = Date.now }) {
   const encryption = createRecordEncryption(keyProvider);
 
   async function open(row) {
@@ -89,8 +89,8 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
   async function issue(tx, actor, input, current) {
     const workspaceId = actor.workspaceId, now = clock();
     const name = nameFor(input.name), email = normalizedEmail(input.email);
-    if (!name.isWellFormed() || !isCanonicalIdentityEmail(email) || email.length > 254 || !email.endsWith('.test')) {
-      throw new AuthError(400, 'Informe um nome válido e um endereço sintético com final .test.');
+    if (!name.isWellFormed() || !isCanonicalIdentityEmail(email) || email.length > 254 || !allowsRecipient(email)) {
+      throw new AuthError(400, 'Informe um nome válido e um endereço de e-mail autorizado.');
     }
     const grant = invitationGrant(actor, input);
     const profile = await identity.invitationProfile(tx, email);
@@ -225,7 +225,22 @@ export function createPostgresInvitations({ writePool, keyProvider, identity, cl
       });
       let outcome;
       try {
-        const receipt = await relay(reserved.message);
+        const authorize = async () => {
+          try {
+            return await withManager(requireActor, async (tx, actor) => {
+              if (actor.workspaceId !== workspaceId) return false;
+              const row = await readById(tx, workspaceId, id);
+              const value = await open(row);
+              return value.inviterId === actor.id && row.status === 'pending' && row.token_hash === version
+                && row.delivery_attempt_id === reserved.attemptId && Number(row.expires_at) > clock()
+                && await deliveryState(tx, row) === 'started' && await checkInviter(tx, row, value);
+            });
+          } catch (error) {
+            if (error instanceof AuthError && [401, 403, 404, 409].includes(error.status)) return false;
+            throw error;
+          }
+        };
+        const receipt = await relay({ ...reserved.message, authorize });
         outcome = receipt?.accepted === true ? 'accepted' : 'uncertain';
       } catch (error) {
         outcome = error?.smtpRejected === true || declinedCodes.has(error?.code) ? 'declined' : 'uncertain';

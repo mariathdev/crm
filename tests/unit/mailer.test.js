@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { createMailer, MailerError } from '../../src/email/mailer.js';
+import { createMailer, createVpsAccountRelay, MailerError } from '../../src/email/mailer.js';
 import { assertPrivateStorageFiles, temporaryDirectory } from '../fixtures/private-storage-fixture.js';
 
 const password = 'smtp-fixture-secret-not-real';
@@ -205,4 +205,15 @@ test('cofre ausente ou corrompido falha fechado sem revelar conteúdo', async t 
   assert.throws(() => createMailer({ directory, workspaceId: 'workspace-fixture', transportFactory }), error => error.code === 'mail_storage' && !error.message.includes(password));
   writeFileSync(join(directory, 'mail-vault.key'), Buffer.alloc(32));
   assert.throws(() => createMailer({ directory, workspaceId: 'workspace-fixture', transportFactory }), error => error.code === 'mail_storage');
+});
+
+test('relay da VPS aceita apenas a origem canônica e a lista privada de destinatários', async () => {
+  const config = { password: 'senha-ficticia-de-teste', recipients: ['pessoa@example.com'] };
+  assert.throws(() => createVpsAccountRelay({ origin: 'https://other.example.com', config }));
+  const relay = createVpsAccountRelay({ origin: 'https://crm.followleadz.com.br', config });
+  assert.equal(relay.allowsRecipient('pessoa@example.com'), true);
+  assert.equal(relay.allowsRecipient('fora@example.com'), false);
+  await assert.rejects(relay.invitation({ email: 'fora@example.com' }), { code: 'invalid_mail_address' });
+  await assert.rejects(relay.recovery({ email: 'fora@example.com' }), { code: 'invalid_mail_address' });
+  await assert.rejects(relay.passwordChange({ email: 'fora@example.com' }), { code: 'invalid_mail_address' });
 });

@@ -97,7 +97,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                    for table in tables}
         if len(inserts["auth_invitations"]) != 8 or len(inserts["auth_invitation_delivery_attempts"]) != 9:
             raise RuntimeError("A cópia lógica do convite não preservou todos os estados.")
-        if len(inserts["auth_recovery_requests"]) != 2:
+        if len(inserts["auth_recovery_requests"]) != 3:
             raise RuntimeError("A cópia lógica deve preservar uma solicitação por endereço.")
         restore = b"SET CONSTRAINTS ALL DEFERRED;\n" + b"\n".join(row for table in tables for row in inserts[table])
         target = "crm_invitation_smtp_restored"
@@ -109,7 +109,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
             raise RuntimeError("O restauro alterou os estados de entrega dos convites.")
         recovery = run(*psql, "-d", target, "-At", "-c", "SELECT state FROM crm.auth_recovery_requests ORDER BY state",
                        stdout=subprocess.PIPE, text=True).stdout.splitlines()
-        if recovery != ["consumed", "skipped"]:
+        if recovery != ["consumed", "consumed", "skipped"]:
             raise RuntimeError("O restauro alterou o consumo e o descarte de solicitação de recuperação.")
         visible = run(*psql, "-d", target, "-At", "-c", "SET ROLE crm_runtime; SELECT count(*) FROM crm.auth_recovery_requests;",
                       stdout=subprocess.PIPE, text=True).stdout.strip()
@@ -125,7 +125,7 @@ def verify(*, cutover_only=False, ai_action_run_only=False, email_mailbox_only=F
                 raise RuntimeError("A falta da tentativa restaurada deve violar a referência do convite.") from None
         else:
             raise RuntimeError("O convite restaurado perdeu sua tentativa SMTP.")
-        print("SMTP PostgreSQL: nove tentativas e duas solicitações restauradas com os dados protegidos.", flush=True)
+        print("SMTP PostgreSQL: nove tentativas e três solicitações restauradas com os dados protegidos.", flush=True)
 
     def restore_outbound_mail():
         dump = run("exec", "-T", "--user", "postgres", "postgres-fixture", "pg_dump", "--no-password",

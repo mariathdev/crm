@@ -221,13 +221,13 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
       cookie: formatAuthCookie(request, { token, name: cookieName, ttl: challengeLifetime }) };
   }
 
-  async function recoveryProof(tx, hash, accessVersion, source) {
-    if (!source || source === 'admin') {
+  async function recoveryProof(tx, hash, member, source) {
+    if (member.user.id === 'owner' && (!source || source === 'admin')) {
       const result = await tx.query('SELECT 1 FROM crm.auth_owner_recovery WHERE token_hash=$1 AND expires_at>$2', [hash, clock()]);
       if (result.rowCount === 1) return { source: 'admin' };
     }
     if (!source || source === 'email') {
-      const request = await emailRecovery?.live(tx, hash, accessVersion);
+      const request = await emailRecovery?.live(tx, hash, member);
       if (request) return { source: 'email', request };
     }
     return null;
@@ -236,7 +236,9 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
   return {
     requiresProof: requiresMfaProof,
     requireHttps,
-    async canRecoverOwner(tx) { return activeCredentials(await store.read(tx, 'owner')).length > 0; },
+    async canRecover(tx, member) {
+      return !requiresMfaProof(member.user) || activeCredentials(await store.read(tx, member.user.id)).length > 0;
+    },
     sessionEpoch: (userId, tx) => readForUser(userId, tx, credentialEpoch),
     sessionValid(user, { credentialEpoch: expectedEpoch, proof }, tx) {
       return readForUser(user.id, tx, records => credentialEpoch(records) === expectedEpoch
@@ -270,27 +272,37 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
     async startRecovery(data, request, previousHash) {
       requireHttps(request, true);
       const result = await withPostgresTransaction(writePool, async tx => {
-        const attempt = await identity.guardAttempts(tx, request, 'owner-recovery', 'owner');
+        const email = normalizedEmail(data?.email);
         const token = data?.token;
-        const owner = await identity.browserIdentity('default', 'owner', tx);
         const tokenHash = typeof token === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(token) ? hashAuthToken(token) : null;
+        const attempt = await identity.guardAttempts(tx, request, 'password-recovery', tokenHash ?? 'invalid',
+          { peerKind: 'password-recovery-peer' });
         await attempt.count();
-        if (!owner || normalizedEmail(data?.email) !== owner.user.email || !tokenHash) return null;
-        const authorized = await recoveryProof(tx, tokenHash, owner.accessVersion);
+        if (!tokenHash || email.length > 254) return null;
+        const member = await identity.recoveryIdentity(tx, email, requiresMfaProof);
+        if (!member) return null;
+        const authorized = await recoveryProof(tx, tokenHash, member);
         if (!authorized) return null;
         const password = data?.password;
         if (typeof password !== 'string' || password.length < 12 || password.length > 256) {
           throw new AuthError(400, 'Escolha uma senha de 12 a 256 caracteres.');
         }
-        const records = await store.read(tx, 'owner');
+        const records = await store.read(tx, member.user.id);
         const active = activeCredentials(records);
-        if (!active.length) return null;
         const salt = randomBytes(16).toString('hex');
+        const recovery = { tokenHash, source: authorized.source, salt, verifier: passwordHash(password, salt) };
+        if (!active.length) {
+          if (requiresMfaProof(member.user) || authorized.source !== 'email') return null;
+          await identity.recoverPassword(tx, member, recovery);
+          await emailRecovery.consume(tx, authorized.request);
+          await audit(tx, { userId: member.user.id, workspaceId: member.user.workspaceId, operation: 'recovery', mode: 'email' }, 'password_recovered');
+          await attempt.clear();
+          return { recovered: true };
+        }
         const sourceActive = Boolean(previousHash && await sessions.read(previousHash, tx));
-        return issueChallenge(tx, { member: owner, active, records, operation: 'recovery', mode: 'authenticate', previousHash, sourceActive,
-          recovery: { tokenHash, source: authorized.source, salt, verifier: passwordHash(password, salt) } }, request);
+        return issueChallenge(tx, { member, active, records, operation: 'recovery', mode: 'authenticate', previousHash, sourceActive, recovery }, request);
       });
-      if (!result) throw new AuthError(400, 'Confira o e-mail do titular e o link de recuperação.', 'owner_recovery_unavailable');
+      if (!result) throw new AuthError(400, 'Confira o e-mail e o link de recuperação.', 'owner_recovery_unavailable');
       return result;
     },
     start(member, request, previousHash, transaction) {
@@ -374,8 +386,8 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         if (operation === 'login') {
           if (!requiresMfaProof(member.user) || (mode === 'register' && !await canEnroll(tx))) return reject();
         } else if (operation === 'recovery') {
-          if (userId !== 'owner' || workspaceId !== 'default' || mode !== 'authenticate'
-            || !binding.recovery || !await recoveryProof(tx, binding.recovery.tokenHash, member.accessVersion,
+          if (mode !== 'authenticate' || !binding.recovery
+            || !await recoveryProof(tx, binding.recovery.tokenHash, member,
               binding.recovery.source ?? 'admin')) return reject();
         } else {
           const session = await readManagement(tx);
@@ -391,7 +403,7 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         const credential = candidate && { ...candidate, public_key: Buffer.from(candidate.public_key, 'base64url') };
         const proof = await ceremony.verify({ ...binding, user_id: userId }, data.credential, credential);
         if (expiresAt <= clock()) return reject();
-        const recovery = operation === 'recovery' && await recoveryProof(tx, binding.recovery.tokenHash, member.accessVersion,
+        const recovery = operation === 'recovery' && await recoveryProof(tx, binding.recovery.tokenHash, member,
           binding.recovery.source ?? 'admin');
         if (operation === 'recovery' && !recovery) return reject();
         const verified = await applyProof(tx, userId, active, mode, operation, proof);
@@ -401,16 +413,16 @@ export function createDemoWebAuthn({ originUrl, keyProvider, pool, writePool, id
         await attempt.clear('mfa-start');
         if (operation === 'login') return issue(member, verified, tx);
         if (operation === 'recovery') {
-          const recovered = await identity.recoverOwner(tx, binding.recovery);
+          const recovered = await identity.recoverPassword(tx, member, binding.recovery);
           if (recovery.source === 'email') {
             await emailRecovery.consume(tx, recovery.request);
-            await tx.query('DELETE FROM crm.auth_owner_recovery');
+            if (userId === 'owner') await tx.query('DELETE FROM crm.auth_owner_recovery');
           } else {
             const consumed = await tx.query('DELETE FROM crm.auth_owner_recovery WHERE token_hash=$1', [binding.recovery.tokenHash]);
             if (consumed.rowCount !== 1) throw new Error('O link de recuperação deixou de estar disponível.');
           }
           await attempt.clear('owner-recovery');
-          return { ...await issue(recovered, verified, tx), ownerRecovered: true };
+          return { ...await issue(recovered, verified, tx), ownerRecovered: userId === 'owner', recovered: true };
         }
         const updated = await store.read(tx, userId);
         const current = activeCredentials(updated);

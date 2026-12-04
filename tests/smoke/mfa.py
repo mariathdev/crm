@@ -2687,6 +2687,37 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
                     assert sink.mail_from_count == envelopes
                     print('Identidade PostgreSQL: convite de uso único e troca confirmada por e-mail, com revogação de sessões.')
 
+                with browser.new_context() as anonymous:
+                    assert api(anonymous, origin, '/auth/recovery/request', 202, data={'email': accepted}) == {'accepted': True}
+                    message = smtp_message(sink, accepted)
+                    # The previous message was the password-change code. Wait for the recovery email.
+                    deadline = time.monotonic() + 10
+                    while not str(message['Subject']).startswith('[CRM] Recuperação de conta') and time.monotonic() < deadline:
+                        time.sleep(.05)
+                        message = smtp_message(sink, accepted)
+                    assert str(message['Subject']).startswith('[CRM] Recuperação de conta')
+                    link = re.search(re.escape(origin) + r'/login#recovery=([A-Za-z0-9_-]{43})',
+                                     message.get_body(preferencelist=('plain',)).get_content())
+                    assert link is not None
+                    reset_password = secrets.token_urlsafe(24)
+                    recovery_page = anonymous.new_page()
+                    recovery_page.goto(link.group(), wait_until='domcontentloaded')
+                    recovery_page.wait_for_url(origin + '/login')
+                    expect(recovery_page.locator('#confirm-password')).to_be_visible()
+                    api(anonymous, origin, '/auth/setup', 400, data={
+                        'token': link.group(1), 'email': OWNER, 'password': reset_password,
+                    })
+                    login_form(recovery_page, accepted, reset_password, setup=True)
+                    expect(recovery_page.locator('#access-message')).to_contain_text('Senha redefinida')
+                    api(anonymous, origin, '/auth/me', 401)
+                    api(recipient, origin, '/auth/me', 401)
+                    api(anonymous, origin, '/auth/login', 401, data={'email': accepted, 'password': changed_password})
+                    api(anonymous, origin, '/auth/login', data={'email': accepted, 'password': reset_password})
+                    api(anonymous, origin, '/auth/setup', 400, data={'token': link.group(1),
+                                                                    'email': accepted, 'password': changed_password})
+                    assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+                    print('Recuperação de membro sem sessão: link de uso único, senha nova e sessões antigas invalidadas.')
+
                 sink.reject = True
                 failed = api(owner, origin, invite_path, 201, data=invite(declined))['invitation']
                 assert failed['deliveryStatus'] == 'failed' and 'isolated QA sink' not in failed['deliveryError']

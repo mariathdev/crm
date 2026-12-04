@@ -1119,3 +1119,11 @@ SELECT NOT EXISTS (
   \ir 138-auth-password-changes.sql
   INSERT INTO crm.schema_migrations (version, name) VALUES (138, 'auth-password-changes');
 \endif
+
+SELECT NOT EXISTS (
+  SELECT 1 FROM crm.schema_migrations WHERE version = 139
+) AS apply_139 \gset
+\if :apply_139
+  \ir 139-auth-member-recovery.sql
+  INSERT INTO crm.schema_migrations (version, name) VALUES (139, 'auth-member-recovery');
+\endif

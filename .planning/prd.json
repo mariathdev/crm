@@ -3593,6 +3593,19 @@
       "priority": 278,
       "passes": true,
       "notes": "Plano 08-23. Compose PostgreSQL 138, Chromium, SMTP controlado e revisão independente. Ativação externa depende do transporte de conta no 08-22."
+    },
+    {
+      "id": "REL-25",
+      "title": "Recuperar a senha sem estar conectado",
+      "description": "Habilitar recuperação de membro por e-mail na VPS e preservar o WebAuthn das contas privilegiadas.",
+      "acceptanceCriteria": [
+        "Verificar em Chromium o pedido sem sessão, o uso único e a revogação de sessões antigas com PostgreSQL.",
+        "Publicar a revisão verificada com esquema 139, backup restaurado e relay SMTP restrito.",
+        "Verificar a disponibilidade no endereço público e registrar o estado das contas autorizadas."
+      ],
+      "priority": 279,
+      "passes": false,
+      "notes": "Plano 08-24. Entrega em caixa real depende da ativação individual no 08-22."
     }
   ]
 }

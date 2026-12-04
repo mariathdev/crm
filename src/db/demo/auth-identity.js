@@ -370,17 +370,31 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
           envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7 WHERE id=$1`, [userId, passwordRevision, ...envelopeFields(record)]);
         if (changed.rowCount !== 1) throw new AuthError(409, 'A autorização da troca de senha mudou.');
       },
-      async recoverOwner(tx, { tokenHash, salt, verifier }) {
-        const profile = await readUser(tx, 'owner');
+      async recoveryIdentity(tx, email, requiresProof) {
+        const profile = await invitationProfile(tx, email);
+        if (!profile?.active) return null;
+        const memberships = (await readMemberships(tx, { userId: profile.id })).filter(member => member.active);
+        const active = workspaces.flatMap(workspace => {
+          const membership = memberships.find(item => item.workspaceId === workspace.id);
+          const user = userDto(membership, profile, workspace);
+          return user ? [user] : [];
+        });
+        const user = profile.id === 'owner' ? active.find(item => item.workspaceId === defaultWorkspace)
+          : active.find(requiresProof) ?? active[0];
+        const installation = profile.id === 'owner' ? profile : await readUser(tx, 'owner');
+        return accessIdentity(user, profile, installation);
+      },
+      async recoverPassword(tx, { user }, { tokenHash, salt, verifier }) {
+        const profile = await readUser(tx, user.id);
         const loginDigest = await authIndex('auth-email-index', profile.email);
         const passwordRevision = (profile.passwordRevision ?? 1) + 1;
         const record = await encryption.seal(identityContext(profile.id, loginDigest),
           { ...profile, passwordRevision, salt, passwordHash: verifier });
         await scope(tx, 'crm.auth_recovery_hash', tokenHash);
         const changed = await tx.query(`UPDATE crm.auth_identity SET password_revision=$1,
-          envelope_version=$2,key_id=$3,nonce=$4,tag=$5,ciphertext=$6 WHERE id='owner'`, [passwordRevision, ...envelopeFields(record)]);
+          envelope_version=$2,key_id=$3,nonce=$4,tag=$5,ciphertext=$6 WHERE id=$7`, [passwordRevision, ...envelopeFields(record), user.id]);
         if (changed.rowCount !== 1) throw new Error('A autorização de recuperação deixou de estar disponível.');
-        return browserIdentityInTransaction(tx, defaultWorkspace, profile.id);
+        return browserIdentityInTransaction(tx, user.workspaceId, profile.id);
       },
       getWorkspace: id => workspaceById.get(id),
       allWorkspaces: () => workspaces,

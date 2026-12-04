@@ -113,7 +113,7 @@ const unavailable = () => new RequestError(409, 'Operação fora do ensaio de es
 const leadEmail = contact => canonicalEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, passwordChangeRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
+  requireTls = false, captureInvitations = false, invitationRelay, accountRelay, recoveryRelay, passwordChangeRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -124,7 +124,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, passwordChangeRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled:Boolean(workflowInputScope), workflowInbox, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, accountRelay, recoveryRelay, passwordChangeRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled:Boolean(workflowInputScope), workflowInbox, vpsValidation });
   if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
     throw new TypeError('Informe o registro de sockets de validação.');
   }
@@ -223,7 +223,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.auth_sessions LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
     await holder.query('SELECT delivery_attempt_id FROM crm.auth_invitations LIMIT 0');
-    await holder.query('SELECT 1 FROM crm.auth_recovery_requests LIMIT 0');
+    await holder.query('SELECT user_id FROM crm.auth_recovery_requests LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_password_changes LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_dispatches LIMIT 0');
@@ -398,16 +398,24 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         await conversionDispatch.reconcile(id, true);
       }
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
-      const emailRecovery = recoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
-        relay: recoveryRelay, canRecover: tx => mfa.canRecoverOwner(tx) });
-      const passwordChanges = passwordChangeRelay && createPasswordChanges({ writePool: writerPool, identity, relay: passwordChangeRelay });
+      const emailRecoveryRelay = accountRelay?.recovery ?? recoveryRelay;
+      const emailRecovery = emailRecoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
+        relay: emailRecoveryRelay, resolveIdentity: (tx, email) => {
+          if (accountRelay && !accountRelay.allowsRecipient(email)) return null;
+          return identity.recoveryIdentity(tx, email, mfa.requiresProof);
+        },
+        canRecover: (tx, member) => mfa.canRecover(tx, member) });
+      const changeRelay = accountRelay?.passwordChange ?? passwordChangeRelay;
+      const passwordChanges = changeRelay && createPasswordChanges({ writePool: writerPool, identity, relay: changeRelay });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
         identity, sessions, emailRecovery, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
       if (emailRecovery) await emailRecovery.reclaimOnStartup();
-      const invitations = captureInvitations && createPostgresInvitations({ writePool: writerPool, keyProvider, identity });
+      const invitations = (captureInvitations || accountRelay) && createPostgresInvitations({
+        writePool: writerPool, keyProvider, identity, allowsRecipient: accountRelay?.allowsRecipient,
+      });
       if (invitations) await invitations.reconcileRelay();
       const privateDelivery = ({ id }) => createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' });
-      const captureInvitation = invitations && {
+      const captureInvitation = captureInvitations && {
         write(invite) {
           privateDelivery(invite).write(`/invite/${invite.workspaceId}#token=${invite.token}`);
         },
@@ -416,7 +424,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           catch { console.error('Não foi possível limpar a captura privada de um convite sintético.'); }
         }
       };
-      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay, emailRecovery, passwordChanges,
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay: accountRelay?.invitation ?? invitationRelay, emailRecovery, passwordChanges, passwordChangeAllowed: accountRelay?.allowsRecipient,
         seedWorkspace: catalogs.seedWorkspaceInTransaction,
         publishWorkspace(workspaceId, catalog) { operationalCatalogs.set(workspaceId, catalog); } });
     },
@@ -733,9 +741,9 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       if (method === 'GET' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path))
         || method === 'POST' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}\/activate$/.test(path))
         || method === 'DELETE' && /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path)) return;
-      if (recoveryRelay && method === 'POST' && path === '/api/auth/recovery/request') return;
-      if (passwordChangeRelay && method === 'POST' && ['/api/auth/password-change/request', '/api/auth/password-change/confirm'].includes(path)) return;
-      if (captureInvitations) {
+      if ((recoveryRelay || accountRelay) && method === 'POST' && path === '/api/auth/recovery/request') return;
+      if ((passwordChangeRelay || accountRelay) && method === 'POST' && ['/api/auth/password-change/request', '/api/auth/password-change/confirm'].includes(path)) return;
+      if (captureInvitations || accountRelay) {
         if (method === 'GET' && (/^\/invite\/(default|[a-f0-9-]{36})$/.test(path) || path === '/api/team/invitations')) return;
         if (method === 'POST' && (['/api/invitations/inspect', '/api/invitations/accept', '/api/team/invitations'].includes(path)
           || /^\/api\/team\/invitations\/[a-f0-9-]{36}\/resend$/.test(path))) return;

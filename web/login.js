@@ -51,7 +51,7 @@ async function loadStatus({ restoreFocus = false } = {}) {
     byId('access-title').textContent = setupMode ? (link.recovery ? 'Recupere seu acesso.' : 'Seu primeiro acesso.')
       : !initialized ? 'Vamos começar?' : 'Bem-vindo de volta.';
     byId('access-description').textContent = setupMode
-      ? link.recovery ? 'Informe o e-mail do titular, defina uma nova senha e confirme com sua chave de acesso.'
+      ? link.recovery ? 'Informe seu e-mail e defina uma nova senha. Se sua conta tiver uma chave de acesso cadastrada, confirme com ela.'
         : 'Informe o e-mail definido pelo responsável pela instalação e crie sua senha.'
       : !initialized ? 'Defina o acesso do responsável por esta instalação.'
         : returnToLogin === '/login' ? '' : 'Entre para acessar a conta de trabalho selecionada.';
@@ -147,6 +147,13 @@ byId('access-form').onsubmit = async event => {
     link = { token: '', recovery: false };
     byId('access-password').value = '';
     byId('confirm-password').value = '';
+    if (result.recovered && !result.mfa) {
+      await loadStatus({ restoreFocus: true });
+      showError('access-message', 'Senha redefinida. Entre com a nova senha.');
+      byId('access-submit').disabled = false;
+      submitting = false;
+      return;
+    }
     if (result.mfa) {
       byId('access-form').hidden = true;
       byId('connected-identities').hidden = true;

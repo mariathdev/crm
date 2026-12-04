@@ -30,6 +30,8 @@ import { handleMailRoutes } from './email/routes.js';
 import { handleContactRoutes } from './leads/contact-routes.js';
 import { readConfig } from './config.js';
 import { parseDemoArguments, runDemoOperation } from './demo-ops.js';
+import { createVpsAccountRelay } from './email/mailer.js';
+import { readPrivateValidationSettings } from './db/core/private-validation-settings.js';
 import { readDemoProfiles } from './demo-profiles.js';
 import { assets, sendAsset, warmAssets } from './http/assets.js';
 import { acceptCapture, tokenMatches } from './http/capture.js';
@@ -41,14 +43,20 @@ import { enforceRoutePermissions } from './auth/route-permissions.js';
 import { requireLeadAccess, scopedAnalytics } from './auth/scope.js';
 import { RequestError, json, readJson, readJsonBytes } from './http/utils.js';
 
-const {directory,port,bindAddress,originPolicy,mfaSetting,postgresRequired,postgresTlsRequired,syntheticInvites,vpsValidation,invitationRelayPort,outboundRelayPort,conversionCurrency,conversionRelayPort,conversionRelayCertificate,imapValidationFile,mailboxSmtpValidationFile,calendarValidationFile,workflowValidationFile,workflowInputFile,workflowInboxFile,oauthValidationPort,oauthValidationCertificate,usesOAuthValidation,postgresSetting}=readConfig();
+const {directory,port,bindAddress,originPolicy,mfaSetting,postgresRequired,postgresTlsRequired,syntheticInvites,vpsValidation,accountMailFile,invitationRelayPort,outboundRelayPort,conversionCurrency,conversionRelayPort,conversionRelayCertificate,imapValidationFile,mailboxSmtpValidationFile,calendarValidationFile,workflowValidationFile,workflowInputFile,workflowInboxFile,oauthValidationPort,oauthValidationCertificate,usesOAuthValidation,postgresSetting}=readConfig();
 const whatsappEnabled=process.env.WHATSAPP_ENABLED!=='0';
 const releaseRuntimeWriter=acquireRuntimeWriterLock(directory);
 const demoMfaOrigin=postgresSetting==='1' ? configureMfaOrigin(mfaSetting==='1',originPolicy.origin) : null;
 const {authRelay,outboundRelay,conversionRelay,imapValidation,provisionedOutbound,calendarValidation,workflowValidation,workflowInput,workflowInbox,oauthValidation}=await readDemoProfiles({invitationRelayPort,outboundRelayPort,originPolicy,conversionRelayPort,conversionRelayCertificate,imapValidationFile,mailboxSmtpValidationFile,calendarValidationFile,workflowValidationFile,workflowInputFile,workflowInboxFile,usesOAuthValidation,oauthValidationPort,oauthValidationCertificate});
+const accountRelay=accountMailFile && createVpsAccountRelay({
+  origin:originPolicy.origin,
+  config:await readPrivateValidationSettings(accountMailFile).catch(() => {
+    throw new Error('Não foi possível ler a configuração privada do SMTP de contas.');
+  }),
+});
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
-  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
+  requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,accountRelay,
   recoveryRelay:authRelay?.recovery,passwordChangeRelay:authRelay?.passwordChange,outboundRelay,provisionedOutbound,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
   calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,
   workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,workflowInputScope:workflowInput?.scope,workflowInbox,vpsValidation:vpsValidation==='1'});

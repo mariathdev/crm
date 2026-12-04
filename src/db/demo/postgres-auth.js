@@ -11,7 +11,7 @@ const sessionRequired = () => new AuthError(401, 'Entre na sua conta para contin
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
 export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, invitations, captureInvitation, invitationRelay,
-  emailRecovery, passwordChanges, seedWorkspace, publishWorkspace, clock = Date.now }) {
+  emailRecovery, passwordChanges, passwordChangeAllowed = () => true, seedWorkspace, publishWorkspace, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
@@ -124,10 +124,12 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     response.setHeader('Cache-Control', 'no-store');
     if (path === '/api/team/invitations' && method === 'GET') {
       const result = await invitations.list(requireActor);
-      json(response, 200, { ...result, mail: { configured: true, verified: !invitationRelay, localOnly: true, synthetic: true, relay: Boolean(invitationRelay) } });
+      const synthetic = Boolean(captureInvitation);
+      json(response, 200, { ...result, mail: { configured: true, verified: !synthetic || !invitationRelay,
+        localOnly: synthetic, synthetic, relay: Boolean(invitationRelay), ...(!synthetic && { managed: true }) } });
     } else if (actions && !actions[2] && method === 'DELETE') {
       const result = await invitations.revoke(actions[1], requireActor);
-      captureInvitation.clear(result.invitation);
+      captureInvitation?.clear(result.invitation);
       json(response, 200, result);
     } else if (method === 'POST' && (path === '/api/team/invitations' || actions?.[2])) {
       mfa?.requireHttps(request, true);
@@ -157,7 +159,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     team: identity.team,
     requireWorkspace,
     sessionBinding: tokenHashFor,
-    ...(captureInvitation && {
+    ...(invitations && {
       inspectInvitation(data, request) {
         mfa?.requireHttps(request, true);
         return invitations.inspect(data, request);
@@ -170,7 +172,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
             : await issueLogin(member, request, undefined, tx);
           return { ...result, cookies: [result.cookie] };
         });
-        captureInvitation.clear(acceptedInvitation);
+        captureInvitation?.clear(acceptedInvitation);
         return result;
       }
     }),
@@ -184,6 +186,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
           const requireActor = async tx => {
             const session = await requireContext(request, tx);
             assertWorkspaceIdentity(request, session.user);
+            if (!passwordChangeAllowed(session.user.email)) throw new AuthError(403, 'A troca por e-mail não está habilitada para esta conta.');
             return session;
           };
           if (path.endsWith('/request')) json(response, 202, await passwordChanges.request(data, request, requireActor));
@@ -208,7 +211,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
           const mfaAvailable = Boolean(mfa && await mfa.hasProof(user.id, proof));
           await requireWorkspace(request, user.workspaceId);
           json(response, 200, { currentUserId: user.id, canConnect: false, canSwitch: false, mfaAvailable,
-            ...(passwordChanges && { passwordChangeAvailable: true }),
+            ...(passwordChanges && passwordChangeAllowed(user.email) && { passwordChangeAvailable: true }),
             accounts: [{ id: user.id, email: user.email, name: user.name, workspaceId: user.workspaceId,
               workspaceName: user.workspace.name, expiresAt, active: true }] });
         } else if (method === 'GET' && path === '/api/accounts') {
@@ -239,7 +242,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
           checkDirectoryAccess(await requireWorkspace(request, user.workspaceId));
           json(response, 200, { members });
         }
-        else if (captureInvitation && path.startsWith('/api/team/invitations')
+        else if (invitations && path.startsWith('/api/team/invitations')
           && await invitationRoute({ path, method, request, response, readJson, json,
             requireActor: tx => requireWorkspace(request, undefined, tx) })) return true;
         else if (method === 'GET' && path === '/api/team') {
@@ -249,7 +252,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
           const current = await requireWorkspace(request, user.workspaceId);
           requireCapability(current, 'team.view');
           json(response, 200, { members, canManage: hasPermission(current, 'team.manage'),
-            grantablePermissions: current.permissions, invitationsAvailable: Boolean(captureInvitation) });
+            grantablePermissions: current.permissions, invitationsAvailable: Boolean(invitations) });
         } else if (method === 'PATCH' && /^\/api\/team\/[^/]+$/.test(path)) {
           const user = await requireWorkspace(request);
           requireCapability(user, 'team.manage');
@@ -268,8 +271,11 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
         else if (method === 'POST' && path === '/api/auth/setup' && mfa) {
           mfa.requireHttps(request, true);
           const result = await mfa.startRecovery(await readJson(request, 8192), request, tokenHashFor(request));
-          response.setHeader('Set-Cookie', result.cookie);
-          json(response, 202, { mfa: result.mfa });
+          if (result.recovered) json(response, 200, { recovered: true });
+          else {
+            response.setHeader('Set-Cookie', result.cookie);
+            json(response, 202, { mfa: result.mfa });
+          }
         } else if (method === 'POST' && (path === '/api/auth/login' || path === '/api/accounts/switch')) {
           const data = await readJson(request, 8192);
           const result = path === '/api/auth/login' ? await login(data, request) : await switchWorkspace(data.workspaceId, request);

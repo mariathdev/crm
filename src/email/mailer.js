@@ -123,7 +123,7 @@ function createSmtpTransport({ localTestPort, resolver, transportFactory }) {
       return { status: 'accepted', accepted: true, sentAt: new Date().toISOString(), messageId: acceptedId };
     });
   }
-  return { withTransport, send };
+  return { withTransport, send, pinnedHost };
 }
 
 function invitationMessage(settings, workspaceId, { to, name, workspaceName, inviterName, roleLabel, permissionsSummary, url, expiresAt }) {
@@ -183,7 +183,7 @@ function recoveryMessage(link, expiresAt) {
     dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
   }).format(expiresAt);
   const title = 'Redefina sua senha';
-  const instruction = 'Defina uma nova senha e confirme a alteração com a chave de acesso já cadastrada na sua conta.';
+  const instruction = 'Defina uma nova senha. Se sua conta tiver uma chave de acesso cadastrada, confirme a alteração com ela.';
   const expiry = 'O link é de uso único e expira em ' + expires + ' (horário de Brasília).';
   const notice = 'Se você não solicitou a recuperação, ignore este e-mail. Não compartilhe o link.';
   const address = escapeHtml(link);
@@ -199,18 +199,18 @@ function recoveryMessage(link, expiresAt) {
   return accountSecurityMessage({ title, preheader: instruction, text, content, notice });
 }
 
-async function sendAuthorizedPasswordMail(settings, { recipient, text, html, attachments }, authorize) {
+async function sendAuthorizedAccountMail(settings, { recipient, subject, text, html, attachments }, authorize, host = settings.host) {
   const formatter = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
   const { message } = await formatter.sendMail({
     from: { name: settings.fromName, address: settings.fromEmail }, to: { address: recipient },
-    subject: '[CRM] Confirme sua troca de senha · Follow Leadz CRM', text, html, attachments,
+    subject: '[CRM] ' + subject, text, html, attachments,
     disableFileAccess: true, disableUrlAccess: true,
   });
-  const unconfirmed = () => new MailerError(502, 'O servidor não confirmou o e-mail da troca de senha.', 'password_change_smtp');
+  const unconfirmed = () => new MailerError(502, 'O servidor não confirmou o envio do e-mail.', 'password_change_smtp');
   return new Promise((resolve, reject) => {
     const connection = new SMTPConnection({
-      host: settings.host, port: settings.port, secure: false, requireTLS: true,
-      tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' },
+      host, port: settings.port, secure: false, requireTLS: true,
+      tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2', ...(!isIP(settings.host) && { servername: settings.host }) },
       connectionTimeout: 5000, greetingTimeout: 5000, socketTimeout: 10000, logger: false, debug: false,
     });
     let settled = false;
@@ -219,7 +219,7 @@ async function sendAuthorizedPasswordMail(settings, { recipient, text, html, att
       settled = true;
       clearTimeout(deadline);
       connection.close();
-      if (error) reject(unconfirmed());
+      if (error) reject(safeFailure(error));
       else resolve(result);
     }
     const deadline = setTimeout(() => finish(unconfirmed()), 16000);
@@ -228,15 +228,88 @@ async function sendAuthorizedPasswordMail(settings, { recipient, text, html, att
     connection.connect(() => {
       void (async () => {
         if (!connection.secure) throw unconfirmed();
+        if (settings.credentials.username) await new Promise((resolve, reject) => {
+          connection.login({ user: settings.credentials.username, pass: settings.credentials.password }, error => {
+            if (error) reject(error);
+            else resolve();
+          });
+        });
         const approved = await authorize();
         if (settled) return;
         if (!approved) { finish(null, { accepted: false }); return; }
         connection.send({ from: settings.fromEmail, to: [recipient], size: message.length }, message, (error, receipt) => {
-          if (error || !receipt?.accepted?.includes(recipient) || receipt.rejected?.length) { finish(unconfirmed()); return; }
+          if (error) { finish(error); return; }
+          if (receipt?.rejected?.includes(recipient)) {
+            const refusal = new MailerError(502, 'O servidor SMTP recusou o destinatário.', 'smtp_not_accepted');
+            refusal.smtpRejected = true;
+            finish(refusal);
+            return;
+          }
+          if (!receipt?.accepted?.includes(recipient)) { finish(unconfirmed()); return; }
           finish(null, { accepted: true });
         });
       })().catch(finish);
     });
+  });
+}
+
+function makeRecoveryMail(origin, recipient, token, expiresAt) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    fail(400, 'O link de recuperação expirou.', 'recovery_expired');
+  }
+  const link = new URL('/login#recovery=' + token, origin).href;
+  return { recipient, subject: 'Recuperação de conta · Follow Leadz CRM', ...recoveryMessage(link, expiresAt) };
+}
+
+function makePasswordChangeMail(recipient, code, expiresAt) {
+  if (!/^[A-Za-z0-9_-]{24}$/.test(code) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    fail(400, 'O código de confirmação expirou.', 'password_change_code_invalid');
+  }
+  const title = 'Confirme a troca de senha';
+  const note = 'Copie o código para o CRM. Ele vale por 15 minutos e só pode ser usado na sessão que solicitou a troca.';
+  const fallback = 'Se você não solicitou a troca, ignore esta mensagem.';
+  const text = ['Follow Leadz CRM', title, note, code, fallback].join('\n\n');
+  const content = '<p>' + note + '</p><p><strong>Código de confirmação</strong><br><code>'
+    + escapeHtml(code) + '</code></p>';
+  const { html, attachments } = accountSecurityMessage({ title, preheader: note, text, content, notice: fallback });
+  return { recipient, subject: 'Confirme sua troca de senha · Follow Leadz CRM', text, html, attachments };
+}
+
+export function createVpsAccountRelay({ origin, config }) {
+  if (origin !== 'https://crm.followleadz.com.br' || !Array.isArray(config?.recipients)
+    || config.recipients.length < 1 || config.recipients.length > 20 || typeof config.password !== 'string' || !config.password) {
+    throw new Error('Confira a configuração privada do SMTP de contas da VPS.');
+  }
+  const recipients = new Set(config.recipients.map(address => email(address)));
+  if ([...recipients].some(address => address.endsWith('.test'))) throw new Error('Use destinatários reais no SMTP de contas da VPS.');
+  const address = 'noreply@followleadz.com.br';
+  const settings = normalize({ host: 'mail.followleadz.com.br', port: 587, secure: false, fromEmail: address,
+    username: address, password: config.password, publicBaseUrl: origin }, null);
+  const { pinnedHost } = createSmtpTransport({ resolver: lookup, transportFactory: options => nodemailer.createTransport(options) });
+  const allowsRecipient = address => recipients.has(address);
+  function requireRecipient(value) {
+    const recipient = email(value, 'Destinatário');
+    if (!allowsRecipient(recipient)) fail(400, 'Este destinatário de contas não está autorizado.', 'invalid_mail_address');
+    return recipient;
+  }
+  return Object.freeze({
+    allowsRecipient,
+    async invitation(invite) {
+      const to = requireRecipient(invite.email);
+      const url = new URL('/invite/' + encodeURIComponent(invite.workspaceId) + '#token=' + invite.token, origin).href;
+      const prepared = invitationMessage(settings, invite.workspaceId, {
+        ...invite, to, url, inviterName: invite.invitedByName, permissionsSummary: invite.permissionLabels,
+      });
+      return sendAuthorizedAccountMail(settings, prepared, invite.authorize, await pinnedHost(settings));
+    },
+    async passwordChange({ email: address, code, expiresAt, authorize }) {
+      const message = makePasswordChangeMail(requireRecipient(address), code, expiresAt);
+      return sendAuthorizedAccountMail(settings, message, authorize, await pinnedHost(settings));
+    },
+    async recovery({ email: address, token, expiresAt, authorize }) {
+      const message = makeRecoveryMail(origin, requireRecipient(address), token, expiresAt);
+      return sendAuthorizedAccountMail(settings, message, authorize, await pinnedHost(settings));
+    },
   });
 }
 
@@ -267,27 +340,11 @@ export function createSyntheticAuthRelay({ port, origin }) {
       return send(settings, recipient, subject, text, html);
     },
     async passwordChange({ email: address, code, expiresAt, authorize }) {
-      const recipient = syntheticAddress(address);
-      if (!/^[A-Za-z0-9_-]{24}$/.test(code) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
-        fail(400, 'O código de confirmação expirou.', 'password_change_code_invalid');
-      }
-      const title = 'Confirme a troca de senha';
-      const note = 'Copie o código para o CRM. Ele vale por 15 minutos e só pode ser usado na sessão que solicitou a troca.';
-      const fallback = 'Se você não solicitou a troca, ignore esta mensagem.';
-      const text = ['Follow Leadz CRM', title, note, code, fallback].join('\n\n');
-      const content = '<p>' + note + '</p><p><strong>Código de confirmação</strong><br><code>'
-        + escapeHtml(code) + '</code></p>';
-      const { html, attachments } = accountSecurityMessage({ title, preheader: note, text, content, notice: fallback });
-      return sendAuthorizedPasswordMail(settings, { recipient, text, html, attachments }, authorize);
+      return sendAuthorizedAccountMail(settings, makePasswordChangeMail(syntheticAddress(address), code, expiresAt), authorize);
     },
-    async recovery({ email: address, token, expiresAt }) {
-      const recipient = syntheticAddress(address);
-      if (!/^[A-Za-z0-9_-]{43}$/.test(token) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
-        fail(400, 'O link de recuperação expirou.', 'recovery_expired');
-      }
-      const link = new URL('/login#recovery=' + token, origin).href;
-      const { text, html, attachments } = recoveryMessage(link, expiresAt);
-      return send(settings, recipient, 'Recuperação de conta · Follow Leadz CRM', text, html, undefined, attachments);
+    async recovery({ email: address, token, expiresAt, authorize }) {
+      const message = makeRecoveryMail(origin, syntheticAddress(address), token, expiresAt);
+      return sendAuthorizedAccountMail(settings, message, authorize);
     }
   };
 }

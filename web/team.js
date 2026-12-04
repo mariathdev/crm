@@ -25,7 +25,7 @@ function message(node,text='',error=false){node.textContent=text;node.hidden=!te
 function roleLabel(id){return state.roles.find(role=>role.id===id)?.label||({admin:'Administrador',agent:'Atendente'}[id])||id||'Personalizado';}
 function memberRole(member){return member.jobRole||(member.role==='admin'?'administrador':'atendente');}
 function canUseInvitations(){return state.canManage&&state.invitationsAvailable!==false;}
-function canReadMail(){return canUseInvitations()&&!state.mailReadiness?.synthetic&&state.grantablePermissions.includes('settings.view');}
+function canReadMail(){return canUseInvitations()&&!state.mailReadiness?.synthetic&&!state.mailReadiness?.managed&&state.grantablePermissions.includes('settings.view');}
 function canEditMail(){return canReadMail()&&state.grantablePermissions.includes('settings.manage');}
 function badge(text,tone='neutral'){const node=el('span',text,'tc-badge');node.dataset.tone=tone;return node;}
 function avatar(name){return el('span',String(name||'?').trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase(),'tc-avatar');}

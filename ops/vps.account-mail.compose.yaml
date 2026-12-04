@@ -1,0 +1,11 @@
+services:
+  app:
+    environment:
+      CRM_VPS_ACCOUNT_MAIL_FILE: /run/crm-account-mail.json
+    volumes:
+      - type: bind
+        source: ${CRM_VPS_ACCOUNT_MAIL_FILE:?Informe o arquivo privado de SMTP de contas}
+        target: /run/crm-account-mail.json
+        read_only: true
+        bind:
+          create_host_path: false
