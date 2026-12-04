@@ -2724,7 +2724,15 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
                 assert str(message['Subject']).startswith('[CRM] Recuperação de conta')
                 link = re.search(re.escape(origin) + r'/login#recovery=([a-zA-Z0-9_-]{43})',
                                  message.get_body(preferencelist=('plain',)).get_content())
-                assert link is not None and admin_file.read_bytes() == original_admin
+                html = message.get_body(preferencelist=('html',)).get_content()
+                logo = next(part for part in message.walk() if part.get_content_type() == 'image/png')
+                assert logo['Content-ID'] == '<followleadz-crm-recovery@followleadz.com.br>'
+                assert logo.get_content_disposition() == 'inline'
+                assert logo.get_payload(decode=True) == (ROOT / 'web/brand/crm-logo-preview.png').read_bytes()
+                assert 'cid:followleadz-crm-recovery@followleadz.com.br' in html
+                assert 'alt="Follow Leadz CRM"' in html and 'horário de Brasília' in html
+                assert link is not None and html.count('href="' + link.group() + '"') == 2
+                assert admin_file.read_bytes() == original_admin
                 assert len(sink.messages) == 1 and link.group(1) != admin_token
                 admin_access = api(requested, origin, '/auth/setup', 202,
                                    data={'token': admin_token, 'email': OWNER, 'password': secrets.token_urlsafe(24)})

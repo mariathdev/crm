@@ -113,9 +113,9 @@ function createSmtpTransport({ localTestPort, resolver, transportFactory }) {
     } catch (error) { throw safeFailure(error); }
     finally { try { transport?.close?.(); } catch {} }
   }
-  async function send(settings, to, subject, text, html, messageId) {
+  async function send(settings, to, subject, text, html, messageId, attachments) {
     return withTransport(settings, async transport => {
-      const result = await transport.sendMail({ from: { name: settings.fromName, address: settings.fromEmail }, to: { address: to }, subject: `[CRM] ${subject}`, text, html, messageId, disableFileAccess: true, disableUrlAccess: true });
+      const result = await transport.sendMail({ from: { name: settings.fromName, address: settings.fromEmail }, to: { address: to }, subject: `[CRM] ${subject}`, text, html, messageId, attachments, disableFileAccess: true, disableUrlAccess: true });
       const recipientMatches = entry => String(typeof entry === 'string' ? entry : entry?.address || '').trim().toLowerCase() === to;
       if (!Array.isArray(result?.accepted) || !result.accepted.some(recipientMatches) || result.rejected?.some(recipientMatches)) fail(502, 'O servidor SMTP não aceitou o destinatário. O convite não foi confirmado como enviado.', 'smtp_not_accepted');
       const acceptedId = typeof result.messageId === 'string' && !controls.test(result.messageId) ? result.messageId.slice(0, 250) : null;
@@ -141,6 +141,57 @@ function invitationMessage(settings, workspaceId, { to, name, workspaceName, inv
   const permissionsHtml = summaries.length ? `<div style="padding:18px 20px;background:#F2F6FE;border-radius:12px;margin:24px 0"><strong>Seu acesso</strong><ul style="padding-left:20px;margin:8px 0 0">${summaries.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>` : '';
   const html = shell(`<h1 style="font-size:26px;line-height:1.3;margin:0 0 20px">Seu próximo passo começa aqui.</h1><p>Olá, <strong>${escapeHtml(person || 'você')}</strong>!</p><p>${escapeHtml(inviter || 'A administração')} convidou você para fazer parte de <strong>${escapeHtml(company || 'uma equipe')}</strong> no Follow Leadz CRM.</p><p><span style="color:#66748D">Função:</span> <strong>${escapeHtml(role || 'Integrante da equipe')}</strong></p>${permissionsHtml}<p>Crie sua senha para entrar no painel com as permissões definidas pela sua empresa.</p><table role="presentation" cellspacing="0" cellpadding="0" style="margin:28px 0"><tr><td style="border-radius:10px;background:#3478F6"><a href="${escapeHtml(inviteUrl.href)}" style="display:inline-block;padding:15px 26px;color:#fff;text-decoration:none;font-weight:700">Aceitar convite e criar senha ↗</a></td></tr></table><p style="font-size:13px;color:#66748D">Este convite expira em <strong>${escapeHtml(expiryLabel)}</strong>. O link é pessoal e só pode ser usado uma vez.</p><p style="font-size:12px;color:#66748D;word-break:break-all">Se o botão não abrir, copie este endereço:<br><a style="color:#3478F6" href="${escapeHtml(inviteUrl.href)}">${escapeHtml(inviteUrl.href)}</a></p><p style="font-size:13px;color:#66748D">Se você não esperava este convite, ignore esta mensagem. Sua conta só será ativada quando você aceitar.</p>`, `Você recebeu um convite para ${company || 'uma equipe'} no Follow Leadz CRM.`);
   return { recipient, subject: `Seu convite para ${company || 'a equipe'} · Follow Leadz CRM`, text, html };
+}
+
+function recoveryMessage(link, expiresAt) {
+  const expires = new Intl.DateTimeFormat('pt-BR', {
+    dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
+  }).format(expiresAt);
+  const title = 'Redefina sua senha';
+  const instruction = 'Defina uma nova senha e confirme a alteração com a chave de acesso já cadastrada na sua conta.';
+  const expiry = 'O link é de uso único e expira em ' + expires + ' (horário de Brasília).';
+  const notice = 'Se você não solicitou a recuperação, ignore este e-mail. Não compartilhe o link.';
+  const address = escapeHtml(link);
+  const cid = 'followleadz-crm-recovery@followleadz.com.br';
+  const text = [ 'Follow Leadz CRM', title, instruction, link, expiry, notice,
+    'Esta é uma mensagem automática.' ].join('\n\n');
+  const html = `<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body bgcolor="#eff3fc" style="margin:0;background-color:#eff3fc;color:#0c1738;font-family:Arial,Helvetica,sans-serif">
+  <div style="display:none;max-height:0;overflow:hidden" aria-hidden="true">Use seu link pessoal para redefinir a senha do CRM.</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+    <tr><td align="center" style="padding:24px 12px">
+      <table role="presentation" width="600" cellspacing="0" cellpadding="0" bgcolor="#ffffff" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid #d6ddea">
+        <tr><td style="padding:24px 28px">
+          <img src="cid:${cid}" width="192" height="44" alt="Follow Leadz CRM" style="display:block;border:0;color:#0c1738;font-size:17px;font-weight:bold">
+        </td></tr>
+        <tr><td bgcolor="#325ad0" height="4" style="height:4px;line-height:4px;font-size:0">&nbsp;</td></tr>
+        <tr><td style="padding:28px;color:#0c1738;font-size:16px;line-height:1.55">
+          <h1 style="margin:0 0 12px;font-size:27px;line-height:1.2">${title}</h1>
+          <p style="margin:0 0 20px">${instruction}</p>
+          <table role="presentation" cellspacing="0" cellpadding="0">
+            <tr><td bgcolor="#214ee0" style="border-radius:6px">
+              <a href="${address}" style="display:inline-block;border:12px solid #214ee0;padding:0 8px;color:#ffffff;font-weight:bold;text-decoration:none">Redefinir senha</a>
+            </td></tr>
+          </table>
+          <p style="margin:18px 0 0;font-size:14px">${expiry}</p>
+          <p style="margin:10px 0 0;font-size:14px">Se o botão não abrir, use o <a href="${address}" style="color:#2046ae;text-decoration:underline">link de recuperação</a>.</p>
+        </td></tr>
+        <tr><td bgcolor="#eff3fc" style="padding:18px 28px;color:#374765;font-size:14px;line-height:1.5">
+          ${notice}<br>Esta é uma mensagem automática.
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  return {
+    text, html, attachments: [{
+      filename: 'follow-leadz-crm.png', content: readFileSync(new URL('../../web/brand/crm-logo-preview.png', import.meta.url)),
+      contentType: 'image/png', contentDisposition: 'inline', cid,
+    }],
+  };
 }
 
 export function createSyntheticAuthRelay({ port, origin }) {
@@ -175,12 +226,8 @@ export function createSyntheticAuthRelay({ port, origin }) {
         fail(400, 'O link de recuperação expirou.', 'recovery_expired');
       }
       const link = new URL('/login#recovery=' + token, origin).href;
-      const title = 'Recupere o acesso ao Follow Leadz CRM';
-      const instruction = 'Defina a nova senha e confirme com sua chave de acesso já cadastrada.';
-      const notice = 'Se você não solicitou a recuperação, ignore esta mensagem. O link é pessoal e expira em até 30 minutos.';
-      const text = `${title}\n\n${instruction}\n${link}\n\n${notice}`;
-      const html = shell(`<h1>${title}</h1><p>${instruction}</p><p><a href="${escapeHtml(link)}">Redefinir senha</a></p><p>${notice}</p>`, title);
-      return send(settings, recipient, 'Recuperação de conta · Follow Leadz CRM', text, html);
+      const { text, html, attachments } = recoveryMessage(link, expiresAt);
+      return send(settings, recipient, 'Recuperação de conta · Follow Leadz CRM', text, html, undefined, attachments);
     }
   };
 }
