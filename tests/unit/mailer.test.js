@@ -136,6 +136,13 @@ test('convite inclui conteúdo escapado, escopo de acesso, validade e link de us
   assert.ok(message.html.includes('Empresa &amp; Filhos')); assert.ok(message.html.includes('Responder &lt;conversas&gt;'));
   assert.ok(message.html.includes('horário de Brasília')); assert.ok(message.html.includes('criar senha'));
   assert.ok(message.html.includes('#token=fixture-one-time-token'));
+  const [logo] = message.attachments;
+  assert.equal(logo.cid, 'followleadz-crm-invitation@followleadz.com.br');
+  assert.equal(logo.contentDisposition, 'inline');
+  assert.equal(logo.contentType, 'image/png');
+  assert.deepEqual(logo.content, readFileSync(new URL('../../web/brand/crm-logo-preview.png', import.meta.url)));
+  assert.ok(message.html.includes(`src="cid:${logo.cid}"`));
+  assert.ok(!message.html.includes('↗'));
   assert.ok(message.text.includes('Maria <img src=x>')); assert.ok(message.text.includes('Ver "leads"')); assert.ok(message.text.includes('uso único'));
   assert.ok(!message.text.includes(password)); assert.ok(!JSON.stringify(sent).includes('fixture-one-time-token'));
 });

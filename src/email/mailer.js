@@ -139,13 +139,40 @@ function invitationMessage(settings, workspaceId, { to, name, workspaceName, inv
   const summaries = Array.isArray(permissionsSummary) ? permissionsSummary.slice(0, 80).map(item => label(item, 180, 'Permissão')) : permissionsSummary ? [label(permissionsSummary, 1500, 'Permissões')] : [];
   const permissionText = summaries.length ? `\nPermissões concedidas:\n${summaries.map(item => `• ${item}`).join('\n')}\n` : '';
   const text = `Olá, ${person || 'você'}!\n\n${inviter || 'A administração'} convidou você para ${company || 'uma equipe'} no Follow Leadz CRM.\nFunção: ${role || 'Integrante da equipe'}.\n${permissionText}\nCrie sua senha e aceite o convite neste link pessoal:\n${inviteUrl.href}\n\nO convite expira em ${expiryLabel}. O link é de uso único. Não o compartilhe.\n\nSe você não esperava este convite, ignore esta mensagem. Sua conta só será ativada quando você aceitar.\n\nFollow Leadz CRM`;
-  const permissionsHtml = summaries.length ? `<div style="padding:18px 20px;background:#F2F6FE;border-radius:12px;margin:24px 0"><strong>Seu acesso</strong><ul style="padding-left:20px;margin:8px 0 0">${summaries.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>` : '';
-  const html = shell(`<h1 style="font-size:26px;line-height:1.3;margin:0 0 20px">Seu próximo passo começa aqui.</h1><p>Olá, <strong>${escapeHtml(person || 'você')}</strong>!</p><p>${escapeHtml(inviter || 'A administração')} convidou você para fazer parte de <strong>${escapeHtml(company || 'uma equipe')}</strong> no Follow Leadz CRM.</p><p><span style="color:#66748D">Função:</span> <strong>${escapeHtml(role || 'Integrante da equipe')}</strong></p>${permissionsHtml}<p>Crie sua senha para entrar no painel com as permissões definidas pela sua empresa.</p><table role="presentation" cellspacing="0" cellpadding="0" style="margin:28px 0"><tr><td style="border-radius:10px;background:#3478F6"><a href="${escapeHtml(inviteUrl.href)}" style="display:inline-block;padding:15px 26px;color:#fff;text-decoration:none;font-weight:700">Aceitar convite e criar senha ↗</a></td></tr></table><p style="font-size:13px;color:#66748D">Este convite expira em <strong>${escapeHtml(expiryLabel)}</strong>. O link é pessoal e só pode ser usado uma vez.</p><p style="font-size:12px;color:#66748D;word-break:break-all">Se o botão não abrir, copie este endereço:<br><a style="color:#3478F6" href="${escapeHtml(inviteUrl.href)}">${escapeHtml(inviteUrl.href)}</a></p><p style="font-size:13px;color:#66748D">Se você não esperava este convite, ignore esta mensagem. Sua conta só será ativada quando você aceitar.</p>`, `Você recebeu um convite para ${company || 'uma equipe'} no Follow Leadz CRM.`);
-  return { recipient, subject: `Seu convite para ${company || 'a equipe'} · Follow Leadz CRM`, text, html };
+  const address = escapeHtml(inviteUrl.href);
+  const permissions = summaries.length
+    ? `<ul style="padding-left:22px;margin:8px 0 0">${summaries.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+    : '';
+  const content = `<p style="margin:0 0 14px">Olá, <strong>${escapeHtml(person || 'você')}</strong>.</p>
+          <p style="margin:0 0 18px">${escapeHtml(inviter || 'A administração')} convidou você para acessar o CRM de <strong>${escapeHtml(company || 'uma equipe')}</strong>. Defina sua senha para ativar a conta.</p>
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px">
+            <tr><td bgcolor="#eff3fc" style="padding:12px 16px;border:1px solid #d6ddea;border-radius:6px;font-size:14px;overflow-wrap:anywhere">
+              Função na equipe <strong>${escapeHtml(role || 'Integrante da equipe')}</strong>
+              ${permissions}
+            </td></tr>
+          </table>
+          <table role="presentation" cellspacing="0" cellpadding="0">
+            <tr><td bgcolor="#214ee0" style="border-radius:6px">
+              <a href="${address}" style="display:inline-block;border:12px solid #214ee0;padding:0 8px;color:#ffffff;font-weight:bold;text-decoration:none">Aceitar convite e criar senha</a>
+            </td></tr>
+          </table>
+          <p style="margin:18px 0 0;font-size:14px">Convite de uso único, válido até <strong>${escapeHtml(expiryLabel)}</strong>.</p>
+          <p style="margin:10px 0 0;font-size:14px">Se o botão não abrir, acesse o <a href="${address}" style="color:#2046ae;text-decoration:underline">link do convite</a>.</p>`;
+  return {
+    recipient,
+    subject: `Seu convite para ${company || 'a equipe'} · Follow Leadz CRM`,
+    ...accountSecurityMessage({
+      title: 'Seu convite para o CRM',
+      preheader: `Aceite o convite de ${company || 'uma equipe'} e crie sua senha.`,
+      text,
+      content,
+      notice: 'Se você não esperava este convite, ignore esta mensagem. Não compartilhe seu link.',
+      cid: 'followleadz-crm-invitation@followleadz.com.br',
+    }),
+  };
 }
 
-function accountSecurityMessage({ title, preheader, text, content, notice }) {
-  const cid = 'followleadz-crm-recovery@followleadz.com.br';
+function accountSecurityMessage({ title, preheader, text, content, notice, cid = 'followleadz-crm-recovery@followleadz.com.br' }) {
   const html = `<!doctype html>
 <html lang="pt-BR">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -334,10 +361,10 @@ export function createSyntheticAuthRelay({ port, origin }) {
     async invitation(invite) {
       const address = syntheticAddress(invite.email);
       const link = new URL(`/invite/${encodeURIComponent(invite.workspaceId)}#token=${invite.token}`, origin);
-      const { recipient, subject, text, html } = invitationMessage(settings, invite.workspaceId, {
+      const { recipient, subject, text, html, attachments } = invitationMessage(settings, invite.workspaceId, {
         ...invite, to: address, url: link.href, inviterName: invite.invitedByName, permissionsSummary: invite.permissionLabels
       });
-      return send(settings, recipient, subject, text, html);
+      return send(settings, recipient, subject, text, html, undefined, attachments);
     },
     async passwordChange({ email: address, code, expiresAt, authorize }) {
       return sendAuthorizedAccountMail(settings, makePasswordChangeMail(syntheticAddress(address), code, expiresAt), authorize);
@@ -441,8 +468,8 @@ export function createMailer({ directory, workspaceId, localTestPort, resolver =
     }); },
     sendInvitation(input) { return serial(async () => {
       const settings = configured();
-      const { recipient, subject, text, html } = invitationMessage(settings, workspaceId, input);
-      return send(settings, recipient, subject, text, html);
+      const { recipient, subject, text, html, attachments } = invitationMessage(settings, workspaceId, input);
+      return send(settings, recipient, subject, text, html, undefined, attachments);
     }); },
     clear() { return serial(() => { try { if (existsSync(settingsFile)) unlinkSync(settingsFile); } catch { throw storageError(); } current = null; return status(); }); },
     close() { closed = true; }

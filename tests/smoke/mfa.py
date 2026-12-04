@@ -299,6 +299,13 @@ def smtp_message(sink, address, expected_from='noreply@crm.example.test'):
 def smtp_invitation_payload(sink, origin, address):
     message = smtp_message(sink, address)
     assert str(message['Subject']).startswith('[CRM] Seu convite')
+    logo = next(part for part in message.walk() if part.get_content_type() == 'image/png')
+    assert logo['Content-ID'] == '<followleadz-crm-invitation@followleadz.com.br>'
+    assert logo.get_content_disposition() == 'inline'
+    assert logo.get_payload(decode=True) == (ROOT / 'web/brand/crm-logo-preview.png').read_bytes()
+    html = message.get_body(preferencelist=('html',)).get_content()
+    assert 'cid:followleadz-crm-invitation@followleadz.com.br' in html
+    assert 'Aceitar convite e criar senha' in html
     link = re.search(re.escape(origin) + r'/invite/(default|[a-f0-9-]{36})#token=([a-zA-Z0-9_-]{43})',
                      message.get_body(preferencelist=('plain',)).get_content())
     assert link is not None, 'O MIME sintético deve conter a origem e o token limitado ao fragmento.'

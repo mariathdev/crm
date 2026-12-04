@@ -3619,6 +3619,19 @@
       "priority": 280,
       "passes": true,
       "notes": "Plano 08-25. CI 47425470768 aprovado, PostgreSQL 140 publicado, backup restaurado e autenticação TOTP confirmada no domínio. O aceite dos convites permanece no 08-22."
+    },
+    {
+      "id": "REL-27",
+      "title": "Aplicar a marca Follow Leadz aos convites",
+      "description": "Reutilizar a logo embutida e o layout de conta no convite de primeiro acesso.",
+      "acceptanceCriteria": [
+        "Validar MIME inline, layout responsivo, assunto e alternativas de abertura.",
+        "Verificar aceite e rotação de convites pelo transporte PostgreSQL.",
+        "Publicar a revisão e substituir o link compartilhado caso siga pendente."
+      ],
+      "priority": 281,
+      "passes": false,
+      "notes": "Plano 08-26. Verificação do aceite individual permanece no 08-22."
     }
   ]
 }
