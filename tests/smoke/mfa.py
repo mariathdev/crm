@@ -2705,6 +2705,8 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
     requested = browser.new_context()
     password = secrets.token_urlsafe(24)
     try:
+        # The public request must not compete with navigation in the signed-in owner's tab.
+        request_page = requested.new_page()
         with TemporaryDirectory(prefix='crm-recovery-relay-') as temp, invitation_relay(Path(temp)) as (sink, certificate):
             with crm(directory, backend, origin, postgres=True, relay=(sink.server_address[1], certificate)):
                 request_path = '/auth/recovery/request'
@@ -2713,13 +2715,13 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
                 unknown = api(requested, origin, request_path, 202, data={'email': 'conta-desconhecida@example.test'})
                 known = api(requested, origin, request_path, 202, data={'email': OWNER})
                 assert unknown == known == {'accepted': True}
-                page.goto(origin + '/login', wait_until='domcontentloaded')
-                help_summary = page.locator('#recovery-help > summary')
+                request_page.goto(origin + '/login', wait_until='domcontentloaded')
+                help_summary = request_page.locator('#recovery-help > summary')
                 expect(help_summary).to_be_visible()
                 help_summary.press('Enter')
-                page.get_by_label('Seu e-mail de acesso').fill(OWNER)
-                page.get_by_role('button', name='Solicitar recuperação').press('Enter')
-                expect(page.get_by_role('status')).to_contain_text('Se o e-mail estiver habilitado')
+                request_page.get_by_label('Seu e-mail de acesso').fill(OWNER)
+                request_page.get_by_role('button', name='Solicitar recuperação').press('Enter')
+                expect(request_page.get_by_role('status')).to_contain_text('Se o e-mail estiver habilitado')
                 message = smtp_message(sink, OWNER)
                 assert str(message['Subject']).startswith('[CRM] Recuperação de conta')
                 link = re.search(re.escape(origin) + r'/login#recovery=([a-zA-Z0-9_-]{43})',
