@@ -1,12 +1,12 @@
 # Homologação do CRM na VPS
 
-A imagem do aplicativo na homologação usa a revisão `a772448c1774fa901d454d4c924e31166c8493f8`, PostgreSQL 18.7 e esquema 140. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa rede interna com TLS 1.3 verificado. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-25](../.planning/phases/08-lancamento/08-25-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A imagem do aplicativo na homologação usa a revisão `e35c0f6c0efc6791a30ba6e0e2cff8e4432fa678`, PostgreSQL 18.7 e esquema 140. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa rede interna com TLS 1.3 verificado. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-26](../.planning/phases/08-lancamento/08-26-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. A rota HTTPS abre diretamente no formulário do CRM. O gateway preserva a origem canônica e mantém os cabeçalhos de segurança. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:8e0dfc34a5bd1f5073af0ac2107d77f03e99282278d144b0feceac488632d762`. As sondas confirmaram HTTP 200 e HSTS no formulário, HTTP 401 nas APIs privadas e prontidão interna 204. A atualização preservou as identidades e os volumes. O backup do esquema 139 foi restaurado em contêiner isolado antes da migração 140. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/47425470768) · [Atualização](../.planning/phases/08-lancamento/08-25-SUMMARY.md)
+A imagem executada é `sha256:3bd2e100ff11522e6bd7a0e08c0d361f99e585d4c1d11be58a11ee036e317280`. As sondas confirmaram HTTP 200 e HSTS no formulário, HTTP 401 nas APIs privadas e prontidão interna 204. A atualização preservou as identidades, o esquema 140 e os volumes. O backup do esquema 140 foi restaurado em contêiner isolado antes da troca. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/47431150638) · [Atualização](../.planning/phases/08-lancamento/08-26-SUMMARY.md)
 
-A configuração ativa usa os arquivos de `a772448` com os complementos de SMTP e TOTP. Para recriar só o gateway, mantenha o conjunto de arquivos e o ambiente da revisão ativa e execute `up -d --no-deps --force-recreate --no-build --pull never gateway`. O retorno usa a imagem, o ambiente e os três arquivos Compose de `710fa1c`. Preserve o banco no esquema 140 e o mesmo volume. Retire a montagem de TOTP no retorno.
+A configuração ativa usa os arquivos de `e35c0f6` com os complementos de SMTP e TOTP. Para recriar só o gateway, mantenha o conjunto de arquivos e o ambiente da revisão ativa e execute `up -d --no-deps --force-recreate --no-build --pull never gateway`. O retorno usa a imagem, o ambiente e os quatro arquivos Compose de `a772448`. Preserve o banco no esquema 140 e o mesmo volume.
 
 ## Primeiro acesso
 
@@ -37,7 +37,7 @@ Para revogar a configuração, retire o complemento e recrie o aplicativo. Para 
 Na pasta da revisão publicada, selecione o arquivo de ambiente ativo. Confira se ele aponta para a imagem que está em execução antes de parar o gateway e o aplicativo. Preserve o banco e o volume de dados.
 
 ```bash
-crm_release_env=/opt/followleadz-crm/pg-validation/release-a772448.env
+crm_release_env=/opt/followleadz-crm/pg-validation/release-e35c0f6.env
 crm_image_id=$(docker inspect --format '{{.Image}}' followleadz-crm-vps-app-1) || exit 1
 grep -Fxq "CRM_APPROVED_IMAGE=$crm_image_id" "$crm_release_env" || exit 1
 crm_vps() {

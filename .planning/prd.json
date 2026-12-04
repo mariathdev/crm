@@ -3578,7 +3578,7 @@
       ],
       "priority": 277,
       "passes": false,
-      "notes": "Plano 08-22. Dois convites Atendente sem permissões operacionais foram emitidos na empresa principal da VPS em a772448 e aceitos pelo SMTP. Confirmação de chegada, aceite individual, recuperação e troca nas caixas reais continuam pendentes."
+      "notes": "Plano 08-22. Uma conta Atendente já está ativa. O convite pendente foi substituído em e35c0f6 e recebeu aceite SMTP. As duas atribuições incluem visualização de leads atribuídos. O segundo aceite e a verificação de recuperação e troca nas caixas reais continuam pendentes."
     },
     {
       "id": "REL-24",
@@ -3630,8 +3630,8 @@
         "Publicar a revisão e substituir o link compartilhado caso siga pendente."
       ],
       "priority": 281,
-      "passes": false,
-      "notes": "Plano 08-26. Verificação do aceite individual permanece no 08-22."
+      "passes": true,
+      "notes": "Plano 08-26. e35c0f6 publicada com CI 47431150638, Chromium público, backup restaurado e convite pendente substituído com aceite SMTP. O aceite individual permanece no 08-22."
     }
   ]
 }
