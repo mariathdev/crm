@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Estudo de interface · Follow Leadz CRM</title>
+<style>
+@font-face{font-family:Noto;src:url("../../web/brand/noto-sans-latin-variable.woff2") format("woff2");font-weight:100 900;font-display:swap}
+:root{--navy:#0c1738;--muted:#405574;--line:#dce5f2;--blue:#2463f4;--ink-blue:#193cc5;--pale:#eaf2ff;--canvas:#f5f8fe;--green:#146b4c;color:var(--navy);font:15px/1.45 Noto,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#edf2f8}button,input,textarea{font:inherit;color:inherit}button,summary{cursor:pointer}button{background:transparent;border:0}button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,h2[tabindex]:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+[hidden]{display:none!important}button:disabled{cursor:default;color:inherit;opacity:1}
+.review{background:white;border-bottom:1px solid var(--line)}.review-inner{max-width:1360px;margin:auto;padding:14px 24px;display:flex;gap:10px 20px;flex-wrap:wrap;align-items:center}
+.review-title{display:grid;gap:2px;margin-right:auto}.review-title strong{font-size:15px}.review-title small,.small{font-size:12px;color:var(--muted)}
+.switcher{display:flex;flex-wrap:wrap;gap:2px;border:1px solid var(--line);border-radius:10px;padding:3px}.switcher button{font-size:13px;font-weight:600;border-radius:6px;padding:5px 11px;min-height:34px}.switcher button[aria-pressed=true]{background:var(--navy);color:white}
+.wrap{padding:20px 16px}.frame{container-type:inline-size;width:min(100%,1360px);margin:auto;background:#fff;box-shadow:0 5px 28px #0c173810;outline:1px solid var(--line);border-radius:12px;overflow:hidden}.frame.phone{max-width:390px}
+.shell{display:grid;grid-template-columns:192px minmax(0,1fr);min-height:620px}.rail{padding:30px 14px 22px;background:var(--navy);display:flex;align-items:flex-start;flex-direction:column;gap:4px}.rail>img{width:152px;margin:0 4px 27px}.rail button{width:100%;text-align:left;color:#cbd7ed;border-radius:8px;padding:11px 14px;font-size:13px}.rail button[aria-current=page]{background:#203157;color:#fff;font-weight:650}.rail .work-label{color:#a6b8d6;padding:0 14px;margin:0 0 5px;font-size:12px}
+.workspace{background:var(--canvas);min-width:0;padding-bottom:22px}.appbar{height:49px;background:#fff;border-bottom:1px solid var(--line);padding:0 26px;display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:13px}.appbar>span:first-child{display:flex;gap:9px;align-items:center}.appbar img{width:21px;height:21px}.person{display:grid;place-content:center;background:var(--pale);color:var(--ink-blue);font-weight:650;border-radius:50%;width:31px;height:31px}
+.page{padding:20px 26px 6px}.pagehead,.bar,.pair,.line,.stage-head,.compose-actions{display:flex;align-items:center;gap:8px}.pagehead{justify-content:space-between;margin-bottom:15px;flex-wrap:wrap}.pagehead h1{font-size:24px;letter-spacing:-.035em;line-height:1.2;margin:0}.pagehead p{margin:5px 0 0}.bar{justify-content:space-between;flex-wrap:wrap;margin:0 0 12px}.pair{flex-wrap:wrap}.box,.action,.pill{border:1px solid var(--line);background:#fff;border-radius:8px}.box{border-radius:12px;overflow:hidden}.action,details.control>summary{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600;min-height:38px;padding:7px 12px}.action.primary{background:var(--blue);color:white;border-color:var(--blue)}.pill{padding:2px 8px;font-size:12px;color:var(--muted);border-radius:20px;white-space:nowrap}.active-pill{background:#eaf8f1;border-color:#cce8da;color:var(--green)}
+details.control>summary{list-style:none;border:1px solid var(--line);border-radius:8px;background:#fff}details.control>summary:after{content:"⌄";margin-left:2px}summary::-webkit-details-marker{display:none}details.control{position:relative}details.control[open]{z-index:2}.menu{position:absolute;top:calc(100% + 4px);right:0;min-width:190px;width:max-content;max-width:260px;padding:10px 14px;border:1px solid #bccde4;border-radius:10px;background:white;box-shadow:0 5px 18px #0c17381c;color:var(--muted);font-size:13px}.menu p,.menu ul{margin:5px 0}.menu ul{padding-left:18px}
+.inbox-layout{display:grid;grid-template-columns:minmax(270px,.8fr) minmax(0,1.2fr);min-height:470px}.list{min-width:0;border-right:1px solid var(--line)}.list-tools{padding:13px 14px 0;border-bottom:1px solid var(--line)}.search{display:flex;align-items:center;background:#f8faff;border:1px solid var(--line);border-radius:8px;padding:0 10px;min-height:40px;gap:7px}.search input{width:100%;background:transparent;border:0;outline-offset:2px;font-size:14px}.search input::placeholder{color:#596b85}
+.tabs{display:flex;gap:9px;margin-top:5px;align-items:stretch}.tabs button{border-bottom:2px solid transparent;min-height:40px;font-size:13px;padding:5px}.tabs button[aria-pressed=true]{color:var(--ink-blue);border-bottom-color:var(--blue);font-weight:650}.contact{width:100%;text-align:left;display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:10px;align-items:center;padding:14px;border-bottom:1px solid var(--line);min-height:75px}.contact:hover,.contact.current{background:#f1f6ff}.initials{width:36px;height:36px;background:var(--pale);color:var(--ink-blue);font-size:13px;display:grid;place-content:center;border-radius:11px;font-weight:650}.contact:nth-child(2n) .initials{background:#e6f6f0;color:var(--green)}.contact strong{font-size:14px}.contact small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px;margin-top:2px}.contact time{font-size:11px;color:var(--muted);align-self:start}.empty-chat{display:grid;place-content:center;text-align:center;padding:16px}.empty-chat h2{font-size:18px;margin:0}.empty-chat p{color:var(--muted);font-size:13px;margin:4px 0 0}
+.thread{display:flex;flex-direction:column;min-width:0}.thread-head{display:flex;align-items:center;gap:10px;padding:12px 15px;border-bottom:1px solid var(--line)}.thread-head h2{font-size:16px;margin:0}.thread-head details{margin-left:auto}.thread-head .back{display:none}.messages{display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-height:170px;flex:1;padding:12px 18px}.date{text-align:center;align-self:center;font-size:12px;color:var(--muted)}.bubble{margin:0;max-width:86%;border-radius:12px 12px 12px 3px;background:#f1f4f9;padding:9px 12px;font-size:14px}.bubble.mine{align-self:flex-end;background:#e6efff;border-radius:12px 12px 3px 12px}.bubble time{display:block;color:var(--muted);font-size:10px;text-align:right;margin-top:2px}
+.composer{border-top:1px solid var(--line);padding:10px 14px}.composer textarea{display:block;background:white;border:1px solid #bccde4;border-radius:8px;width:100%;padding:10px 12px;min-height:44px;resize:vertical;font-size:14px}.compose-actions{margin-top:7px;justify-content:space-between}.compose-actions .menu{left:0;top:auto;bottom:calc(100% + 3px)}
+.kanban{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.stage{background:#edf2fa;border:1px solid var(--line);padding:9px;border-radius:10px;min-height:240px}.stage-head{margin:0 0 10px;padding:3px 1px;justify-content:space-between}.stage-head h2{font-size:14px;margin:0}.deal{margin:7px 0;background:white;border:1px solid var(--line);border-radius:7px;padding:10px;font-size:14px}.deal strong,.metric strong{display:block}.deal small{color:var(--muted);font-size:12px}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0 0 12px}.metric{padding:15px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.metric:nth-child(3n){border-right:0}.metric:nth-last-child(-n+3){border-bottom:0}.metric span{font-size:13px;color:var(--muted)}.metric strong{font-size:clamp(21px,3cqw,30px);letter-spacing:-.04em}.distribution{padding:18px}.distribution h2{margin:0 0 12px;font-size:17px}.distribution dl{margin:0;display:grid;gap:10px}.distribution dl>div{display:grid;grid-template-columns:120px 1fr 32px;align-items:center;gap:9px;font-size:13px}.distribution dd{height:10px;border-radius:4px;background:var(--pale);margin:0}.distribution i{display:block;height:100%;background:#4277e9;border-radius:4px}
+@container(max-width:1000px){.shell{grid-template-columns:155px minmax(0,1fr)}.rail>img{width:125px}.rail{padding-left:7px;padding-right:7px}.page{padding:16px}.inbox-layout{grid-template-columns:minmax(230px,.8fr) minmax(0,1.2fr)}.stage{padding:6px}.kanban{gap:7px}}
+@container(max-width:740px){.shell{display:block;min-height:580px}.rail{display:none}.appbar{height:42px;padding:0 13px}.page{padding:14px 10px}.pagehead h1{font-size:21px}.pagehead{margin-bottom:10px}.inbox-layout{display:block;min-height:0}.list{border:0}.inbox-layout:not(.opened) .thread,.opened .list,.empty-chat{display:none!important}.thread{min-height:400px}.thread-head{padding:8px;gap:5px;flex-wrap:wrap}.thread-head h2{font-size:15px}.thread-head .back{display:inline-flex}.thread-head .small{font-size:11px}.thread-head .control>summary{font-size:12px;padding:5px}.messages{padding:10px}.composer{padding:8px}.kanban{display:block}.stage{min-height:0;margin-bottom:8px;padding:8px}.stage-head{margin-bottom:4px}.deal{margin-bottom:0}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metric,.metric:nth-child(3n),.metric:nth-last-child(-n+3){border:0;border-bottom:1px solid var(--line)}.metric:nth-child(odd){border-right:1px solid var(--line)}.metric:nth-last-child(-n+2){border-bottom:0}.metric{padding:12px}.distribution dl>div{grid-template-columns:108px 1fr 24px}.action,details.control>summary,.switcher button,.tabs button{min-height:44px}.menu{max-width:220px}}
+@media(max-width:650px){.review-inner{padding:10px;gap:7px}.review-title{flex:1 0 100%}.switcher button{font-size:12px;padding:4px 7px}.wrap{padding:8px 0}.frame{border-radius:0}.review-title small{font-size:11px}}
+.appbar .brand-context{display:flex;align-items:center;gap:8px}.appbar .mobile-nav{display:none}.mobile-nav .menu{left:0;right:auto}.mobile-nav button{display:block;width:100%;text-align:left;min-height:44px;padding:8px}.bar-graph{display:grid;gap:10px}.bar-graph>div{display:grid;grid-template-columns:minmax(95px,120px) minmax(28px,1fr) 28px;align-items:center;gap:8px;font-size:13px}.bar-graph .track{height:10px;background:var(--pale);border-radius:4px}
+@container(max-width:740px){.appbar .mobile-nav{display:block}.appbar .mobile-nav>summary{border:0;background:transparent;font-size:14px;padding:0 5px}.appbar .mobile-nav>summary:after{content:none}.appbar img{display:none}}
+@container(max-width:740px){#inbox:has(.inbox-layout.opened)>.pagehead,#inbox:has(.inbox-layout.opened)>.bar{display:none}}
+.service-metrics{margin:0 0 13px}.service-metrics summary{cursor:pointer;padding:12px 14px;font-weight:600;font-size:14px}.service-metrics .metrics{margin:0;border-top:1px solid var(--line)}.metric-row .metric{border-bottom:0}.period-picker .menu{right:auto;left:0}.clear-search{font-size:13px;color:var(--ink-blue);min-height:44px;padding:5px;text-decoration:underline}
+@container(max-width:740px){.metric-row .metric:last-child{grid-column:1/-1;border-top:1px solid var(--line);border-right:0}.thread-head>div{min-width:0}.thread-head{align-items:flex-start}.thread-head .control{align-self:center}}
+@media print{.review,.rail{display:none}.wrap{padding:0}.frame{width:100%;outline:0;box-shadow:none}.shell{display:block}}
+</style>
+</head>
+<body>
+<header class="review"><div class="review-inner">
+  <div class="review-title"><strong>Estudo de interface</strong><small>Dados fictícios. As ações comerciais são ilustrativas, sem envio.</small></div>
+  <div class="switcher" role="group" aria-label="Escolher prancha">
+    <button data-view="inbox" aria-pressed="true">Caixa</button><button data-view="chat" aria-pressed="false">Conversa</button><button data-view="board" aria-pressed="false">Pipeline</button><button data-view="dash" aria-pressed="false">Dashboard</button>
+  </div>
+  <div class="switcher" role="group" aria-label="Largura da prancha"><button data-size="wide" aria-pressed="true">Adaptável</button><button data-size="phone" aria-pressed="false">390 px</button></div>
+</div></header>
+<main class="wrap"><div class="frame"><div class="shell">
+  <nav class="rail" aria-label="Navegar pelas telas do estudo">
+    <img src="../../web/brand/crm-logo-dark.svg" alt="Follow Leadz CRM"><p class="work-label">Comercial</p>
+    <button data-view="inbox" aria-current="page">Caixa de entrada</button><button data-view="board">Pipeline comercial</button><button data-view="dash">Dashboard</button>
+  </nav>
+  <div class="workspace">
+    <div class="appbar"><div class="brand-context"><details class="control mobile-nav"><summary aria-label="Navegação pelas telas do estudo">☰</summary><div class="menu"><button data-view="inbox">Caixa de entrada</button><button data-view="board">Pipeline comercial</button><button data-view="dash">Dashboard</button></div></details><img src="../../web/brand/crm-mark.svg" alt="">Conta de trabalho · Comercial</div><span class="person" aria-label="Usuária do exemplo, Ana Lima">AL</span></div>
+    <section class="page" id="inbox">
+      <header class="pagehead"><div><h1>Caixa de entrada</h1></div><span class="pill active-pill">WhatsApp conectado</span></header>
+      <div class="bar"><span class="small">Funil principal · WhatsApp Business</span><details class="control"><summary>Filtros e resumo</summary><div class="menu"><p>Canal · WhatsApp Business</p><p>Etiqueta · Todas</p><p>Conversas · 3</p><p>Com a equipe · 2</p></div></details></div>
+      <div class="box inbox-layout"><div class="list">
+        <div class="list-tools"><label class="search">⌕ <input id="search" type="search" placeholder="Buscar conversa…" aria-label="Buscar conversa"></label>
+          <div class="tabs" role="group" aria-label="Filtrar atendimento"><button data-filter="all" aria-pressed="true">Todas</button><button data-filter="human" aria-pressed="false">Com a equipe</button><button data-filter="auto" aria-pressed="false">Outras</button></div></div>
+        <div id="rows"></div><div id="no-results" style="margin:15px" hidden><p class="small" role="status">Nenhuma conversa neste filtro.</p><button type="button" id="clear-search" class="clear-search">Limpar busca e filtros</button></div>
+      </div>
+      <div class="empty-chat"><h2>Selecione uma conversa</h2><p>Abra um contato para ver o histórico.</p></div>
+      <section class="thread" hidden aria-labelledby="thread-title">
+        <header class="thread-head"><button class="action back" data-view="inbox" aria-label="Voltar para a lista de conversas">‹</button><div><h2 id="thread-title" tabindex="-1">Oficina do Horizonte</h2><span class="small">WhatsApp · Comercial 02</span></div><details class="control"><summary>Detalhes</summary><div class="menu"><p id="thread-stage"></p><p>Etiquetas do contato</p><p>Tarefas e reuniões</p></div></details></header>
+        <div class="messages" id="messages"></div>
+        <div class="composer"><textarea readonly rows="1" aria-label="Exemplo do campo de resposta" placeholder="Escreva uma mensagem…"></textarea>
+        <div class="compose-actions"><details class="control"><summary>Mais ações</summary><div class="menu"><ul><li>Anexar</li><li>Gravar áudio</li><li>Mensagens salvas</li><li>Salvar mensagem</li><li>Agendar</li></ul></div></details><button class="action primary" disabled>Enviar</button></div></div>
+      </section></div>
+    </section>
+    <section class="page" id="board" hidden>
+      <header class="pagehead"><h1>Pipeline comercial</h1><details class="control"><summary>Gerenciar funil</summary><div class="menu"><p>Editar etapas</p><p>Gerenciar funis</p></div></details></header>
+      <div class="bar"><strong>Funil principal</strong><span class="small">4 etapas · 5 leads</span></div>
+      <div class="kanban">
+        <section class="stage"><header class="stage-head"><h2>Nova oportunidade</h2><span class="pill">2</span></header><article class="deal"><strong>Estúdio Maré</strong><small>WhatsApp Business</small></article><article class="deal"><strong>Casa Cedro</strong><small>E-mail</small></article></section>
+        <section class="stage"><header class="stage-head"><h2>Em qualificação</h2><span class="pill">1</span></header><article class="deal"><strong>Oficina do Horizonte</strong><small>WhatsApp Business</small></article></section>
+        <section class="stage"><header class="stage-head"><h2>Proposta</h2><span class="pill">1</span></header><article class="deal"><strong>Empresa Aurora</strong><small>WhatsApp Business</small></article></section>
+        <section class="stage"><header class="stage-head"><h2>Ganho</h2><span class="pill">1</span></header><article class="deal"><strong>Ateliê Ipê</strong><small>E-mail</small></article></section>
+      </div>
+    </section>
+    <section class="page" id="dash" hidden>
+      <header class="pagehead"><h1>Dashboard comercial</h1><details class="control"><summary>Exportar e mais ações</summary><div class="menu"><p>Exportar CSV</p><p>Exportar PDF</p><p>Atualizar</p><p>Como calculamos</p></div></details></header>
+      <div class="bar"><details class="control period-picker"><summary>Últimos 30 dias</summary><div class="menu"><p>7 dias</p><p>30 dias</p><p>90 dias</p><p>Personalizado</p></div></details><span class="small">Funil principal · Toda a equipe</span></div>
+      <div class="box metrics metric-row" aria-label="Indicadores comerciais">
+        <div class="metric"><span>Leads recebidos</span><strong>48</strong></div><div class="metric"><span>Conversões</span><strong>12</strong></div><div class="metric"><span>Conversão da entrada</span><strong>25%</strong></div>
+      </div>
+      <details class="box service-metrics"><summary>Indicadores de atendimento</summary><div class="metrics metric-row">
+        <div class="metric"><span>Primeira resposta média</span><strong>8 min</strong></div><div class="metric"><span>Resposta humana média</span><strong>5 min</strong></div><div class="metric"><span>Tempo em atendimento</span><strong>24 min</strong></div>
+      </div></details>
+      <div class="bar"><span class="small">Atualizado às 10h45</span><details class="control"><summary>Filtros avançados</summary><div class="menu"><p>Período personalizado</p><p>Funil comercial</p><p>Número de WhatsApp</p><p>Atendente</p></div></details></div>
+      <section class="box distribution"><h2>Leads por etapa</h2><div class="bar-graph"><div><span>Nova oportunidade</span><span class="track" aria-hidden="true"><i style="width:100%"></i></span><strong>20</strong></div><div><span>Em qualificação</span><span class="track" aria-hidden="true"><i style="width:50%"></i></span><strong>10</strong></div><div><span>Proposta</span><span class="track" aria-hidden="true"><i style="width:30%"></i></span><strong>6</strong></div><div><span>Ganho</span><span class="track" aria-hidden="true"><i style="width:60%"></i></span><strong>12</strong></div></div></section>
+    </section>
+  </div>
+</div></div></main>
+<script>
+const contacts=[
+  {name:'Oficina do Horizonte', initials:'OH',time:'10h42',scope:'human',stage:'Em qualificação',first:'Bom dia! Podemos conversar sobre a proposta?',reply:'Claro. Posso enviar os detalhes por aqui.',last:'Perfeito. Vou conferir com a equipe.'},
+  {name:'Estúdio Maré',initials:'EM',time:'10h18',scope:'auto',stage:'Nova oportunidade',first:'Vocês atendem estúdios pequenos?',reply:'Sim. Qual seria o melhor horário para conversar?',last:'Amanhã pela manhã seria ótimo.'},
+  {name:'Empresa Aurora',initials:'EA',time:'09h52',scope:'human',stage:'Proposta',first:'Recebemos a apresentação.',reply:'Fico à disposição para as dúvidas da equipe.',last:'Conseguimos marcar uma demonstração?'}
+];
+const select=(s)=>document.querySelector(s);
+let chosen=0,view='inbox',filter='all';
+function element(tag,text,cls){const item=document.createElement(tag);item.textContent=text;if(cls)item.className=cls;return item;}
+function renderRows(){
+  const rows=select('#rows'),needle=select('#search').value.trim().toLocaleLowerCase('pt-BR');rows.replaceChildren();
+  contacts.forEach((c,i)=>{
+    if((filter!=='all'&&filter!==c.scope)||!c.name.toLocaleLowerCase('pt-BR').includes(needle))return;
+    const row=element('button','','contact');row.dataset.contact=i;row.type='button';row.classList.toggle('current',view==='chat'&&i===chosen);
+    const text=element('span','');text.append(element('strong',c.name),element('small',c.last));row.append(element('span',c.initials,'initials'),text,element('time',c.time));row.onclick=()=>{chosen=i;go('chat');select('#thread-title').focus()};rows.append(row);
+  });select('#no-results').hidden=rows.childElementCount>0;
+}
+function go(next){
+  view=next;const chat=next==='chat';
+  for(const page of document.querySelectorAll('.page'))page.hidden=page.id!==(chat?'inbox':next);
+  select('.inbox-layout').classList.toggle('opened',chat);select('.thread').hidden=!chat;select('.empty-chat').hidden=chat;
+  if(chat){const c=contacts[chosen];select('#thread-title').textContent=c.name;select('#thread-stage').textContent='Etapa · '+c.stage;
+    const timeline=select('#messages');timeline.replaceChildren(element('span','Hoje','date'));
+    for(const [i,copy] of [c.first,c.reply,c.last].entries()){const p=element('p',copy,i===1?'bubble mine':'bubble');if(i===2)p.append(element('time',c.time));timeline.append(p);}
+  }
+  for(const b of document.querySelectorAll('.switcher [data-view]'))b.setAttribute('aria-pressed',String(b.dataset.view===next));
+  for(const b of document.querySelectorAll('.rail button')){if(b.dataset.view===(chat?'inbox':next))b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');}
+  for(const d of document.querySelectorAll('details[open]'))d.open=false;
+  renderRows();
+}
+for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{go(b.dataset.view);if(b.classList.contains('back'))(select('[data-contact="'+chosen+'"]')||select('#search')).focus()};
+for(const b of document.querySelectorAll('[data-size]'))b.onclick=()=>{select('.frame').classList.toggle('phone',b.dataset.size==='phone');for(const size of document.querySelectorAll('[data-size]'))size.setAttribute('aria-pressed',String(size===b))};
+for(const b of document.querySelectorAll('[data-filter]'))b.onclick=()=>{filter=b.dataset.filter;for(const opt of document.querySelectorAll('[data-filter]'))opt.setAttribute('aria-pressed',String(b===opt));renderRows()};
+select('#search').oninput=renderRows;
+select('#clear-search').onclick=()=>{select('#search').value='';select('[data-filter="all"]').click();select('#search').focus()};
+document.addEventListener('keydown',event=>{if(event.key==='Escape'){const open=select('details[open]');if(open){open.open=false;open.querySelector('summary').focus()}}});
+go('inbox');
+</script>
+</body></html>

@@ -9461,20 +9461,6 @@
   "tipo": "text/event-stream",
   "inicio": "event: inbox\ndata: ready"
  },
- "dono GET events 10 abas": {
-  "statuses": [
-   200,
-   200,
-   200,
-   200,
-   200,
-   200,
-   429,
-   429,
-   429,
-   429
-  ]
- },
  "dono GET board": {
   "status": 200,
   "tipo": "application/json",

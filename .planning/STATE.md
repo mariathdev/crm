@@ -19,7 +19,7 @@ progress:
 
 Phase: 8 of 8 (Avaliação independente e lançamento)
 Plan: 08-20 · seleção e verificação do candidato
-Last activity: 2026-12-03 · documentação reconciliada com o checkout `53a818f`.
+Last activity: 2026-12-04 · interface interna implementada e verificada em prévia local sobre `88b6b57`.
 
 O pacote continua em **1.8.1**. A homologação sintética documentada usa a imagem `273418c`, o gateway `f2ce038` e PostgreSQL 18.7 no esquema 137. O checkout contém refactors posteriores e um teste de telas com API simulada. O último verificador PostgreSQL registrado corresponde à rodada de `d71252c`. Há 262 de 267 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
 
@@ -33,9 +33,11 @@ O pacote continua em **1.8.1**. A homologação sintética documentada usa a ima
 
 O diário registra três execuções consecutivas do verificador PostgreSQL com 59 blocos sem falha após os ajustes de teste. Revisão independente e regressão integrada na revisão escolhida continuam no 08-20. [Diário](progress.txt)
 
-## Melhorias em avaliação após os refactors
+## Interface interna após os refactors
 
-O teste de telas com API simulada passou em Windows e Linux para 12 telas em desktop e celular. A cobertura ainda exclui diálogos e operações de escrita. Cobrir os diálogos do menu e só então avaliar carregamento por tela, usando o teste como linha de base. O plano 05-41 decide se algum achado precisa de correção antes do piloto. [Teste](../tests/smoke/screens.py) · [Diário](progress.txt)
+Em 04/12/2026, foram entregues UX-00 a UX-19. A fila, o quadro, os indicadores e o compositor passaram nas metas de visibilidade em 1440, 390 e 320 px. Foram verificados 13 destinos internos, seis diálogos, cinco perfis simulados com 21 percursos e jornadas com persistência real no PostgreSQL. A prévia da rodada está na porta 4212. O aceite formal da revisão candidata cabe a Produto e Design em QUAL-41. [Resultados e revisão da imagem](phases/05-qualidade/05-41-UX-RESULTADOS.md) · [Prévia local](http://127.0.0.1:4212/login) · [Diário](progress.txt)
+
+O QA independente reproduziu cinco regressões e confirmou as cinco correções. A imagem corrigida na porta 4212 tem ID `sha256:9954596110f2ecb666413f405e9148775d7bcaa9f93458ee6e2b714fce47c997`. A equipe de desenvolvimento recebeu o parecer técnico com reprodução, impacto e reteste. [Parecer Word](../docs/corporativo/12-parecer-de-qa-da-interface.docx) · [Skill de QA do projeto](../.agents/skills/qa-follow-leadz/SKILL.md)
 
 ## Abrir e reproduzir localmente
 

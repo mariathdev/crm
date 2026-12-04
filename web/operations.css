@@ -9,3 +9,64 @@
 .ops-meeting-task-suggestion{display:flex;gap:11px;align-items:center;padding:15px;background:#f6f9ff;border:1px solid #e4edfc;border-radius:10px;margin:18px 0}.ops-meeting-task-suggestion>span>.icon{height:18px;width:18px;color:#8daede}.ops-meeting-task-suggestion>div{flex:1}.ops-meeting-task-suggestion strong{font-size:12px;color:#7491b8}.ops-meeting-task-suggestion p{font-size:12px;line-height:1.8;color:#9aacc4;margin:5px 0 0}@media(max-width:600px){.ops-meeting-task-suggestion{flex-wrap:wrap}.ops-meeting-task-suggestion>div{min-width:calc(100% - 32px)}.ops-meeting-task-suggestion>button{margin-left:28px}}
 
 .ops-calendar-zone{font-size:12px;color:#9cabc0;line-height:1.8;margin:-8px 0 17px}
+
+/* A consulta de tarefas mantém status e datas legíveis em telas estreitas. */
+#tasks-workspace .ops-stats > .ops-stat:only-child {
+  grid-column: 1 / -1;
+  padding-block: 12px;
+}
+#tasks-workspace .ops-stat:only-child > div {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+#tasks-workspace .ops-stat:only-child strong { margin-block: 0; }
+#tasks-workspace .ops-filter-controls { align-items: end; }
+#tasks-workspace .ops-filter-controls .ops-field { margin: 0; }
+@media (max-width: 700px) {
+  #tasks-workspace .ops-filter-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #tasks-workspace .ops-filter-controls > :is(input, button, select:only-of-type) { grid-column: 1 / -1; }
+  #tasks-workspace .ops-filter-controls > :is(select, .ops-field input) { width: 100%; }
+}
+
+/* O filtro e a lista de tarefas compartilham o mesmo painel. */
+#tasks-workspace .ops-toolbar { justify-content:flex-start; align-items:center; padding:12px 16px; }
+#tasks-workspace .ops-filter-controls { flex:1 1 250px; }
+#tasks-workspace .ops-filter-controls input { flex:1 1 140px; }
+.ops-result-count,.ops-company-properties dt,.ops-date-filters summary,.ops-task-summary summary,.ops-company-main .ops-muted { color:var(--fl-text-secondary); }
+.ops-result-count { font-size:.8125rem; font-variant-numeric:tabular-nums; }
+.ops-date-filters,.ops-task-summary { min-width:0; }
+.ops-date-filters summary,.ops-task-summary summary { width:fit-content; padding:8px 4px; cursor:pointer; font-size:.875rem; font-weight:600; }
+.ops-date-filters[open] { flex-basis:100%; }
+.ops-date-range { display:flex; flex-wrap:wrap; align-items:end; gap:8px; padding:6px 0; }
+.ops-date-range .ops-field { min-width:0; max-width:100%; }
+.ops-task-summary { margin-top:12px; }
+.ops-task-summary .ops-stats { margin:4px 0; }
+#tasks-workspace .ops-task-list { min-height:0; }
+#tasks-workspace .ops-empty { min-height:150px; padding:24px 16px; }
+#tasks-workspace .ops-empty h3,#tasks-workspace .ops-empty p { color:var(--fl-text-secondary); }
+#calendar-workspace .ops-calendar-zone { color:var(--fl-text-secondary); margin:10px 0; }
+#calendar-workspace .ops-calendar-period { flex-wrap:wrap; }
+.ops-company-section-header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.ops-company-section-header h2 { margin:0; }
+.ops-company-properties { margin:0; }
+.ops-company-properties > div { padding:12px 0; border-bottom:1px solid var(--fl-border); }
+.ops-company-properties dt { font-size:.8125rem; font-weight:600; }
+.ops-company-properties dd { margin:4px 0 0; color:var(--fl-text); white-space:pre-wrap; overflow-wrap:anywhere; }
+@media(max-width:680px){
+  #tasks-workspace .ops-toolbar { gap:8px; align-items:stretch; }
+  #tasks-workspace .ops-filter-controls { display:grid; grid-template-columns:minmax(0,1fr); flex:1 1 100%; }
+  #tasks-workspace .ops-filter-controls :is(input,select){ min-height:44px; max-width:none; width:100%; }
+  .ops-date-filters summary,.ops-task-summary summary { min-height:44px; display:list-item; align-content:center; }
+  .ops-date-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ops-result-count { align-self:center; margin-left:auto; }
+  #calendar-workspace .ops-calendar-toolbar { gap:8px; }
+  #calendar-workspace .ops-calendar-period h2 { flex:1 1 115px; font-size:.875rem; }
+  #calendar-workspace .ops-calendar-period button,#calendar-workspace .ops-segmented button { min-height:44px; }
+  .ops-company-properties > div { padding:10px 0; }
+}

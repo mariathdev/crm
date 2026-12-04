@@ -1,44 +1,107 @@
 #!/usr/bin/env python3
 """Verify multitenant accounts, number selection and real observed CRM metrics.
 
-Only use a fresh isolated test DATA_DIR and WHATSAPP_ENABLED=0:
-  CRM_OWNER_EMAIL=proprietario@example.test WHATSAPP_ENABLED=0 CRM_LEGACY_SQLITE_CHARACTERIZATION=1 DATA_DIR=/tmp/follow-crm-multi-test PORT=3200 node src/server.js > /tmp/follow-crm-multi.log 2>&1
-  python tests/smoke/multichannel-workspace.py --url http://127.0.0.1:3200 --server-log /tmp/follow-crm-multi.log
+Run: python tests/smoke/multichannel-workspace.py
+By default a disposable local CRM starts with a synthetic owner and two attendants.
+For an already provisioned local test fixture, use --url, --password-file and
+--members-file. The private JSON file holds memberEmail, outsiderEmail and memberPassword.
 
 Python Playwright and Chromium are optional development tools, not app dependencies.
 All WhatsApp channels remain disabled. No provider, real number, email or external
 integration is contacted. Passwords and session/capture tokens are never printed.
---password-file keeps this test owner's generated password in a private local file
-for repeat runs; never include that file in a distribution.
+For external fixtures --password-file reads the test owner's password from a private file.
 """
 import argparse
+import atexit
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import socket
+import subprocess
+import tempfile
 import time
 from urllib.parse import parse_qs, urlparse
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 from playwright.sync_api import expect, sync_playwright
 
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--url',default='http://127.0.0.1:3200')
+parser.add_argument('--url')
 parser.add_argument('--server-log',type=Path)
-parser.add_argument('--password-file',type=Path,default=Path('/tmp/follow-crm-multi-owner.password'))
+parser.add_argument('--password-file',type=Path)
+parser.add_argument('--members-file',type=Path)
+parser.add_argument('--chromium',default='/usr/bin/chromium')
 parser.add_argument('--owner-email',default='proprietario@example.test')
 parser.add_argument('--screenshots',type=Path)
 parser.add_argument('--api-only',action='store_true')
-args=parser.parse_args();base=args.url.rstrip('/');url=urlparse(base)
+args=parser.parse_args()
+if args.url and not (args.members_file and args.password_file):
+ parser.error('An external synthetic server requires --members-file and --password-file.')
+if args.members_file and not args.url:
+ parser.error('--members-file is only used with an existing local fixture URL.')
+resources=ExitStack()
+atexit.register(resources.close)
+directory=Path(resources.enter_context(tempfile.TemporaryDirectory(prefix='follow-multichannel-')))
+if not args.url:
+ with socket.socket() as reserved:
+  reserved.bind(('127.0.0.1',0))
+  args.url='http://127.0.0.1:'+str(reserved.getsockname()[1])
+base=args.url.rstrip('/');url=urlparse(base)
 if url.scheme!='http' or url.hostname not in ('127.0.0.1','localhost'):parser.error('Use an isolated local HTTP server.')
 if args.screenshots:args.screenshots.mkdir(parents=True,exist_ok=True)
-password=args.password_file.read_text().strip() if args.password_file.exists() else secrets.token_urlsafe(24)
-if not args.password_file.exists():
- fd=os.open(args.password_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
- with os.fdopen(fd,'w') as f:f.write(password)
+password=args.password_file.read_text(encoding='utf-8').strip() if args.password_file else secrets.token_urlsafe(24)
 other_password=secrets.token_urlsafe(24);owner_email=args.owner_email.strip().lower();prefix='MULTI-QA-'+secrets.token_hex(4)
 checks=[];errors=[];secrets_to_hide=[password,other_password];identity=None;workspace=None
+
+def stop_server(server):
+ server.terminate()
+ try:server.wait(timeout=10)
+ except subprocess.TimeoutExpired:
+  server.kill()
+  server.wait()
+
+if args.members_file:
+ prepared=json.loads(args.members_file.read_text(encoding='utf-8'))
+ member_email=prepared['memberEmail'];outsider_email=prepared['outsiderEmail'];other_password=prepared['memberPassword']
+ secrets_to_hide.append(other_password)
+else:
+ root=Path(__file__).resolve().parents[2]
+ fixture_dir=directory/'data'
+ fixture_dir.mkdir(mode=0o700)
+ member_email=prefix.lower()+'@example.test'
+ outsider_email=prefix.lower()+'-other@example.test'
+ # Seed identity and access before the HTTP process starts. Invitations and SMTP
+ # delivery have their own end-to-end test in team-invitations.py.
+ fixture="""
+ import {createAuth} from './src/auth/index.js';
+ let input='';for await(const chunk of process.stdin)input+=chunk;
+ const data=JSON.parse(input);
+ const auth=createAuth({directory:data.directory,ownerEmail:data.ownerEmail});
+ const request={headers:{},socket:{remoteAddress:'127.0.0.1'}};
+ const token=new URLSearchParams(new URL(auth.bootstrapUrl).hash.slice(1)).get('setup');
+ const result=auth.setup({email:data.ownerEmail,password:data.password,token},request);
+ const owner={...request,headers:{cookie:result.cookies.map(value=>value.split(';')[0]).join('; ')}};
+ for(const email of data.members)auth.createTeamMember({name:'Atendente de teste',email,password:data.memberPassword,jobRole:'comercial'},owner);
+ auth.close();
+ """
+ payload={'directory':str(fixture_dir),'ownerEmail':owner_email,'password':password,'members':[member_email,outsider_email],'memberPassword':other_password}
+ seeded=subprocess.run(['node','--input-type=module','-e',fixture],input=json.dumps(payload),text=True,capture_output=True,cwd=root)
+ if seeded.returncode:raise AssertionError('Could not provision the isolated identity fixture.')
+ log=resources.enter_context((directory/'server.log').open('w'))
+ env={**os.environ,'PORT':str(url.port),'DATA_DIR':str(fixture_dir),'CRM_BIND_ADDRESS':'127.0.0.1','CRM_OWNER_EMAIL':owner_email,'WHATSAPP_ENABLED':'0','CRM_LEGACY_SQLITE_CHARACTERIZATION':'1'}
+ server=subprocess.Popen(['node','src/server.js'],cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT)
+ resources.callback(stop_server,server)
+ deadline=time.monotonic()+60
+ while time.monotonic()<deadline:
+  if server.poll() is not None:raise AssertionError('Isolated CRM process stopped before readiness.')
+  try:
+   if urlopen(base+'/api/auth/status',timeout=.5).status==200:break
+  except OSError:time.sleep(.2)
+ else:raise AssertionError('The isolated CRM did not become ready.')
 
 def scrub(value):
  value=str(value)
@@ -76,7 +139,7 @@ def screenshot(page,name):
   page.evaluate('scrollTo(0,0)');page.screenshot(path=str(args.screenshots/(name+'.png')),full_page=True)
 
 with sync_playwright() as p:
- browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+ browser=p.chromium.launch(executable_path=args.chromium,headless=True,args=['--no-sandbox'])
  ctx=browser.new_context(viewport={'width':1512,'height':982})
  anonymous=browser.new_context()
  try:
@@ -93,9 +156,9 @@ with sync_playwright() as p:
   check('Test instance disables every WhatsApp network connection',api(ctx,'/channel')['state']=='demo')
   accounts=api(ctx,'/accounts');check('Initial company appears in account picker',any(item['id']=='default' for item in accounts['workspaces']))
   team_result=api(ctx,'/team');check('Owner is an administrator in the local team',any(item['id']==identity and item['role']=='admin' for item in team_result['members']))
-  member=api(ctx,'/team','POST',{'name':prefix+' Atendente','email':prefix.lower()+'@example.test','password':other_password,'role':'agent'},expected=201)['member']
-  member_id=member['id'];member_email=member['email'];check('Administrator creates a named attendant identity',bool(member_id) and member['role']=='agent')
-  outsider=api(ctx,'/team','POST',{'name':prefix+' Não conectado','email':prefix.lower()+'-other@example.test','password':other_password,'role':'agent'},expected=201)['member']
+  member=next(item for item in team_result['members'] if item['email']==member_email)
+  member_id=member['id'];check('Owner sees the provisioned attendant identity',bool(member_id) and member['role']=='agent')
+  outsider=next(item for item in team_result['members'] if item['email']==outsider_email)
   check('Knowing a team ID cannot switch to an unconnected identity',api(ctx,'/auth/switch-user','POST',{'userId':outsider['id']},expected=403).get('error') is not None)
   initial=api(ctx,'/channels');check('Legacy primary number is preserved as an independent channel',any(item['id']=='primary' for item in initial['channels']))
   number=api(ctx,'/channels','POST',{'name':prefix+' Vendas'},expected=201);number_id=number['id']
@@ -163,7 +226,7 @@ with sync_playwright() as p:
   check('An already validated identity can switch without another password',user['id']==member_id and user['workspaceRole']=='agent')
   check('Stale user tab is rejected rather than mutating under another identity',api(ctx,'/board',headers={'x-user-id':'owner'},expected=409).get('code')=='session_changed')
   check('Attendant cannot manage number connections',api(ctx,'/channels','POST',{'name':'Não autorizado'},expected=403).get('error') is not None)
-  check('Attendant cannot add or elevate other users',api(ctx,'/team','POST',{'name':'Não autorizado','email':'unauthorized@example.test','password':other_password,'role':'admin'},expected=403).get('error') is not None)
+  check('Attendant cannot invite users with administrative access',api(ctx,'/team/invitations','POST',{'name':'Não autorizado','email':'unauthorized@example.test','jobRole':'administrador','permissions':['team.manage']},expected=403).get('error') is not None)
   check('Workspace membership is checked when switching companies',api(ctx,'/accounts/switch','POST',{'workspaceId':company_b},expected=403).get('error') is not None)
   api(ctx,'/demo/inbound','POST',{'name':prefix+' Conversa','address':prefix.lower(),'body':'Tenho mais uma dúvida.'},expected=201)
   api(ctx,f'/leads/{demo_id}','POST',{'body':'Outro atendente responde com autoria própria.'},expected=201)
@@ -178,7 +241,7 @@ with sync_playwright() as p:
    page.locator('#account-center').evaluate('(dialog)=>dialog.close()')
    page.locator('#nav-inbox').click();page.select_option('#channel-filter','demo');page.locator('#chat-list .card').filter(has_text=prefix+' Conversa').click()
    expect(page.locator('#lead-profile')).to_be_visible();check('Chat exposes assignment, attribution and outcome profile')
-   page.set_viewport_size({'width':390,'height':844});page.locator('#nav-dashboard').click();expect(page.locator('#dashboard-workspace')).to_be_visible();check('Mobile dashboard has no horizontal document overflow',page.locator('body').evaluate('(el)=>el.scrollWidth===innerWidth'))
+   page.set_viewport_size({'width':390,'height':844});page.locator('#nav-toggle').click();page.locator('#nav-dashboard').click();expect(page.locator('#dashboard-workspace')).to_be_visible();check('Mobile dashboard has no horizontal document overflow',page.locator('body').evaluate('(el)=>el.scrollWidth===innerWidth'))
    screenshot(page,'02-mobile-dashboard');page.close()
   api(ctx,'/auth/logout','POST',{})
   check('Logout invalidates the current identity session',api(ctx,'/auth/me',expected=401).get('code')=='authentication_required')

@@ -45,18 +45,25 @@ function init() {
  root = $('dashboard-workspace') || el('section'); root.id = 'dashboard-workspace'; root.classList.add('dash-workspace'); root.hidden = true; root.setAttribute('aria-labelledby', 'dash-title');
  if (!root.parentElement) document.querySelector('.workspace').append(root);
  const heading = el('header', undefined, 'dash-page-header'), copy = el('div');
- const title = el('h1', 'Uma visão clara do seu crescimento.'); title.id = 'dash-title';
- copy.append(el('p', 'DASHBOARD COMERCIAL', 'dash-eyebrow'), title, el('p', 'Conecte o ritmo das conversas aos resultados do seu funil.', 'dash-subtitle'));
+ const title = el('h1', 'Dashboard comercial'); title.id = 'dash-title';
+ copy.append(title);
  const actions = el('div', undefined, 'dash-header-actions');
  const definitions = button('Como calculamos', definitionsDialog, 'dash-quiet'); definitions.prepend(pictogram('info'));
  refreshButton = button('Atualizar', () => load(true), 'dash-secondary'); refreshButton.prepend(pictogram('refresh'));
  exportButton = button('Exportar CSV', exportCsv, 'dash-secondary'); exportButton.prepend(pictogram('download')); exportButton.disabled = true; exportButton.dataset.permission = 'dashboard.export';
  pdfButton = button('Exportar PDF', exportPdf, 'dash-primary'); pdfButton.prepend(pictogram('download')); pdfButton.disabled = true; pdfButton.dataset.permission = 'dashboard.export';
- actions.append(definitions, refreshButton, exportButton, pdfButton); heading.append(copy, actions); root.append(heading);
+ const exports = el('details', undefined, 'dash-disclosure'); exports.id = 'dash-export'; exports.dataset.permission = 'dashboard.export';
+ const formats = el('div', undefined, 'dash-formats'); formats.append(exportButton, pdfButton);
+ exports.append(el('summary','Exportar'), formats);
+ exports.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && exports.open) { exports.open = false; exports.querySelector('summary').focus(); }
+ });
+ exports.addEventListener('focusout', event => { if (!exports.contains(event.relatedTarget)) exports.open = false; });
+ actions.append(refreshButton, exports); heading.append(copy, actions); root.append(heading);
  buildFilters();
  const meta = el('div', undefined, 'dash-update-row'); updated = el('span', 'Aguardando os dados do workspace.', 'dash-updated'); qualityBox = el('span', '', 'dash-quality'); qualityBox.hidden = true; meta.append(updated, qualityBox); root.append(meta);
  feedback = el('p', undefined, 'dash-feedback'); feedback.hidden = true; feedback.setAttribute('role', 'status'); root.append(feedback);
- content = el('div', undefined, 'dash-content'); root.append(content);
+ content = el('div', undefined, 'dash-content'); root.append(content, definitions);
  root.addEventListener('click', event => { const target = event.target.closest('[data-metric-help]'); if (target) definitionsDialog(target.dataset.metricHelp); });
  document.addEventListener('crm:data-updated', () => { if (!root.hidden) load(); });
 }
@@ -72,15 +79,34 @@ function buildFilters() {
  period.append(tabs); filterForm.append(period);
  const dates = el('div', undefined, 'dash-date-fields');
  for (const [id, label, key] of [['dash-from', 'De', 'from'], ['dash-to', 'Até', 'to']]) { const wrap = el('label', undefined, 'dash-field dash-date'); wrap.append(el('span', label)); const input = el('input'); input.type = 'date'; input.id = id; input.required = true; input.value = filters[key]; input.onchange = () => { preset = 'custom'; syncPreset(); }; wrap.append(input); dates.append(wrap); }
- filterForm.append(dates, selectField('Funil comercial','dash-pipeline',[]), selectField('Número de WhatsApp', 'dash-channel', [['', 'Todos os números']]), selectField('Atendente', 'dash-user', [['', 'Toda a equipe']]));
- const apply = button('Aplicar', undefined, 'dash-filter-apply'); apply.type = 'submit'; filterForm.append(apply);
- filterForm.onsubmit = event => { event.preventDefault(); const from = $('dash-from').value, to = $('dash-to').value; if (!from || !to || from > to) return showError('Escolha um período válido: a data inicial precisa vir antes da final.'); filters = { ...filters, from, to, channelId: $('dash-channel').value, userId: $('dash-user').value,pipelineId:$('dash-pipeline').value }; leadPage = 0; load(true); };
+ dates.hidden = preset !== 'custom';
+ const advanced = el('details', undefined, 'dash-disclosure'); advanced.id = 'dash-advanced';
+ const fields = el('div', undefined, 'dash-filter-fields');
+ fields.append(dates, selectField('Funil comercial','dash-pipeline',[]), selectField('Número de WhatsApp', 'dash-channel', [['', 'Todos os números']]), selectField('Atendente', 'dash-user', [['', 'Toda a equipe']]));
+ const apply = button('Aplicar', undefined, 'dash-filter-apply'); apply.type = 'submit'; fields.append(apply);
+ advanced.append(el('summary','Filtros'), fields); filterForm.append(advanced);
+ filterForm.onsubmit = event => {
+  event.preventDefault();
+  const from = $('dash-from').value, to = $('dash-to').value;
+  if (!from || !to || from > to) {
+   showError('Escolha um período válido: a data inicial precisa vir antes da final.');
+   $('dash-from').focus();
+   return;
+  }
+  filters = {...filters, from, to, channelId:$('dash-channel').value, userId:$('dash-user').value, pipelineId:$('dash-pipeline').value};
+  leadPage = 0; void load(true);
+ };
  root.append(filterForm);
 }
-function syncPreset() { root.querySelectorAll('[data-period]').forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.period === preset))); }
+function syncPreset() {
+ root.querySelectorAll('[data-period]').forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.period === preset)));
+ root.querySelector('.dash-date-fields').hidden = preset !== 'custom';
+ if (preset === 'custom') $('dash-advanced').open = true;
+}
 function setPreset(value) { preset = value; syncPreset(); if (value === 'custom') { $('dash-from').focus(); return; } const to = localDate(); $('dash-to').value = to; $('dash-from').value = shiftDate(to, -Number(value) + 1); filters = { ...filters, from: $('dash-from').value, to, channelId: $('dash-channel').value, userId: $('dash-user').value,pipelineId:$('dash-pipeline').value }; leadPage = 0; load(true); }
 function syncOptions() {
  const channel = $('dash-channel'), user = $('dash-user'),pipeline=$('dash-pipeline');
+ const pending = data ? {channelId:channel.value, userId:user.value, pipelineId:pipeline.value} : undefined;
  const catalog=getPipelineCatalog();
  const pipelines=[...(catalog.length?catalog:[{id:'default',name:'Funil principal'}]),{id:'all',name:'Todos os funis'}];
  pipeline.replaceChildren();
@@ -95,9 +121,14 @@ function syncOptions() {
  channel.value = filters.channelId; user.value = filters.userId;
  if (!channel.value && filters.channelId) filters.channelId = '';
  if (!user.value && filters.userId) filters.userId = '';
+ if (pending) {
+  for (const [select,value] of [[channel,pending.channelId],[user,pending.userId],[pipeline,pending.pipelineId]]) {
+   if ([...select.options].some(option => option.value === value)) select.value = value;
+  }
+ }
 }
 function showError(message) { feedback.hidden = !message; feedback.textContent = message || ''; feedback.classList.toggle('is-error', Boolean(message)); }
-function normalize(raw) { return { ...raw, summary: raw?.summary || {}, series: raw?.series || [], funnel: raw?.funnel || [], attendants: raw?.attendants || [], sources: raw?.sources || [], leads: raw?.leads || [], quality: raw?.quality || {}, range: raw?.range || filters }; }
+function normalize(raw, selected) { return { ...raw, summary: raw?.summary || {}, series: raw?.series || [], funnel: raw?.funnel || [], attendants: raw?.attendants || [], sources: raw?.sources || [], leads: raw?.leads || [], quality: raw?.quality || {}, range: raw?.range || selected }; }
 async function load(forceOptions = false) {
  init(); const epoch = ++requestNumber; controller?.abort(); controller = new AbortController(); const signal = controller.signal;
  root.setAttribute('aria-busy', 'true'); dataReady=false; refreshButton.disabled = true; exportButton.disabled = true; pdfButton.disabled = true; showError();
@@ -111,12 +142,24 @@ async function load(forceOptions = false) {
    if(results[2]?.status==='fulfilled')setPipelineCatalog(results[2].value);
    syncOptions();
   }
-  const query = new URLSearchParams({ ...filters, timezone: zone });
+  const selected = {...filters};
+  const query = new URLSearchParams({ ...selected, timezone: zone });
   const raw = await api('/dashboard?' + query, signal); if (epoch !== requestNumber) return;
-  data = normalize(raw); appliedFilters = {...filters}; dataReady=true; render(); exportButton.disabled = csvBusy; pdfButton.disabled = pdfBusy;
-  updated.textContent = dateLabel(filters.from) + ' a ' + dateLabel(filters.to) + ' · '+(getPipelineCatalog().find(item=>item.id===filters.pipelineId)?.name||'Funil comercial')+' · Atualizado às ' + new Date().toLocaleTimeString('pt-BR', { timeZone: zone, hour: '2-digit', minute: '2-digit' }) + ' · Horário de Brasília';
+  data = normalize(raw, selected); appliedFilters = selected; dataReady=true; render(); exportButton.disabled = csvBusy; pdfButton.disabled = pdfBusy;
+  const appliedLabel = (id, value) => [...$(id).options].find(option => option.value === String(value))?.textContent;
+  const scope = [dateLabel(selected.from) + ' a ' + dateLabel(selected.to), appliedLabel('dash-pipeline', selected.pipelineId),
+    selected.channelId && appliedLabel('dash-channel', selected.channelId),
+    window.crmAccess?.can('dashboard.view_team') ? selected.userId && appliedLabel('dash-user', selected.userId) : 'Meu atendimento'];
+  const filterCount = [selected.channelId, selected.userId, selected.pipelineId !== getDefaultPipelineId()].filter(Boolean).length;
+  $('dash-advanced').querySelector('summary').textContent = filterCount ? `Filtros (${filterCount})` : 'Filtros';
+  updated.textContent = scope.filter(Boolean).join(' · ');
+  updated.title = 'Atualizado às ' + new Date().toLocaleTimeString('pt-BR', { timeZone: zone, hour: '2-digit', minute: '2-digit' }) + ' · Horário de Brasília';
   const estimate = Number(data.quality.legacyEstimated || 0); qualityBox.hidden = !estimate; qualityBox.textContent = `${integer.format(estimate)} ${estimate === 1 ? 'lead com data estimada' : 'leads com data estimada'}`; qualityBox.title = 'Para registros antigos, a data foi reconstruída a partir da primeira mensagem disponível.';
- } catch (error) { if (error.name === 'AbortError' || epoch !== requestNumber) return; showError(error.message); if (!data) renderFailure(); }
+ } catch (error) {
+  if (error.name === 'AbortError' || epoch !== requestNumber) return;
+  showError(data ? 'Exibindo o último resultado carregado. ' + error.message : error.message);
+  if (!data) renderFailure();
+ }
  finally { if (epoch === requestNumber) { root.removeAttribute('aria-busy'); refreshButton.disabled = false; } }
 }
 function renderLoading() { content.replaceChildren(); const skeleton = el('div', undefined, 'dash-skeleton'); for (let i = 0; i < 6; i++) skeleton.append(el('div')); content.append(skeleton); }
@@ -136,21 +179,28 @@ function metric(label, value, caption, symbol, tone, help) {
  card.append(top, el('strong', value, numeric(value) ? '' : 'dash-kpi-value'), el('small', caption), pictogram(symbol, 'dash-kpi-icon')); return card;
 }
 function render() {
+ const previousService = content.querySelector('.dash-service');
+ const service = el('details', undefined, 'dash-disclosure dash-service');
+ service.open = Boolean(previousService?.open);
+ const restoreServiceFocus = previousService?.querySelector('summary') === document.activeElement;
+ service.append(el('summary', 'Indicadores de atendimento'));
  content.replaceChildren(); const summary = data.summary;
  const row = el('div', undefined, 'dash-kpis');
  row.append(metric('Leads recebidos', count(summary.leadsReceived), 'Novos contatos no período', 'users', 'blue', 'leads'));
  row.append(metric('Conversões', count(summary.won), 'Ganhos registrados no período', 'trend', 'green', 'funnel'));
  row.append(metric('Conversão da entrada', rate(summary.conversionRate), numeric(summary.cohortWon) ? `${count(summary.cohortWon)} ganhos entre os novos leads` : 'Coorte de leads recebidos no período', 'funnel', 'violet', 'funnel'));
- row.append(metric('Primeira resposta média', duration(summary.firstResponseSeconds), `${count(summary.firstResponseSamples ?? summary.receivedResponseLeads ?? summary.responseSamples)} leads com resposta humana`, 'clock', 'blue', 'response'));
- row.append(metric('Resposta humana média', duration(summary.averageResponseSeconds), `${count(summary.responseSamples)} respostas humanas observadas`, 'messages', 'amber', 'response'));
+ const serviceMetrics = el('div', undefined, 'dash-kpis');
+ serviceMetrics.append(metric('Primeira resposta média', duration(summary.firstResponseSeconds), `${count(summary.firstResponseSamples ?? summary.receivedResponseLeads ?? summary.responseSamples)} leads com resposta humana`, 'clock', 'blue', 'response'));
+ serviceMetrics.append(metric('Resposta humana média', duration(summary.averageResponseSeconds), `${count(summary.responseSamples)} respostas humanas observadas`, 'messages', 'amber', 'response'));
  const handlingCaption=numeric(summary.handlingSamples)?`${count(summary.handlingSamples)} sessões registradas`:'Duração registrada, inclui pausas';
- row.append(metric('Tempo em atendimento', duration(summary.handleSeconds), handlingCaption, 'users', 'teal', 'handling'));
- content.append(row);
+ serviceMetrics.append(metric('Tempo em atendimento', duration(summary.handleSeconds), handlingCaption, 'users', 'teal', 'handling'));
+ service.append(serviceMetrics); content.append(row, service);
+ if (restoreServiceFocus) service.querySelector('summary').focus({preventScroll:true});
  if(numeric(summary.firstResponseMedianSeconds)||numeric(summary.firstResponseP90Seconds)){
   const insight=el('div',undefined,'dash-response-insight');insight.append(pictogram('clock'));
   if(numeric(summary.firstResponseMedianSeconds))insight.append(el('span','Mediana da primeira resposta: '),el('strong',duration(summary.firstResponseMedianSeconds)));
   if(numeric(summary.firstResponseP90Seconds))insight.append(el('span','90% das primeiras respostas em até '),el('strong',duration(summary.firstResponseP90Seconds)));
-  insight.append(el('small','Apenas respostas humanas identificadas.'));content.append(insight);
+  insight.append(el('small','Apenas respostas humanas identificadas.'));service.append(insight);
  }
  const charts = el('div', undefined, 'dash-top-charts'); charts.append(seriesCard());
  const distributions=el('div',undefined,'dash-distribution-grid'),acquisition = sourceCard(); acquisition.dataset.permission = 'tracking.view'; distributions.append(stageDistributionCard(),acquisition);
@@ -205,7 +255,7 @@ function stageDistributionCard() {
 }
 function sourceCard() {
  const model=sourceDistribution(data),card=el('article',undefined,'dash-card dash-acquisition-card dash-source-distribution-card');
- const attribution=filters.attribution==='last'?'último contato':'primeiro contato';
+ const attribution=appliedFilters.attribution==='last'?'último contato':'primeiro contato';
  card.append(cardHeader('De onde vêm as oportunidades',`Participação das origens dos leads recebidos no período · ${attribution}.`,'trend'),donut(model,'Distribuição percentual dos novos leads por origem de tráfego.','As UTMs registradas no contato ou webhook alimentarão esta visão.'));
  const unattributed=(data.sources||[]).filter(row=>!row.source||row.source==='Sem atribuição').reduce((sum,row)=>sum+(Number(row.leads)||0),0);
  const note=el('p',undefined,'dash-acquisition-note');note.append(pictogram('plug'),el('span',`Base: ${count(model.total)} leads recebidos no período. ${count(model.total-unattributed)} com origem registrada. UTMs identificam origem; não representam investimento de mídia.`));card.append(note);return card;
@@ -234,7 +284,16 @@ function attendantsCard() {
 function sourcesTable() {
  const card = tableCard('Origem, campanha e resultado', 'Atribuição registrada nos campos do lead, com UTMs preservadas.', 'dash-traffic-card');card.dataset.permission='tracking.view';
  const controls = el('div', undefined, 'dash-attribution-control'); const tabs = el('div', undefined, 'dash-small-tabs'); tabs.setAttribute('role','group'); tabs.setAttribute('aria-label','Modelo de atribuição');
- for (const [value,label] of [['first','Primeiro contato'],['last','Último contato']]) { const tab = button(label, () => { if (filters.attribution === value) return; filters.attribution = value; load(); }); tab.setAttribute('aria-pressed',String(filters.attribution === value)); tabs.append(tab); } controls.append(tabs, el('span', 'Gastos e ROAS: não disponíveis sem dados de investimento', 'dash-muted')); card.append(controls);
+ for (const [value,label] of [['first','Primeiro contato'],['last','Último contato']]) {
+  const tab = button(label, () => {
+   if (filters.attribution === value && dataReady) return;
+   filters.attribution = value;
+   load();
+  });
+  tab.setAttribute('aria-pressed',String(appliedFilters.attribution === value));
+  tabs.append(tab);
+ }
+ controls.append(tabs, el('span', 'Gastos e ROAS: não disponíveis sem dados de investimento', 'dash-muted')); card.append(controls);
  const rows = [...data.sources].sort((a,b) => sourceSort === 'won' ? (Number(b.won)||0)-(Number(a.won)||0) : (Number(b.leads)||0)-(Number(a.leads)||0));
  const sort = selectField('Ordenar por', 'dash-source-sort', [['leads','Mais leads'],['won','Mais ganhos']]); sort.querySelector('select').value = sourceSort; sort.querySelector('select').onchange = event => { sourceSort = event.target.value; replaceCard(card, sourcesTable()); }; controls.append(sort);
  card.append(table(['Origem', 'Mídia', 'Campanha', 'Leads', 'Ganhos', 'Conversão'], rows.map(row => [el('strong',row.source || 'Sem atribuição'), row.medium || '—', row.campaign || '—', count(row.leads), count(row.won), rate(row.conversionRate)]), 'Ainda não há leads com origem no período. Leads sem UTMs aparecerão como “Sem atribuição”.'));
@@ -267,17 +326,18 @@ function definitionsDialog(focusKey) {
  for(const [id,title,description] of ordered){const section=el('section');section.dataset.definition=id;section.append(el('h3',title),el('p',description));dialog.append(section);}dialog.showModal();
 }
 async function leadDialog(row) {
+ const selected = appliedFilters;
  const dialog=modal(row.name || row.address || 'Indicadores do lead','dash-lead-dialog');const body=el('div',undefined,'dash-lead-detail');body.append(el('p','Carregando os dados do relacionamento…','dash-muted'));dialog.append(body);dialog.showModal();
- try{const raw=await api('/leads/'+encodeURIComponent(row.id)+'/metrics?'+new URLSearchParams({...filters,timezone:zone}));if(!dialog.open)return;const value={...row,...raw,...raw.metrics};const lead=raw.lead||value;body.replaceChildren();const info=el('div',undefined,'dash-lead-detail-header');info.append(person(lead.name||row.name,lead.address||row.address),el('span',lead.assignedUserName||value.assignedUserName||'Sem responsável','dash-detail-owner'));body.append(info,el('p',dateLabel(filters.from,true)+' a '+dateLabel(filters.to,true)+' · Horário de Brasília','dash-muted'));
+ try{const raw=await api('/leads/'+encodeURIComponent(row.id)+'/metrics?'+new URLSearchParams({...selected,timezone:zone}));if(!dialog.open)return;const value={...row,...raw,...raw.metrics};const lead=raw.lead||value;body.replaceChildren();const info=el('div',undefined,'dash-lead-detail-header');info.append(person(lead.name||row.name,lead.address||row.address),el('span',lead.assignedUserName||value.assignedUserName||'Sem responsável','dash-detail-owner'));body.append(info,el('p',dateLabel(selected.from,true)+' a '+dateLabel(selected.to,true)+' · Horário de Brasília','dash-muted'));
   const stats=el('div',undefined,'dash-detail-stats');for(const [name,v] of [['Primeira resposta humana',duration(value.firstResponseSeconds)],['Resposta humana média',duration(value.averageResponseSeconds)],['Respostas observadas',count(value.samples??value.responseSamples)],['Tempo em atendimento',duration(value.handleSeconds ?? value.handlingSeconds)]]){const stat=el('div');stat.append(el('span',name),el('strong',v));stats.append(stat);}body.append(stats);
-  const attribution=value.attribution||lead.attribution;const source=filters.attribution==='first'?(attribution?.first||attribution?.firstTouch):(attribution?.last||attribution?.lastTouch);if(source){const area=el('div',undefined,'dash-lead-attribution');area.append(el('h3',filters.attribution==='first'?'Origem inicial registrada':'Origem mais recente'));const list=el('dl');for(const [key,label] of [['utm_source','Origem'],['utm_medium','Mídia'],['utm_campaign','Campanha'],['utm_content','Conteúdo'],['utm_term','Termo']])list.append(el('dt',label),el('dd',source[key]||source[key.replace('utm_','')]||'—'));area.append(list);body.append(area);}
+  const attribution=value.attribution||lead.attribution;const source=selected.attribution==='first'?(attribution?.first||attribution?.firstTouch):(attribution?.last||attribution?.lastTouch);if(source){const area=el('div',undefined,'dash-lead-attribution');area.append(el('h3',selected.attribution==='first'?'Origem inicial registrada':'Origem mais recente'));const list=el('dl');for(const [key,label] of [['utm_source','Origem'],['utm_medium','Mídia'],['utm_campaign','Campanha'],['utm_content','Conteúdo'],['utm_term','Termo']])list.append(el('dt',label),el('dd',source[key]||source[key.replace('utm_','')]||'—'));area.append(list);body.append(area);}
   body.append(el('p','Os tempos consideram apenas respostas humanas identificadas. Para entender o cálculo completo, consulte “Como calculamos”.','dash-panel-note'));
  }catch(error){if(dialog.open)body.replaceChildren(el('p',error.message,'dash-detail-error'));}
 }
 async function exportCsv() {
  if(!data||!appliedFilters||exportButton.disabled)return;
+ const selected={...appliedFilters};
  if(data.quality.coverage==='native_postgres_demo'){
-  const selected={...appliedFilters};
   csvBusy=true;exportButton.disabled=true;csvController?.abort();csvController=new AbortController();
   try{
    const response=await fetch('/api/dashboard/export?'+new URLSearchParams({...selected,timezone:zone}),
@@ -291,8 +351,8 @@ async function exportCsv() {
   finally{csvBusy=false;exportButton.disabled=!dataReady;}
   return;
  }
- const lines=[['Follow Leadz CRM · Dashboard'],['Período',filters.from,filters.to,'Fuso',zone],['Funil',getPipelineCatalog().find(item=>item.id===filters.pipelineId)?.name||filters.pipelineId],['WhatsApp',filters.channelId||'Todos','Atendente',filters.userId||'Todos'],[],['Indicador','Valor'],['Leads recebidos',data.summary.leadsReceived],['Ganhos no período',data.summary.won],['Perdidos no período',data.summary.lost],['Conversão da coorte (%)',data.summary.conversionRate],['Primeira resposta humana (segundos)',data.summary.firstResponseSeconds],['Resposta humana média (segundos)',data.summary.averageResponseSeconds],['Tempo em atendimento (segundos)',data.summary.handleSeconds],[],['Atendente','Conversas','Mensagens humanas','Primeira resposta (s)','Resposta média (s)','Tempo em atendimento (s)','Ganhos','Conversão (%)','Amostras'],...data.attendants.map(row=>[row.name,row.conversations,row.humanMessages,row.firstResponseSeconds,row.averageResponseSeconds,row.handleSeconds,row.won,row.conversionRate,row.samples??row.responseSamples]),[],['Origem','Mídia','Campanha','Leads','Ganhos','Conversão (%)'],...data.sources.map(row=>[row.source||'Sem atribuição',row.medium,row.campaign,row.leads,row.won,row.conversionRate]),[],['Lead','Nome','Responsável','Etapa','Criado em','Primeira resposta (s)','Resposta média (s)','Amostras'],...data.leads.map(row=>[row.id,row.name,row.assignedUserName,row.stageName||row.stage,row.createdAt,row.firstResponseSeconds,row.averageResponseSeconds,row.samples??row.responseSamples])];
- const csv='\uFEFF'+lines.map(row=>row.map(csvCell).join(';')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const link=el('a');link.href=url;link.download=`Follow-Leadz-Dashboard-${filters.from}-${filters.to}.csv`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ const lines=[['Follow Leadz CRM · Dashboard'],['Período',selected.from,selected.to,'Fuso',zone],['Funil',getPipelineCatalog().find(item=>item.id===selected.pipelineId)?.name||selected.pipelineId],['WhatsApp',selected.channelId||'Todos','Atendente',selected.userId||'Todos'],[],['Indicador','Valor'],['Leads recebidos',data.summary.leadsReceived],['Ganhos no período',data.summary.won],['Perdidos no período',data.summary.lost],['Conversão da coorte (%)',data.summary.conversionRate],['Primeira resposta humana (segundos)',data.summary.firstResponseSeconds],['Resposta humana média (segundos)',data.summary.averageResponseSeconds],['Tempo em atendimento (segundos)',data.summary.handleSeconds],[],['Atendente','Conversas','Mensagens humanas','Primeira resposta (s)','Resposta média (s)','Tempo em atendimento (s)','Ganhos','Conversão (%)','Amostras'],...data.attendants.map(row=>[row.name,row.conversations,row.humanMessages,row.firstResponseSeconds,row.averageResponseSeconds,row.handleSeconds,row.won,row.conversionRate,row.samples??row.responseSamples]),[],['Origem','Mídia','Campanha','Leads','Ganhos','Conversão (%)'],...data.sources.map(row=>[row.source||'Sem atribuição',row.medium,row.campaign,row.leads,row.won,row.conversionRate]),[],['Lead','Nome','Responsável','Etapa','Criado em','Primeira resposta (s)','Resposta média (s)','Amostras'],...data.leads.map(row=>[row.id,row.name,row.assignedUserName,row.stageName||row.stage,row.createdAt,row.firstResponseSeconds,row.averageResponseSeconds,row.samples??row.responseSamples])];
+ const csv='\uFEFF'+lines.map(row=>row.map(csvCell).join(';')).join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const link=el('a');link.href=url;link.download=`Follow-Leadz-Dashboard-${selected.from}-${selected.to}.csv`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function exportPdf() {
  if (!data || !appliedFilters || pdfBusy || pdfButton.disabled) return;
@@ -310,5 +370,25 @@ export async function openDashboard() {
  init();root.hidden=false;document.body.classList.remove('agent-studio-open');document.dispatchEvent(new CustomEvent('crm:workspace-open',{detail:{id:'dashboard-workspace',title:'Dashboard'}}));await load(true);clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(!root.hidden)load();},60000);
 }
 export function closeDashboard() { if(root)root.hidden=true;clearInterval(refreshTimer);controller?.abort();pdfController?.abort();csvController?.abort(); }
+function resetDashboardAudience() {
+ if (!root) return;
+ requestNumber++;
+ controller?.abort(); pdfController?.abort(); csvController?.abort();
+ appliedFilters = undefined; data = undefined; dataReady = false;
+ channels = []; team = [];
+ filters = {...filters, channelId:'', userId:'', pipelineId:''};
+ for (const id of ['dash-user','dash-channel','dash-pipeline']) $(id).replaceChildren();
+ exportButton.disabled = true; pdfButton.disabled = true;
+ content.replaceChildren(); updated.textContent = ''; qualityBox.hidden = true; showError();
+ $('dash-export').open = false;
+ for (const dialog of document.querySelectorAll('dialog.dash-dialog[open]')) dialog.close();
+}
+document.addEventListener('crm:audience-changing', resetDashboardAudience);
+document.addEventListener('crm:permissions-changed', () => {
+ resetDashboardAudience();
+ if (!root || root.hidden) return;
+ if (window.crmAccess?.can('dashboard.view')) void load(true);
+ else closeDashboard();
+});
 window.openDashboard=openDashboard;window.closeDashboard=closeDashboard;
 window.addEventListener('crm:pipelines-changed',()=>{if(root&&!root.hidden)void load(true);});

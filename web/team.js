@@ -36,14 +36,13 @@ function init(){
   if(root)return;
   root=el('section',undefined,'team-workspace');root.id='team-workspace';root.hidden=true;root.setAttribute('aria-labelledby','team-title');
   const header=el('header',undefined,'tc-header'),heading=el('div');
-  heading.append(el('p','PESSOAS CERTAS. ACESSOS NA MEDIDA.','tc-eyebrow'));
-  const title=el('h1','Seu time, conectado.');title.id='team-title';
-  heading.append(title,el('p','Uma equipe alinhada, com a autonomia e as permissões de cada pessoa.','tc-subtitle'));
+  const title=el('h1','Equipe e permissões');title.id='team-title';
+  heading.append(title);
   const actions=el('div',undefined,'tc-header-actions');
   mailButton=actionIcon('Envio de convites','send',openMailSettings,'tc-button tc-secondary');
   inviteButton=actionIcon('Convidar pessoa','users',()=>openMemberEditor(),'tc-button tc-primary');
   actions.append(mailButton,inviteButton);header.append(heading,actions);
-  stats=el('div',undefined,'tc-stats');
+  stats=el('p',undefined,'tc-context-summary');
   feedback=el('p',undefined,'tc-feedback');feedback.hidden=true;feedback.setAttribute('role','status');
   const panel=el('div',undefined,'tc-panel'),toolbar=el('div',undefined,'tc-toolbar');
   tabs=el('div',undefined,'tc-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Equipe e convites');
@@ -52,13 +51,17 @@ function init(){
   statusFilter=makeSelect([['all','Todos os status'],['active','Ativos'],['inactive','Sem acesso']],'Filtrar por status');statusFilter.addEventListener('change',renderList);filters.append(searchLabel,statusFilter);toolbar.append(tabs,filters);
   content=el('div',undefined,'tc-list-content');content.id='tc-list-content';content.setAttribute('role','tabpanel');
   panel.append(toolbar,content);
-  const note=el('aside',undefined,'tc-security-note');note.append(symbol('shield'),el('p','Os acessos pertencem a esta conta de trabalho. A pessoa convidada cria a própria senha; você define o que ela pode ver e fazer.'));
-  root.append(header,stats,feedback,panel,note);(document.querySelector('.workspace')||document.body).append(root);
+  const note=el('aside',undefined,'tc-security-note');note.append(symbol('shield'),el('p','Os acessos pertencem à conta de trabalho atual.'));
+  root.append(header,feedback,panel,stats,note);(document.querySelector('.workspace')||document.body).append(root);
 }
 function renderStats(){
-  stats.replaceChildren();
-  const middle=canUseInvitations()?['Convites pendentes',state.invitations.filter(invitation=>invitation.status==='pending').length,'Aguardando o primeiro acesso','send']:['Seus acessos liberados',(session?.permissions||[]).length,'Definidos pelo administrador','shield'];
-  for(const [name,value,detail,glyph]of [['Pessoas com acesso',state.members.filter(person=>person.active).length,'Conectadas à sua operação','users'],middle,['Funções disponíveis',state.roles.length,'Com permissões personalizáveis','shield']]){const card=el('article',undefined,'tc-stat');const copy=el('div');copy.append(el('span',name),el('strong',String(value)),el('small',detail));card.append(copy,symbol(glyph));stats.append(card);}
+  const active=state.members.filter(person=>person.active).length;
+  const pending=state.invitations.filter(item=>item.status==='pending').length;
+  const summary=[active===1?'1 pessoa com acesso':active+' pessoas com acesso'];
+  if(canUseInvitations())summary.push(pending===1?'1 convite pendente':pending+' convites pendentes');
+  else summary.push((session?.permissions||[]).length+' permissões no seu perfil');
+  summary.push(state.roles.length+' funções disponíveis');
+  stats.textContent=summary.join(' · ');
 }
 function render(){
   if(!root)return;
@@ -78,7 +81,7 @@ function renderList(){
 function empty(title,copy,action){const node=el('div',undefined,'tc-empty');node.append(symbol(tab==='people'?'users':'send'),el('h2',title),el('p',copy));if(action)node.append(action);content.append(node);}
 function renderPeople(){
   const filter=statusFilter.value,people=state.members.filter(person=>matches(person)&&(filter==='all'||(filter==='active'?person.active:!person.active)));
-  if(!people.length){empty('Nenhuma pessoa encontrada',search.value?'Experimente buscar outro nome ou e-mail.':'Confira os filtros da lista.',canUseInvitations()&&!search.value?actionIcon('Convidar pessoa','users',()=>openMemberEditor(),'tc-button tc-primary'):null);return;}
+  if(!people.length){empty('Nenhuma pessoa encontrada',search.value?'Experimente buscar outro nome ou e-mail.':'Confira os filtros da lista.',null);return;}
   const table=el('table',undefined,'tc-table'),thead=el('thead'),heading=el('tr');
   for(const text of ['Pessoa','Função e permissões','Status','']){const th=el('th',text);th.scope='col';if(!text)th.append(el('span','Ações','tc-sr-only'));heading.append(th);}thead.append(heading);const tbody=el('tbody');
   for(const person of people){const row=el('tr');const identity=el('td'),personBox=el('div',undefined,'tc-person'),details=el('div');const name=el('div',undefined,'tc-person-name');name.append(el('strong',person.name||person.email));if(person.id===session?.id)name.append(badge('Você'));if(person.protectedOwner)name.append(badge('Responsável','blue'));details.append(name,el('span',person.email));personBox.append(avatar(person.name||person.email),details);identity.append(personBox);
@@ -89,7 +92,7 @@ function renderPeople(){
 }
 function renderInvitations(){
   const filter=statusFilter.value,list=state.invitations.filter(person=>matches(person)&&(filter==='all'||(filter==='failed'?person.deliveryStatus==='failed':person.status===filter)));
-  if(!list.length){empty('O próximo talento começa por um convite',search.value||filter!=='all'?'Nenhum convite corresponde a esta busca.':'Defina a função e os acessos. A pessoa recebe um link para criar a senha e entrar.',state.canManage&&!search.value&&filter==='all'?actionIcon('Criar primeiro convite','send',()=>openMemberEditor(),'tc-button tc-primary'):null);return;}
+  if(!list.length){empty('Nenhum convite neste recorte',search.value||filter!=='all'?'Altere a busca ou os filtros.':'Use Convidar pessoa para definir os acessos e enviar um convite.',null);return;}
   const listNode=el('div',undefined,'tc-invitations');
   const statuses={pending:['Pendente','amber'],accepted:['Aceito','green'],revoked:['Revogado','neutral'],expired:['Expirado','neutral']};
   for(const invitation of [...list].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))){

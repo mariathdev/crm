@@ -23,8 +23,8 @@ FIXTURE = json.loads((ROOT / 'tests/fixtures/screens-api.json').read_text(encodi
 # Respostas que a prévia PostgreSQL recusa por ser um ensaio de escrita; aqui entram vazias e válidas.
 FIXTURE.setdefault('/api/flows', [])
 FIXTURE.setdefault('/api/leads/3/scheduled', [])
-FIXTURE.setdefault('/api/ai/agents', {'agents': []})
-FIXTURE.setdefault('/api/ai/providers', {'providers': []})
+FIXTURE.setdefault('/api/ai/agents', [])
+FIXTURE.setdefault('/api/ai/providers', [])
 FIXTURE.setdefault('/api/ai/actions', {'actions': []})
 FIXTURE.setdefault('/api/integration-oauth', {'apps': [], 'connections': [], 'providers': []})
 # (item do menu, área principal, título visível)
@@ -48,7 +48,7 @@ DIALOGS = [
     ('open-campaigns', '#campaign-dialog', 'Campanhas'),
     ('nav-accounts', '#account-center', 'Contas de trabalho'),
     ('nav-resources', '#quick-dialog', 'Mensagens salvas'),
-    ('open-help', '#help-dialog', 'Pronto para sua próxima conexão'),
+    ('open-help', '#help-dialog', 'Primeiros passos'),
 ]
 # Escritas aceitas pela simulação: (método, caminho) -> corpo da resposta. Cada chamada fica em `writes` para conferência.
 WRITES = {
@@ -75,6 +75,37 @@ def check(condition, message):
     if not condition:
         failures.append(message)
         print('FALHA:', message, flush=True)
+
+
+def visible_in_window(page, selector):
+    """Confere a caixa inteira, inclusive se um painel ancestral recorta seu conteúdo."""
+    return page.locator(selector).first.evaluate("""element => {
+        const rect = element.getBoundingClientRect();
+        if (!rect.width || !rect.height || rect.top < -1 || rect.left < -1 ||
+            rect.bottom > innerHeight + 1 || rect.right > innerWidth + 1) return false;
+        for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+            const style = getComputedStyle(parent), box = parent.getBoundingClientRect();
+            if (['auto','scroll','hidden','clip'].includes(style.overflowY) &&
+                (rect.top < box.top - 1 || rect.bottom > box.bottom + 1)) return false;
+        }
+        return true;
+    }""")
+
+
+def check_double_zoom_layout(page, target, viewport, where):
+    """Simula o viewport CSS resultante de ampliar a janela de 1440 × 900 a 200%."""
+    page.set_viewport_size({'width': 720, 'height': 450})
+    try:
+        check(page.evaluate('innerWidth === 720 && innerHeight === 450 && document.documentElement.scrollWidth <= innerWidth'),
+              f'{where}: refluxo a 200% em 720 × 450 CSS px')
+        check(target.is_visible() and target.bounding_box()['width'] <= 720,
+              f'{where}: área identificada por nome acessível cabe na largura ampliada')
+        if args.screenshots:
+            args.screenshots.mkdir(parents=True, exist_ok=True)
+            slug = re.sub(r'[^\w-]+', '-', where.lower()).strip('-')
+            page.screenshot(path=str(args.screenshots / f'refluxo-720x450-{slug}.png'))
+    finally:
+        page.set_viewport_size(viewport)
 
 
 server = subprocess.Popen(['node', str(ROOT / 'tests/smoke/screens-web.mjs')], cwd=ROOT, stdout=subprocess.PIPE, text=True)
@@ -132,12 +163,12 @@ try:
             boot_modules[label] = sorted(loaded)
             boot_api[label] = sorted(set(api_calls))
             # Sem salto de layout: a barra do funil vem no HTML, então o resumo fica no mesmo lugar antes e depois do JS
-            top_with_js = page.evaluate("document.querySelector('#overview').getBoundingClientRect().top")
+            top_with_js = page.locator('#queue-options > summary').bounding_box()['y']
             plain = context.new_page()
             plain.route('**/*.js', lambda r: r.abort())
             plain.route('**/api/**', lambda r: r.fulfill(status=401, content_type='application/json', body='{}'))
             plain.goto(base + '/', wait_until='load')
-            top_without_js = plain.evaluate("document.querySelector('#overview').getBoundingClientRect().top")
+            top_without_js = plain.locator('#queue-options > summary').bounding_box()['y']
             check(plain.locator('#pipeline-context').count() == 1, f'{label}: a barra do funil existe no HTML sem JS')
             check(abs(top_with_js - top_without_js) <= 1, f'{label}: o resumo não muda de lugar quando o JS chega ({top_without_js} -> {top_with_js})')
             plain.close()
@@ -146,7 +177,10 @@ try:
                     page.click('#nav-toggle')
                     check(page.get_attribute('#nav-toggle', 'aria-expanded') == 'true', f'{label} {item}: o menu abre')
                 loaded_before = set(loaded)
-                page.click('#' + item)
+                if label == 'celular':
+                    page.locator('#' + item).press('Enter')
+                else:
+                    page.click('#' + item)
                 page.wait_for_timeout(700)
                 where = f'{label} {item}'
                 check(page.is_visible(area), f'{where}: área principal {area} visível')
@@ -155,6 +189,75 @@ try:
                 check(page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 0, f'{where}: sem rolagem horizontal')
                 if label == 'celular':
                     check(page.get_attribute('#nav-toggle', 'aria-expanded') == 'false', f'{where}: o menu fecha ao escolher o item')
+                    check(page.locator(title).evaluate('node => node === document.activeElement'),
+                          f'{where}: o foco do teclado chega ao título do destino')
+                if item == 'nav-email':
+                    check(page.locator('.em-stat').count() == 2 and not page.is_visible('.em-thread-list')
+                          and page.is_visible('.em-reader > .em-empty'),
+                          f'{where}: indicadores e estado vazio sem duplicação')
+                    if label == 'celular':
+                        account = page.locator('#email-account-filter').bounding_box()
+                        direction = page.locator('#email-direction-filter').bounding_box()
+                        check(abs(account['y'] - direction['y']) <= 1, f'{where}: seletores na mesma linha')
+                if item == 'nav-integrations':
+                    guide = page.locator('.ic-guide > summary')
+                    check(not page.is_visible('.ic-journey'), f'{where}: guia começa recolhido')
+                    guide.press('Enter')
+                    check(page.is_visible('.ic-journey') and page.locator('.ic-journey article').count() == 3,
+                          f'{where}: três passos acessíveis por teclado')
+                    guide.press('Space')
+                    check(not page.is_visible('.ic-journey'), f'{where}: teclado recolhe o guia')
+                if item == 'nav-ai':
+                    check(page.is_visible('.agent-empty-studio') and not page.is_visible('.agents-rail'),
+                          f'{where}: o estado inicial ocupa a largura do painel')
+                    check(not page.is_visible('#agents-feedback'), f'{where}: a lista vazia não gera erro')
+                if item == 'nav-tasks':
+                    check(page.is_visible('#task-result-count') and not page.locator('#task-date-filters').evaluate('(node)=>node.open'),
+                          f'{where}: quantidade junto da lista e prazo disponível sob demanda')
+                if item == 'nav-dashboard':
+                    kpi = page.locator('.dash-kpi').first
+                    check(kpi.bounding_box()['y'] <= 360, f'{where}: primeiro KPI na primeira janela')
+                if item in ('nav-inbox','nav-board','nav-dashboard'):
+                    selector = {'nav-inbox':'#chat-list .card','nav-board':'#board .card','nav-dashboard':'.dash-kpi'}[item]
+                    if item != 'nav-dashboard':
+                        page.select_option('#channel-filter','demo')
+                    page.locator(selector).first.wait_for()
+                    sizes = [viewport, {'width':320,'height':640}] if label == 'celular' else [viewport]
+                    for size in sizes:
+                        page.set_viewport_size(size)
+                        page.evaluate('window.scrollTo(0,0)')
+                        first_y = page.locator(selector).first.bounding_box()['y']
+                        limit = 360 if item == 'nav-dashboard' else 380 if label == 'celular' else 320
+                        check(first_y <= limit and visible_in_window(page,selector),
+                              f'{item} {size["width"]}: primeiro registro inteiro, y={first_y:.0f}, meta {limit}')
+                    page.set_viewport_size(viewport)
+                    if item != 'nav-dashboard':
+                        page.select_option('#channel-filter','whatsapp')
+                if label == 'celular':
+                    if item == 'nav-dashboard':
+                        page.locator('#dash-advanced > summary').press('Enter')
+                        first = page.locator('#dash-pipeline').bounding_box()
+                        second = page.locator('#dash-channel').bounding_box()
+                        check(abs(first['y'] - second['y']) <= 1, f'{where}: filtros lado a lado')
+                        page.locator('#dash-advanced > summary').press('Enter')
+                    if item == 'nav-tasks':
+                        status = page.get_by_role('combobox', name='Status das tarefas').bounding_box()
+                        search = page.get_by_role('searchbox', name='Buscar tarefas').bounding_box()
+                        check(status['width'] >= search['width'] - 1, f'{where}: status ocupa a largura do filtro')
+                    if item == 'nav-team':
+                        select = page.locator('.tc-filters select').bounding_box()
+                        search = page.locator('.tc-search input').bounding_box()
+                        check(abs(select['width'] - search['width']) <= 1, f'{where}: busca e status usam a largura disponível')
+                    page.set_viewport_size({'width': 320, 'height': 640})
+                    check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),
+                          f'{where}: sem rolagem horizontal a 320 px')
+                    page.set_viewport_size(viewport)
+                else:
+                    page.set_viewport_size({'width': 1024, 'height': 768})
+                    check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),
+                          f'{where}: sem rolagem horizontal a 1024 px')
+                    heading = page.get_by_role('heading', name=page.inner_text(title).strip(), exact=True).first
+                    check_double_zoom_layout(page, heading, viewport, where)
                 modules_by_screen.setdefault(item, {})[label] = sorted(loaded - loaded_before)
                 if item in LAZY:
                     check(LAZY[item] not in boot_modules[label], f'{where}: {LAZY[item]} não carrega no início')
@@ -176,14 +279,53 @@ try:
                 check(heading in page.inner_text(dialog), f'{where}: diálogo mostra "{heading}"')
                 check(page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth') <= 0, f'{where}: sem rolagem horizontal')
                 check(page.evaluate('(d)=>{const r=document.querySelector(d).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth}', dialog), f'{where}: diálogo cabe na largura da tela')
+                box = page.locator(dialog).bounding_box()
+                check(abs(box['x'] + box['width'] / 2 - viewport['width'] / 2) <= 2,
+                      f'{where}: diálogo centralizado na horizontal')
+                if label == 'celular':
+                    page.set_viewport_size({'width': 320, 'height': 640})
+                    check(page.evaluate("""(selector) => {
+                        const dialog = document.querySelector(selector);
+                        const box = dialog.getBoundingClientRect();
+                        return box.left >= 0 && box.right <= innerWidth
+                            && dialog.scrollWidth <= dialog.clientWidth + 1;
+                    }""", dialog), f'{where}: conteúdo do diálogo cabe a 320 px')
+                    if opener == 'nav-accounts':
+                        check(page.evaluate("""() => {
+                            const tabs = document.querySelector('.ac-tabs');
+                            return tabs.scrollWidth <= tabs.clientWidth + 1;
+                        }"""), f'{where}: todas as abas cabem sem rolagem lateral')
+                    if opener == 'open-campaigns':
+                        check(page.evaluate("""() => {
+                            const filters = document.querySelector('.campaign-filters');
+                            return [...filters.querySelectorAll(':is(input, select)')]
+                                .filter(control => control.getClientRects().length)
+                                .every(control => control.getBoundingClientRect().width > 90);
+                        }"""), f'{where}: busca e filtros legíveis a 320 px')
+                    page.set_viewport_size(viewport)
+                else:
+                    named_dialog = page.get_by_role('dialog', name=re.compile(re.escape(heading), re.IGNORECASE))
+                    check_double_zoom_layout(page, named_dialog, viewport, where)
+                if args.screenshots:
+                    page.screenshot(path=str(args.screenshots / f'{label}-{opener}.png'))
                 page.keyboard.press('Escape')
                 page.wait_for_timeout(300)
                 check(not page.is_visible(dialog + '[open]'), f'{where}: Esc fecha o diálogo')
+                if label == 'celular':
+                    check(page.locator('#nav-toggle').evaluate('node => node === document.activeElement'),
+                          f'{where}: fechar o diálogo retorna ao botão visível da gaveta')
             page.click('#nav-toggle') if label == 'celular' else None
             page.click('#open-automation')
             page.wait_for_timeout(900)
             check(page.is_visible('#workflows-workspace'), f'{label} open-automation: estúdio de automações visível')
             check(page.get_attribute('#open-automation', 'aria-current') == 'page', f'{label} open-automation: item atual')
+            check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),
+                  f'{label} open-automation: sem rolagem horizontal')
+            if label == 'desktop':
+                title = page.locator('#workflows-workspace h1').inner_text()
+                check_double_zoom_layout(page, page.get_by_role('heading', name=title, exact=True), viewport, 'Automações')
+            if args.screenshots:
+                page.screenshot(path=str(args.screenshots / f'{label}-open-automation.png'))
             if label == 'celular':
                 page.click('#nav-toggle')
             page.click('#nav-inbox')
@@ -193,8 +335,12 @@ try:
             page.click('#nav-toggle') if label == 'celular' else None
             page.click('#nav-board')
             page.wait_for_timeout(500)
+            page.click('#queue-options > summary')
             page.click('#edit-pipeline')
             check(page.is_visible('#pipeline-editor[open]'), f'{label} etapas: o editor abre')
+            if label == 'desktop':
+                check_double_zoom_layout(page, page.get_by_role('dialog', name='Editar etapas do funil'),
+                                         viewport, 'Editor de etapas')
             before = page.locator('#stage-rows > *').count()
             check(before >= 2, f'{label} etapas: lista as etapas do funil ({before})')
             page.click('#add-stage')
@@ -216,12 +362,60 @@ try:
             page.locator('.card').first.click()
             page.wait_for_timeout(1000)
             check(page.is_visible('#conversation'), f'{label} conversa: a conversa abre')
+            check(visible_in_window(page,'#reply') and visible_in_window(page,'#send'),
+                  f'{label} conversa: resposta e envio cabem por inteiro ao abrir')
             check(page.inner_text('#lead-name').strip() != '', f'{label} conversa: nome do contato visível')
+            if label == 'celular':
+                check(page.evaluate('document.activeElement.id') == 'lead-name',
+                      f'{label} conversa: o foco acompanha a abertura')
+            check(page.evaluate("""() => Boolean(document.querySelector('#reply')
+                .compareDocumentPosition(document.querySelector('#lead-operations-panel'))
+                & Node.DOCUMENT_POSITION_FOLLOWING)"""),
+                  f'{label} conversa: atividades ficam depois da resposta')
+            page.focus('#reply')
+            page.keyboard.press('Tab')
+            check(page.evaluate("document.activeElement.matches('#composer-options > summary')"),
+                  f'{label} conversa: o teclado alcança as ferramentas da resposta')
+            if label == 'celular':
+                page.set_viewport_size({'width': 320, 'height': 640})
+                check(page.evaluate("""() => {
+                    const reply = document.querySelector('#reply').getBoundingClientRect();
+                    const submit = document.querySelector('#send').getBoundingClientRect();
+                    return document.documentElement.scrollWidth <= innerWidth
+                        && submit.top >= reply.bottom && submit.right <= innerWidth && submit.height >= 44;
+                }"""), f'{label} conversa: envio visível e sem sobreposição a 320 px')
+                check(visible_in_window(page,'#reply') and visible_in_window(page,'#send'),
+                      f'{label} conversa: campo e envio inteiros em 320 × 640')
+                page.set_viewport_size(viewport)
+                # Reduz só a altura disponível. O teclado físico do Edge conduz foco e digitação.
+                conversation = page.get_by_role('region', name=page.inner_text('#lead-name'), exact=True)
+                reply = conversation.get_by_role('textbox', name='Resposta', exact=True)
+                send = conversation.get_by_role('button', name='Enviar simulação', exact=True)
+                before_keyboard = len(writes)
+                reply.focus()
+                page.set_viewport_size({'width': 390, 'height': 450})
+                check(reply.evaluate('node => node === document.activeElement'), 'Teclado móvel: foco mantido ao reduzir a área disponível')
+                draft = 'Rascunho com teclado aberto'
+                page.keyboard.type(draft)
+                check(reply.input_value() == draft, 'Teclado móvel: campo Resposta aceita a digitação')
+                page.keyboard.press('Tab')
+                page.keyboard.press('Tab')
+                check(send.evaluate('node => node === document.activeElement') and visible_in_window(page, '#send'),
+                      'Teclado móvel: Tab alcança o botão Enviar visível em 390 × 450')
+                if args.screenshots:
+                    page.screenshot(path=str(args.screenshots / 'celular-chat-teclado-390x450.png'))
+                page.set_viewport_size(viewport)
+                check(reply.input_value() == draft and len(writes) == before_keyboard,
+                      'Teclado móvel: restaurar a altura mantém o rascunho e não envia nenhuma requisição de escrita')
+                reply.fill('')
+            if args.screenshots:
+                page.screenshot(path=str(args.screenshots / f'{label}-chat-aberto.png'), full_page=True)
             page.fill('#reply', 'Mensagem de teste')
             page.wait_for_timeout(200)
             check(not page.is_disabled('#send'), f'{label} conversa: envio habilitado com texto')
             page.fill('#reply', '')
             # Anexo: escolher um arquivo mostra o rascunho e permite remover
+            page.locator('#composer-options > summary').press('Enter')
             page.select_option('#attachment-mode', 'document')
             page.set_input_files('#chat-file', files=[{'name': 'proposta.txt', 'mimeType': 'text/plain', 'buffer': b'Proposta sintetica'}])
             page.wait_for_timeout(300)
@@ -246,6 +440,7 @@ try:
             page.fill('#reply', '')
             page.evaluate("document.querySelector('#quick-menu').click()")
             page.wait_for_selector('#quick-list .saved-row')
+            page.locator('#quick-create > summary').press('Enter')
             page.fill('#quick-name', 'Boas-vindas de teste')
             page.fill('#quick-text', 'Olá, tudo bem?')
             page.click('#quick-form [type=submit]')
@@ -319,6 +514,10 @@ try:
             check(len(patch) == 1 and '"opposition":true' in patch[0]['body'].replace(' ', ''), f'{label} oposição: confirma a oposição ({patch})')
             check(page.is_visible('#lead-opposition-status'), f'{label} oposição: o estado de bloqueio aparece')
             check(page.is_disabled('#send'), f'{label} oposição: o envio fica bloqueado')
+            page.locator('#close-chat').press('Enter')
+            check(not page.is_visible('#conversation'), f'{label} conversa: fechar retorna à lista')
+            check(page.evaluate("document.activeElement.matches('#chat-list button[data-lead-id]')"),
+                  f'{label} conversa: o foco retorna ao cartão')
             check(not problems, f'{label}: sem erros de console ({problems[:3]})')
             check(not unmocked, f'{label}: só rotas simuladas e locais ({sorted(set(unmocked))[:5]})')
             if label == 'celular':

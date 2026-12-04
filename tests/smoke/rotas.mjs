@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
+import assert from 'node:assert/strict';
+import { setTimeout as esperar } from 'node:timers/promises';
 
 const raiz = fileURLToPath(new URL('../../', import.meta.url));
 const retrato = fileURLToPath(new URL('../fixtures/rotas-retrato.json', import.meta.url));
@@ -72,7 +74,15 @@ async function chamar(base, cookie, metodo, caminho, corpo) {
     const r = await fetch(base + caminho, { method: metodo, headers: cabecalhos, redirect: 'manual',
       body: corpo === undefined ? undefined : JSON.stringify(corpo), signal: AbortSignal.timeout(caminho === '/api/events' ? 1500 : 8000) });
     const tipo = (r.headers.get('content-type') || '').split(';')[0];
-    if (tipo === 'text/event-stream') { const inicio = await r.body.getReader().read(); return { status: r.status, tipo, inicio: new TextDecoder().decode(inicio.value).trim() }; }
+    if (tipo === 'text/event-stream') {
+      const leitor = r.body.getReader();
+      try {
+        const inicio = await leitor.read();
+        return { status: r.status, tipo, inicio: new TextDecoder().decode(inicio.value).trim() };
+      } finally {
+        await leitor.cancel();
+      }
+    }
     const texto = await r.text();
     let corpoForma = null;
     if (tipo === 'application/json') { try { corpoForma = forma(JSON.parse(texto)); } catch { corpoForma = 'json-invalido'; } }
@@ -81,6 +91,62 @@ async function chamar(base, cookie, metodo, caminho, corpo) {
     if (r.status >= 400 && tipo === 'application/json') { try { const j = JSON.parse(texto); msg = j.error ?? j.message; } catch { /* sem mensagem */ } }
     return { status: r.status, tipo, corpo: corpoForma, cabecalhos: seguranca, ...(msg ? { msg } : {}) };
   } catch (e) { return { erro: e.name }; }
+}
+
+async function verificarLimiteSse(base) {
+  const login = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: dono, password: senha }),
+    signal: AbortSignal.timeout(8000),
+  });
+  assert.equal(login.status, 200, 'Login da sessão dedicada ao SSE');
+  const cookie = login.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+  assert.ok(cookie, 'Cookie da sessão dedicada ao SSE');
+  await login.arrayBuffer();
+
+  const conexoes = new Set();
+  async function abrir() {
+    const controle = new AbortController();
+    const prazo = setTimeout(() => controle.abort(), 8000);
+    conexoes.add(controle);
+    try {
+      const resposta = await fetch(base + '/api/events', {
+        headers: { Cookie: cookie }, signal: controle.signal,
+      });
+      if (resposta.status === 200) {
+        assert.match(resposta.headers.get('content-type'), /^text\/event-stream/);
+      } else {
+        await resposta.arrayBuffer();
+        conexoes.delete(controle);
+      }
+      return { status: resposta.status, controle };
+    } finally {
+      clearTimeout(prazo);
+    }
+  }
+
+  try {
+    const abertas = [];
+    for (let i = 0; i < 8; i++) {
+      const conexao = await abrir();
+      assert.equal(conexao.status, 200, `Conexão SSE ${i + 1}`);
+      abertas.push(conexao);
+    }
+    assert.equal((await abrir()).status, 429, 'A nona conexão SSE deve ser recusada');
+    abertas[0].controle.abort();
+    conexoes.delete(abertas[0].controle);
+
+    const limite = performance.now() + 5000;
+    do {
+      const { status } = await abrir();
+      if (status === 200) return;
+      assert.equal(status, 429, 'Aguardando o servidor liberar a vaga SSE');
+      await esperar(25);
+    } while (performance.now() < limite);
+    assert.fail('Encerrar uma conexão SSE deve liberar uma vaga');
+  } finally {
+    for (const controle of conexoes) controle.abort();
+  }
 }
 
 const pasta = mkdtempSync(join(tmpdir(), 'crm-rotas-'));
@@ -222,12 +288,8 @@ try {
   await registrar('dono GET events', cookie, 'GET', '/api/events');
   await registrar('anon GET events', null, 'GET', '/api/events');
   await registrar('leitor GET events', cookieLeitor, 'GET', '/api/events');
-  const abertos = [];
-  for (let i = 0; i < 10; i++) {
-    const r = await fetch(base + '/api/events', { headers: { Cookie: cookie }, signal: AbortSignal.timeout(6000) });
-    abertos.push(r.status); if (r.status === 200) await r.body.getReader().read().catch(() => {});
-  }
-  resultado['dono GET events 10 abas'] = { statuses: abertos };
+  await verificarLimiteSse(base);
+  console.log('ok: SSE aceita oito conexões, recusa a nona e libera a vaga ao fechar');
   for (const [quem, c] of [['dono', cookie], ['leitor', cookieLeitor]]) {
     await registrar(quem + ' GET board', c, 'GET', '/api/board');
     await registrar(quem + ' GET board funil', c, 'GET', '/api/board?pipelineId=default');

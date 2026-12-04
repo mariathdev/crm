@@ -1,8 +1,10 @@
 import { permittedRead, api, channelLabels, byId, report } from './app-support.js';
 import { state } from './app-state.js';
+import { boardChannel, renderBoard } from './app-board.js';
 import { channel } from './app-dom.js';
 // Funções que continuam em app.js; importadas por ciclo, só usadas depois da carga dos módulos.
-import { refreshReplyChannels, renderNativeLabels, updateSend } from './app-chat.js';
+import { refreshReplyChannels, renderNativeLabels } from './app-chat.js';
+import { updateSend } from './app-composer.js';
 
 // Canal de WhatsApp: estado da conexão, pareamento por QR e consulta periódica.
 export async function refreshChannel() {
@@ -11,6 +13,7 @@ export async function refreshChannel() {
   const pairing=channel.open&&!state.channelArchiveOnly&&window.crmAccess?.can('channels.manage');
   const result = await api(pairing ? '/channel?pairing=1' : '/channel');
   if (request !== state.channelRequest) return;
+  const changed = state.channelArchiveOnly !== (result.archiveOnly===true) || state.channelState !== result.state;
   state.channelArchiveOnly = result.archiveOnly === true;
   const [short, description] = state.channelArchiveOnly
     ? result.validation ? ['Validação', 'Canal de texto disponível para a validação do Inbox.']
@@ -34,11 +37,13 @@ export async function refreshChannel() {
     : (result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} números conectados. Os leads de todos os números ficam neste mesmo painel.`
     : result.state === 'online' ? syncText : short + '. As conversas já sincronizadas continuam disponíveis.';
   if (historyStatus.textContent !== text) historyStatus.textContent = text;
-  historyStatus.hidden = byId('channel-filter').value === 'demo';
+  historyStatus.hidden = boardChannel() === 'demo';
   byId('channel-pill').textContent = !state.channelArchiveOnly&&(result.totalChannels||1)>1 ? `${result.onlineCount||0} de ${result.totalChannels} conectados` : short;
   byId('channel-dot').dataset.state = result.onlineCount>0 ? 'online' : result.state;
-  byId('channel-cta').textContent = state.channelArchiveOnly ? 'Ver status do WhatsApp'
+  byId('channel-cta').textContent = state.channelArchiveOnly || !window.crmAccess?.can('channels.manage') ? 'Ver status do WhatsApp'
     : (result.totalChannels||1)>1 ? 'Gerenciar números' : result.state === 'online' ? 'Ver conexão do WhatsApp' : 'Conectar WhatsApp';
+  byId('empty-connect').textContent=byId('channel-cta').textContent;
+  if (changed) renderBoard();
   if (!channel.open) return;
   channel.querySelector('.pairing-steps').hidden=state.channelArchiveOnly;
   channel.querySelector('.channel-intro').textContent=state.channelArchiveOnly

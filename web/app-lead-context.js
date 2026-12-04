@@ -6,7 +6,8 @@ import { conversation, oppositionDialog, sendCommands } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
 import { cancelContactExport } from './app-view.js';
 import { sendCommand } from './app-send.js';
-import { refreshLead, updateSend } from './app-chat.js';
+import { refreshLead } from './app-chat.js';
+import { updateSend } from './app-composer.js';
 import { refreshBoard } from './app-board.js';
 
 // Contexto do lead: métricas, contato, oposição e equipe.

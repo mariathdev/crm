@@ -15,3 +15,32 @@
 .em-create-lead-dialog{width:min(610px,calc(100vw - 28px))}.em-create-lead-guide{margin:0;padding:12px 14px;border:1px solid #dfebfc;background:#f5f9ff;border-radius:9px;color:#7995b8;font-size:12px;line-height:1.85}.em-create-lead-suggestion{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px;border:1px solid #e5edf9;border-radius:9px;background:#fafcff}.em-create-lead-suggestion p{margin:0;color:#8fa1ba;font-size:12px;line-height:1.8}.em-create-lead-suggestion .em-button{font-size:12px;min-height:32px}.em-create-lead-dialog .em-dialog-footer>.em-primary{min-width:205px}@media(max-width:720px){.em-create-lead-suggestion{align-items:flex-start;flex-direction:column}.em-create-lead-suggestion .em-button{width:100%}.em-create-lead-dialog .em-dialog-footer>.em-primary{min-width:0;flex-basis:100%}}
 
 .em-message-subject{margin:8px 0 0;font-size:.85rem;font-weight:600;color:var(--fl-text-strong,#0c1738);overflow-wrap:anywhere}
+
+.em-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.em-content:has(.em-list-empty) {
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+.em-content:has(.em-list-empty) > .em-thread-list { display: none; }
+.em-content:has(.em-list-empty) > .em-reader > .em-empty { min-height: 235px; }
+@media (max-width: 720px) {
+  .em-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .em-filters input { grid-column: 1 / -1; min-width: 0; }
+  .em-filters :is(input, select) { min-height: 44px; }
+}
+
+.email-workspace > .em-stats { display:flex; flex-wrap:wrap; gap:6px 18px; margin:8px 0 0; }
+.email-workspace > .em-stats .em-stat { display:inline; margin:0; padding:0; border:0; border-radius:0; box-shadow:none; background:none; font-size:.8125rem; color:var(--fl-text-secondary); }
+.email-workspace .em-stat strong { font-size:inherit; }
+.email-workspace .em-header-actions { flex-wrap:wrap; }
+.em-thread-list:focus-within { scroll-margin-block:16px; }
+@media(max-width:720px){
+  .em-panel:has(.em-content[data-thread-open=true]) > :is(.em-toolbar,.em-lead-filter,.em-more),
+  .em-content[data-thread-open=true] > .em-thread-list,
+  .em-content[data-thread-open=false][data-empty=false] > .em-reader { display:none; }
+  .em-content[data-empty=true] > .em-thread-list { display:none; }
+  .email-workspace .em-content,.email-workspace .em-thread-list { max-height:none; min-height:0; }
+  .email-workspace .em-thread { min-height:54px; }
+  .email-workspace .em-reader-heading { gap:8px; }
+  .email-workspace .em-reader-actions .em-button { min-height:44px; }
+}

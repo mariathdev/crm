@@ -135,7 +135,7 @@ def check_contact_permissions(browser,owner,password,second_workspace):
  opener=page.locator('#open-contact-tools')
  expect(opener).to_be_visible();opener.focus();opener.press('Enter')
  expect(central.locator('[name=nome]')).to_be_focused()
- expect(central.locator('[data-action=import]')).to_be_visible()
+ expect(central.locator('#contact-task option[value=import]')).to_have_count(1)
  expect(central.locator('[name=mensagem]')).to_be_hidden()
  expect(central.locator('[data-action=json]')).to_be_hidden()
  page.set_viewport_size({'width':320,'height':760})
@@ -157,6 +157,7 @@ def check_contact_permissions(browser,owner,password,second_workspace):
  page.set_viewport_size({'width':1512,'height':982})
  opener.click()
  imported_rows=[{'nome':'Contato importado '+index,'email':'importado-'+index+'@example.test'} for index in ['a','b']]
+ central.locator('#contact-task').select_option('import')
  central.locator('input[type=file]').set_input_files({'name':'contatos.json','mimeType':'application/json','buffer':json.dumps(imported_rows).encode(ENCODING)})
  central.locator('[data-action=import]').click();expect(central.get_by_role('status')).to_contain_text('2 criados')
  persisted=[row for row in api(owner,'/board')['leads'] if row['name'].startswith('Contato importado ')]
@@ -247,6 +248,23 @@ def check_contact_permissions(browser,owner,password,second_workspace):
  editor.evaluate(f'window.crmOpenLead({demo["id"]})')
  expect(editor.locator('#lead-name')).to_have_text('Conversa da empresa B')
  expect(editor.locator('#draft')).to_be_visible()
+ editor.locator('#composer-options > summary').click()
+ editor.locator('#attachment-mode').select_option('document')
+ with editor.expect_file_chooser() as chooser:
+  editor.locator('#attach-file').click()
+ chooser.value.set_files([
+  {'name':'rascunho-a.txt','mimeType':'text/plain','buffer':b'QA A'},
+  {'name':'rascunho-b.txt','mimeType':'text/plain','buffer':b'QA B'},
+ ])
+ expect(editor.locator('#attachment-preview li')).to_have_count(2)
+ expect(editor.locator('#send')).to_be_enabled()
+ expect(editor.locator('#open-schedules')).to_be_disabled()
+ editor.get_by_role('button',name='Remover rascunho-a.txt').click()
+ expect(editor.locator('#attachment-preview li')).to_have_count(1)
+ expect(editor.locator('#open-schedules')).to_be_enabled()
+ editor.get_by_role('button',name='Remover rascunho-b.txt').click()
+ expect(editor.locator('#attachment-preview li')).to_have_count(0)
+ check('Attachment drafts update send and scheduling controls as files are added and removed')
  editor.locator('#reply').fill(draft)
  editor.locator('#send').click()
  expect(editor.locator('#conversation > .error')).to_contain_text('Resposta temporariamente indisponível')
@@ -352,6 +370,7 @@ const oauthFixture = async(urlValue,options={})=>{
 };
 export { oauthFixture };
 const serverUrl = pathToFileURL(process.argv[1]).href;
+const hubUrl = new URL('./workspace/hub.js', serverUrl).href;
 const runtimeUrl = new URL('./workspace/runtime.js', serverUrl).href;
 const runtimeFixture = `
  import { createWorkspaceRuntime as createRuntime } from ${JSON.stringify(runtimeUrl)};
@@ -364,7 +383,7 @@ const runtimeFixtureUrl = 'data:text/javascript;base64,'+Buffer.from(runtimeFixt
 registerHooks({
  resolve(specifier, context, nextResolve) {
   const result = nextResolve(specifier, context);
-  if (context.parentURL === serverUrl && result.url === runtimeUrl) {
+  if (context.parentURL === hubUrl && result.url === runtimeUrl) {
    return nextResolve(runtimeFixtureUrl, context);
   }
   return result;
@@ -494,6 +513,8 @@ with tempfile.TemporaryDirectory(prefix='follow-crm-16-integrated-') as temporar
    check('The provider callback stages a one-use ticket without login cookies or a token exchange',response.status==303 and location.startswith('/oauth-complete#ticket=') and before==transport_calls())
    ticket=parse_qs(urlparse(location).fragment)['ticket'][0];private.append(ticket);api(manager,'/integration-oauth/finalize','POST',{'ticket':ticket},expected=403);check('Another logged-in user cannot consume the staged authorization')
    page.goto(BASE+location);expect(page.locator('#integration-connect-workspace')).to_be_visible(timeout=15000);expect(page.locator('#integration-connect-workspace')).to_contain_text('Conta Google QA');check('The real browser resumes the Strict-cookie session, finalizes OAuth and opens resource selection')
+   check('The OAuth return markers are removed after navigation',
+         not {'integration_oauth','accountId','service','integration_error'}.intersection(parse_qs(urlparse(page.url).query)))
    account=api(owner,'/integration-oauth')['accounts'][0];account_id=account['id'];check('Authorized accounts remain personal and OAuth tickets cannot be replayed',api(manager,'/integration-oauth')['accounts']==[]);api(owner,'/integration-oauth/finalize','POST',{'ticket':ticket},expected=[400,409]);api(manager,f'/integration-oauth/accounts/{account_id}/resources?service=calendar',expected=404)
    resources=api(owner,f'/integration-oauth/accounts/{account_id}/resources?service=calendar')['resources'];check('The actual provider adapter returns a calendar picker including read-only metadata',len(resources)==2 and resources[1]['writable'] is False)
    result=api(owner,f'/integration-oauth/accounts/{account_id}/connect','POST',{'service':'calendar','resourceId':'primary','name':'Google Comercial QA','shared':False});calendar_id=result['result']['id'];check('Selecting a native calendar activates a real CRM calendar without connector endpoints',result['result']['success'] and api(owner,'/calendars')['calendars'][0]['native'])
@@ -572,7 +593,9 @@ with tempfile.TemporaryDirectory(prefix='follow-crm-16-integrated-') as temporar
    api(owner,f'/ai/agents/{agent_id}','PATCH',{'attachmentIds':[]})
    denied=api(owner,f'/ai/agents/{agent_id}/test','POST',{'message':'Envie uma foto','attachments':[{'id':photo['id']}]});check('A forged test request cannot send a file after agent permission is removed',denied['attachmentId'] is None and 'attachment' not in denied)
    page.set_viewport_size({'width':1512,'height':982});page.locator('#open-contact-tools').click();central=page.locator('#contact-tools');expect(central).to_be_visible()
+   central.locator('#contact-task').select_option('import')
    central.locator('input[type=file]').set_input_files({'name':'clientes.csv','mimeType':'text/csv','buffer':b'nome,telefone,email\r\n"Cliente, QA",5511900000199,qa-import@example.test\r\n'});central.locator('[data-action=import]').click();expect(central.locator('[role=status]')).to_contain_text('1 criados');central.locator('[data-action=import]').click();expect(central.locator('[role=status]')).to_contain_text('1 existentes')
+   central.locator('#contact-task').select_option('export')
    with page.expect_download() as download:central.locator('[data-action=json]').click()
    exported=json.loads(Path(download.value.path()).read_text(encoding=ENCODING));check('CSV import preserves quoted names, deduplicates and exports the same contact in JSON',any(row['nome']=='Cliente, QA' and row['telefone']=='5511900000199' for row in exported))
    history=next(row['historico'] for row in exported if row['telefone']=='5511900000177')
@@ -583,6 +606,7 @@ with tempfile.TemporaryDirectory(prefix='follow-crm-16-integrated-') as temporar
    check('CSV preserves one row per message including quotes and multiline bodies',[r['texto'] for r in csv_rows if r['telefone']=='5511900000177']==[m['texto'] for m in history])
    check('Leads without messages are retained',any(r['telefone']=='5511900000199' and not r['texto'] for r in csv_rows))
    api(reader,'/contact-tools',expected=403)
+   central.locator('#contact-task').select_option('create')
    central.locator('[name=nome]').fill('Contato manual QA');central.locator('[name=telefone]').fill('5511900000188');central.locator('[data-action=create]').click();expect(central).not_to_be_visible();check('Manual entry creates a WhatsApp lead',any(row['telefone']=='5511900000188' for row in api(owner,'/contact-tools')['rows']))
    check_contact_permissions(browser,owner,password,fixture['secondWorkspace'])
    check_live_authorization(browser,owner,manager,password)

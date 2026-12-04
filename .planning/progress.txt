@@ -1674,6 +1674,13 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Limitações: o teste de telas cobre envio, anexo, salvas (copiar/criar), roteiro e agendamento, mas não cobre gravação de voz, salvar rascunho do chat, oposição de contato nem editor de etapas; esses handlers foram movidos apenas com verificação estática (unresolved).
 - Próxima ação: cobrir editor de etapas, salvar mensagem do chat e oposição no screens.py; depois carregar JS por tela.
 
+2026-12-03 · DOC · Auditoria defensiva de segurança
+- Escopo: revisão estática no checkout 7b079ba com alterações de frontend já presentes e teste local focalizado. Entrega docs/corporativo/10-auditoria-de-seguranca.docx no padrão Word corporativo. Nenhum código da aplicação foi alterado nesta tarefa.
+- Evidências: 44 testes existentes passaram no Node 26.14.0, 35 de permissões/escopo/rotas/entrega/regressão, oito de OAuth e isolamento, um de concorrência no webhook. OOXML, marca e 24 referências do documento foram verificados.
+- Achados e prioridades: custo de scrypt abaixo da referência comparada; validação heterogênea de arquivos; capacidade de CPU/memória e fronteiras efetivas de borda, banco e egress a demonstrar. O parecer separa evidência revisada de condições para o aceite.
+- Limites: sem inspeção da VPS, uso de contas reais, carga, auditoria completa de dependências, varredura de segredos do histórico, ensaios integrados PostgreSQL novos ou paginação visual no Word.
+- Próxima ação: vincular os retestes dos controles à imagem congelada do plano 08-20, antes da avaliação e aceite previstos no 08-17.
+
 ## 2026-12-03 — tests/smoke/screens.py: editor de etapas e oposição do contato
 - Decisão: a simulação aceita PUT /api/pipelines/default/stages e PATCH /api/leads/3 e registra o método. Novos cenários, em desktop e celular: editor de etapas (abre pelo quadro, lista, adiciona linha com foco, grava a lista inteira e fecha); oposição (abre o diálogo, cancelar não grava, confirmar envia opposition=true, aparece o estado de bloqueio e o envio fica desabilitado).
 - Instabilidade encontrada e causa: em 1 de 5 execuções no contêiner, "celular oposição: o estado de bloqueio aparece" falhou. Causa: a simulação continuava devolvendo optedOut=false em leituras do contato feitas depois do PATCH, e uma atualização em voo desfazia o estado. O servidor real não faz isso. Correção: depois do PATCH a leitura de /api/leads/3 devolve optedOut=true. Depois disso, 6 execuções seguidas no contêiner e 1 local com 0 falhas.
@@ -1681,12 +1688,26 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Limitações: segue sem cobertura gravação de voz, salvar mensagem do chat, pareamento do WhatsApp, troca de empresa e exclusão de resposta salva.
 - Próxima ação: cobrir salvar mensagem do chat e exclusão de resposta salva; depois carregar JS por tela.
 
+2026-12-03 · DOC · Brainstorm de infraestrutura futura
+- Registrada em docs/brainstorm-infraestrutura-futura.txt a hipótese de separar aplicação e PostgreSQL em duas VPS, com acesso restrito ao banco. Arquivo conferido por leitura. Nenhuma mudança de infraestrutura ou decisão de migração. Próxima ação, se a hipótese avançar: medir a latência e ensaiar recuperação.
+
 ## 2026-12-03 — tests/smoke/screens.py: exclusão de resposta salva e salvar mensagem do chat
 - Decisão: a simulação aceita DELETE /api/quick-replies/1. Novos cenários em desktop e celular: excluir (recusar a confirmação não envia nada; aceitar envia um DELETE com Idempotency-Key) e salvar a mensagem do chat (sem texto não abre o diálogo; com texto pede o nome, grava nome e texto em POST /api/quick-replies, fecha o diálogo e abre a biblioteca).
 - Arquivos: tests/smoke/screens.py.
 - Verificações: 1 execução local e 3 no contêiner com 0 falhas. Teste de sensibilidade: chave de idempotência vazia na exclusão e payload do rascunho sem o texto; o teste falhou nos dois casos em desktop e celular. Código restaurado.
 - Limitações: segue sem cobertura gravação de voz, pareamento do WhatsApp e troca de empresa. A exclusão cobre o modo arquivado da prévia PostgreSQL, não o modo legado (sem chave de idempotência).
 - Próxima ação: carregar JS por tela (import dinâmico) e medir o LCP móvel; a rede de testes agora cobre os fluxos de escrita da conversa.
+
+2026-12-03 · Validação local do CRM e disponibilidade de WhatsApp
+- Prontidão da prévia PostgreSQL local: HTTP 204. O perfil local desativa WhatsApp real. A sessão atual não expôs controle do navegador pessoal. Nenhuma mensagem externa foi enviada.
+- Sem alterações no código. Edge em segundo plano: 12 telas e 6 diálogos com API simulada em desktop e celular, zero falhas. Runtime multicanal em transporte controlado: 7 testes passaram, incluindo canal escolhido, bloqueio offline, autorização em agendamento, roteiros e isolamento.
+- Próxima ação para prova externa: usar ambiente de homologação aprovado com canal real habilitado e vinculado ao CRM, restringindo a jornada ao destinatário de teste autorizado.
+
+2026-12-03 · Validação integrada local e prévia PostgreSQL
+- Prévia local em loopback: login sintético e sete telas reais (dashboard, caixa, funil, e-mail, agenda, tarefas e empresa) no Edge headless. Catálogo e estado do WhatsApp retornaram 200 em modo archiveOnly. Consulta ao identificador primary retornou 404 no catálogo sem esse identificador; a sessão de teste foi encerrada.
+- Suíte descartável: execução original chegou a 17 verificações e parou porque a fixture OAuth ainda interceptava o importador antigo. Com o ajuste em memória do importador, a autorização concluiu, mas a volta abriu a caixa de entrada em vez de Integrações. Uma passagem adicional, abrindo Integrações manualmente e ajustando a fixture apenas em memória, passou 82 verificações, 55 chamadas de fixture e nenhuma requisição externa. Nenhum arquivo de código ou teste foi editado.
+- WhatsApp real: perfil PostgreSQL rejeita a opção de canal real. O perfil legado usa pareamento separado pelo celular e solicita sincronização de histórico. Nenhuma conta foi vinculada nem mensagem externa enviada.
+- Próxima ação: tratar o retorno automático pós-OAuth e a fixture desatualizada em tarefa autorizada. Para o envio real, preparar ambiente isolado com canal habilitado e conta de teste sem histórico de terceiros.
 
 ## 2026-12-03 — Carregamento de JS por tela (web/lazy.js)
 - Decisão: dashboard, e-mail, agentes, workflows, anúncios/conversões e integrações deixam de ser <script> do index.html. web/lazy.js registra, em window, portas de entrada com os mesmos nomes (openDashboard, openEmailCenter, crmComposeEmail, openAgentStudio, openAiConnections, openWorkflowStudio, openAdsConversionsCenter, openIntegrationConnectCenter); a primeira chamada baixa o módulo e repassa a chamada à função real. O módulo sobrescreve a porta ao carregar. O evento crm:open-agents também é atendido. O ponteiro ou o foco no item do menu antecipa o download. design.js e demais chamadores seguem com window.openX?.(), sem mudança.
@@ -1713,6 +1734,18 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Limitações: durante esses ~1 s de partida o pool de threads do Node fica ocupado em segundo plano; não medi o efeito em login simultâneo. A medição de 35 ms foi um pedido isolado na prévia, não carga.
 - Próxima ação: investigar o CLS intermitente (0 a 0,107) e reduzir o CSS inicial de 60 KB.
 
+2026-12-03 · Validação ampliada local e WhatsApp real
+- Suíte Docker Node 24: 742 testes, 677 passaram, 65 ignorados, 0 falhas. Chromium isolado passou em 12 telas e 6 diálogos, convites, MFA, funis, criação por e-mail, captura de reunião, agenda com IA e fluxo interativo. PDF passou no Edge nativo. Operações e marca/anúncios passaram com abertura do menu móvel ajustada apenas no roteiro em memória (35 e 57 verificações). O roteiro integrado original ainda parou no retorno OAuth, conforme a rodada anterior.
+- PostgreSQL descartável: blocos observados de histórico HTTP, anexos, autorização, isolamento, restauro, filas, e-mail, agenda, WhatsApp e IA passaram; os recursos do ensaio foram removidos. A saída final do processo não foi capturada.
+- Retrato HTTP: duas execuções no Node 24 detectaram de forma repetível 500 em POST /api/ai/calendar-actions e POST /api/calendar-events no cenário em que a referência esperava agenda inexistente com 404. Node 26 mostrou uma oscilação no limite de concorrência das abas SSE.
+- WhatsApp real local: versão padrão do conector recebeu 405 antes de emitir QR em Docker e Windows. O protocolo publicado pelo WhatsApp Web foi usado apenas em memória no perfil SQLite descartável, habilitando o pareamento. A conta foi confirmada como o próprio destinatário autorizado. Houve recibo para texto, PNG e documento reaproveitado de uma resposta salva e registro de saída para agendamento, fluxo manual e campanha com um único ID. A última rodada preservou a mesma conexão do pareamento até terminar os casos restantes. O áudio WAV retornou 422; FFmpeg não estava disponível no Windows desse ensaio. Não houve reenvio de áudio ou envio para terceiros. Instâncias e arquivos temporários foram encerrados e descartados.
+- Próxima ação: investigar em tarefa autorizada os dois contratos HTTP de agenda, a versão de protocolo padrão do conector e a disponibilidade do conversor para retestar áudio. Nenhum arquivo de código ou dependência foi alterado nesta validação.
+
+2026-12-03 ? DOC ? Achados e propostas da valida??o local
+- Criado docs/achados-validacao-local.txt na refer?ncia d7778b7. Separa agenda, retorno OAuth, pareamento, ?udio, SSE, problemas dos roteiros e lacunas de aceite, com causa, arquivos, proposta e verifica??o.
+- Retestes de evid?ncia: retrato HTTP Node 24.16.0 no checkout atual repetiu os dois 500 da agenda; node:sqlite isolado devolveu ERR_INVALID_ARG_TYPE para undefined. Integra??o com fixture OAuth ajustada apenas em mem?ria chegou ao retorno e reproduziu a aus?ncia da tela de Integra??es, sem chamadas externas.
+- Conferidos sete blocos e caminhos locais citados. Nenhuma corre??o aplicada. Pr?xima a??o sugerida: autorizar a corre??o da valida??o de calendarId e executar o retrato antes de tratar a jornada OAuth e a modalidade WhatsApp do piloto.
+
 ## 2026-12-03 — CLS intermitente: barra do funil agora vem no HTML
 - Causa: initPipelineContext criava por script a barra "Funil comercial" (#pipeline-context) e a inseria depois do cabeçalho. Em tela estreita (<=1100 px) nada reservava esse espaço, então, quando a primeira pintura acontecia antes de app.js rodar, o resumo (.metric-card) descia 154 px (0,107 de CLS); no desktop a regra .workspace:not(:has(#pipeline-context)) > .intro { padding-bottom: 96px } fazia a reserva. Por ser uma corrida entre pintura e script, aparecia em ~2 de cada 3 execuções do Lighthouse e não em outras. Evidência: trace do Lighthouse com LayoutShift em 193 ms (4 cartões de y=234 para y=370, 154 px) coincidindo com o FCP.
 - Mudança: o markup da barra foi para web/index.html (seletor, texto de apoio, "Gerenciar funis" e "Regras de entrada", com data-permission e data-permission-any iguais aos do JS). initPipelineContext só liga select.onchange e os dois onclick e completa as opções de origem; renderPipelineContext não mudou. A regra de reserva de 96 px foi removida do brand-system.css, que ficou sem uso.
@@ -1730,6 +1763,27 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Achado novo (não corrigido): no desktop o Lighthouse mede CLS intermitente de 0,04-0,075 em div.sidebar-bottom (abaixo da dobra); o mesmo ocorreu antes desta mudança (j-app-d: 0,0755). Provável causa: itens do menu que mudam de altura quando as permissões chegam.
 - Próxima ação: corrigir o CLS intermitente do desktop em .sidebar-bottom (medir com trace, como no caso da barra do funil).
 
+## 2026-12-03 — Revisão de legibilidade nos achados locais
+- Decisão: registrar como melhorias futuras as observações de arquitetura, legibilidade e organização do código, com critérios de verificação por bloco.
+- Arquivos: docs/achados-validacao-local.txt e este diário.
+- Verificação: referências conferidas no checkout a6855fd. Alteração documental, sem execução de testes.
+- Próxima ação: ao retomar a jornada de chat e anexos, caracterizar o rascunho e a disponibilidade de envio antes de remover a dependência circular.
+
+## 2026-12-03 — REL-21 / achados 1, 2 e 6.1 — primeira rodada de correções
+- Base a6855fd. Mantidas as alterações concorrentes fora dos arquivos da fatia. O GSD confirmou o plano 08-20 como pendente no roteiro de lançamento.
+- Decisões: preservar 404 no SQLite quando falta calendarId e usar o carregador existente para o retorno OAuth. Atualizar somente o importador da fixture que injeta o transporte OAuth.
+- Arquivos: src/operations/index.js, web/lazy.js, tests/unit/operations.test.js, tests/smoke/integration.py, docs/achados-validacao-local.txt e este diário.
+- Verificações: reprodução prévia dos dois problemas. Node 24.16 Linux com 42 testes focados e 560 chamadas do retrato HTTP aprovados. Edge Windows com 83 verificações, sem erros de página ou chamadas externas. Suíte Linux Node 24 com 745 testes, 680 aprovados, 65 ignorados e zero falhas.
+- Limites: prova OAuth com transporte simulado e retrato HTTP no perfil SQLite. A suíte usou os fontes locais montados em imagem de testes. O aceite de produção ainda depende do candidato congelado, PostgreSQL integrado, provedores e passos operacionais.
+- Próxima ação: tornar determinístico o teste de capacidade SSE com sessão dedicada, oito conexões mantidas abertas, nona rejeitada e reabertura após liberar uma vaga.
+
+## 2026-12-03 — REL-21 / achados 5, 6.2, 6.3 e 8.2 — SSE, navegador e agenda
+- Decisões: testar capacidade SSE por sessão dedicada, usar o menu móvel como o usuário, manter dependências de extração de PDF e XDG no estágio de teste, e reorganizar a rotina de sincronização da agenda sem mudar a ordem das operações.
+- Arquivos: Dockerfile, src/operations/index.js, tests/fixtures/rotas-retrato.json, tests/smoke/rotas.mjs, tests/smoke/brand-ads-upgrade.py, tests/smoke/operations-integration.py, docs/achados-validacao-local.txt e este diário.
+- Verificações: SSE e 559 chamadas HTTP nos Nodes 24 (Linux) e 26 (Windows), 42 testes focados no Node 24, e roteiros 35/57/12 em Edge e contêiner Chromium somente leitura sem rede. Prova sintética de FFmpeg converteu WAV e WebM, recusou entrada inválida e conservou o fallback Ogg mono.
+- Limitações: a prova de áudio não envolveu provedor, browser de gravação nem fila PostgreSQL. O aceite do candidato e a homologação com contas de teste seguem abertos.
+- Próxima ação: retomar agenda e integração no candidato PostgreSQL e tratar o ciclo chat/anexos em frente isolada do trabalho concorrente de entrega de assets.
+
 ## 2026-12-03 — CLS do desktop em .sidebar-bottom: permissões ainda desconhecidas não ocultam mais controles
 - Causa: access.js trata can() como falso enquanto a sessão não chega (ready=false). O MutationObserver chama apply() em qualquer mudança do DOM, inclusive antes de a sessão ficar pronta, e applyNode() marcava todo controle com permissão como crm-permission-denied (display:none !important). O menu e o bloco inferior do menu encolhiam por ~10 ms e voltavam quando as permissões chegavam. Medido com requestAnimationFrame no navegador: #nav-dashboard 43@225 -> 0@0 -> 43@225 e .sidebar-bottom 384@1168 -> 280@661 -> 384@1168, tudo antes de data-access-ready. No trace do Lighthouse: LayoutShift de 0,0414 (34 ms) e 0,0357 (61 ms) em div.sidebar-bottom e nos rótulos do menu.
 - Mudança: enquanto !ready o controle recebe .crm-permission-pending (visibility:hidden, mesmo espaço) em vez de display:none; depois de ready aplica-se apenas .crm-permission-denied, como antes. Controles em modo disable (somente leitura) não mudam. O resultado para quem tem ou não tem permissão continua o mesmo; a diferença é só o intervalo antes de a sessão chegar, que antes ocultava com display:none e agora oculta preservando o espaço.
@@ -1738,6 +1792,14 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Hipótese descartada: inserir os ícones SVG no HTML entregue (o crescimento do cartão "growth-card" quando o script cria o ícone era real, +29 px, mas fica sob visibility:hidden). Medi sem essa mudança e o CLS ficou em 0,0005, então não foi mantida.
 - Limitações: o teste de regressão mede CLS no servidor estático com API simulada; o ganho real foi confirmado no Lighthouse da prévia. Não rodei postgres-product.py, que verifica a classe crm-permission-denied; o comportamento depois de pronto não mudou, mas a rodada com PostgreSQL vale antes de publicar.
 - Próxima ação: rodar os smokes que dependem de access.js (postgres-product.py, ui.py) e reduzir o JS inicial (operations.js de 28 KB na carga) para o LCP móvel.
+
+## 2026-12-03 — REL-21 / achado 8.1 — controles de envio e provas PostgreSQL
+- Base 28cd7e7. Conferidos os arquivos antes da edição. A alteração concorrente em tests/smoke/postgres-product.py ficou fora da fatia.
+- Decisão: mover o cálculo e a atualização dos controles de resposta para app-composer.js. Preservar o rascunho no módulo de anexos e manter os corpos das funções sem alteração.
+- Arquivos: src/http/assets.js, web/app-composer.js, web/app.js, web/app-chat.js, web/app-attachments.js, web/app-channel.js, web/app-lead-context.js, web/app-saved.js, tests/smoke/integration.py, docs/achados-validacao-local.txt e este diário.
+- Verificações: grafo sem retorno de anexos ao chat. Edge 84 verificações antes e depois, 12 telas e seis diálogos sem falhas, nove testes de ativos. Modos calendar-effects-only, oauth-authorization-only e cutover-only terminaram com código zero em projetos Compose descartáveis. O corte passou pelo escritor restaurado, histórico, anexos, WebAuthn e fila.
+- Limitações: as imagens eram locais e os dados e efeitos eram sintéticos. Ainda não há aceite do candidato congelado. Gravação de microfone e entrega real de áudio e WhatsApp não foram exercitadas.
+- Próxima ação: caracterizar a navegação entre funil e conversa antes de mexer no ciclo funil/navegação. Confirmar revisão e digest do candidato para o aceite integrado.
 
 ## 2026-12-03 — Smokes que dependem do access.js (postgres-product.py)
 - Decisões e motivo: o smoke de produto ainda esperava a UI antiga; foi adaptado ao favicon com vários links, ao logo do login por viewport, ao menu em gaveta no celular (abre #nav-toggle, Escape devolve o foco) e ao refluxo compacto. A verificação achou um defeito real: a 320 px o botão "Regras de entrada" estendia a página em 4 px; corrigido em web/pipelines.css com regra restrita a max-width:359px (a regra sem media query deslocava o resumo no desktop).
@@ -1752,6 +1814,29 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: --provision-synthetic-roles --simulate-operations --simulate-connection-loss --send-synthetic-attachment passou inteiro: três papéis com crm-permission-denied correto (desktop e 390 px), isolamento por empresa, biblioteca, tarefas/alertas/reunião, offline com repetição idempotente, anexo. Nenhuma mudança de código de produto.
 - Limitações: ui.py e integration.py ainda não rodados; escritas na prévia 4211 seguem 409.
 - Próxima ação: rodar ui.py/integration.py em servidor isolado; depois reduzir JS inicial (operations.js).
+
+## 2026-12-03 — REL-21 / achados 8.1, 8.3 e 8.4 — manutenção incremental
+- Base de referência 9baac7a, com alterações locais das rodadas anteriores. Mantidas as mudanças concorrentes de CSS e roteiro PostgreSQL. GSD registra 262 de 267 planos com resumo.
+- Decisões: compor as ações de conversa no ponto de entrada do frontend e concentrar opções e alteração de etapa no funil. Extrair somente a apresentação do catálogo no escritor PostgreSQL e as conexões entre blocos no editor.
+- Arquivos: web/app-board.js, web/app-chat.js, web/app-view.js, web/app.js, web/workflow-graph.js, web/workflows.js, src/http/assets.js, src/db/demo/postgres-writer.js, src/db/demo/writer/pipeline-catalog.js, docs/achados-validacao-local.txt e este diário.
+- Verificações: grafo de imports, equivalência das funções extraídas, 84 verificações integradas, 12 telas e seis diálogos sem falhas, 40 verificações do editor, 29 testes focados, 559 chamadas HTTP e limite SSE. Corte e restauração PostgreSQL com código zero e instância descartável removida.
+- Pendências: manutenção dos demais módulos e do restante do escritor, homologação real e aceite do candidato identificado por revisão e digest. Nenhuma mudança de autorização, esquema ou fronteira transacional nesta fatia.
+- Próxima ação: escolher a próxima jornada de tela com mudança funcional prevista e repetir sua regressão antes de extrair outra responsabilidade. Para o piloto, fechar a revisão candidata e executar o plano 08-20.
+
+## 2026-12-03 — REL-21 / achado 14 — bloqueio residual na agenda
+- Base 4aab8ed. Trabalho inicial em worktree própria com as versões locais dos dois arquivos. A integração no checkout foi feita após comparar os hashes dos arquivos de origem com os da cópia de partida.
+- Decisão: mover o bloqueio em memória para depois da gravação síncrona de pending. Mantidos o formato da chave, a ordem das gravações e as fronteiras transacionais.
+- Arquivos: src/operations/index.js, tests/unit/operations.test.js, docs/achados-validacao-local.txt e este diário.
+- Verificações: teste falhou com 409 no código anterior após falha sintética na gravação. Depois, 43 focados passaram em Node 26 Windows e 24 Linux. Retrato com 559 chamadas e SSE aprovado nos dois ambientes. A primeira execução Linux do retrato atingiu o limite de inicialização sem saída do servidor. A execução isolada do retrato passou.
+- Limites e próxima ação: cobre falha anterior à chamada no SQLite legado. Caracterizar falha de gravação local após o retorno do provedor e verificar a regra de reconciliação antes de alterar o fluxo.
+
+## 2026-12-03 — REL-21 / achado 15 — confirmação da agenda sem recibo local
+- Base 4aab8ed com alterações locais anteriores. Teste e implementação preparados em worktree própria. Arquivos integrados após comparação de hashes com a cópia de partida.
+- Decisão: tratar falha para gravar uma confirmação já recebida como estado incerto, preservar referência externa e exigir sincronização antes de nova mutação. Revisão independente do fluxo e da conciliação sem achado impeditivo.
+- Arquivos: src/operations/index.js, tests/unit/operations.test.js, docs/achados-validacao-local.txt e este diário.
+- Evidências: reprodução do estado failed antes da correção. Depois, 44 testes focados em Windows e Linux, 559 verificações HTTP e SSE em Windows. A primeira suíte Linux ampla teve timeout no teste de seleção do perfil PostgreSQL. O teste isolado passou e a suíte com concorrência quatro finalizou com 681 aprovados, zero falhas e 65 ignorados em 746 testes.
+- Limites: a prova usa SQLite legado e conector simulado. Se também não for possível gravar o estado incerto, pending bloqueia nova mutação e a conciliação pode depender de referência do provedor. Não houve homologação externa nesta rodada.
+- Próxima ação: para aceite de produção, congelar referência do candidato e executar o plano 08-20. A fatia de confiabilidade da agenda cobre a falha antes da chamada e a falha na gravação do recibo após o sucesso remoto.
 
 ## 2026-12-03 — Smokes ui.py, integration.py e roteiros de telas
 - Decisões e motivo: ui.py (0.9) não faz login e o README já o trata como referência antiga; não foi reativado. integration.py passou 84/84 (inclui a edição de outra sessão neste arquivo, não commitada por mim). Roteiros que fixam /usr/bin/chromium foram rodados localmente com um wrapper (scratchpad/runwith.py) que troca só o executable_path; a imagem de teste só contém screens.py.
@@ -1774,12 +1859,36 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Limitações: as 20 falhas locais são pré-existentes e só reproduzem no Node 26; rodar tests/db no contêiner Node 24 para confirmar. Sem revisão independente (mudança de fila é pequena, mas AGENTS.md pede revisão para fila).
 - Próxima ação: revisão independente desta correção e do contrato /api/auth/connected; rodar tests/db no Node 24.
 
+## 2026-12-03 — QUAL-41 / REL-21 — nova tela de login
+- Base c202ca8 e alterações locais coexistentes. Adotado o pacote Login Tipografia para /login. O patch completo foi adaptado ao mapa atual de ativos, preservando entradas concorrentes. O exemplo HTML e o patch de diário do pacote não foram importados.
+- Decisões: Noto Sans variável só no login, ilustrações WebP responsivas e registro de ativos no servidor. Preservados endpoints, sessões e contratos de primeiro acesso, recuperação e WebAuthn. Ajustada a inclusão dos WebP no Docker e o roteiro de teste na imagem test-browser.
+- Arquivos: web/login.html, web/login.css, web/login.js, web/brand/{conversa-grande.webp,conversa-compacta.webp,login-simbolo.svg,noto-sans-latin-variable.woff2,Noto-Sans-Variable-OFL.txt}, src/http/assets.js, .dockerignore, Dockerfile, tests/smoke/{login-layout,brand-ads-upgrade,mfa}.py e este diário.
+- Verificações: layout em cinco tamanhos no Edge e no Chromium em Docker, inspeção visual em 1440 e 390 px, nove testes de ativos, 61 verificações de marca nos dois ambientes, 84 de integração, 559 chamadas HTTP e SSE. O smoke WebAuthn legado passou cadastro, login, troca de conta, recuperação por link e revogação.
+- Limite: no PostgreSQL descartável passou o cadastro de chave e a recuperação pelo operador. O roteiro amplo parou no painel de conversões, com o mesmo timeout reproduzido na worktree limpa c202ca8 usando o login anterior. A etapa posterior de recuperação por e-mail foi exercitada com respostas sintéticas no roteiro de layout.
+- Próxima ação: corrigir em frente própria o acesso ao painel de conversões ao abrir um lead diretamente e repetir o roteiro PostgreSQL na imagem candidata. Nenhuma publicação feita nesta rodada.
+
 ## 2026-12-03 — tests/db e suíte completa no Node 24.16 (versão de produção)
 - Método: imagem follow-leadz-postgres-preview:4211 (Node 24.16.0, SQLite 3.53.0, a mesma de produção), repositório copiado para /tmp/app (somente leitura em /src), `node --test` com glob "tests/db/**/*.test.js" (no Node 24 um diretório como argumento não é expandido).
 - Resultados: tests/db 255 testes, 190 passam, 0 falham, 65 pulados; suíte completa 749 testes, 684 passam, 0 falham, 65 pulados. Inclui tests/unit/automation-audio.test.js.
 - Explicação das falhas locais: no Node 26 (SQLite 3.54.1) as 20 falhas de tests/db/legacy-* são RangeError de IDs de 64 bits. No Node 24.23 (SQLite 3.54.1) sobram 2: legacy-email (ALTER TABLE ... ADD COLUMN rowid recusado com "cannot add rowid alias", o fixture depende do SQLite 3.53) e postgres-runtime-selection (timeout de 10 s ao subir o servidor com montagem somente leitura). Ambas passam em 24.16/SQLite 3.53.
 - Limitações: os 65 testes pulados exigem o PostgreSQL do verificador Compose (variáveis de senha) e não rodaram; os testes locais no Node 26 não são referência para produção. O fixture de legacy-email vai quebrar quando a produção subir para SQLite 3.54: registrar antes de atualizar o Node.
 - Próxima ação: rodar os 65 pulados pelo perfil de teste do Compose (PostgreSQL); revisão independente da correção de audio_id e do contrato /api/auth/connected.
+
+## 2026-12-03 — QUAL-41 — varredura de layout após o login
+- Decisão: corrigir problemas observáveis de largura, alinhamento e centralização por tela. Sem alteração nos contratos de autenticação, filtros, permissões ou escrita.
+- Arquivos: web/dashboard.css, web/operations.css, web/agents.css, web/team.css, tests/smoke/screens.py e este diário.
+- Alterações: Dashboard com filtros móveis em duas colunas e valores alinhados. Tarefas com status legível, datas agrupadas e indicador único sem coluna vazia. Agentes com estado inicial centralizado na largura do painel e números alinhados no celular. Equipe com busca e filtro de status usando a largura em telas estreitas.
+- Verificações: inspeção das capturas de 12 telas em 1440 e 390 px; smoke Edge de 12 telas e seis diálogos sem falhas, com checagem extra a 320 px e de centralização dos diálogos do menu. Operações 35 verificações e ativos 9 testes aprovados. Na prévia PostgreSQL 4212, as quatro telas ajustadas abriram após login a 1440, 390 e 320 px sem rolagem horizontal nem exceções de página.
+- Limites: a prévia PostgreSQL bloqueia a API de Agentes nesse perfil. Validada a apresentação do painel no estado resultante e, com fixture que replica as listas da API, o estado vazio sem erro. A varredura não cobre todos os estados com dados nem todos os subdiálogos de cada área.
+- Próxima ação: repetir a revisão visual com dados de homologação nos estados preenchidos, especialmente quadro, e-mail, editor de agentes e diálogos longos.
+
+## 2026-12-03 — QUAL-41 — hierarquia visual e foco no chat
+- Decisão: usar a skill Playwright do catálogo oficial para diagnóstico no navegador e os smokes existentes para regressão. Comparadas capturas do chat preenchido em desktop e celular. O painel de tarefas e reuniões ocupava espaço antes do histórico e a barra do compositor dava o mesmo destaque às ações.
+- Alterações: estado sem conversa com conteúdo orientado à ação, atividades relacionadas após o compositor, resposta antes das ferramentas, envio separado das ações secundárias, foco no título ao abrir no celular e retorno ao cartão ao fechar por teclado. Preservados controles, filtros, permissões, contratos e configurações.
+- Arquivos: web/index.html, web/design.js, web/brand-system.css, web/operations.js, web/app-chat.js, tests/smoke/screens.py e este diário.
+- Verificações: 12 telas, seis diálogos e regressões do chat sem falhas no Edge, incluindo largura de 320 px, ordem de foco, atividades após a resposta, anexos e envio simulado. Integração 84 verificações, Operações 35 e ativos 9 aprovados. Prévia PostgreSQL local 4212 reconstruída com o novo CSS.
+- Limites: conteúdo dos ensaios sintético. Não foram exercitados gravação por microfone físico e envio a provedor real. Nenhuma publicação.
+- Próxima ação: se houver nova rodada de UX, revisar as áreas de e-mail, conversões e atividades no estado com histórico preenchido e confirmar a navegação pelo teclado.
 
 ## 2026-12-03 — Testes de tests/db pulados, executados no Compose PostgreSQL
 - Método: `python tests/smoke/postgres-context.py` (perfil test-postgres, PostgreSQL 18.7 em rede privada com armazenamento temporário, senhas geradas pelo próprio orquestrador, imagem de teste com Node 24.16). Executa em Compose os arquivos tests/db/postgres-* que são pulados sem CRM_TEST_PG_PASSWORD.
@@ -1794,11 +1903,61 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: legacy-email 11/11 no Node 26 (SQLite 3.54.1). NÃO concluí a conferência de tests/db inteiro em 24.16 (SQLite 3.53) e 24.23 (SQLite 3.54): a execução foi interrompida pelo usuário.
 - Próxima ação: rodar tests/db nos contêineres 24.16 e 24.23 para confirmar; revisão independente de audio_id e /api/auth/connected.
 
+## 2026-12-04 — QUAL-41 — densidade em E-mails e Integrações
+- Decisões: usar títulos diretos, manter dois indicadores mensuráveis no e-mail e centralizar a mensagem vazia na área inteira. Os filtros de caixa e direção ficam lado a lado em telas estreitas. Integrações prioriza os provedores e contas, com os três passos em guia expansível por teclado.
+- Arquivos: web/email.js, web/email.css, web/integration-connect.js, web/integration-connect.css, web/brand-system.css, tests/smoke/screens.py e este diário.
+- Verificações: 12 telas e seis diálogos sem falhas no Edge, incluindo 320 px, guia por teclado e alinhamento dos filtros. A bateria de e-mail com dados sintéticos passou 24 verificações e a integração passou 84 com OAuth simulado. Nove testes de ativos aprovados. Prévia 4212 reconstruída com verificação pós-login em 1440, 390 e 320 px.
+- Limitações: autorização de provedor simulada e verificação com dados sintéticos. Sem alteração de configurações, regras de autorização ou contratos.
+- Próxima ação: revisar a densidade do catálogo de automações e do painel de conversões com dados de homologação e validar os respectivos estados preenchidos.
+
 ## 2026-12-04 — Conferência do fixture do legacy-email em Node 24.16 e 24.23
 - Contexto: Docker Desktop estava parado após reinício; foi reiniciado. Cópia gravável do repositório em cada contêiner; `node --test "tests/db/**/*.test.js"`.
 - Resultados: Node 24.16 / SQLite 3.53: 255 testes, 190 passam, 0 falham, 65 pulados (PostgreSQL, cobertos pelo Compose em 2026-12-03). Node 24.23 / SQLite 3.54: 255 testes, 190 passam, 0 falham, 65 pulados. A falha de legacy-email em SQLite 3.54 está resolvida; postgres-runtime-selection só falhava com repositório montado somente leitura.
 - Limitações: nenhuma nova. Sem mudança de código nesta entrada.
 - Próxima ação: revisão independente da correção de audio_id (src/crm/automation.js) e do contrato /api/auth/connected.
+
+## 2026-12-04 — QUAL-41 — fechamento da revisão das telas internas principais
+- Decisões: títulos diretos para Dashboard, Caixa de entrada, Pipeline, Funil WhatsApp, Agenda, Tarefas, Empresa, Agentes, Equipe, Automações e Conversões. Preservadas as mensagens operacionais e de risco. E-mails e Integrações foram tratados na rodada anterior.
+- Proporções: abas de Contas quebram linha sem corte, filtros de Campanhas dão largura à busca e aos seletores, catálogo vazio de Automações e estado sem agentes ganham altura proporcional. Central de leads usa estilo disponível desde a primeira abertura, formulário compacto, fechamento no cabeçalho e campo de arquivo limitado à largura. Mensagens salvas reduz o peso da exclusão. Primeiros passos mantém seus atalhos.
+- Arquivos: web/{accounts,agents,workflows}.{js,css}, web/{ads-conversions,app-view,dashboard,operations,team}.js, web/index.html, web/brand-system.css, tests/smoke/screens.py e este diário.
+- Verificações: após correção do transbordamento da Central de leads, roteiro de 12 telas, catálogo de Automações e seis diálogos com zero falhas. Testes abrangem 1440, 1024, 390 e 320 px, foco, teclado e regressões de chat. Prévia PostgreSQL 4212 abriu 13/13 telas nas quatro larguras. Integração 84, marca/conversões 61, editor de automações 40, operações 35, PDF 12 e ativos 9 verificações aprovadas.
+- Limites: revisão cobre páginas principais, diálogos de entrada e jornadas exercitadas com dados sintéticos. A prévia aplica as permissões e capacidades do perfil PostgreSQL de teste. Sem mudança de APIs, permissões ou configurações. Nenhuma publicação.
+- Próxima ação: registrar o aceite de Produto e Design na revisão candidata segundo 05-41.
+
+## 2026-12-04 — QUAL-41 — plano de melhoria das telas internas
+- Entrega de planejamento sobre o pacote 1.8.1 e a árvore com alterações locais baseada em 88b6b57. As subtarefas UX-00 a UX-19 cobrem as 13 telas, os seis diálogos de entrada exercitados e os estados complementares definidos. A ordem prioriza localizar o contato, responder e voltar. Produto e Design conservam o aceite da revisão candidata em aberto.
+- Arquivos desta sessão: .planning/phases/05-qualidade/05-41-UX-UI.md, 05-41-PLAN.md na mesma pasta, .planning/STATE.md, .planning/prd.json, docs/corporativo/11-plano-de-melhoria-da-interface.docx, docs/previas/referencia-ux-interiores.html e este diário. Sem edição do código da aplicação.
+- Evidência inicial: Edge 158, três contatos de demonstração em 390 × 844. Primeiro contato y=883, primeiro cartão do pipeline y=893, primeiro KPI y=605. Em 1440 × 900, o campo de resposta abre a y=942. Confirmados o atalho Ctrl+K sem efeito no Dashboard e o contraste 2,34:1 no texto de etapa vazia. Outra sessão revisou o estudo e foi explicitada a exceção do compositor para leads de e-mail.
+- Verificações: screens.py no Edge, 12 itens de navegação, catálogo de Automações, seis diálogos e zero falhas; assets-delivery.test.js, 9/9; GSD, 262/267 resumos com a fase 5 em aberto. Prancha local validada em quatro vistas com teclado, foco, recuperação da busca vazia e sem acesso à rede externa. Na proposta de 390 px, o primeiro contato começa a 251 px, o primeiro cartão do quadro a 189 px e o primeiro indicador a 200 px do topo da prancha. Word 16 repaginou o documento corporativo em 15 páginas com sete tabelas e três capturas do estudo, além da marca do modelo.
+- Limites: dados sintéticos e celular emulado. As medidas da proposta são do protótipo. Implementação, ensaios com participantes, leitor de tela e aparelho físico na revisão candidata continuam pendentes. Sem adoção de dependência de produção.
+- Próxima ação: executar UX-00 na revisão de trabalho acordada com Claude, fixar os estados e capturas comparáveis e iniciar UX-01 a UX-03 pela Caixa de entrada.
+
+## 2026-12-04 — QUAL-41 — implementação UX-00 a UX-19 e ensaio simulado
+- Executadas as 20 tarefas na árvore sobre 88b6b57 com cópia da interface anterior à rodada. Entrega de 31 arquivos da interface em web/, incluindo Caixa, conversa, funis, Dashboard, cadastros, campanhas, tarefas, e-mail, Agenda, Empresa, Equipe, Contas, integrações, agentes, automações, biblioteca e conversões. Foram reutilizados o sistema visual local e os contratos do CRM. A prévia da entrega foi executada na porta 4212 para acomodar o trabalho paralelo na 4211.
+- Pelo pedido do responsável, o ensaio UX-19 foi feito por simulação. Cinco identidades de duas empresas completaram 21 percursos. Na prévia PostgreSQL, login, criação, resposta, persistência após recarga, anexos, escopo de empresa e recuperação de falha com gravação única passaram. A bateria PostgreSQL com Chromium e WebAuthn terminou com código 0.
+- A Caixa em 390 × 844 passou de y=883 para 326 no primeiro contato; em 1440 × 900 o campo de resposta passou de 942 para 572 e Enviar de 1.026 para 656. O Dashboard em 390 começou pelos indicadores a y=277, antes 605. A grade no Edge e no Chromium passou com zero falhas. Em 19 superfícies, o layout coube no equivalente a zoom de 200%. O teclado simulado a 390 × 450 preservou o rascunho e o foco. Os três novos ensaios da Central, Campanhas e cinco perfis passaram no contêiner local do CI. Os scripts entraram em Dockerfile (alvo test-browser) e .github/workflows/ci.yml.
+- As suítes específicas e integradas passaram, inclusive 84 verificações de integração, 94 de funis e atendimento multicanal, 18 do Dashboard, 62 de marca e conversões, 42 do editor, 33 de IA e 29 de integrações. Os 42 módulos JavaScript de web/ passaram na verificação de sintaxe. A comparação dos 63 ativos e respostas estáticas pelo HTTP coincidiu com o checkout. ID da imagem local 4212: sha256:8c3fc32ef242fdd64f15824820581c4d80fbda44fc60867b7e0f555c36b9cb5f.
+- Arquivos de acompanhamento atualizados: .planning/STATE.md, .planning/prd.json, .planning/phases/05-qualidade/05-41-PLAN.md, 05-41-UX-UI.md e este diário. O detalhamento de cada tarefa, testes, medidas e reversão ficou em .planning/phases/05-qualidade/05-41-UX-RESULTADOS.md, com seis capturas antes/depois na subpasta evidencias-05-41/. Os roteiros afetados ficam em tests/smoke/.
+- Limite do aceite: sem participantes humanos, leitor de tela físico ou entrega a contas comerciais reais. Escopo técnico e simulado concluído. Próxima ação do responsável: registrar o aceite de Produto e Design da imagem identificada em QUAL-41 e levar a revisão escolhida para REL-21 antes da publicação.
+
+## 2026-12-04 — QUAL-41 — QA independente e devolutiva ao desenvolvimento
+- Criada e aplicada a skill local .agents/skills/qa-follow-leadz/SKILL.md. A validação partiu da imagem 8c3fc32ef242 sobre 88b6b57, usou o modelo corporativo de Word e produziu docs/corporativo/12-parecer-de-qa-da-interface.docx. Word confirmou quatro páginas, cinco tickets e os elementos de marca do modelo. O validador de skills aprovou o arquivo.
+- Achados médios e respectivos retestes: QA-N1, filtros da Caixa e do Funil WhatsApp restaurados por contexto; QA-N2, falha inicial de detalhe encerra a espera, oferece nova tentativa e protege o contato atual de uma resposta tardia; QA-G1, confirmação de cadastro preserva a nova tarefa, o CSV, o rascunho e a intenção de envio; QA-G2, consulta ao detalhe do Dashboard acompanha o mesmo recorte mostrado na tabela após um 503 e na recuperação. Achado baixo QA-N3: foco segue o destino da gaveta e retorna após fechar a última janela aberta por ela. Trocas rápidas durante o carregamento preservaram o destino mais recente.
+- Desenvolvimento recebeu reprodução e critérios de saída. Os testes exploratórios originais foram repetidos por QA, independente dos implementadores. Os cinco tickets foram encerrados e o resultado devolvido aos desenvolvedores.
+- Arquivos da correção: web/app.js, app-chat.js, app-board.js, app-view.js, app-channel.js, design.js, lazy.js, index.html, brand-system.css, contact-tools.js e dashboard.js. Regressões em tests/smoke/multi-pipeline-ui.py, screens.py, lead-center-journey.py e dashboard-pdf.py. Plano 05-41, resultado UX, estado e fila atualizados.
+- Imagem final local 4212: sha256:9954596110f2ecb666413f405e9148775d7bcaa9f93458ee6e2b714fce47c997. 65 respostas HTML/JS/CSS servidas por HTTP coincidiram com o checkout por SHA-256. Na versão final, grade de 12 destinos principais, catálogo e seis diálogos com zero falhas, 21/21 percursos de cinco identidades e integração 84/84. Funis e navegação 26/26, Dashboard/PDF 19/19. No PostgreSQL real, passaram a recuperação de resposta perdida com uma única gravação, comparação de bytes de anexo, tarefas, reuniões e jornadas de três perfis. A porta 4211 manteve o ambiente de trabalho paralelo.
+- Limites: dados sintéticos, celular emulado e transportes controlados. A etapa de QA simulada está concluída, com zero dos cinco achados abertos. Próxima ação: os responsáveis de Produto e Design registram a decisão sobre a imagem 9954596110f2 no 05-41. A seleção para o piloto permanece no REL-21.
+
+## 2026-12-04 — QUAL-41 — skill do desenvolvedor frontend
+- Criada .agents/skills/dev-follow-leadz/SKILL.md para implementar histórias de interface, receber achados, verificar a correção no ponto de entrada real e devolver ao QA a reprodução com evidências. A skill orienta o cuidado com trabalho paralelo, a preservação dos contratos e o uso das suítes existentes de acordo com a mudança.
+- Atualizada .agents/skills/qa-follow-leadz/SKILL.md com o vínculo de volta ao desenvolvimento. O validador de skills aprovou as duas definições e a verificação de caminhos confirmou as referências do repositório.
+- O escopo desta sessão foi o fluxo de trabalho dos agentes. Na próxima história de frontend autorizada, acionar dev-follow-leadz para a implementação e qa-follow-leadz para o reteste independente.
+
+## 2026-12-04 — QUAL-41 / QA-G2 — conferência do parecer nº 12 e regressão da recuperação
+- Aplicadas as skills dev-follow-leadz e qa-follow-leadz ao parecer nº 12. O checkout e as 65 respostas HTML/JS/CSS da prévia 4212 coincidiram por SHA-256. Os cinco comportamentos solicitados já estavam implementados na imagem 9954596110f2. A verificação de saúde PostgreSQL retornou HTTP 204.
+- Alterado tests/smoke/dashboard-pdf.py para cobrir a segunda parte do critério de saída de QA-G2. Com a última consulta de sete dias em erro, o teste compara os 30 dias do resumo da tabela, da requisição de métricas e do detalhe visível. Após uma nova tentativa bem-sucedida, verifica o intervalo inclusivo de sete dias nos três pontos. Arquivos alterados nesta sessão: o teste e este diário.
+- QA repetiu os cinco casos no Edge com dados sintéticos. Funis e navegação passaram em 26/26, a Central preservou o arquivo e o rascunho e a grade de telas passou sem falhas. Na primeira execução paralela da suíte Dashboard, o servidor isolado excedeu o prazo de inicialização antes das asserções. A suíte ampliada passou em 20/20 no Chromium, inclusive com nova imagem de teste, e em 20/20 no reteste independente pelo Edge. Provedores externos controlados.
+- Pendências de implementação do parecer nº 12: zero. Próxima ação de Produto e Design: registrar em QUAL-41 a decisão sobre a imagem 9954596110f2.
 
 ## 2026-12-04 — Ajustes das revisões independentes (audio_id e /api/auth/connected)
 - Revisões: duas sessões independentes, sem o histórico desta, revisaram c202ca8 (audio_id) e 50c6614 (/api/auth/connected). Ambas: APROVADO COM RESSALVAS, nenhuma bloqueante. A revisão do audio_id confirmou no Node 24.16 real que undefined e false falham no binding e null passa; `?? null` não converte valor válido.
@@ -1807,3 +1966,14 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Investigação de instabilidade: com a árvore de trabalho atual (alterações de outra sessão, inclusive postgres-writer.js e operations/index.js, entram na imagem do Compose) o teste http-history estourou o teto de 340 s quatro vezes. Controle em worktree limpo: HEAD puro passa (251 s); HEAD + estas mudanças estourou uma vez (340 s) e passou duas (234 s com registro diagnóstico, 194 s final). Os valores medidos batem com as asserções. Conclusão: o teste está a ~60-75 % do teto e oscila com carga concorrente (CPU a 100 % durante as falhas; 11 % na execução final). A prévia 4212 tinha voltado sozinha após o reinício do Docker e foi derrubada.
 - Limitações: a árvore principal, com as alterações da outra sessão, não foi validada neste Compose; o tempo do http-history é sensível a carga e merece teto ou divisão revisados.
 - Próxima ação: a outra sessão deve rodar postgres-context.py com as alterações dela (postgres-writer.js, operations/index.js) antes de commitar; considerar dividir o teste http-history.
+
+## 2026-12-04 — REL-21 / QUAL-41 — regressão da árvore combinada após trabalho paralelo
+- Conferida a árvore sobre ea0e486, incluindo as alterações locais de Agenda, escritor PostgreSQL e frontend. Na prévia 4212, imagem 9954596110f2, 65 respostas de ativos e os cinco arquivos inspecionados de automação, autenticação, funis e operações coincidiram com o checkout por SHA-256. O endpoint de saúde retornou HTTP 204.
+- Suíte Linux Node 24 no Compose: 685 aprovações, zero falhas e 65 testes condicionais omitidos nessa execução. O roteiro completo com PostgreSQL executou 311 testes, zero falhas e zero omissões. A etapa sensível a carga do histórico HTTP e restauração passou em 244 s. Retrato HTTP: 559 chamadas conferidas e limite de SSE validado, incluindo liberação da vaga ao fechar uma conexão.
+- Chromium passou 84 verificações de integração, 38 de operações, 26 de funis, 42 de automação visual, 20 do Dashboard, 21 jornadas de cinco perfis e a grade de telas sem falhas. Central de leads, Campanhas e login em cinco larguras também passaram.
+- O primeiro ensaio HTTPS/WebAuthn expôs uma corrida no roteiro de e-mail após troca de empresa via API. Atualizado tests/smoke/mfa.py para carregar a página e aguardar a empresa correta e a inicialização do CRM antes de abrir o contato. O novo ensaio HTTPS/WebAuthn passou, incluindo e-mail, WhatsApp em transporte controlado, Agenda, automação e restauração. Arquivos desta sessão: o roteiro de teste e este diário. A interface e os provedores foram exercitados com dados sintéticos.
+- Resultado: nenhuma regressão do produto observada nos cenários executados. Próxima ação em REL-21: usar estas evidências na seleção da revisão do piloto, com aceite formal de Produto e Design em QUAL-41.
+
+## 2026-12-04 — REL-21 / QUAL-41 — consolidação para publicação no repositório
+- Incluídas no mesmo commit as melhorias de interface, a documentação corporativa, as skills, os testes e as mudanças da frente paralela verificadas na árvore combinada. A revisão do índice conferiu o diff e a integridade dos documentos Word. O usuário autorizou o push para a branch atual com a identidade Git existente, sem trailer de coautoria.
+- Próxima ação no projeto: registrar os aceites de Produto e Design e selecionar a revisão do piloto em REL-21.

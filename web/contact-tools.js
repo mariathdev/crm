@@ -2,11 +2,29 @@ import { csvCell } from './csv.js';
 
 const dialog=document.querySelector('#contact-tools');
 const status=dialog.querySelector('[role=status]');
+const task = dialog.querySelector('#contact-task');
+const messageOptions = dialog.querySelector('#contact-message');
+const form = dialog.querySelector('form');
+const taskNames = {create:'Cadastrar lead', import:'Importar contatos', export:'Exportar contatos e conversas', ranking:'Consultar anúncios'};
+let dialogSession = 0;
+let formRevision = 0;
+const taskResults = new Map();
 let exportController;
 function cancelExport() { exportController?.abort(); exportController=undefined; }
-dialog.addEventListener('close', cancelExport);
+function clearDialog() {
+  dialogSession++;
+  taskResults.clear();
+  cancelExport();
+  form.reset();
+  messageOptions.open = false;
+  dialog.querySelector('[type=file]').value = '';
+  dialog.querySelector('[name=numero]').replaceChildren();
+  dialog.querySelector('#ad-results').replaceChildren();
+  status.textContent = '';
+}
+dialog.addEventListener('close', clearDialog);
 for (const event of ['crm:permissions-changed','crm:permissions-invalidated','crm:archived-email-updated','crm:audience-changing']) {
-  document.addEventListener(event, cancelExport);
+  document.addEventListener(event, () => { cancelExport(); if (event !== 'crm:archived-email-updated' && dialog.open) dialog.close(); });
 }
 async function api(path,body,signal){
   const response=await fetch('/api/'+path,{cache:'no-store',signal,
@@ -51,40 +69,85 @@ export function parseCsv(text){
   const keys=(rows.shift()||[]).map(k=>k.trim().toLowerCase());
   return rows.filter(r=>r.some(Boolean)).map(r=>Object.fromEntries(keys.map((k,i)=>[k,r[i]||''])));
 }
+function reportTask(name, message) {
+  taskResults.set(name, message);
+  if (task.value === name) status.textContent = message;
+}
+function showTask() {
+  formRevision++;
+  cancelExport();
+  for (const section of dialog.querySelectorAll('[data-task]')) section.hidden = section.dataset.task !== task.value;
+  status.textContent = task.options.length ? taskResults.get(task.value) || '' : 'Nenhuma tarefa disponível para este perfil.';
+}
+function updateSaveLabel() {
+  form.querySelector('[data-action=create]').textContent = messageOptions.open && form.elements.mensagem.value.trim() ? 'Salvar e enviar mensagem' : 'Salvar lead';
+}
+task.onchange = showTask;
+form.addEventListener('input', () => { formRevision++; reportTask('create',''); });
+dialog.querySelector('[type=file]').addEventListener('change', () => reportTask('import',''));
+messageOptions.ontoggle = updateSaveLabel;
+form.elements.mensagem.oninput = updateSaveLabel;
 document.querySelector('#open-contact-tools').onclick=async()=>{
-  status.textContent='';dialog.querySelector('#ad-results').replaceChildren();
+  const session = ++dialogSession;
+  const access = window.crmAccess;
+  task.replaceChildren();
+  for (const section of dialog.querySelectorAll('[data-task]')) {
+    const allowed = section.dataset.permission.split(' ').every(permission => access?.can(permission))
+      && (!section.dataset.permissionAny || access?.canAny(section.dataset.permissionAny));
+    if (allowed) task.add(new Option(taskNames[section.dataset.task], section.dataset.task));
+  }
+  task.parentElement.hidden = task.options.length < 2;
+  showTask();
+  updateSaveLabel();
   dialog.showModal();
-  const access=window.crmAccess;
+  (task.value === 'create' ? form.elements.nome : dialog.querySelector('[data-task]:not([hidden]) button') || dialog.querySelector('[data-close]')).focus();
   const select=dialog.querySelector('[name=numero]');select.replaceChildren();
   if(access?.can('inbox.reply')&&access.can('leads.create')&&access.canAny('leads.view','inbox.view'))try{
     const data=await api('channels');
+    if (session !== dialogSession || !dialog.open) return;
     for(const channel of data.channels.filter(c=>c.state==='online'))select.add(new Option(channel.name+' · '+(channel.number||channel.account||''),channel.id,false,channel.id===data.defaultChannelId));
-  }catch(error){status.textContent=error.message;}
+  }catch(error){if(session===dialogSession && dialog.open)reportTask('create',error.message);}
 
 };
 dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-dialog.onclick=async e=>{
-  const btn=e.target.closest('[data-action]');if(!btn)return;
-  const op=btn.dataset.action;btn.disabled=true;status.textContent='';
+async function runAction(btn){
+  if (btn.disabled) return;
+  const session = dialogSession;
+  const current = () => dialog.open && session === dialogSession;
+  const submittedTask = task.value;
+  const revision = formRevision;
+  const op=btn.dataset.action;btn.disabled=true;reportTask(submittedTask,'');
   let requestedExport;
   try{
     if(op==='create'){
       const form=dialog.querySelector('form');if(!form.reportValidity())return;
       const {mensagem,numero,...contact}=Object.fromEntries(new FormData(form));
-      const initialMessage=window.crmAccess?.can('inbox.reply')?mensagem?.trim():'';
+      const initialMessage=messageOptions.open && window.crmAccess?.can('inbox.reply')?mensagem?.trim():'';
       if(initialMessage&&(!numero||!contact.telefone))throw Error('Informe o telefone e selecione um WhatsApp conectado.');
       const {results:[lead]}=await api('contact-tools',{rows:[contact]});
+      if (!current()) return;
       if(lead.erro)throw Error(lead.erro);
       if(initialMessage){
         try{await api('leads/'+lead.id,{body:initialMessage,channelId:numero});}
         catch(error){throw Error('Lead salvo. '+error.message);}
       }
-      dialog.close();form.reset();window.dispatchEvent(new Event('crm:lead-updated'));await window.crmOpenLead(lead.id);
+      if (!current()) return;
+      window.dispatchEvent(new Event('crm:lead-updated'));
+      if (revision !== formRevision) {
+        const identity = contact.nome || contact.telefone || contact.email;
+        const result = initialMessage ? 'Lead salvo e mensagem enviada' : 'Lead salvo';
+        reportTask(submittedTask, identity ? result + ' · ' + identity : result);
+        return;
+      }
+      dialog.close();await window.crmOpenLead(lead.id);
     }else if(op==='import'){
       const file=dialog.querySelector('[type=file]').files[0];if(!file||file.size>2000000)throw Error('Selecione um arquivo de até 2 MB.');
-      const raw=await file.text(),data=/\.json$/i.test(file.name)?JSON.parse(raw):parseCsv(raw),rows=Array.isArray(data)?data:data.rows||data.leads;
+      const raw=await file.text(),data=/\.json$/i.test(file.name)?JSON.parse(raw):parseCsv(raw),rows=Array.isArray(data)?data:data?.rows||data?.leads;
+      if (!current()) return;
+      if (!Array.isArray(rows) || !rows.length || rows.length>2000) throw Error('Selecione um arquivo com 1 a 2.000 contatos.');
       const {results}=await api('contact-tools',{rows});
-      status.textContent=results.filter(r=>r.status==='criado').length+' criados · '+results.filter(r=>r.status==='existente').length+' existentes. '+results.filter(r=>r.erro).map(r=>'Registro '+r.linha+' — '+r.erro).join('\n');
+      if (!current()) return;
+      reportTask(submittedTask,results.filter(r=>r.status==='criado').length+' criados · '+results.filter(r=>r.status==='existente').length+' existentes. '+results.filter(r=>r.erro).map(r=>'Registro '+r.linha+' — '+r.erro).join('\n'));
       window.dispatchEvent(new Event('crm:lead-updated'));
     }else if(op==='csv'||op==='json'){
       cancelExport();
@@ -107,11 +170,15 @@ dialog.onclick=async e=>{
       }
       offerDownload(body, op==='json'?'application/json':'text/csv;charset=utf-8', 'leads.'+op);
     }else{
-      const {rows}=await api('whatsapp-ad-ranking'),out=dialog.querySelector('#ad-results');out.replaceChildren();
-      if(!rows.length)status.textContent='Ainda não há anúncios identificados nas conversas acessíveis.';
+      const {rows}=await api('whatsapp-ad-ranking'),out=dialog.querySelector('#ad-results');if(!current())return;out.replaceChildren();
+      if(!rows.length)reportTask(submittedTask,'Ainda não há anúncios identificados nas conversas acessíveis.');
       for(const r of rows){const line=document.createElement('p');line.textContent=r.title+' (#'+r.id+') · '+r.leads+' leads · '+r.sales+' vendas · '+r.value.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});out.append(line);}
     }
-  }catch(error){if(error.name!=='AbortError')status.textContent=error.message;}
+  }catch(error){if(current() && error.name!=='AbortError')reportTask(submittedTask,error.message);}
   finally{if(exportController===requestedExport)exportController=undefined;btn.disabled=false;}
+}
+dialog.onclick = event => {
+  const control = event.target.closest('[data-action]');
+  if (control && control.dataset.action !== 'create') void runAction(control);
 };
-dialog.querySelector('form').onsubmit=e=>{e.preventDefault();dialog.querySelector('[data-action=create]').click();};
+form.onsubmit = event => { event.preventDefault(); void runAction(form.querySelector('[data-action=create]')); };

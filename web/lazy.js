@@ -1,6 +1,6 @@
 // Carregamento sob demanda das telas grandes. Cada módulo continua publicando suas funções em `window`
 // (openDashboard, openEmailCenter…); aqui ficam apenas as portas de entrada, que baixam o módulo na primeira
-// chamada e repassam a chamada à função real. Nada roda na carga além de registrar as portas.
+// chamada e repassam a chamada à função real. O retorno OAuth também carrega a tela de conexões.
 const modules = {
   '/dashboard.js': ['openDashboard'],
   '/email.js': ['openEmailCenter', 'crmComposeEmail'],
@@ -24,6 +24,11 @@ const warmUp = {
 };
 const requests = new Map();
 const loaded = new Set();
+let navigationVersion = 0;
+document.addEventListener('click', event => {
+  if (event.target.closest?.('#sidebar button:not(#nav-close)')) navigationVersion++;
+}, true);
+document.addEventListener('crm:exit-studios', () => { navigationVersion++; });
 
 function loadSheet(href) {
   return new Promise(resolve => {
@@ -43,16 +48,43 @@ function load(url) {
   if (!requests.has(url)) {
     const parts = [import(url)];
     if (sheets[url]) parts.push(loadSheet(sheets[url]));
-    requests.set(url, Promise.all(parts).then(() => { loaded.add(url); }, error => { requests.delete(url); throw error; }));
+    requests.set(url, Promise.all(parts).then(([module]) => { loaded.add(url); return module; }, error => { requests.delete(url); throw error; }));
   }
   return requests.get(url);
 }
 
 for (const [url, names] of Object.entries(modules)) {
   for (const name of names) {
-    const door = (...args) => load(url).then(() => (window[name] === door ? undefined : window[name](...args)));
+    // A primeira entrada de cada módulo abre a tela; as demais executam ações do próprio módulo.
+    const opensWorkspace = name === names[0];
+    const door = (...args) => {
+      const version = navigationVersion;
+      return load(url).then(() => {
+        if (opensWorkspace && version !== navigationVersion) return;
+        if (window[name] !== door) return window[name](...args);
+      });
+    };
     window[name] = door;
   }
+}
+// Abrir um lead diretamente também é uma entrada para seu histórico de conversões.
+let leadOpenVersion = 0;
+document.addEventListener('crm:lead-open', async event => {
+  const version = ++leadOpenVersion;
+  const { lead, container } = event.detail || {};
+  if (!lead?.id) return;
+  await window.crmAccessReady;
+  if (version !== leadOpenVersion || !window.crmAccess?.canAny('ads.view','ads.manage')) return;
+  try {
+    const conversions = await load('/ads-conversions.js');
+    if (version === leadOpenVersion) conversions.showLeadConversions(lead, container);
+  } catch { /* A próxima atualização da conversa pode tentar carregar o painel novamente. */ }
+});
+for (const event of ['crm:lead-closed','crm:permissions-invalidated','crm:audience-changing']) {
+  document.addEventListener(event, () => { leadOpenVersion++; });
+}
+if (new URLSearchParams(location.search).get('integration_oauth')) {
+  void load('/integration-connect.js').catch(() => {});
 }
 // O módulo de agentes também atende a este evento; antes de carregar, a porta abre o estúdio depois do download.
 window.addEventListener('crm:open-agents', () => {

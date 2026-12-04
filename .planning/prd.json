@@ -3539,7 +3539,7 @@
       ],
       "priority": 275,
       "passes": false,
-      "notes": "Plano 05-41. A evidência condiciona o aceite do piloto no 08-17."
+      "notes": "Plano 05-41. UX-00 a UX-19 implementadas. UX-19 usou simulação por solicitação do responsável, com 21 percursos em cinco identidades. QA independente concluiu o reteste das cinco correções na rodada da prévia 4212, imagem 9954596110f2. Evidências em 05-41-UX-RESULTADOS.md e docs/corporativo/12-parecer-de-qa-da-interface.docx. Aguarda o registro de aceite institucional de Produto e Design, necessário para o piloto no 08-17."
     },
     {
       "id": "REL-21",

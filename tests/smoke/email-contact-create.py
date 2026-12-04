@@ -100,6 +100,12 @@ with sync_playwright() as p:
   check(f'{width}px archive lists only an exact match and submits a link without enabling email sending',
         ('/api/email/messages/'+archive_id+'/link','PATCH',{'leadId':7}) in state['writes'])
   archived_row=page.locator('.em-thread').filter(has_text='Conversa Arquivo '+str(width))
+  if width <= 720:
+   expect(page.locator('.em-thread-list')).not_to_be_visible()
+   page.get_by_role('button',name='Voltar à lista',exact=True).press('Enter')
+   expect(archived_row).to_be_focused()
+   expect(page.locator('.em-reader')).not_to_be_visible()
+   check('Mobile archive returns to the same thread with keyboard focus')
   archived_row.click();expect(page.locator('.em-reader-heading')).to_contain_text('Conversa Arquivo '+str(width))
   state['messages'].remove(archive)
   page.evaluate("document.dispatchEvent(new Event('crm:archived-email-updated'))")

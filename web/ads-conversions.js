@@ -52,9 +52,9 @@ function ensurePanel() {
   if (panel) return;
   panel = el('section',undefined,'ads-workspace'); panel.id = 'ads-conversions-workspace'; panel.hidden = true; panel.setAttribute('aria-labelledby','ads-conversions-title');
   const header = el('header',undefined,'ads-page-header'),copy = el('div');
-  title = el('h1','A venda fecha. Seu tráfego aprende.'); title.id = 'ads-conversions-title';
+  title = el('h1','Tráfego e conversões'); title.id = 'ads-conversions-title';
   subtitle = el('p','Conecte o resultado comercial à conta de anúncios que trouxe cada oportunidade.','ads-subtitle');
-  copy.append(el('p','TRÁFEGO & CONVERSÕES','ads-eyebrow'),title,subtitle);
+  copy.append(title,subtitle);
   actions = el('div',undefined,'ads-header-actions'); header.append(copy,actions);
   feedback = el('p',undefined,'ads-feedback'); feedback.hidden = true; feedback.setAttribute('role','status');
   tabbar = el('div',undefined,'ads-tabs'); tabbar.setAttribute('role','group'); tabbar.setAttribute('aria-label','Áreas de tráfego e conversões'); content = el('div',undefined,'ads-content'); panel.append(header,feedback,tabbar,content); (document.querySelector('.workspace') || document.body).append(panel);
@@ -98,18 +98,20 @@ async function refresh(silent = false) {
 }
 function render() {
   if (state.archive) { renderArchive(state.archive); return; }
-  title.textContent = 'A venda fecha. Seu tráfego aprende.';
-  subtitle.hidden = false;
+  title.textContent = 'Tráfego e conversões';
+  subtitle.hidden = true;
   if (state.rulesDirty) { const rows = content.querySelector('.ads-rule-list'); if (rows) state.rules = readRuleCards(rows); }
   actions.replaceChildren(action('Atualizar','arrow',() => refresh(),'ads-button ads-secondary'));
-  if (manage()) actions.append(button('Configuração avançada',() => connectionEditor(undefined,'meta',{advanced:true}),'ads-text-button'),action('Nova conexão','plug',() => connectionEditor(),'ads-button ads-primary'));
+  if (manage() && state.tab === 'connections') actions.append(button('Configuração avançada',() => connectionEditor(undefined,'meta',{advanced:true}),'ads-text-button'),action('Nova conexão','plug',() => connectionEditor(),'ads-button ads-primary'));
   if (!manage() && state.tab === 'routing') state.tab = 'activity';
   tabbar.replaceChildren();
   for (const [id,label] of [['activity','Resultados de envio'],['connections','Contas conectadas'],...(manage() ? [['routing','Regras de conversão']] : [])]) {
     const tab = button(label,() => { if (state.rulesDirty && !confirm('Descartar as alterações ainda não salvas nas regras?')) return; state.rulesDirty = false; state.rules = structuredClone(state.savedRules); state.tab = id; render(); tabbar.querySelector('[data-tab="' + id + '"]')?.focus({preventScroll:true}); },'ads-tab'); tab.dataset.tab = id; tab.setAttribute('aria-pressed',String(state.tab === id)); tabbar.append(tab);
   }
-  content.replaceChildren(automationBanner());
+  content.replaceChildren();
+  if (state.tab === 'activity') content.append(badge(state.settings.enabled ? 'Envio automático ativo' : 'Envio automático pausado', state.settings.enabled ? 'green' : 'amber'));
   if (state.tab === 'connections') renderConnections(); else if (state.tab === 'routing') renderRouting(); else renderActivity();
+  content.append(automationBanner());
   if (state.rulesDirty) report('Alterações nas regras ainda não salvas.');
 }
 function renderArchive(archive) {
@@ -165,14 +167,14 @@ function automationBanner() {
 function metric(title,value,copy,tone) { const card = el('article',undefined,'ads-stat'); card.dataset.tone = tone || 'blue'; card.append(el('span',title),el('strong',String(value)),el('small',copy)); return card; }
 function renderActivity() {
   const summary = state.summary, count = status => Number(summary[status] ?? state.deliveries.filter(row => row.status === status).length);
-  const stats = el('div',undefined,'ads-stats'); stats.append(metric('Aceitas pela API',count('sent'),'Recebimento confirmado pela plataforma','green'),metric('Em processamento',count('pending') + count('sending'),'Conversões na fila de envio','blue'),metric('Precisam de atenção',count('blocked') + count('failed') + count('uncertain'),'Dados pendentes ou envio a revisar','amber'),metric('Conexões ativas',state.connections.filter(row => row.enabled).length,'Contas disponíveis nesta empresa','blue')); content.append(stats);
+  const stats = el('div',undefined,'ads-stats'); stats.append(metric('Aceitas pela API',count('sent'),'Recebimento confirmado pela plataforma','green'),metric('Em processamento',count('pending') + count('sending'),'Conversões na fila de envio','blue'),metric('Precisam de atenção',count('blocked') + count('failed') + count('uncertain'),'Dados pendentes ou envio a revisar','amber'),metric('Conexões ativas',state.connections.filter(row => row.enabled).length,'Contas disponíveis nesta empresa','blue'));
   const layout = el('div',undefined,'ads-activity-layout'),main = el('section',undefined,'ads-panel'),toolbar = el('div',undefined,'ads-toolbar'),heading = el('div'); heading.append(el('h2','Histórico de conversões'),el('p','Últimos 100 envios disponíveis para seu acesso. Os indicadores consideram todo o histórico dos leads liberados.'));
   const controls = el('div',undefined,'ads-filter-controls'),search = input('search',state.search,'Buscar lead, conta ou plataforma'); search.setAttribute('aria-label','Buscar conversões'); const filter = select([['','Todos os status'],...Object.entries(statusLabels)],state.status); filter.setAttribute('aria-label','Status da conversão');
   const rows = el('div',undefined,'ads-delivery-list'); search.oninput = () => { state.search = search.value; renderDeliveryRows(rows); }; filter.onchange = () => { state.status = filter.value; renderDeliveryRows(rows); }; controls.append(search,filter); toolbar.append(heading,controls); main.append(toolbar,rows); renderDeliveryRows(rows);
-  const aside = el('aside',undefined,'ads-aside'),flow = el('section',undefined,'ads-panel ads-process-card'); flow.append(el('p','COMO A INFORMAÇÃO VOLTA','ads-eyebrow'),el('h3','Do resultado no CRM à otimização da campanha.'));
+  const aside = el('aside',undefined,'ads-aside'),flow = el('section',undefined,'ads-panel ads-process-card'); flow.append(el('h3','Como as conversões são enviadas'));
   const steps = el('ol',undefined,'ads-steps'); for (const [title,copy] of [['Venda ganha','A equipe conclui a venda e registra o valor no lead.'],['Conta de destino','As UTMs e os identificadores de clique apontam a conexão correta.'],['Recebimento confirmado','O CRM registra a resposta da API e os itens que exigem revisão.']]) { const row = el('li'); row.append(el('strong',title),el('p',copy)); steps.append(row); } flow.append(steps); aside.append(flow,note('Uma conversão aceita pela API ainda passa pelas regras de atribuição da plataforma. O painel de anúncios pode levar algum tempo para atualizar.','trend'));
   if (manage()) aside.append(button('Simular uma conversão',previewDialog,'ads-button ads-secondary'));
-  layout.append(main,aside); content.append(layout);
+  layout.append(main,aside); content.append(layout,stats);
 }
 function renderDeliveryRows(target,values = state.deliveries,{compact = false} = {}) {
   target.replaceChildren(); const query = state.search.trim().toLocaleLowerCase('pt-BR'); const rows = compact ? values : values.filter(row => (!state.status || row.status === state.status) && (!query || `${row.leadName || ''} ${row.connectionName || ''} ${providerName(row.provider)}`.toLocaleLowerCase('pt-BR').includes(query)));
@@ -395,7 +397,10 @@ async function loadLeadPanel(currentLead,container) {
     }
   }
 }
-document.addEventListener('crm:lead-open',event => { const current = event.detail?.lead; if (!current?.id) return; clearTimeout(leadTimer); leadTimer = setTimeout(() => void loadLeadPanel(current,event.detail?.container).catch(() => {}),200); });
+export function showLeadConversions(current, container) {
+  clearTimeout(leadTimer);
+  leadTimer = setTimeout(() => void loadLeadPanel(current,container).catch(() => {}),200);
+}
 document.addEventListener('crm:lead-closed',clearLeadPanel);
 document.addEventListener('crm:workspace-open',event => { if (panel && event.detail?.id !== panel.id) closeAdsConversionsCenter(); });
 document.addEventListener('crm:data-updated',() => { clearTimeout(dataTimer); dataTimer = setTimeout(() => { if (document.hidden) return; if (panel && !panel.hidden && !state.rulesDirty && !dialogs.size) void refresh(true); if (lead) void loadLeadPanel(lead).catch(() => {}); },600); });

@@ -15,6 +15,8 @@ export async function openCalendarAiActions(options={}){
  user=window.crmAccess?.user?.()||window.crmSessionUser?.()||await window.crmSessionReady;
  if(!allowed()){document.dispatchEvent(new CustomEvent('crm:access-denied',{detail:{message:'Gerenciar IA, integrações e agendas é necessário para configurar estas ações.'}}));return;}
  if(dialog?.open){dialog.focus();return;}
+ // O evento close é assíncrono. Remova a instância fechada antes de reutilizar os IDs.
+ dialog?.remove();
  const current=el('dialog',undefined,'cai-dialog');dialog=current;current.setAttribute('aria-labelledby','cai-title');
  const header=el('header',undefined,'cai-header'),copy=el('div'),title=el('h2',options.actionId?'A agenda que este agente pode usar':'Sua agenda, pronta para o agente');title.id='cai-title';copy.append(el('p','AÇÕES COM AGENDA','cai-eyebrow'),title,el('p','Escolha uma agenda do CRM e o que a IA pode fazer. Ela usa a conexão já autorizada.','cai-copy'));
  const close=button('×',()=>current.close(),'cai-close');close.setAttribute('aria-label','Fechar configuração de agenda');header.append(copy,close);current.append(header);

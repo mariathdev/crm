@@ -63,6 +63,7 @@ import { createWriterDashboard } from './writer/dashboard.js';
 import { createWriterEmail } from './writer/email.js';
 import { createWriterContacts } from './writer/contacts.js';
 import { createWriterBoard } from './writer/board.js';
+import { stageDetails, stagePairs, routingDestinations } from './writer/pipeline-catalog.js';
 import { createWriterSavedReplies } from './writer/saved-replies.js';
 import { createWorkflowHttpDispatch } from '../workflow/http-dispatch.js';
 import { createWorkflowHttpOutbox } from '../workflow/http-outbox.js';
@@ -905,14 +906,6 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           ...(selection && { activation, routedRuleId: selection.ruleId })
         });
         return contactId;
-      }
-      const stageDetails = (catalog, id) => (catalog?.stages ?? []).filter(row => row.pipelineId === id).sort((a, b) => a.position - b.position)
-        .map(({ id, name, position, outcome }) => ({ id, name, position, outcome }));
-      const stagePairs = rows => rows.map(({ id, name }) => [id, name]);
-      function routingDestinations(catalog) {
-        return (catalog?.pipelines ?? []).map(({ id, name, active, isDefault }) => ({
-          id, name, active, isDefault, stages: stagePairs(stageDetails(catalog, id))
-        }));
       }
       function previewRouting(rules, input, destinations) {
         const defaultId = destinations.find(pipeline => pipeline.active && pipeline.isDefault)?.id;

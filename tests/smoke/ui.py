@@ -79,6 +79,7 @@ with sync_playwright() as playwright:
         passed('Initial inbox renders')
 
         page.select_option('#channel-filter', 'demo')
+        page.locator('#queue-options > summary').click()
         page.locator('#demo-button').click()
         page.locator('#demo-form [name=name]').fill('Marina Ribeiro')
         page.locator('#demo-form [name=address]').fill(address)
@@ -108,6 +109,7 @@ with sync_playwright() as playwright:
         passed('Change pipeline stage')
 
         page.locator('#reply').fill('Modelo de resposta de QA')
+        page.locator('#composer-options > summary').click()
         page.locator('#save-composer').click()
         page.locator('#save-draft-name').fill('Boas-vindas QA ' + stamp)
         page.locator('#save-draft-form [type=submit]').click()
@@ -132,12 +134,16 @@ with sync_playwright() as playwright:
         expect(page.locator('.column[data-stage=proposta]')).to_contain_text('Marina Ribeiro')
         passed('Pipeline displays updated stage')
 
+        if not page.locator('#edit-pipeline').is_visible():
+            page.locator('#queue-options > summary').click()
         page.locator('#edit-pipeline').click()
         stage = page.locator('#stage-rows .stage-row').first.locator('input')
         original_stage_name = stage.input_value()
         stage.fill('Novos contatos QA')
         page.locator('#pipeline-form [type=submit]').click()
         expect(page.locator('#board')).to_contain_text('Novos contatos QA')
+        if not page.locator('#edit-pipeline').is_visible():
+            page.locator('#queue-options > summary').click()
         page.locator('#edit-pipeline').click()
         page.locator('#stage-rows .stage-row').first.locator('input').fill(original_stage_name)
         page.locator('#pipeline-form [type=submit]').click()

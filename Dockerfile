@@ -39,11 +39,18 @@ RUN apt-get update \
 
 FROM browser-tools AS test-browser
 WORKDIR /app
+ENV XDG_CONFIG_HOME=/tmp/crm-browser-config XDG_CACHE_HOME=/tmp/crm-browser-cache
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=dependencies /app/node_modules/ ./node_modules/
 COPY --from=source /app/ ./
 COPY tests/smoke/integration.py tests/smoke/mfa.py tests/smoke/team-invitations.py tests/smoke/smtp_fixture.py tests/smoke/ad_conversion_relay_fixture.py tests/smoke/oauth_validation_fixture.py tests/smoke/publication_validation_fixture.py ./tests/smoke/
 COPY tests/fixtures/postgres-webauthn-browser-seed.mjs tests/fixtures/imap-fixture.mjs tests/fixtures/postgres-whatsapp-browser-port.mjs ./tests/fixtures/
 COPY tests/smoke/postgres-imap-inbound-check.mjs tests/smoke/screens.py tests/smoke/screens-web.mjs ./tests/smoke/
+COPY tests/smoke/operations-integration.py tests/smoke/brand-ads-upgrade.py tests/smoke/dashboard-pdf.py ./tests/smoke/
+COPY tests/smoke/login-layout.py ./tests/smoke/
+COPY tests/smoke/campaign-journey.py tests/smoke/lead-center-journey.py tests/smoke/ux-journeys.py ./tests/smoke/
 COPY tests/fixtures/screens-api.json ./tests/fixtures/
 USER node
 CMD ["/opt/crm-browser/bin/python", "/app/tests/smoke/integration.py"]

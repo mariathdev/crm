@@ -111,10 +111,10 @@ function init(){
   root=$('agents-workspace')||make('section');root.id='agents-workspace';root.classList.add('agents-workspace');root.hidden=true;root.setAttribute('aria-labelledby','agents-title');
   if(!root.parentElement)document.querySelector('.workspace').append(root);
   const header=make('div',undefined,'agents-page-header');
-  const title=make('div');title.append(make('p','INTELIGÊNCIA PARA CADA ETAPA','eyebrow'),make('h1','Seus agentes de IA','agents-title'),make('p','Especialistas com o contexto certo, conectados ao seu atendimento.','agents-page-subtitle'));title.querySelector('h1').id='agents-title';
+  const title=make('div');title.append(make('h1','Agentes de IA','agents-title'));title.querySelector('h1').id='agents-title';
   const actions=make('div',undefined,'agents-header-actions');
   const connection=action('Conexões de IA',()=>openConnections(), 'agents-secondary');connection.prepend(pictogram('plug'));
-  const create=action('Novo agente',()=>createAgent(),'primary');const plus=make('span','+','agent-plus');plus.setAttribute('aria-hidden','true');create.prepend(plus);
+  const create=action('Novo agente',()=>createAgent(),'primary');create.id='agent-create';create.hidden=true;const plus=make('span','+','agent-plus');plus.setAttribute('aria-hidden','true');create.prepend(plus);
   actions.append(connection,create);header.append(title,actions);
   const feedback=make('p',undefined,'agents-feedback');feedback.id='agents-feedback';feedback.hidden=true;feedback.setAttribute('role','status');
   const overview=make('div',undefined,'agents-overview');overview.id='agents-overview';
@@ -125,16 +125,16 @@ function init(){
 }
 function renderOverview(){
   const box=$('agents-overview');box.replaceChildren();
-  for(const [label,value,helper,name] of [
-    ['Agentes criados',agents.length,'Conhecimento por especialidade','users'],
-    ['Agentes ativos',agents.filter(agent=>agent.enabled).length,'Disponíveis para os seus fluxos','bolt'],
-    ['Provedores conectados',providers.filter(provider=>provider.configured&&provider.validationStatus==='valid').length,'Credenciais testadas nesta instalação','plug']
-  ]){
-    const item=make('div',undefined,'agents-stat');item.append(pictogram(name,'agents-stat-icon'),make('div'));item.lastChild.append(make('small',label),make('strong',String(value)),make('span',helper));box.append(item);
-  }
+  box.hidden=!agents.length;
+  $('agent-create').hidden=!agents.length;
+  if(box.hidden)return;
+  const active=agents.filter(agent=>agent.enabled).length;
+  const connected=providers.filter(provider=>provider.configured&&provider.validationStatus==='valid').length;
+  box.append(make('span',active+' de '+agents.length+' em atividade'),
+    make('span',connected===1?'1 provedor conectado':connected+' provedores conectados'));
 }
 function renderRail(){
-  rail.replaceChildren();const heading=make('div',undefined,'agents-rail-heading');heading.append(make('strong','Seu time de especialistas'),make('span',String(agents.length),'agents-count'));rail.append(heading);
+  rail.replaceChildren();const heading=make('div',undefined,'agents-rail-heading');heading.append(make('strong','Agentes'),make('span',String(agents.length),'agents-count'));rail.append(heading);
   const list=make('div',undefined,'agents-list');
   if(!agents.length){const empty=make('div',undefined,'agents-rail-empty');empty.append(pictogram('users'),make('p','Crie seu primeiro agente para começar.'));list.append(empty);}
   for(const agent of agents){
@@ -143,14 +143,25 @@ function renderRail(){
     const status=make('span',agent.enabled?'Ativo':'Rascunho','agent-list-status');status.dataset.active=String(Boolean(agent.enabled));
     card.append(avatar,text,status);if(agent.isDefault)text.append(make('span','Padrão do atendimento','agent-default-badge'));list.append(card);
   }
-  const add=action('+ Criar outro agente',()=>createAgent(),'agent-add-inline');list.append(add);rail.append(list);
-  const note=make('div',undefined,'agents-rail-note');note.append(pictogram('workflow'),make('strong','Um agente para cada momento'),make('p','Escolha agentes diferentes nos blocos de IA dos seus fluxos. O agente padrão atende fora dos fluxos quando estiver ativo.'));rail.append(note);
+  rail.append(list);
 }
 function renderEmpty(){
   content.replaceChildren();const box=make('div',undefined,'agent-empty-studio');
-  box.append(pictogram('sparkles','agent-empty-symbol'),make('p','SEU NEGÓCIO, COM MAIS CONTEXTO','eyebrow'),make('h2','Conhecimento que conversa.'),make('p','Crie agentes para vendas, suporte ou qualificação. Dê a cada um seu próprio papel, modelo e fontes de conhecimento.'));
-  box.append(action('Criar meu primeiro agente',()=>createAgent(),'primary'));
-  const steps=make('div',undefined,'agent-empty-steps');for(const [number,text]of[['01','Conecte seu provedor'],['02','Adicione o conhecimento'],['03','Teste antes de ativar']]){const row=make('span');row.append(make('b',number),document.createTextNode(text));steps.append(row);}box.append(steps);content.append(box);
+  box.append(pictogram('sparkles','agent-empty-symbol'),make('h2','Nenhum agente criado'));
+  if(hasAccess('ai.manage')){
+    box.append(make('p','Crie um rascunho para configurar e testar o atendimento.'),
+      action('Criar meu primeiro agente',()=>createAgent(),'primary'));
+  }
+  content.append(box);
+}
+function renderLoadError(retry){
+  draft=undefined;
+  form=undefined;
+  state=undefined;
+  dirty=false;
+  const box=make('div',undefined,'agent-empty-studio');
+  box.append(make('h2','Falha ao carregar o atendimento'),action('Tentar novamente',retry,'agents-secondary'));
+  content.replaceChildren(box);
 }
 async function createAgent(){
   if(createBusy)return;
@@ -171,11 +182,11 @@ async function loadAgent(id){
   try{
     const [agent,files]=await Promise.all([api('/ai/agents/'+encodeURIComponent(id)),api('/ai/agents/'+encodeURIComponent(id)+'/knowledge')]);
     if(epoch!==editorEpoch)return;draft=normalAgent(agent);knowledge=files;renderEditor();await restoreAgentTest(id);
-  }catch(error){if(epoch===editorEpoch){showMessage(error.message,true);renderEmpty();}}
+  }catch(error){if(epoch===editorEpoch){showMessage(error.message,true);renderLoadError(()=>loadAgent(id));}}
   finally{if(epoch===editorEpoch)content.removeAttribute('aria-busy');}
 }
-function makeTab(name,id,index){
-  const button=action('',()=>changeTab(id),'agent-editor-tab');button.id='agent-tab-'+id;button.setAttribute('aria-pressed',String(currentTab===id));button.setAttribute('aria-controls','agent-panel-'+id);button.append(make('span',String(index+1).padStart(2,'0')),make('strong',name));return button;
+function makeTab(name,id){
+  const button=action(name,()=>changeTab(id),'agent-editor-tab');button.id='agent-tab-'+id;button.setAttribute('aria-pressed',String(currentTab===id));button.setAttribute('aria-controls','agent-panel-'+id);return button;
 }
 function changeTab(id){
   currentTab=id;for(const tab of form.querySelectorAll('.agent-editor-tab'))tab.setAttribute('aria-pressed',String(tab.id==='agent-tab-'+id));for(const panel of form.querySelectorAll('.agent-editor-panel'))panel.hidden=panel.id!=='agent-panel-'+id;
@@ -187,7 +198,7 @@ function renderEditor(){
   const tools=make('div',undefined,'agent-editor-tools');const duplicate=action('Duplicar',duplicateAgent,'agents-quiet');duplicate.title='Criar uma cópia deste agente';const remove=action('Excluir',deleteAgent,'agent-delete');remove.setAttribute('aria-label','Excluir agente '+draft.name);tools.append(duplicate,remove);heading.append(editorHeading,tools);content.append(heading);
   form=make('form',undefined,'agent-config-form');form.id='agent-config-form';form.onsubmit=event=>{event.preventDefault();saveAgent();};
   const tabs=make('div',undefined,'agent-editor-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Configuração do agente');
-  [['Identidade','identity'],['Conhecimento','knowledge'],['Comportamento','behavior'],['Envios','attachments'],['Ações','actions'],['Teste','test']].forEach(([name,id],index)=>tabs.append(makeTab(name,id,index)));
+  [['Identidade','identity'],['Conhecimento','knowledge'],['Comportamento','behavior'],['Envios','attachments'],['Ações','actions'],['Teste','test']].forEach(([name,id])=>tabs.append(makeTab(name,id)));
   const body=make('div',undefined,'agent-editor-body');const panels=make('div',undefined,'agent-editor-panels');
   for(const id of ['identity','knowledge','behavior','attachments','actions','test']){const panel=make('section',undefined,'agent-editor-panel');panel.id='agent-panel-'+id;panel.setAttribute('aria-labelledby','agent-tab-'+id);panel.hidden=id!==currentTab;panels.append(panel);}
   const identity=panels.children[0];identity.append(panelIntro('Dê um papel claro ao seu agente','Defina sua especialidade e o jeito de conversar com seus clientes.'));
@@ -483,6 +494,13 @@ function renderTranscript(){
 async function runAgentTest(){
   const input=$('agent-test-input'),button=$('agent-test-send');const message=input.value.trim();if(!message)return;const id=currentId;const agentName=draft?.name||'Agente';if(testingAgents.has(id)||testSessions.get(id)?.closed)return;testingAgents.add(id);button.disabled=true;
   try{
+    const saved=agents.find(agent=>agent.id===id);
+    if(saved && (Boolean(saved.enabled)!==$('agent-enabled').checked || Boolean(saved.isDefault)!==$('agent-default').checked)){
+      changeTab('behavior');
+      showMessage('Confirme a disponibilidade do agente em Salvar agente antes de iniciar o teste.',true);
+      $('agent-enabled').focus();
+      return;
+    }
     if(dirty&&!(await saveAgent({silent:true})))return;
     const entries=transcriptByAgent.get(id)||[];entries.push({role:'user',text:message});transcriptByAgent.set(id,entries);input.value='';renderTranscript();
     button.textContent='Consultando o agente…';const result=await api('/ai/agents/'+encodeURIComponent(id)+'/test','POST',{message,sessionId:testSessions.get(id)?.id||storedTestId(id),eventId:crypto.randomUUID()});
@@ -573,7 +591,7 @@ export async function openAgentStudio(){
     agents=freshAgents;providers=freshProviders;quickReplies=Array.isArray(saved)?saved:saved.replies;renderOverview();renderRail();
     if(dirty&&draft){renderRail();return;}
     currentId=agents.some(item=>item.id===currentId)?currentId:agents[0]?.id||'';renderRail();if(currentId)await loadAgent(currentId);else renderEmpty();
-  }catch(error){showMessage(error.message,true);if(!draft)renderEmpty();}
+  }catch(error){if(request===opening){showMessage(error.message,true);if(!draft)renderLoadError(()=>openAgentStudio());}}
   finally{if(request===opening)root.removeAttribute('aria-busy');}
 }
 export function closeAgentStudio(){

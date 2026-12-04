@@ -4,3 +4,22 @@
 .ac-tracking-endpoint{display:grid;gap:11px;border:1px solid #e3ecf9;background:#f9fbff;padding:17px;border-radius:10px}.ac-copy-row{display:flex;gap:8px}.ac-copy-row input{min-width:0;flex:1;background:#fff;font:11px/1.6 ui-monospace,SFMono-Regular,monospace;border:1px solid #dae6f7;border-radius:7px;padding:9px;color:#5275a1}.ac-tracking-example{border:1px solid #e6edf7;border-radius:9px;padding:14px}.ac-tracking-example summary{font-size:12px;color:#637e9f;cursor:pointer}.ac-tracking-example pre{margin:13px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.8 ui-monospace,SFMono-Regular,monospace;color:#6080a7;background:#f8faff;padding:13px;border-radius:7px;max-height:330px;overflow:auto}@media(max-width:720px){.ac-copy-row{flex-direction:column}.ac-copy-row button{align-self:flex-start}}
 
 .ac-rename{width:min(480px,94vw);border:1px solid #e0e9f5;border-radius:14px;padding:24px;color:#0c1738;background:#fff}.ac-rename::backdrop{background:#0c17384f;backdrop-filter:blur(3px)}.ac-rename form{gap:18px}.ac-rename h2{font-family:"Noto Sans", "Segoe UI", system-ui, sans-serif;font-size:19px;letter-spacing:-.5px}.ac-rename .ac-pair-actions{justify-content:flex-end}
+
+@media (max-width: 560px) {
+  .account-center .ac-tabs {
+    flex-wrap: wrap;
+    gap: 2px 12px;
+  }
+  .account-center .ac-tabs button {
+    min-height: 44px;
+    padding-block: 8px;
+    white-space: normal;
+    text-align: start;
+  }
+}
+
+.ac-create-workspace { border-top:1px solid var(--fl-border); margin-top:14px; padding-top:8px; }
+.ac-create-workspace summary { width:fit-content; max-width:100%; cursor:pointer; min-height:44px; padding:9px 3px; color:var(--fl-text-secondary); font-weight:600; }
+.ac-create-workspace .ac-create-form { margin-top:0; }
+.ac-list .ac-row[data-active=true] { border-color:var(--fl-border-strong); background:var(--fl-surface-subtle); }
+.ac-list .ac-row-details :is(strong,small) { overflow-wrap:anywhere; }

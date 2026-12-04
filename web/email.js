@@ -52,18 +52,22 @@ function newDialog(title,copy,cls=''){
 }
 function init(){
  if(root)return;root=el('section',undefined,'email-workspace');root.id='email-workspace';root.hidden=true;root.setAttribute('aria-labelledby','email-title');
- const heading=el('header',undefined,'em-header'),copy=el('div');copy.append(el('p','RELACIONAMENTO, EM TODOS OS CANAIS','em-eyebrow'));const title=el('h1','Cada e-mail, no contexto certo.');title.id='email-title';copy.append(title,el('p','Converse por e-mail e mantenha o histórico junto de cada oportunidade.','em-subtitle'));
+ const heading=el('header',undefined,'em-header'),copy=el('div');const title=el('h1','Caixa de e-mails');title.id='email-title';copy.append(title);
  const actions=el('div',undefined,'em-header-actions');settingsButton=action('Caixas conectadas','plug',openAccounts,'em-button em-secondary');settingsButton.dataset.permission='email.manage integrations.manage';refreshButton=action('Atualizar','refresh',()=>load(true),'em-button em-secondary');composeButton=action('Novo e-mail','send',()=>openComposer(),'em-button em-primary');composeButton.id='email-compose';composeButton.dataset.permission='email.send';actions.append(settingsButton,refreshButton,composeButton);heading.append(copy,actions);
  imapSyncButton=action('Sincronizar IMAP','refresh',syncSelectedImap,'em-button em-secondary');
  imapSyncButton.hidden=true;imapSyncButton.dataset.permission='email.view';actions.insertBefore(imapSyncButton,refreshButton);
  stats=el('div',undefined,'em-stats');feedback=el('p',undefined,'em-feedback');feedback.hidden=true;feedback.setAttribute('role','status');
  const panel=el('div',undefined,'em-panel'),toolbar=el('div',undefined,'em-toolbar');tabs=el('div',undefined,'em-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Filtrar e-mails');for(const [value,title]of [['all','Histórico'],['unmatched','Sem lead vinculado']]){const tab=button(title,()=>{filter.unmatched=value==='unmatched';selectedThread='';load();},'em-tab');tab.dataset.emailTab=value;tabs.append(tab);}
  const filters=el('div',undefined,'em-filters');search=input('search','Buscar assunto, pessoa ou e-mail');search.id='email-search';search.setAttribute('aria-label','Buscar e-mails');search.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{filter.search=search.value.trim();selectedThread='';load();},300);};accountFilter=select([['','Todas as caixas']],'Filtrar por caixa de e-mail');accountFilter.id='email-account-filter';accountFilter.onchange=()=>{filter.accountId=accountFilter.value;selectedThread='';load();};directionFilter=select([['','Recebidos e enviados'],['in','Recebidos'],['out','Enviados']],'Filtrar direção dos e-mails');directionFilter.id='email-direction-filter';directionFilter.onchange=()=>{filter.direction=directionFilter.value;selectedThread='';load();};filters.append(search,accountFilter,directionFilter);toolbar.append(tabs,filters);
- content=el('div',undefined,'em-content');threadList=el('div',undefined,'em-thread-list');threadList.setAttribute('aria-label','Conversas por e-mail');reader=el('div',undefined,'em-reader');reader.setAttribute('aria-live','polite');content.append(threadList,reader);loadMore=button('Carregar mais e-mails',()=>load(false,true),'em-button em-more');loadMore.hidden=true;leadFilter=el('div',undefined,'em-lead-filter');leadFilter.hidden=true;panel.append(toolbar,leadFilter,content,loadMore);root.append(heading,stats,feedback,panel);(document.querySelector('.workspace')||document.body).append(root);
+ content=el('div',undefined,'em-content');threadList=el('div',undefined,'em-thread-list');threadList.setAttribute('aria-label','Conversas por e-mail');reader=el('div',undefined,'em-reader');reader.setAttribute('aria-live','polite');content.append(threadList,reader);loadMore=button('Carregar mais e-mails',()=>load(false,true),'em-button em-more');loadMore.hidden=true;leadFilter=el('div',undefined,'em-lead-filter');leadFilter.hidden=true;panel.append(toolbar,leadFilter,content,loadMore);root.append(heading,feedback,panel,stats);(document.querySelector('.workspace')||document.body).append(root);
 }
 function renderStats(){
  imapSyncButton.hidden=!state.accounts.some(account=>account.id===filter.accountId&&account.syntheticInbound&&account.syncEnabled);
- composeButton.hidden=!can('email.send')||(state.archiveOnly&&!state.accounts.some(account=>account.syntheticOutbound&&account.verified));settingsButton.hidden=state.archiveOnly||!canConfigure();stats.replaceChildren();const connected=state.accounts.filter(account=>account.verified).length;for(const [label,value,detail,name]of [['Caixas conectadas',connected,'Conexões prontas para sua operação','plug'],['E-mails neste recorte',state.total,'Histórico permitido para o seu acesso','mail'],['Uma conversa contínua','360°','E-mail e relacionamento no mesmo CRM','messages']]){const card=el('article',undefined,'em-stat'),copy=el('div');copy.append(el('span',label),el('strong',String(value)),el('small',detail));card.append(copy,symbol(name));stats.append(card);}
+ composeButton.hidden=!can('email.send')||(state.archiveOnly&&!state.accounts.some(account=>account.syntheticOutbound&&account.verified));settingsButton.hidden=state.archiveOnly||!canConfigure();stats.replaceChildren();const connected=state.accounts.filter(account=>account.verified).length;
+ for(const [value,singular,plural] of [[connected,'caixa conectada','caixas conectadas'],[state.total,'e-mail no recorte','e-mails no recorte']]){
+   const item=el('span',undefined,'em-stat');
+   item.append(el('strong',String(value)),document.createTextNode(' '+(value===1?singular:plural)));stats.append(item);
+ }
 }
 function syncSelectedImap(){
  const account=state.accounts.find(value=>value.id===filter.accountId&&value.syntheticInbound&&value.syncEnabled);
@@ -107,7 +111,7 @@ async function load(forceAccounts=false,append=false,preserveFeedback=false,sele
    refreshedListFocus=readerFocusRequest=undefined;
    report(error.message,true);
    if(!state.messages.length){
-     threadList.replaceChildren();
+     content.dataset.empty='true';content.dataset.threadOpen='false';threadList.replaceChildren();
      const retry=button('Tentar novamente',()=>load(true),'em-button em-secondary');
      reader.replaceChildren(empty('Não foi possível abrir os e-mails','Verifique a conexão e tente novamente.',retry));
      if(restore)retry.focus({preventScroll:true});
@@ -115,7 +119,9 @@ async function load(forceAccounts=false,append=false,preserveFeedback=false,sele
  }
  finally{if(request===epoch){root.removeAttribute('aria-busy');refreshButton.disabled=false;}}
 }
+let previousListScroll=0;
 function openThread(key){
+ previousListScroll=threadList.scrollTop;
  selectedThread=key;
  readerFocusRequest={key, from:document.activeElement, target:'heading', scroll:true};
  renderMessages();
@@ -124,6 +130,8 @@ function returnToEmailList(key){
  selectedThread='';
  readerFocusRequest=undefined;
  renderMessages(key);
+ threadList.scrollTop=previousListScroll;
+ const restored=threadList.querySelector(':focus');if(restored)restored.scrollIntoView({block:'nearest'});
 }
 function focusStayedAt(origin){
  return origin===document.activeElement||(!origin?.isConnected&&document.activeElement===document.body);
@@ -164,15 +172,31 @@ function renderMessages(focusKey,selectMessageId){
  refreshedListFocus=undefined;
  const threads=threadsFor(state.messages),buttons=new Map();
  if(selectMessageId)selectedThread=threads.find(thread=>thread.messages.some(message=>message.id===selectMessageId))?.key||selectedThread;
- threadList.replaceChildren();if(state.archiveOnly&&!filter.accountId&&!state.accounts.some(account=>account.syntheticOutbound))report('Consulta ao histórico de e-mails arquivado. Os envios estão pausados.');if(!threads.length){reader.replaceChildren(state.archiveOnly?empty('Arquivo de e-mails','Nenhum e-mail arquivado neste recorte.'):empty(filter.unmatched?'Tudo no contexto certo':'Seu próximo contato também pode chegar por e-mail',filter.unmatched?'Não há e-mails sem vínculo neste recorte.':'Conecte uma caixa e sincronize para reunir os e-mails dos seus leads.',canConfigure()?action('Conectar uma caixa','plug',()=>openAccountEditor(),'em-button em-primary'):null));threadList.append(el('p','Nenhuma conversa encontrada.','em-list-empty'));if(focused)accountFilter.focus({preventScroll:true});clearReaderSelection();return;}
+ const activeThread=threads.find(thread=>thread.key===selectedThread);
+ content.dataset.threadOpen=String(Boolean(activeThread));
+ content.dataset.empty=String(!threads.length);
+ const scroll=threadList.scrollTop;
+ threadList.replaceChildren();
+ if(state.archiveOnly&&!filter.accountId&&!state.accounts.some(account=>account.syntheticOutbound))report('Consulta ao histórico de e-mails arquivado. Os envios estão pausados.');
+ if(!threads.length){
+   const filtered=Boolean(filter.search||filter.direction||filter.accountId||filter.unmatched||filter.leadId);
+   const title=state.archiveOnly?'Arquivo de e-mails':filtered?'Nenhum e-mail neste recorte':'Nenhum e-mail disponível';
+   let hint=filtered?'Altere a busca ou os filtros para consultar outro recorte.':'Os e-mails das caixas conectadas aparecem aqui.';
+   let next;
+   if(!state.archiveOnly&&!filtered&&!state.accounts.length&&canConfigure()){
+     hint='Conecte uma caixa para consultar as mensagens.';next=action('Conectar uma caixa','plug',()=>openAccountEditor(),'em-button em-primary');
+   }
+   reader.replaceChildren(empty(title,hint,next));threadList.append(el('p','Nenhuma conversa encontrada.','em-list-empty'));
+   if(focused)accountFilter.focus({preventScroll:true});clearReaderSelection();return;
+ }
  for(const thread of threads){const message=thread.latest,item=button('',()=>openThread(thread.key),'em-thread');item.dataset.threadKey=thread.key;buttons.set(thread.key,item);item.setAttribute('aria-pressed',String(selectedThread===thread.key));const top=el('div',undefined,'em-thread-top'),who=addressText(message.direction==='in'?message.from:message.to)||'Contato';top.append(el('strong',who),el('time',shortDate(message.date)));const subject=el('span',thread.topic,'em-thread-subject'),snippet=el('p',message.textSnippet||'Abra para acompanhar esta mensagem.','em-thread-snippet'),bottom=el('div',undefined,'em-thread-bottom');bottom.append(el('span',accountName(message.accountId)),(message.outbound?statusBadge(message):badge(thread.messages.length>1?thread.messages.length+' e-mails':message.direction==='in'?'Recebido':'Enviado')));if(!message.leadId)bottom.append(badge('Sem lead','amber'));item.append(top,subject,snippet,bottom);threadList.append(item);}
+ if(!activeThread)threadList.scrollTop=scroll;
  if(focused)(buttons.get(focused)??accountFilter).focus({preventScroll:!focusKey});
  if(focusFromList)readerFocusRequest.from=document.activeElement;
- const active=threads.find(thread=>thread.key===selectedThread);
- if(active)void renderThread(active);
+ if(activeThread)void renderThread(activeThread);
  else{
    clearReaderSelection();
-   reader.replaceChildren(empty('Todo o contexto, em uma conversa','Selecione um e-mail ao lado para ler o histórico, responder ou abrir o lead vinculado.'));
+   reader.replaceChildren(empty('Selecione uma conversa','Abra um e-mail na lista para ler o histórico.'));
  }
 }
 async function fullMessage(message,{signal}={}){
@@ -189,7 +213,7 @@ function replyCandidate(messages,archiveOnly){
 async function renderThread(thread){
  const request=++readerEpoch;readController?.abort();readController=new AbortController();const signal=readController.signal;reader.replaceChildren(el('p','Abrindo a conversa…','em-loading'));reader.setAttribute('aria-busy','true');
  try{const messages=await Promise.all(thread.messages.map(message=>fullMessage(message,{signal})));if(request!==readerEpoch||selectedThread!==thread.key)return;reader.replaceChildren();const heading=el('header',undefined,'em-reader-heading'),copy=el('div');copy.append(el('p',accountName(thread.latest.accountId),'em-eyebrow'),el('h2',thread.topic));const actions=el('div',undefined,'em-reader-actions');actions.append(button('Voltar à lista',()=>returnToEmailList(thread.key),'em-button em-secondary em-reader-back'));if(thread.latest.leadId&&window.crmOpenLead)actions.append(action('Abrir lead','arrowUp',()=>window.crmOpenLead(thread.latest.leadId),'em-button em-secondary'));const reply=replyCandidate(messages,state.archiveOnly);if(reply)actions.append(action('Responder','send',()=>openComposer({message:reply,leadId:reply.leadId}),'em-button em-primary'));if((!state.archiveOnly||thread.latest.canCreateLeadArchived)&&!thread.latest.leadId&&canCreateLead()){const create=action('Criar lead deste e-mail','users',()=>openCreateLeadDialog(messages.at(-1)||thread.latest),'em-button em-secondary');create.dataset.permission='email.view leads.create';actions.append(create);}if((!state.archiveOnly||thread.latest.canLinkArchived)&&!thread.latest.leadId&&canLinkLead()){const link=action('Vincular lead','users',()=>openLinkDialog(thread.latest),'em-button em-secondary');link.dataset.permission='email.view';link.dataset.permissionAny='email.manage leads.edit';actions.append(link);}heading.append(copy,actions);reader.append(heading);for(const message of messages)reader.append(messageCard(message,thread.topic));focusPendingReader(thread,copy.querySelector('h2'));}
- catch(error){if(error.name==='AbortError'||request!==readerEpoch)return;reader.replaceChildren(empty('Não foi possível abrir a mensagem',error.message,button('Tentar novamente',()=>openThread(thread.key),'em-button em-secondary')));focusPendingReader(thread,reader.querySelector('h2'));}finally{if(request===readerEpoch)reader.removeAttribute('aria-busy');}
+ catch(error){if(error.name==='AbortError'||request!==readerEpoch)return;reader.replaceChildren(empty('Não foi possível abrir a mensagem',error.message,button('Tentar novamente',()=>openThread(thread.key),'em-button em-secondary')),button('Voltar à lista',()=>returnToEmailList(thread.key),'em-button em-secondary em-reader-back'));focusPendingReader(thread,reader.querySelector('h2'));}finally{if(request===readerEpoch)reader.removeAttribute('aria-busy');}
 }
 function messageCard(message,topic){
  const card=el('article',undefined,'em-message');card.dataset.direction=message.direction;const heading=el('header',undefined,'em-message-heading'),avatar=el('span',message.direction==='in'?'↓':'↑','em-message-avatar'),identity=el('div');identity.append(el('strong',addressText(message.from)||'Remetente'),el('span','Para: '+(addressText(message.to)||'Destinatário')));if(addressText(message.cc))identity.append(el('span','Cc: '+addressText(message.cc)));heading.append(avatar,identity,el('time',dateLabel(message.date)));const state=el('div',undefined,'em-message-state');state.append(statusBadge(message));if(message.sentAppendWarning||message.warning||message.sentCopyStatus==='failed')state.append(el('small',message.sentAppendWarning||message.warning||'O envio está arquivado no CRM, mas a pasta Enviados do provedor não confirmou a cópia.'));const body=el('div',message.text||message.textSnippet||'Esta mensagem não contém texto legível.','em-message-body');card.append(heading);
@@ -331,7 +355,7 @@ async function openCreateLeadDialog(message){
 }
 
 function ensureLeadPanel(container){
- const conversation=container?.nodeType===1?container:$('conversation');if(!conversation)return null;let activity=conversation.querySelector('.lead-activity-panel');if(!activity){activity=el('div',undefined,'lead-activity-panel');conversation.append(activity);}let panel=$('lead-email-panel');if(panel&&!activity.contains(panel))panel.remove();panel=$('lead-email-panel')||el('section',undefined,'lead-email-panel');panel.id='lead-email-panel';panel.dataset.permission='email.view';panel.setAttribute('aria-label','Histórico de e-mails do lead');if(!panel.parentElement)activity.append(panel);leadPanel=panel;return panel;
+ const conversation=container?.nodeType===1?container:$('conversation');if(!conversation)return null;const host=conversation.querySelector('#lead-related')||conversation;let activity=host.querySelector('.lead-activity-panel');if(!activity){activity=el('div',undefined,'lead-activity-panel');host.append(activity);}let panel=$('lead-email-panel');if(panel&&!activity.contains(panel))panel.remove();panel=$('lead-email-panel')||el('section',undefined,'lead-email-panel');panel.id='lead-email-panel';panel.dataset.permission='email.view';panel.setAttribute('aria-label','Histórico de e-mails do lead');if(!panel.parentElement)activity.append(panel);leadPanel=panel;return panel;
 }
 async function refreshLeadPanel(){
  const lead=currentLead,request=++leadEpoch;if(!lead||!leadPanel||!can('email.view')){if(leadPanel)leadPanel.hidden=true;return;}leadController?.abort();leadController=new AbortController();const signal=leadController.signal;leadPanel.hidden=false;leadPanel.setAttribute('aria-busy','true');

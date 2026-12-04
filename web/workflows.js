@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { localWorkflowPlan } from './workflow-local-plan.js';
+import { outputs, setOutput } from './workflow-graph.js';
 
 const $ = (q, root = document) => root.querySelector(q);
 const make = (tag, text, className) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (className) e.className = className; return e; };
@@ -70,15 +71,6 @@ function retainedChoice(entries,value,label){return value&&!entries.some(item=>i
 function notify(message, error = false) { if (!statusLine?.isConnected) return; statusLine.textContent = message; statusLine.dataset.error = String(error); statusLine.setAttribute('role', error ? 'alert' : 'status'); }
 function snapshot() { if (!flow) return; const value=deep(flow);undoStack.push(value); if (undoStack.length > 40) undoStack.shift(); redoStack = []; return value; }
 function markDirty(message) { dirty = true; if (saveButton) saveButton.disabled = busy; notify(message || 'Alterações ainda não salvas'); drawScene(); }
-function outputs(node) {
- if (node.type === 'stop' || node.type === 'handoff') return [];
- if (node.type === 'condition') return [{ key: 'yes', label: 'Sim', target: node.yes }, { key: 'no', label: 'Não', target: node.no }];
- if (node.type === 'choice') return (node.options || []).map((option, index) => ({ key: 'option:' + index, label: option.label || option.value || 'Opção ' + (index + 1), target: option.next }));
- const result = [{ key: 'next', label: node.type === 'http' ? 'Sucesso' : 'Próximo', target: node.next }];
- if (node.type === 'http') result.push({ key: 'error', label: 'Falha', target: node.error });
- return result;
-}
-function setOutput(node, key, target) { if (key.startsWith('option:')) node.options[Number(key.split(':')[1])].next = target; else node[key] = target; }
 function description(node) {
  if (node.type === 'message' || node.type === 'choice') return node.body || 'Escreva a mensagem que seu contato vai receber.';
  if (node.type === 'delay') return `Aguardar ${Number(node.seconds || 60) >= 3600 ? Number(node.seconds || 60) / 3600 + ' h' : Number(node.seconds || 60) >= 60 ? Number(node.seconds || 60) / 60 + ' min' : node.seconds + ' s'}`;
@@ -116,7 +108,7 @@ function addNode(type, coords) {
  if (!flow.graph) flow.graph = { start: node.id, nodes: [] };
  flow.graph.nodes.push(node); flow.graph.start ||= node.id;
  if (previous && !['choice', 'condition', 'stop', 'handoff'].includes(previous.type)) { node.next = previous.next || ''; previous.next = node.id; }
- selectedId = node.id; selectionPanel = 'block'; markDirty('Bloco adicionado. Configure os detalhes ao lado.'); renderInspector();
+ selectedId = node.id; selectionPanel = 'block'; markDirty('Bloco adicionado.'); showInspector(node.id);
  if (!coords) requestAnimationFrame(() => revealNode(node));
 }
 function revealNode(node) { if (!viewport) return; const x = (Number(node.x) || 0) * zoom, y = (Number(node.y) || 0) * zoom; if (x < viewport.scrollLeft || x + width * zoom > viewport.scrollLeft + viewport.clientWidth) viewport.scrollLeft = Math.max(0, x - viewport.clientWidth / 3); if (y < viewport.scrollTop || y + 200 * zoom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = Math.max(0, y - 90); }
@@ -207,7 +199,7 @@ function dashboardHeader(loading) {
   }
   return intro;
  }
- const text = make('div'); text.append(make('p', 'AUTOMAÇÕES QUE MOVEM SEU NEGÓCIO', 'wf-eyebrow'), make('h1', 'Cada conversa, um próximo passo.'), make('p', 'Desenhe jornadas com mensagens, inteligência e ações conectadas.', 'wf-muted'));
+ const text = make('div'); text.append(make('h1', 'Automações'));
  intro.append(text);
  if (!loading) {
   const create = button('Criar automação', () => createDialog(), 'wf-primary');
@@ -230,15 +222,17 @@ function renderDashboard(loading = false) {
   section.append(status);
   return;
  }
- const metrics = make('div', undefined, 'wf-summary');
- for (const [name, value, caption] of [['Fluxos criados', flows.length, 'Jornadas do seu workspace'], ['Automações ativas', flows.filter(item => item.enabled).length, 'Prontas para receber seus contatos'], ['Blocos disponíveis', Object.keys(types).length, 'Do primeiro olá às suas integrações']]) { const item = make('div'); item.append(make('span', name), make('strong', String(value)), make('small', caption)); metrics.append(item); }
- if(!archiveOnly&&!draftMode)section.append(metrics);
  const heading = make('div', undefined, 'wf-list-toolbar'), tabs = make('div', undefined, 'wf-filter-tabs');
  for (const [id, label] of [['all', 'Todos os fluxos'], ['active', 'Ativos'], ['draft', 'Rascunhos']]) { const e = button(label, () => { currentTab = id; renderDashboard(); }); e.setAttribute('aria-pressed', String(currentTab === id)); tabs.append(e); }
  const input = textInput(search, 'Buscar automação…'); input.type = 'search'; input.setAttribute('aria-label', 'Buscar automações'); input.oninput = () => { search = input.value; renderFlowList(); }; const searchBox = make('div', undefined, 'wf-dashboard-search'); searchBox.append(ico('search'), input); if(!archiveOnly&&!draftMode)heading.append(tabs); heading.append(searchBox); section.append(heading);
  statusLine = make('p', dashboardError, 'wf-status'); statusLine.setAttribute('role', dashboardError ? 'alert' : 'status'); statusLine.dataset.error = String(Boolean(dashboardError)); section.append(statusLine);
  listContainer = make('div', undefined, 'wf-flow-grid'); section.append(listContainer);
  renderFlowList();
+ if(!archiveOnly&&!draftMode){
+  const summary=make('details',undefined,'wf-catalog-summary');
+  summary.append(make('summary','Resumo do catálogo'),make('p',flows.length+' fluxos · '+flows.filter(item=>item.enabled).length+' ativos · '+Object.keys(types).length+' tipos de bloco'));
+  section.append(summary);
+ }
  if(archiveOnly||draftMode){
   const pagination=make('div',undefined,'wf-list-toolbar');
   if(archiveCursors.length>1)pagination.append(button('Página anterior',()=>loadWorkflowPage(archiveCursors.slice(0,-1),draftMode),'wf-outline-button'));
@@ -246,13 +240,18 @@ function renderDashboard(loading = false) {
   if(pagination.childElementCount)section.append(pagination);
   return;
  }
- const guide = make('div', undefined, 'wf-guide'); const content = make('div'); content.append(make('strong', 'Um construtor. Muitas possibilidades.'), make('p', 'Conecte blocos de mensagem, tempo, condições, tags, funil, webhooks e agentes de IA. Comece por um modelo e ajuste cada detalhe.'));
- guide.append(ico('workflow'), content, button('Explorar modelos', () => createDialog(), 'wf-text-button')); section.append(guide);
 }
 function renderFlowList() {
  const visible = flows.filter(item => (currentTab === 'all' || (currentTab === 'active' ? item.enabled : !item.enabled)) && item.name.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')));
  listContainer.replaceChildren();
- if (!visible.length) { const empty = make('div', undefined, 'wf-empty-dashboard'); empty.append(make('div', undefined, 'wf-feature-icon'), make('h2', search || archiveOnly || draftMode ? 'Nenhuma jornada encontrada' : 'Seu próximo fluxo começa aqui'), make('p', search ? 'Experimente outro nome ou filtro.' : archiveOnly ? 'Os fluxos importados aparecem neste catálogo.' : draftMode ? 'Os rascunhos desta empresa aparecem aqui.' : 'Crie uma experiência de atendimento com o jeito do seu negócio.')); if(!archiveOnly&&canEditFlow())empty.append(button('Criar minha primeira automação', () => createDialog(), 'wf-primary')); empty.firstChild.append(ico('workflow')); listContainer.append(empty); return; }
+ if (!visible.length) {
+  const empty = make('div', undefined, 'wf-empty-dashboard');
+  empty.append(ico('workflow'),make('h2',search || currentTab!=='all'?'Nenhuma automação neste filtro':'Nenhuma automação neste catálogo'));
+  if(search || currentTab!=='all'){
+   empty.append(button('Limpar filtros',()=>{search='';currentTab='all';renderDashboard();section.querySelector('input[type=search]')?.focus();}));
+  } else if(archiveOnly || draftMode) empty.append(make('p',archiveOnly?'Os fluxos importados aparecem aqui.':'Os rascunhos desta empresa aparecem aqui.'));
+  listContainer.append(empty);return;
+ }
  for (const item of visible) {
   const card = make('article', undefined, 'wf-flow-card'), top = make('div', undefined, 'wf-flow-card-top'), symbol = make('span', undefined, 'wf-flow-symbol'); symbol.append(ico(item.trigger?.type === 'webhook' ? 'plug' : 'workflow'));
   top.append(symbol, make('span', item.archived ? 'Arquivada' : item.enabled ? 'Ativo' : 'Rascunho', 'wf-badge ' + (item.enabled ? 'is-active' : '')));
@@ -458,6 +457,25 @@ async function saveFlow() {
  catch (error) { notify(error.message, true); return false; }
  finally { busy = false; if (saveButton) saveButton.disabled = false; }
 }
+function showInspector(nodeId){
+ selectedId=nodeId;
+ selectionPanel=nodeId?'block':'trigger';
+ drawScene();
+ renderInspector();
+ if(matchMedia('(max-width: 760px)').matches){
+  inspector.parentElement.dataset.mobilePanel='open';
+  inspector.focus();
+ } else inspector.focus({preventScroll:true});
+}
+function closeInspector(){
+ const previous=selectedId;
+ selectedId=undefined;
+ selectionPanel='block';
+ inspector.parentElement.dataset.mobilePanel='closed';
+ drawScene();renderInspector();
+ if(matchMedia('(max-width: 760px)').matches) section.querySelector('#wf-choose-block').focus();
+ else (previous ? [...scene.querySelectorAll('.wf-node')].find(node=>node.dataset.nodeId===previous)?.querySelector('.wf-node-title') : scene.querySelector('.wf-trigger-title'))?.focus();
+}
 function renderEditor() {
  cancelPointerGesture();closeBlockPicker();
  section.replaceChildren(); section.classList.add('is-editor');
@@ -471,7 +489,7 @@ function renderEditor() {
  const sub = make('div', undefined, 'wf-editor-subbar'); statusLine = make('p', dirty ? 'Alterações ainda não salvas' : 'Todas as alterações salvas', 'wf-status'); statusLine.setAttribute('role', 'status');
  const subActions = make('div');
  if(!flow.nativeDraft||canEditFlow())subActions.append(button('Prévia dos caminhos',staticPreviewDialog));
- subActions.append(button('Tela cheia', async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await section.requestFullscreen(); } catch { notify('O navegador não permitiu a tela cheia. Você pode usar o canvas normalmente.'); } }), button('Gatilho de entrada', () => { selectionPanel = 'trigger'; selectedId = undefined; renderInspector(); drawScene(); }));
+ subActions.append(button('Tela cheia', async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await section.requestFullscreen(); } catch { notify('O navegador não permitiu a tela cheia. Você pode usar o canvas normalmente.'); } }), button('Gatilho de entrada', () => showInspector()));
  if(!flow.nativeDraft)subActions.append(button('Histórico',logsDialog));
  sub.append(statusLine, subActions); section.append(sub);
  const editor = make('div', undefined, 'wf-editor'); const palette = make('aside', undefined, 'wf-palette'); palette.setAttribute('aria-label', 'Biblioteca de blocos');
@@ -486,7 +504,19 @@ function renderEditor() {
  viewport.onpointerdown = event => { if (pointerGesture || event.button!==0 || event.target.closest('button,.wf-node,input,textarea,select,.wf-trigger,.wf-block-picker')) return;closeBlockPicker(); const start = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop }; viewport.setPointerCapture(event.pointerId); viewport.classList.add('is-panning'); const move = moveEvent => { viewport.scrollLeft = start.left - moveEvent.clientX + start.x; viewport.scrollTop = start.top - moveEvent.clientY + start.y; }; const end = () => { viewport.removeEventListener('pointermove', move); viewport.removeEventListener('pointerup', end); viewport.removeEventListener('pointercancel', end); viewport.classList.remove('is-panning'); }; viewport.addEventListener('pointermove', move); viewport.addEventListener('pointerup', end); viewport.addEventListener('pointercancel', end); };
  const zoomBar = make('div', undefined, 'wf-zoom'); const zoomText = button('85%', () => setZoom(1), 'wf-zoom-value'); zoomBar.append(iconButton('zoomOut', 'Diminuir zoom', () => setZoom(zoom - .1)), zoomText, iconButton('zoomIn', 'Aumentar zoom', () => setZoom(zoom + .1))); canvasWrap.append(zoomBar);
  const hint = make('div', '', 'wf-link-hint'); hint.id = 'wf-link-hint'; hint.hidden = true; canvasWrap.append(hint);
- inspector = make('aside', undefined, 'wf-inspector'); inspector.setAttribute('aria-label', 'Configuração do bloco selecionado'); editor.append(palette, canvasWrap, inspector); section.append(editor);
+ const choose=make('select');choose.id='wf-choose-block';
+ const mobileTools=make('div',undefined,'wf-mobile-selection');
+ mobileTools.append(field('Bloco da jornada',choose),button('Configurar',()=>showInspector(choose.value || undefined)));
+ inspector = make('aside', undefined, 'wf-inspector');
+ inspector.tabIndex=-1;
+ inspector.setAttribute('aria-label', 'Configuração do bloco selecionado');
+ inspector.addEventListener('keydown',event=>{
+  if(event.key==='Escape' && matchMedia('(max-width: 760px)').matches){
+   event.preventDefault();closeInspector();
+  }
+ });
+ editor.dataset.mobilePanel='closed';
+ editor.append(palette, canvasWrap, inspector); section.append(mobileTools,editor);
  drawScene(); renderInspector();
 }
 function setZoom(value) { zoom = Math.max(.35, Math.min(1.5, Math.round(value * 100) / 100)); const label = $('.wf-zoom-value', section); if (label) label.textContent = Math.round(zoom * 100) + '%'; if (scene) { scene.style.transform = `scale(${zoom})`; updateSceneSize(); drawLines(); } }
@@ -498,16 +528,16 @@ function drawScene() {
  lines = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); lines.classList.add('wf-connections'); lines.setAttribute('aria-hidden', 'true'); scene.append(lines);
  const trigger = make('div', undefined, 'wf-trigger'); trigger.dataset.trigger = 'true';
  const triggerSymbol = make('span', undefined, 'wf-trigger-icon'); triggerSymbol.append(ico('bolt')); const triggerName = { first: 'Primeira mensagem', keyword: 'Palavra-chave', webhook: 'Webhook de entrada', manual: 'Início manual' }[flow.trigger.type] || 'Início manual';
- trigger.append(triggerSymbol, make('small', 'QUANDO ACONTECER'), button(triggerName, () => { selectedId = undefined; selectionPanel = 'trigger'; renderInspector(); drawScene(); }, 'wf-trigger-title'));
+ trigger.append(triggerSymbol, make('small', 'QUANDO ACONTECER'), button(triggerName, () => showInspector(), 'wf-trigger-title'));
  if (flow.trigger.type === 'keyword' && flow.trigger.keyword) trigger.append(make('span', '“' + flow.trigger.keyword + '”', 'wf-trigger-keyword'));
  const start = outputPort('Iniciar jornada', {id:'$start',key:'start'}); start.dataset.port = 'start'; trigger.append(start); scene.append(trigger);
  for (const node of allNodes()) {
   const type = types[node.type] || types.message, card = make('article', undefined, 'wf-node wf-node-' + type.color); card.dataset.nodeId = node.id; card.dataset.selected = String(node.id === selectedId); card.style.left = (Number(node.x) || 0) + 'px'; card.style.top = (Number(node.y) || 0) + 'px';
   const header = make('div', undefined, 'wf-node-header'), symbol = make('span', undefined, 'wf-type-icon wf-' + type.color); symbol.append(ico(type.icon));
-  const selectNode=()=>{if(linkFrom)return connectTo(node.id);selectedId=node.id;selectionPanel='block';renderInspector();drawScene();};
+  const selectNode=()=>{if(linkFrom)return connectTo(node.id);showInspector(node.id);};
   const select = button(node.title || type.name,selectNode,'wf-node-title');
   const grip = iconButton('grip', 'Arrastar bloco ' + (node.title || type.name), () => {}); grip.classList.add('wf-node-grip'); grip.title='Arraste este bloco por qualquer área sem campos'; header.append(symbol, select, grip); card.append(header);
-  const input = button('Entrada', () => { if (linkFrom) connectTo(node.id); else { selectedId = node.id; selectionPanel = 'block'; renderInspector(); drawScene(); } }, 'wf-input'); input.dataset.input = 'true'; input.setAttribute('aria-label', linkFrom ? 'Conectar à entrada de ' + (node.title || type.name) : 'Entrada de ' + (node.title || type.name)); card.append(input);
+  const input = button('Entrada', selectNode, 'wf-input'); input.dataset.input = 'true'; input.setAttribute('aria-label', linkFrom ? 'Conectar à entrada de ' + (node.title || type.name) : 'Entrada de ' + (node.title || type.name)); card.append(input);
   card.addEventListener('pointerdown',event=>startDrag(event,node,card));card.addEventListener('click',event=>{if(linkFrom&&!event.target.closest('[data-port],.wf-node-grip'))connectTo(node.id);});
   const kind = make('small', type.name.toLocaleUpperCase('pt-BR'), 'wf-node-type'); const body = button(description(node),selectNode,'wf-node-preview'); card.append(kind, body);
   for (const output of outputs(node)) { const out = outputPort(output.label,{id:node.id,key:output.key});out.dataset.port=output.key;out.dataset.connected=String(Boolean(output.target)); card.append(out); }
@@ -516,6 +546,11 @@ function drawScene() {
  }
  if (!allNodes().length) { const empty = make('div', undefined, 'wf-canvas-empty'); const symbol = make('div', undefined, 'wf-feature-icon'); symbol.append(ico('workflow')); empty.append(symbol, make('h2', 'Uma boa jornada começa com um bloco.'), make('p', 'Arraste uma ação da biblioteca ao lado ou comece enviando uma mensagem.'), button('Adicionar primeira mensagem', () => addNode('message'), 'wf-primary')); scene.append(empty); }
  if (countLabel) countLabel.textContent = `${allNodes().length} ${allNodes().length === 1 ? 'bloco' : 'blocos'}`;
+ const choose=section.querySelector('#wf-choose-block');
+ if(choose){
+  choose.replaceChildren(new Option('Gatilho de entrada',''),...allNodes().map(node=>new Option(node.title||types[node.type]?.name||'Bloco',node.id)));
+  choose.value=selectedId||'';
+ }
  const hint = $('#wf-link-hint', section); if (hint) { hint.hidden = !linkFrom; hint.replaceChildren(make('span', 'Arraste a saída, clique em um bloco ou adicione o próximo passo.'),button('Adicionar bloco',()=>openPickerForLink(linkFrom),'wf-link-add'), button('Cancelar', () => { closeBlockPicker();linkFrom = undefined; drawScene(); })); }
  scene.classList.toggle('is-linking', Boolean(linkFrom));
  viewport.scrollTop = oldTop; viewport.scrollLeft = oldLeft;
@@ -609,7 +644,21 @@ function openBlockPicker(source,coords,client) {
  const search= textInput('','Buscar mensagem, condição, IA…');search.type='search';search.className='wf-picker-search';search.setAttribute('aria-label','Buscar tipo de bloco');const list=make('div',undefined,'wf-picker-list');list.setAttribute('role','group');list.setAttribute('aria-label','Tipos de bloco disponíveis');
  const foot=make('p','Escolha um bloco para criar e conectar. Esc cancela.','wf-picker-foot');picker.append(head,search,list,foot);viewport.parentElement.append(picker);
  const normalize=value=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');
- const choose=type=>{if(!canAddType(type)||!sourceExists(source))return; if(allNodes().length>=100)return notify('Este fluxo já possui 100 blocos.',true);snapshot();const node=defaultNode(type,coords),from=getNode(source.id),prior=source.id==='$start'?flow.graph?.start:outputs(from).find(output=>output.key===source.key)?.target;if(!flow.graph)flow.graph={start:node.id,nodes:[]};flow.graph.nodes.push(node);if(prior&&outputs(node).length===1&&outputs(node)[0].key==='next')node.next=prior;if(source.id==='$start')flow.graph.start=node.id;else setOutput(from,source.key,node.id);closeBlockPicker();linkFrom=undefined;selectedId=node.id;selectionPanel='block';markDirty('Bloco criado e conectado. Configure os detalhes ao lado.');renderInspector();};
+ const choose=type=>{
+  if(!canAddType(type)||!sourceExists(source))return;
+  if(allNodes().length>=100)return notify('Este fluxo já possui 100 blocos.',true);
+  snapshot();
+  const node=defaultNode(type,coords),from=getNode(source.id);
+  const prior=source.id==='$start'?flow.graph?.start:outputs(from).find(output=>output.key===source.key)?.target;
+  if(!flow.graph)flow.graph={start:node.id,nodes:[]};
+  flow.graph.nodes.push(node);
+  if(prior&&outputs(node).length===1&&outputs(node)[0].key==='next')node.next=prior;
+  if(source.id==='$start')flow.graph.start=node.id;
+  else setOutput(from,source.key,node.id);
+  closeBlockPicker();linkFrom=undefined;
+  markDirty('Bloco criado e conectado.');
+  showInspector(node.id);
+ };
  const render=()=>{list.replaceChildren();const term=normalize(search.value.trim());for(const [type,definition]of Object.entries(types)){if(!canAddType(type)||!normalize(definition.name+' '+definition.description).includes(term))continue;const row=button('',()=>choose(type),'wf-picker-option');row.dataset.blockType=type;row.dataset.permission=type==='http'?'automations.manage integrations.manage':'automations.manage';const symbol=make('span',undefined,'wf-type-icon wf-'+definition.color);symbol.append(ico(definition.icon));const text=make('span',undefined,'wf-picker-option-copy');text.append(make('strong',definition.name),make('small',definition.description));row.append(symbol,text,ico('plus'));list.append(row);}if(!list.children.length)list.append(make('p','Nenhum bloco encontrado. Experimente outro termo.','wf-picker-empty'));};
  search.oninput=render;
  picker.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeBlockPicker(true);linkFrom=undefined;drawScene();return;}const options=[...list.querySelectorAll('button')],index=options.indexOf(document.activeElement);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const next=e.key==='ArrowDown'?(index+1)%options.length:(index<0?options.length-1:(index-1+options.length)%options.length);options[next]?.focus();}else if(e.key==='Enter'&&e.target===search&&options.length){e.preventDefault();options[0].click();}else if(e.key==='Tab'){const controls=[close,search,...options],current=controls.indexOf(document.activeElement);if(e.shiftKey&&current===0){e.preventDefault();controls.at(-1)?.focus();}else if(!e.shiftKey&&current===controls.length-1){e.preventDefault();close.focus();}}});
@@ -664,8 +713,13 @@ function renderInspector() {
  if (!inspector?.isConnected) return; inspector.replaceChildren();
  if (selectionPanel === 'trigger') return renderTrigger();
  const node = getNode(selectedId);
- if (!node) { const empty = make('div', undefined, 'wf-inspector-empty'); empty.append(ico('sliders'), make('h3', 'Cada detalhe conta.'), make('p', 'Selecione um bloco para escrever mensagens, escolher ações e conectar os próximos passos.')); inspector.append(empty); return; }
- const definition = types[node.type] || types.message, top = make('div', undefined, 'wf-inspector-top'); const intro = make('div'); intro.append(make('p', 'CONFIGURAR BLOCO', 'wf-eyebrow'), make('h3', definition.name)); top.append(intro, iconButton('x', 'Fechar configuração do bloco', () => { selectedId = undefined; renderInspector(); drawScene(); })); inspector.append(top);
+ if (!node) {
+  inspector.parentElement.dataset.mobilePanel='closed';
+  const empty = make('div', undefined, 'wf-inspector-empty');
+  empty.append(ico('sliders'), make('h3', 'Configuração do bloco'), make('p', 'Selecione um bloco no fluxo.'));
+  inspector.append(empty); return;
+ }
+ const definition = types[node.type] || types.message, top = make('div', undefined, 'wf-inspector-top'); const intro = make('div'); intro.append(make('h3', definition.name)); top.append(intro, iconButton('x', 'Fechar configuração do bloco', closeInspector)); inspector.append(top);
  const name = bindNodeInput(textInput(node.title), node, 'title'); name.maxLength = 100; inspector.append(field('Nome do bloco', name));
  if (['message', 'choice', 'media'].includes(node.type)) { const body = bindNodeInput(textarea(node.body, node.type === 'media' ? 'Legenda opcional do arquivo…' : 'Escreva a mensagem…', 5), node, 'body'); body.maxLength = 4000; inspector.append(field(node.type === 'media' ? 'Legenda' : 'Mensagem', body, 'Use {{name}} para o nome e {{message}} para a mensagem recebida.')); }
  if (flow.nativeDraft && node.type === 'message') renderSavedReplyText(node);
@@ -761,7 +815,7 @@ function renderMedia(node) {
 }
 function fileData(file) { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.')); reader.readAsDataURL(file); }); }
 function renderTrigger() {
- const top = make('div', undefined, 'wf-inspector-top'); const intro = make('div'); intro.append(make('p', 'COMEÇO DA JORNADA', 'wf-eyebrow'), make('h3', 'Gatilho de entrada')); top.append(intro, ico('bolt')); inspector.append(top, make('p', 'Escolha o evento que inicia este fluxo. Cada contato segue o caminho desenhado no canvas.', 'wf-inspector-help'));
+ const top = make('div', undefined, 'wf-inspector-top'); const intro = make('div'); intro.append(make('h3', 'Gatilho de entrada')); top.append(intro, iconButton('x','Fechar configuração do bloco',closeInspector)); inspector.append(top, make('p', 'Escolha o evento que inicia este fluxo.', 'wf-inspector-help'));
  const type = selectInput([['first', 'Primeira mensagem do contato'], ['keyword', 'Palavra-chave recebida'], ['webhook', 'Webhook de entrada'], ['manual', 'Iniciar manualmente']], flow.trigger.type); type.onchange = () => { snapshot(); flow.trigger.type = type.value; markDirty(); renderInspector(); }; inspector.append(field('Quando começar', type));
  if (flow.trigger.type === 'keyword') { const keyword = textInput(flow.trigger.keyword || '', 'Ex.: orçamento'); keyword.maxLength = 100; keyword.onfocus = snapshot; keyword.oninput = () => { flow.trigger.keyword = keyword.value; markDirty(); }; inspector.append(field('Palavra-chave exata', keyword, 'A comparação ignora maiúsculas, minúsculas e espaços nas pontas.')); }
  const start = selectInput([['', 'Selecione o primeiro bloco'], ...allNodes().map(node => [node.id, node.title || types[node.type].name])], flow.graph?.start || ''); start.onchange = () => { if (!flow.graph) return; snapshot(); flow.graph.start = start.value; markDirty(); }; inspector.append(field('Primeiro bloco', start));

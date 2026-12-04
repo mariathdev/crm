@@ -324,163 +324,175 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
     const configuration = { secret: randomBytes(32).toString('base64url'), directory, workspaces: {} };
     const dataDirectory = join(directory, 'data');
     const { repository, attachments } = await stores(pool, configuration);
+    // As fases compartilham o mesmo banco e dependem do estado da anterior. Como subtestes, cada uma informa a própria
+    // duração e, se falhar, as seguintes são puladas em vez de rodar sobre um estado quebrado até o limite do teste.
+    let broken = false;
+    const phase = (name, run) => t.test(name, { skip: broken && 'Uma fase anterior falhou.' }, async () => {
+      try { await run(); } catch (error) { broken = true; throw error; }
+    });
+    let workspaces;
     try {
-      const auth = createAuth({ directory: dataDirectory, ownerEmail });
-      const request = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
-      let workspaces;
-      try {
-        const token = new URL(auth.bootstrapUrl).hash.slice('#setup='.length);
-        const owner = await auth.setup({ email: ownerEmail, password, token }, request);
-        const authorized = { ...request, headers: { cookie: cookieHeader(owner.cookies) } };
-        auth.createTeamMember({ email: readerEmail, name: 'Atendente restrito', password, jobRole: 'sdr',
-          permissions: ['inbox.view', 'leads.view'] }, authorized);
-        auth.createTeamMember({ email: leadsOnlyEmail, name: 'Atendente comercial', password, jobRole: 'sdr',
-          permissions: ['leads.view', 'leads.view_all'] }, authorized);
-        auth.createTeamMember({ email: schedulerEmail, name: 'Atendente agenda', password, jobRole: 'sdr',
-          permissions: ['inbox.view', 'inbox.reply', 'leads.view', 'leads.view_all'] }, authorized);
-        const inactive = auth.createTeamMember({ email: disabledMemberEmail, name: 'Atendente desativado', password, jobRole: 'sdr',
-          permissions: ['leads.view'] }, authorized);
-        auth.updateTeamMember(inactive.member.id, { active: false }, authorized);
-        const second = auth.createWorkspace({ name: 'Segunda empresa sintética' }, authorized).workspace.id;
-        workspaces = ['default', second].map(id => ({ id, directory: auth.workspaceDirectory(id) }));
-      } finally { auth.close(); }
-
-      for (const [index, workspace] of workspaces.entries()) {
-        const filename = join(workspace.directory, 'inbox.sqlite');
-        mkdirSync(workspace.directory, { recursive: true });
-        const crm = openCrm(filename, { externalAutomations: true });
-        let contactId;
+      await phase('importa o histórico legado das duas empresas', async () => {
+        const auth = createAuth({ directory: dataDirectory, ownerEmail });
+        const request = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
         try {
-          const label = `Empresa ${index + 1}`;
-          const contact = crm.receive({ channel: 'email', address: 'import-http@example.test', name: label, body: `${label} · Entrada`,
-            externalId: 'entrada-curta', createdAt: timestamp, channelId: 'demo', suppressAutomation: true });
-          contactId = contact.id;
-          crm.assignLead(contactId, { id: 'owner', name: 'Dono sintético' });
-          for (let i = 0; i < 84; i += 1) {
-            const media = i === 16 ? { kind: 'document', name: 'Cotação & dados.pdf', mime: 'application/pdf', bytes: Buffer.from(`%PDF-${label}`) }
-              : i === 17 ? Buffer.from(`OggS-áudio-${label}`) : null;
-            crm.recordOutbound(contactId, `envio-${i}`, `${label} · Ação ${i}`, false, media, 'demo', {
-              channelId: 'demo', createdAt: timestamp, userId: 'owner', userName: 'Dono sintético', senderKind: 'human'
-            });
+          const token = new URL(auth.bootstrapUrl).hash.slice('#setup='.length);
+          const owner = await auth.setup({ email: ownerEmail, password, token }, request);
+          const authorized = { ...request, headers: { cookie: cookieHeader(owner.cookies) } };
+          auth.createTeamMember({ email: readerEmail, name: 'Atendente restrito', password, jobRole: 'sdr',
+            permissions: ['inbox.view', 'leads.view'] }, authorized);
+          auth.createTeamMember({ email: leadsOnlyEmail, name: 'Atendente comercial', password, jobRole: 'sdr',
+            permissions: ['leads.view', 'leads.view_all'] }, authorized);
+          auth.createTeamMember({ email: schedulerEmail, name: 'Atendente agenda', password, jobRole: 'sdr',
+            permissions: ['inbox.view', 'inbox.reply', 'leads.view', 'leads.view_all'] }, authorized);
+          const inactive = auth.createTeamMember({ email: disabledMemberEmail, name: 'Atendente desativado', password, jobRole: 'sdr',
+            permissions: ['leads.view'] }, authorized);
+          auth.updateTeamMember(inactive.member.id, { active: false }, authorized);
+          const second = auth.createWorkspace({ name: 'Segunda empresa sintética' }, authorized).workspace.id;
+          workspaces = ['default', second].map(id => ({ id, directory: auth.workspaceDirectory(id) }));
+        } finally { auth.close(); }
+
+        for (const [index, workspace] of workspaces.entries()) {
+          const filename = join(workspace.directory, 'inbox.sqlite');
+          mkdirSync(workspace.directory, { recursive: true });
+          const crm = openCrm(filename, { externalAutomations: true });
+          let contactId;
+          try {
+            const label = `Empresa ${index + 1}`;
+            const contact = crm.receive({ channel: 'email', address: 'import-http@example.test', name: label, body: `${label} · Entrada`,
+              externalId: 'entrada-curta', createdAt: timestamp, channelId: 'demo', suppressAutomation: true });
+            contactId = contact.id;
+            crm.assignLead(contactId, { id: 'owner', name: 'Dono sintético' });
+            for (let i = 0; i < 84; i += 1) {
+              const media = i === 16 ? { kind: 'document', name: 'Cotação & dados.pdf', mime: 'application/pdf', bytes: Buffer.from(`%PDF-${label}`) }
+                : i === 17 ? Buffer.from(`OggS-áudio-${label}`) : null;
+              crm.recordOutbound(contactId, `envio-${i}`, `${label} · Ação ${i}`, false, media, 'demo', {
+                channelId: 'demo', createdAt: timestamp, userId: 'owner', userName: 'Dono sintético', senderKind: 'human'
+              });
+            }
+            const demo = crm.receive({ channel: 'demo', address: 'durable-demo', name: label, body: 'Entrada sintética',
+              externalId: 'entrada-demo', createdAt: timestamp, suppressAutomation: true });
+            assert.equal(demo.id, 2);
+            crm.assignLead(demo.id, { id: 'owner', name: 'Dono sintético' });
+            const demoMedia = crm.receive({ channel: 'demo', address: 'durable-demo-media', name: label, body: 'Entrada com mídia',
+              externalId: 'entrada-midia', createdAt: timestamp, suppressAutomation: true });
+            assert.equal(demoMedia.id, 3);
+            crm.assignLead(demoMedia.id, { id: 'owner', name: 'Dono sintético' });
+            crm.recordOutbound(demoMedia.id, 'documento-demo', 'Documento sintético', false,
+              { kind: 'document', name: 'Amostra.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-demo-' + label) },
+              'demo', { channelId: 'demo', createdAt: timestamp, userId: 'owner', senderKind: 'human' });
+            const archivedWhatsApp = crm.receive({ channel: 'whatsapp', address: '551155550200@s.whatsapp.net',
+              name: 'WhatsApp arquivado ' + label, body: 'Entrada WhatsApp arquivada ' + label,
+              externalId: 'entrada-whatsapp-arquivada', createdAt: timestamp, suppressAutomation: true });
+            assert.equal(archivedWhatsApp.id, 4);
+            crm.assignLead(archivedWhatsApp.id, { id: 'owner', name: 'Dono sintético' });
+            for (let message = 1; message <= 82; message += 1) {
+              crm.recordOutbound(archivedWhatsApp.id, 'historico-whatsapp-' + message, archivedWhatsAppBody(message), false,
+                null, 'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 1000 * message).toISOString(),
+                  userId: 'owner', userName: 'Dono sintético', senderKind: 'human' });
+            }
+            crm.recordOutbound(archivedWhatsApp.id, 'documento-whatsapp', 'Documento WhatsApp arquivado', false,
+              { kind: 'document', name: 'WhatsApp.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-whatsapp-' + label) },
+              'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 90000).toISOString(),
+                userId: 'owner', senderKind: 'human' });
+          } finally { crm.close(); }
+          const source = { filename, workspaceId: workspace.id, contactId };
+          const manifest = await withLegacyHistorySnapshot(source, snapshot => snapshot.listMessages().messages
+            .map(message => message.attachment).filter(item => item.status === 'ready'));
+          configuration.workspaces[workspace.id] = { contactId, media: manifest.result };
+          const expected = { status: 'imported', contactId: String(contactId), messages: 85, media: 2 };
+          if (index === 0) {
+            const interrupted = { ...attachments, async create() { throw new Error('Interrupção sintética de mídia.'); } };
+            await assert.rejects(importLegacyHistory({ repository, attachments: interrupted }, source), /Interrupção sintética/);
+            assert.equal(await repository.countMessages(workspace.id, contactId), 18);
+            assert.equal(await attachments.countForContact(workspace.id, contactId), 0);
           }
-          const demo = crm.receive({ channel: 'demo', address: 'durable-demo', name: label, body: 'Entrada sintética',
-            externalId: 'entrada-demo', createdAt: timestamp, suppressAutomation: true });
-          assert.equal(demo.id, 2);
-          crm.assignLead(demo.id, { id: 'owner', name: 'Dono sintético' });
-          const demoMedia = crm.receive({ channel: 'demo', address: 'durable-demo-media', name: label, body: 'Entrada com mídia',
-            externalId: 'entrada-midia', createdAt: timestamp, suppressAutomation: true });
-          assert.equal(demoMedia.id, 3);
-          crm.assignLead(demoMedia.id, { id: 'owner', name: 'Dono sintético' });
-          crm.recordOutbound(demoMedia.id, 'documento-demo', 'Documento sintético', false,
-            { kind: 'document', name: 'Amostra.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-demo-' + label) },
-            'demo', { channelId: 'demo', createdAt: timestamp, userId: 'owner', senderKind: 'human' });
-          const archivedWhatsApp = crm.receive({ channel: 'whatsapp', address: '551155550200@s.whatsapp.net',
-            name: 'WhatsApp arquivado ' + label, body: 'Entrada WhatsApp arquivada ' + label,
-            externalId: 'entrada-whatsapp-arquivada', createdAt: timestamp, suppressAutomation: true });
-          assert.equal(archivedWhatsApp.id, 4);
-          crm.assignLead(archivedWhatsApp.id, { id: 'owner', name: 'Dono sintético' });
-          for (let message = 1; message <= 82; message += 1) {
-            crm.recordOutbound(archivedWhatsApp.id, 'historico-whatsapp-' + message, archivedWhatsAppBody(message), false,
-              null, 'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 1000 * message).toISOString(),
-                userId: 'owner', userName: 'Dono sintético', senderKind: 'human' });
-          }
-          crm.recordOutbound(archivedWhatsApp.id, 'documento-whatsapp', 'Documento WhatsApp arquivado', false,
-            { kind: 'document', name: 'WhatsApp.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-whatsapp-' + label) },
-            'numero-arquivado', { channelId: 'numero-arquivado', createdAt: new Date(Date.parse(timestamp) + 90000).toISOString(),
-              userId: 'owner', senderKind: 'human' });
-        } finally { crm.close(); }
-        const source = { filename, workspaceId: workspace.id, contactId };
-        const manifest = await withLegacyHistorySnapshot(source, snapshot => snapshot.listMessages().messages
-          .map(message => message.attachment).filter(item => item.status === 'ready'));
-        configuration.workspaces[workspace.id] = { contactId, media: manifest.result };
-        const expected = { status: 'imported', contactId: String(contactId), messages: 85, media: 2 };
-        if (index === 0) {
-          const interrupted = { ...attachments, async create() { throw new Error('Interrupção sintética de mídia.'); } };
-          await assert.rejects(importLegacyHistory({ repository, attachments: interrupted }, source), /Interrupção sintética/);
-          assert.equal(await repository.countMessages(workspace.id, contactId), 18);
-          assert.equal(await attachments.countForContact(workspace.id, contactId), 0);
-        }
-        assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
-        const latest = await withWorkspaceTransaction(pool, workspace.id, tx =>
-          repository.latestMessageInTransaction(tx, workspace.id, contactId, { includeHistory: true }));
-        assert.equal(latest.body, `Empresa ${index + 1} · Ação 83`);
-        await importLegacyHistory({ repository, attachments }, { ...source, contactId: 2 });
-        await importLegacyHistory({ repository, attachments }, { ...source, contactId: 3 });
-        await importLegacyHistory({ repository, attachments }, { ...source, contactId: 4 });
-        if (index === 0) {
           assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
-          await repository.addMessage(workspace.id, contactId, {
-            id: '99990', direction: 'in', createdAt: timestamp, body: 'Somente no destino', externalId: 'extra'
-          });
-          await assert.rejects(importLegacyHistory({ repository, attachments }, source), /ausentes da cópia legada/);
-          await withWorkspaceTransaction(pool, workspace.id, tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['99990']));
-        }
-      }
-
-      const legacy = await withServer(dataDirectory, null, async api => collect(api, password, workspaces));
-      await withServer(dataDirectory, configuration, async api => {
-        assert.equal((await api('/health/postgres')).status,503);
-        assert.deepEqual(await collect(api, password, workspaces), legacy);
-        const restricted = await api('/api/auth/login', { email: readerEmail, password });
-        assert.equal((await api('/api/leads/1', undefined, restricted.cookie)).status, 404);
-        assert.equal((await api('/api/media/1', undefined, restricted.cookie)).status, 404);
-
-        const owner = await api('/api/auth/login', { email: ownerEmail, password });
-        writeFileSync(join(directory, 'key-offline'), '');
-        assert.equal((await api('/api/leads/1', undefined, owner.cookie)).status, 500);
-        assert.equal((await api('/api/media/1', undefined, owner.cookie)).status, 500);
-        rmSync(join(directory, 'key-offline'));
-        writeFileSync(join(directory, 'database-offline'), '');
-        assert.equal((await api('/api/leads/1', undefined, owner.cookie)).status, 500);
-        rmSync(join(directory, 'database-offline'));
-
-        const hold = join(directory, 'hold-read');
-        writeFileSync(hold, '');
-        const pending = api('/api/leads/1', undefined, owner.cookie);
-        try {
-          await until(() => existsSync(join(directory, 'read-started')));
-          const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
-          assert.equal(switched.status, 200);
-        } finally { rmSync(hold); }
-        const afterSwitch = await pending;
-        assert.equal(afterSwitch.status, 401);
-        assert.equal(afterSwitch.body.includes('Empresa 1'), false);
-
-        const secondLogin = await api('/api/auth/login', { email: ownerEmail, password });
-        const connected = await api('/api/auth/connect', { email: readerEmail, password }, secondLogin.cookie);
-        assert.equal(connected.status, 200);
-        rmSync(join(directory, 'read-started'));
-        writeFileSync(hold, '');
-        const pendingIdentity = api('/api/media/1', undefined, connected.cookie);
-        try {
-          await until(() => existsSync(join(directory, 'read-started')));
-          const target = JSON.parse(restricted.body).user.id;
-          const switched = await api('/api/auth/switch-user', { userId: target }, connected.cookie);
-          assert.equal(switched.status, 200);
-          assert.equal((await api('/api/media/1', undefined, switched.cookie)).status, 404);
-        } finally { rmSync(hold); }
-        assert.equal((await pendingIdentity).status, 401);
-
-        await repository.addMessage('default', 1, {
-          id: '99991', direction: 'in', createdAt: timestamp, body: 'x'.repeat(4 * 1024 * 1024), externalId: 'large-fixture',
-          metadata: { sourceCreatedAt: timestamp }
-        });
-        try {
-          const capped = await api('/api/leads/1', undefined, (await api('/api/auth/login', { email: ownerEmail, password })).cookie);
-          assert.equal(capped.status, 422);
-          assert.equal(capped.body.length < 200, true);
-        } finally {
-          await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['99991']));
+          const latest = await withWorkspaceTransaction(pool, workspace.id, tx =>
+            repository.latestMessageInTransaction(tx, workspace.id, contactId, { includeHistory: true }));
+          assert.equal(latest.body, `Empresa ${index + 1} · Ação 83`);
+          await importLegacyHistory({ repository, attachments }, { ...source, contactId: 2 });
+          await importLegacyHistory({ repository, attachments }, { ...source, contactId: 3 });
+          await importLegacyHistory({ repository, attachments }, { ...source, contactId: 4 });
+          if (index === 0) {
+            assert.deepEqual(await importLegacyHistory({ repository, attachments }, source), expected);
+            await repository.addMessage(workspace.id, contactId, {
+              id: '99990', direction: 'in', createdAt: timestamp, body: 'Somente no destino', externalId: 'extra'
+            });
+            await assert.rejects(importLegacyHistory({ repository, attachments }, source), /ausentes da cópia legada/);
+            await withWorkspaceTransaction(pool, workspace.id, tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['99990']));
+          }
         }
       });
-      for (const workspace of workspaces) {
-        await withWorkspaceTransaction(pool, workspace.id, async tx => {
-          const count = await tx.query('SELECT count(*)::int AS messages FROM crm.messages WHERE contact_id=1');
-          assert.equal(count.rows[0].messages, 85);
+
+      await phase('serve o mesmo histórico pelo legado e pelo PostgreSQL, com escopo e identidade', async () => {
+        const legacy = await withServer(dataDirectory, null, async api => collect(api, password, workspaces));
+        await withServer(dataDirectory, configuration, async api => {
+          assert.equal((await api('/health/postgres')).status,503);
+          assert.deepEqual(await collect(api, password, workspaces), legacy);
+          const restricted = await api('/api/auth/login', { email: readerEmail, password });
+          assert.equal((await api('/api/leads/1', undefined, restricted.cookie)).status, 404);
+          assert.equal((await api('/api/media/1', undefined, restricted.cookie)).status, 404);
+
+          const owner = await api('/api/auth/login', { email: ownerEmail, password });
+          writeFileSync(join(directory, 'key-offline'), '');
+          assert.equal((await api('/api/leads/1', undefined, owner.cookie)).status, 500);
+          assert.equal((await api('/api/media/1', undefined, owner.cookie)).status, 500);
+          rmSync(join(directory, 'key-offline'));
+          writeFileSync(join(directory, 'database-offline'), '');
+          assert.equal((await api('/api/leads/1', undefined, owner.cookie)).status, 500);
+          rmSync(join(directory, 'database-offline'));
+
+          const hold = join(directory, 'hold-read');
+          writeFileSync(hold, '');
+          const pending = api('/api/leads/1', undefined, owner.cookie);
+          try {
+            await until(() => existsSync(join(directory, 'read-started')));
+            const switched = await api('/api/accounts/switch', { workspaceId: workspaces[1].id }, owner.cookie);
+            assert.equal(switched.status, 200);
+          } finally { rmSync(hold); }
+          const afterSwitch = await pending;
+          assert.equal(afterSwitch.status, 401);
+          assert.equal(afterSwitch.body.includes('Empresa 1'), false);
+
+          const secondLogin = await api('/api/auth/login', { email: ownerEmail, password });
+          const connected = await api('/api/auth/connect', { email: readerEmail, password }, secondLogin.cookie);
+          assert.equal(connected.status, 200);
+          rmSync(join(directory, 'read-started'));
+          writeFileSync(hold, '');
+          const pendingIdentity = api('/api/media/1', undefined, connected.cookie);
+          try {
+            await until(() => existsSync(join(directory, 'read-started')));
+            const target = JSON.parse(restricted.body).user.id;
+            const switched = await api('/api/auth/switch-user', { userId: target }, connected.cookie);
+            assert.equal(switched.status, 200);
+            assert.equal((await api('/api/media/1', undefined, switched.cookie)).status, 404);
+          } finally { rmSync(hold); }
+          assert.equal((await pendingIdentity).status, 401);
+
+          await repository.addMessage('default', 1, {
+            id: '99991', direction: 'in', createdAt: timestamp, body: 'x'.repeat(4 * 1024 * 1024), externalId: 'large-fixture',
+            metadata: { sourceCreatedAt: timestamp }
+          });
+          try {
+            const capped = await api('/api/leads/1', undefined, (await api('/api/auth/login', { email: ownerEmail, password })).cookie);
+            assert.equal(capped.status, 422);
+            assert.equal(capped.body.length < 200, true);
+          } finally {
+            await withWorkspaceTransaction(pool, 'default', tx => tx.query('DELETE FROM crm.messages WHERE id=$1', ['99991']));
+          }
         });
-      }
-      await exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces });
-      await exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces });
+        for (const workspace of workspaces) {
+          await withWorkspaceTransaction(pool, workspace.id, async tx => {
+            const count = await tx.query('SELECT count(*)::int AS messages FROM crm.messages WHERE contact_id=1');
+            assert.equal(count.rows[0].messages, 85);
+          });
+        }
+      });
+      await phase('faz o corte durável para o PostgreSQL',
+        () => exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces }));
+      await phase('opera o escritor configurado, restaura a cópia e volta a consultar',
+        () => exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces }));
     } finally {
       await closePool();
       rmSync(directory, { recursive: true, force: true });

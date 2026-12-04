@@ -217,3 +217,14 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#campaign-dialog [data-campaign-step]:not([hidden]) { display: grid; gap: 12px; }
+#campaign-step-title { margin: 0; font-size: 16px; }
+#campaign-past { margin-block: 10px; }
+#campaign-past > summary, #contact-message > summary { cursor: pointer; padding-block: 10px; color: var(--fl-text-secondary); font-weight: 600; }
+#campaign-review { display: grid; grid-template-columns: minmax(76px, auto) minmax(0,1fr); gap: 8px 12px; margin: 0; }
+#campaign-review dt { font-weight: 600; }
+#campaign-review dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+#campaign-past #campaign-history > p, #campaign-contacts > p { color: var(--fl-text-muted); }
+#campaign-dialog .campaign-step-actions { justify-content: flex-end; }
+#contact-tools [data-task][hidden], #contact-task-label[hidden] { display: none; }
+#contact-message label { margin-bottom: 10px; }

@@ -93,7 +93,11 @@ export function createOperations({directory,workspaceId='default',crm,team=()=>[
   function notifications(actor){const userId=actorId(actor);return db.prepare('SELECT a.* FROM op_alerts a JOIN op_tasks t ON t.id=a.task_id WHERE a.user_id=? AND t.status NOT IN (\'done\',\'cancelled\') AND a.task_version=t.version ORDER BY a.created_at DESC LIMIT 100').all(userId).map(row=>({...JSON.parse(row.payload),id:row.id,taskId:row.task_id,userId:row.user_id,type:row.type,createdAt:row.created_at,readAt:row.read_at}));}
   function acknowledgeNotification(id,actor){const userId=actorId(actor),result=db.prepare('UPDATE op_alerts SET read_at=? WHERE id=? AND user_id=?').run(timestamp(),id,userId);if(!result.changes)fail(404,'Alerta não encontrado.');onUpdate();return{acknowledged:true};}
 
-  function calendarRow(id){const row=db.prepare('SELECT * FROM op_calendars WHERE id=?').get(id);if(!row)fail(404,'Agenda não encontrada.');return row;}
+  function calendarRow(id) {
+    const row = db.prepare('SELECT * FROM op_calendars WHERE id=?').get(id ?? null);
+    if (!row) fail(404, 'Agenda não encontrada.');
+    return row;
+  }
   function calendarInternal(id){const row=calendarRow(id);return{...decrypt(row.encrypted),id:row.id,ownerUserId:row.owner_user_id,shared:Boolean(row.shared),provider:row.provider,active:Boolean(row.active),createdAt:row.created_at,updatedAt:row.updated_at};}
   function calendar(id){const value=calendarInternal(id);return{...value,connector:value.provider==='connector'?safeCalendarConnector(value.connector):null};}
   const canSeeCalendar=(actor,value)=>!actor||cap(actor,'calendar.view_team')||value.shared||value.ownerUserId===actor.id;
@@ -125,7 +129,50 @@ export function createOperations({directory,workspaceId='default',crm,team=()=>[
     return event(value.id);
   }
   const eventLocks=new Set();
-  async function synchronizeMutation(value,operation,calendarValue){if(calendarValue.provider!=='connector'&&!calendarValue.native)return value;const key=value.id+':'+operation;if(eventLocks.has(key))fail(409,'Esta operação de agenda está em andamento.');if(value.syncStatus==='uncertain')fail(409,'Esta operação ficou sem confirmação. Confira a agenda antes de tentar novamente.','calendar_uncertain');eventLocks.add(key);const pending=saveEvent({...value,syncStatus:'pending',syncError:null});try{const result=await externalCalendarCall(calendarValue,operation,{calendarId:calendarValue.id,event:pending,externalId:pending.externalId,transcriptionRequested:pending.transcriptionRequested,recordingRequested:pending.recordingRequested},{idempotencyKey:'flz-calendar-'+digest(workspaceId+':'+value.id+':'+operation+':'+JSON.stringify([value.start,value.end,value.title,value.status]))});const returned=result.event||{},updated={...pending,externalId:result.externalId||pending.externalId,syncStatus:'synced',syncError:null,...(returned.meetingUrl?{meetingUrl:meetingUrl(returned.meetingUrl)}:{})};return saveEvent(updated);}catch(error){return saveEvent({...pending,syncStatus:error.code==='calendar_uncertain'?'uncertain':'failed',syncError:error.message||'A agenda não confirmou a operação.'});}finally{eventLocks.delete(key);onUpdate();}}
+  async function synchronizeMutation(value, operation, calendarValue) {
+    if (calendarValue.provider !== 'connector' && !calendarValue.native) return value;
+
+    const lockKey = value.id + ':' + operation;
+    if (eventLocks.has(lockKey)) fail(409, 'Esta operação de agenda está em andamento.');
+    if (value.syncStatus === 'uncertain') {
+      fail(409, 'Esta operação ficou sem confirmação. Confira a agenda antes de tentar novamente.', 'calendar_uncertain');
+    }
+
+    const pending = saveEvent({ ...value, syncStatus: 'pending', syncError: null });
+    eventLocks.add(lockKey);
+    let result;
+    try {
+      const eventFingerprint = JSON.stringify([value.start, value.end, value.title, value.status]);
+      const idempotencyKey = 'flz-calendar-' + digest(workspaceId + ':' + lockKey + ':' + eventFingerprint);
+      result = await externalCalendarCall(calendarValue, operation, {
+        calendarId: calendarValue.id,
+        event: pending,
+        externalId: pending.externalId,
+        transcriptionRequested: pending.transcriptionRequested,
+        recordingRequested: pending.recordingRequested,
+      }, { idempotencyKey });
+      const returned = result.event || {};
+      return saveEvent({
+        ...pending,
+        externalId: result.externalId || pending.externalId,
+        syncStatus: 'synced',
+        syncError: null,
+        ...(returned.meetingUrl ? { meetingUrl: meetingUrl(returned.meetingUrl) } : {}),
+      });
+    } catch (error) {
+      return saveEvent({
+        ...pending,
+        externalId: result?.externalId || pending.externalId,
+        syncStatus: result || error.code === 'calendar_uncertain' ? 'uncertain' : 'failed',
+        syncError: result
+          ? 'A confirmação da agenda não foi registrada. Sincronize a agenda antes de tentar novamente.'
+          : error.message || 'A agenda não confirmou a operação.',
+      });
+    } finally {
+      eventLocks.delete(lockKey);
+      onUpdate();
+    }
+  }
   async function createEvent(data,actor){const userId=actorId(actor);const fingerprint=digest(JSON.stringify(Object.fromEntries(['calendarId','title','description','leadId','start','end','timezone','attendees','meetingUrl','location','status','recordingRequested','transcriptionRequested'].filter(field=>Object.hasOwn(data||{},field)).map(field=>[field,data[field]]))));if(data?.requestId){const requestId=text(data.requestId,200,'Identificador da operação');const existing=db.prepare('SELECT * FROM op_events WHERE request_id=?').get(requestId);if(existing){const value=eventDto(existing);requireCalendarActor(value.calendarId,actor);const previousFingerprint=JSON.parse(existing.payload)._requestFingerprint;if(previousFingerprint&&previousFingerprint!==fingerprint)fail(409,'Este identificador já foi usado para outra configuração de reunião. Atualize a reunião existente ou inicie uma nova operação.','calendar_request_changed');return value;}}const config=eventConfig(data),selected=requireCalendarActor(config.calendarId,actor);if(!availability(config.calendarId,config).available)fail(409,'Este horário conflita com outro evento desta agenda.','calendar_conflict');const id=randomUUID();let value=saveEvent({...config,id,_requestFingerprint:fingerprint,ownerUserId:userId,requestId:data.requestId?text(data.requestId,200,'Identificador'):null,externalId:null,createdAt:timestamp()});value=await synchronizeMutation(value,'create',selected);onUpdate();return value;}
   async function updateEvent(id,data,actor){
     const previous=event(id);requireCalendarActor(previous.calendarId,actor);

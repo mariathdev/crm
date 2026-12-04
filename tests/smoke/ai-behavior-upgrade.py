@@ -226,9 +226,11 @@ with tempfile.TemporaryDirectory(prefix='follow-ai-upgrade-qa-') as temporary:
             check('Ordinary agent edits preserve existing action assignments', stored['actionIds'] == [action_id] and stored['responseDelaySeconds'] == 13)
             api(reader, '/ai/agents/' + agent_id, 'PATCH', {'responseDelaySeconds': 9}, expected=403)
             check('Read-only AI access cannot change behavior')
-            for invalid in [None, 'not-an-array', ['not-a-uuid']]:
+            for invalid in [None, 'not-an-array']:
                 api(owner, '/ai/agents/' + agent_id, 'PATCH', {'actionIds': invalid}, expected=400)
-            check('Malformed action authorizations cannot silently erase or replace assignments')
+            missing = api(owner, '/ai/agents/' + agent_id, 'PATCH', {'actionIds':['not-a-uuid']}, expected=404)
+            check('Malformed or unknown action authorizations preserve the existing assignments',
+                  missing['code']=='action_not_found' and payload(api(owner,'/ai/agents/'+agent_id),'agent')['actionIds']==[action_id])
             preview_arguments = {'name': 'Cliente de teste', 'email': 'fixture@example.test',
                                  'start': '2026-12-01T10:00:00-03:00',
                                  'end': '2026-12-01T10:30:00-03:00', 'timezone': 'America/Sao_Paulo'}
@@ -319,6 +321,17 @@ with tempfile.TemporaryDirectory(prefix='follow-ai-upgrade-qa-') as temporary:
                 page.locator('#agent-tab-test').click()
                 expect(page.locator('#agent-panel-test').get_by_text(re.compile('simula', re.I)).first).to_be_visible()
                 check('The playground explains that integration actions are simulated')
+                page.locator('#agent-tab-behavior').click()
+                active=page.locator('#agent-enabled')
+                originally_active=active.is_checked()
+                active.set_checked(not originally_active)
+                page.locator('#agent-tab-test').click()
+                page.locator('#agent-test-input').fill('Teste sintético da disponibilidade')
+                page.locator('#agent-test-send').click()
+                expect(page.locator('#agents-feedback')).to_contain_text('Confirme a disponibilidade')
+                check('A playground test cannot publish a pending change of availability',
+                      payload(api(owner,'/ai/agents/'+agent_id),'agent')['enabled']==originally_active)
+                active.set_checked(originally_active)
                 restricted_page = editor.new_page()
                 restricted_page.on('pageerror', lambda error: page_errors.append(scrub(error.message)))
                 restricted_page.goto(BASE, wait_until='networkidle')

@@ -57,4 +57,9 @@ jobs:
         run: |
           docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/team-invitations.py
           docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/mfa.py
+      - name: Telas e jornadas de atendimento e gestão
+        run: |
           docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/screens.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/lead-center-journey.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/campaign-journey.py
+          docker compose --profile test run --rm test-browser /opt/crm-browser/bin/python /app/tests/smoke/ux-journeys.py

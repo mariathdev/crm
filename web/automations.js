@@ -17,6 +17,9 @@ let campaignEpoch = 0;
 let campaignDetailEpoch = 0;
 let campaignAttempt;
 let campaignDraftMode = false;
+let campaignStep = 0;
+let campaignSaving = false;
+let campaignHistorySignature;
 const activationAttempts = new Map();
 const campaignStatusLabels = {
   draft: 'Rascunho', active: 'Em andamento', finished: 'Concluída', cancelled: 'Cancelada',
@@ -698,6 +701,65 @@ get('auto-form').onsubmit = async event => {
   finally { submit.disabled = false; }
 };
 
+const campaignSteps = ['Público', 'Mensagem e janela', 'Revisar'];
+function campaignReview() {
+  const source = get('campaign-source');
+  const names = contacts.filter(lead => selected.has(lead.id)).map(lead => lead.name);
+  const fields = [['Campanha', get('campaign-name').value], ['Canal', campaignDraftMode ? 'Demonstração' : 'WhatsApp'],
+    [`Destinatários (${names.length})`, names.join(', ') || 'Nenhum contato elegível'],
+    ['Mensagem', source.value ? source.selectedOptions[0]?.textContent : get('campaign-text').value],
+    ['Janela', `Intervalo de ${get('campaign-interval').value} s durante ${get('campaign-duration').value} min`]];
+  const summary = get('campaign-review'); summary.replaceChildren();
+  for (const [label, value] of fields) {
+    const description = el('dd', value);
+    if (names.length > 5 && label.startsWith('Destinatários')) {
+      const list = el('details');
+      list.append(el('summary', 'Ver os ' + names.length + ' contatos'), el('p', value));
+      description.replaceChildren(list);
+    }
+    summary.append(el('dt', label), description);
+  }
+}
+function showCampaignStep(step, focus = true) {
+  campaignStep = step;
+  campaign.querySelectorAll('[data-campaign-step]').forEach(section => { section.hidden = Number(section.dataset.campaignStep) !== step; });
+  const heading = get('campaign-step-title'); heading.textContent = `${step + 1} de 3 · ${campaignSteps[step]}`;
+  get('campaign-back').hidden = step === 0;
+  get('campaign-next').hidden = step === 2;
+  get('campaign-next').textContent = step === 1 ? 'Revisar campanha' : 'Continuar';
+  get('campaign-submit').hidden = step !== 2;
+  if (step === 2) campaignReview();
+  if (focus) heading.focus();
+}
+function validateCampaignStep(step) {
+  if (step === 0 && !get('campaign-name').reportValidity()) return false;
+  if (step === 0 && !selected.size) {
+    report('campaign-status', 'Selecione pelo menos um contato autorizado.');
+    get('campaign-search').focus();
+    return false;
+  }
+  if (step === 1) {
+    const body = get('campaign-text');
+    if (!get('campaign-source').value && !body.value.trim()) {
+      report('campaign-status', 'Escreva a mensagem que será usada na campanha.');
+      body.focus();
+      return false;
+    }
+    return get('campaign-interval').reportValidity() && get('campaign-duration').reportValidity();
+  }
+  return true;
+}
+function nextCampaignStep() {
+  if (!campaignSaving && campaignStep < 2 && validateCampaignStep(campaignStep)) {
+    report('campaign-status'); showCampaignStep(campaignStep + 1);
+  }
+}
+get('campaign-next').onclick = nextCampaignStep;
+get('campaign-back').onclick = () => { if (campaignStep && !campaignSaving) { report('campaign-status'); showCampaignStep(campaignStep - 1); } };
+function audienceChanged() {
+  get('campaign-consent').checked = false;
+  get('campaign-risk').checked = false;
+}
 function renderContacts() {
   const tag = get('campaign-tag').value;
   const stage = get('campaign-stage').value;
@@ -720,12 +782,14 @@ function renderContacts() {
       }
       if (checkbox.checked) selected.add(lead.id);
       else selected.delete(lead.id);
+      audienceChanged();
       get('campaign-count').textContent = selected.size + ' selecionados · ' + results.length + ' no filtro';
     };
     const row = el('label', undefined, 'inline-check');
     row.append(checkbox, el('span', lead.name + (lead.optedOut ? ' · pediu saída' : '')));
     return row;
   }));
+  if (!results.length) get('campaign-contacts').append(el('p', contacts.length ? 'Nenhum contato neste filtro.' : 'Nenhum contato disponível neste canal.'));
 }
 
 function clearCampaignDetail() {
@@ -759,8 +823,15 @@ async function renderCampaigns(listing, epoch = campaignEpoch) {
   const result = listing ?? await api('/campaigns');
   if (!campaign.open || epoch !== campaignEpoch) return;
   const rows = Array.isArray(result) ? result : result.campaigns;
-  get('campaign-history').replaceChildren(...rows.map(item => {
+  const history = get('campaign-history');
+  const signature = JSON.stringify([rows, result.native, result.draftOnly, result.canManage, result.canActivate, epoch]);
+  if (signature === campaignHistorySignature && history.childElementCount) return;
+  const focused = history.contains(document.activeElement) ? document.activeElement : undefined;
+  const focusedRow = focused?.closest('[data-campaign-id]')?.dataset.campaignId;
+  campaignHistorySignature = signature;
+  history.replaceChildren(...rows.map(item => {
     const row = el('div', undefined, 'saved-row');
+    row.dataset.campaignId = item.id;
     if (result.native || result.draftOnly) {
       const size = item.status === 'draft' ? `${item.total} destinatários` : `${item.sent}/${item.total} enviados`;
       row.append(el('span', `${item.title} · ${size} · ${campaignStatusLabels[item.status] || item.status}`
@@ -809,6 +880,12 @@ async function renderCampaigns(listing, epoch = campaignEpoch) {
     }));
     return row;
   }));
+  if (!rows.length) history.append(el('p','Nenhuma campanha recente.'));
+  if (focused) {
+    const replacement = [...history.querySelectorAll('button')].find(control =>
+      control.closest('[data-campaign-id]').dataset.campaignId === focusedRow && control.textContent === focused.textContent);
+    (replacement ?? get('campaign-history-title')).focus({preventScroll:true});
+  }
 }
 
 function renderCampaignAudience(board, filters = {}) {
@@ -821,9 +898,13 @@ function renderCampaignAudience(board, filters = {}) {
   options(get('campaign-label'), 'Todas', board.nativeLabels.map(label => [label.id, label.name]), filters.label);
   const eligible = new Set(contacts.filter(lead => !lead.optedOut).map(lead => lead.id));
   const restricted = [...selected].filter(id => eligible.has(id));
-  if (restricted.length !== selected.size) get('campaign-consent').checked = false;
+  if (restricted.length !== selected.size) {
+    audienceChanged();
+    report('campaign-status','O público mudou. Confira os destinatários antes de confirmar.');
+  }
   selected = new Set(restricted);
   renderContacts();
+  if (campaignStep === 2) campaignReview();
 }
 
 get('open-campaigns').onclick = async () => {
@@ -832,8 +913,12 @@ get('open-campaigns').onclick = async () => {
   contacts = [];
   results = [];
   campaignAttempt = undefined;
+  campaignSaving = false;
+  get('campaign-form').hidden = true;
+  get('campaign-past').open = false;
+  showCampaignStep(0, false);
   get('campaign-form').reset();
-  get('campaign-history').replaceChildren();
+  get('campaign-history').replaceChildren(el('p','Carregando histórico…'));
   clearCampaignDetail();
   get('campaign-submit').disabled = true;
   report('campaign-status');
@@ -850,9 +935,10 @@ get('open-campaigns').onclick = async () => {
     get('campaign-source-row').hidden = campaignDraftMode;
     get('campaign-risk-label').textContent = campaignDraftMode ? 'Conferi o canal e a seleção dos destinatários.' : 'Li o aviso e aceito o risco para este número.';
     get('campaign-submit').textContent = campaignDraftMode ? 'Salvar rascunho' : 'Iniciar disparo';
-    if (campaignDraftMode) get('campaign-form').hidden = !listing.canManage;
+    const canCreate = campaignDraftMode ? listing.canManage : window.crmAccess?.can('campaigns.manage');
+    get('campaign-past').open = !canCreate;
     await renderCampaigns(listing, epoch);
-    if (campaignDraftMode && !listing.canManage) return;
+    if (!canCreate) return;
     const [board, saved, flows] = await Promise.all([api('/board'), ...(campaignDraftMode ? [[], []] : [api('/quick-replies'), api('/flows')])]);
     if (!campaign.open || epoch !== campaignEpoch) return;
     const messages = Array.isArray(saved) ? saved : saved.replies;
@@ -863,7 +949,8 @@ get('open-campaigns').onclick = async () => {
     get('campaign-text-row').hidden = false;
     renderCampaignAudience(board);
     get('campaign-submit').disabled = false;
-    if (!campaignDraftMode) campaignTimer = setInterval(() => renderCampaigns(undefined, epoch).catch(() => {}), 3000);
+    get('campaign-form').hidden = false;
+    if (!campaignDraftMode) campaignTimer = setInterval(() => renderCampaigns().catch(() => {}), 3000);
   } catch (error) {
     if (campaign.open && epoch === campaignEpoch) report('campaign-status', error.message);
   }
@@ -889,9 +976,9 @@ campaign.addEventListener('close', () => {
 });
 document.addEventListener('crm:permissions-changed', () => { if (campaign.open) campaign.close(); });
 document.addEventListener('crm:data-updated', () => {
-  if (!campaign.open || !campaignDraftMode) return;
+  if (!campaign.open || campaignSaving || get('campaign-form').hidden) return;
   const epoch = ++campaignEpoch;
-  const tag = get('campaign-tag').value, stage = get('campaign-stage').value;
+  const tag = get('campaign-tag').value, stage = get('campaign-stage').value, label = get('campaign-label').value;
   clearTimeout(campaignDataTimer);
   clearCampaignDetail();
   contacts = [];
@@ -906,13 +993,14 @@ document.addEventListener('crm:data-updated', () => {
       const listing = await api('/campaigns');
       if (!campaign.open || epoch !== campaignEpoch) return;
       await renderCampaigns(listing, epoch);
-      if (!listing.canManage) {
+      if (campaignDraftMode && !listing.canManage) {
         get('campaign-form').hidden = true;
+        get('campaign-past').open = true;
         return;
       }
       const board = await api('/board');
       if (!campaign.open || epoch !== campaignEpoch) return;
-      renderCampaignAudience(board, { tag, stage });
+      renderCampaignAudience(board, { tag, stage, label });
       get('campaign-submit').disabled = false;
     } catch (error) {
       if (campaign.open && epoch === campaignEpoch) report('campaign-status', error.message);
@@ -925,16 +1013,21 @@ get('campaign-select').onclick = () => {
   const eligible = results.filter(lead => !lead.optedOut);
   const combined = new Set([...selected, ...eligible.map(lead => lead.id)]);
   if (combined.size > 100) return report('campaign-status', 'O filtro ultrapassa 100 contatos. Refine a seleção.');
+  if (combined.size !== selected.size) audienceChanged();
   selected = combined;
   renderContacts();
 };
-get('campaign-clear').onclick = () => { selected.clear(); renderContacts(); };
+get('campaign-clear').onclick = () => { if(selected.size) audienceChanged(); selected.clear(); renderContacts(); };
 get('campaign-form').onsubmit = async event => {
   event.preventDefault();
   const epoch = campaignEpoch;
   const [key, id] = get('campaign-source').value.split(':');
   const submit = event.currentTarget.querySelector('[type=submit]');
-  if (submit.disabled) return;
+  if (submit.disabled || campaignSaving) return;
+  if (campaignStep < 2) { nextCampaignStep(); return; }
+  if (!selected.size) { showCampaignStep(0); validateCampaignStep(0); return; }
+  if (!get('campaign-consent').reportValidity() || !get('campaign-risk').reportValidity()) return;
+  campaignSaving = true;
   submit.disabled = true;
   try {
     const payload = {
@@ -957,11 +1050,16 @@ get('campaign-form').onsubmit = async event => {
     get('campaign-consent').checked = false;
     get('campaign-risk').checked = false;
     renderContacts();
+    get('campaign-past').open = true;
+    get('campaign-form').reset();
+    get('campaign-text-row').hidden = false;
+    showCampaignStep(0, false);
+    get('campaign-history-title').focus();
     report('campaign-status', campaignDraftMode ? 'Rascunho salvo.' : 'Disparo enfileirado.');
     await renderCampaigns(undefined, epoch);
   } catch (error) {
     if (campaign.open && epoch === campaignEpoch) report('campaign-status', error.message);
   } finally {
-    if (epoch === campaignEpoch) submit.disabled = false;
+    if (epoch === campaignEpoch) { submit.disabled = false; campaignSaving = false; }
   }
 };

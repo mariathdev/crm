@@ -393,6 +393,7 @@ def check_postgres_outbound_email(origin, directory, backend, owner, page):
             expect(page.get_by_role('heading', name='[CRM] Saída pelo Chromium')).to_be_visible()
             expect(page.locator('.em-message-state').get_by_text('Aceito pelo servidor', exact=True)).to_be_visible()
             page.set_viewport_size({'width': 390, 'height': 820})
+            page.get_by_role('button', name='Voltar à lista', exact=True).press('Enter')
             page.get_by_role('button', name=re.compile('Saída com confirmação perdida')).press('Enter')
             expect(page.get_by_role('heading', name='[CRM] Saída com confirmação perdida')).to_be_visible()
             expect(page.locator('.em-message-state').get_by_text('Sem confirmação', exact=True)).to_be_visible()
@@ -703,6 +704,7 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
             gate.set()
         assert sink.starttls_complete.wait(5)
         wait_status(revoked['id'],'blocked')
+        page.get_by_role('button',name='Voltar à lista',exact=True).press('Enter')
         page.get_by_role('button',name='Atualizar',exact=True).press('Enter')
         thread = page.get_by_role('button',name=re.compile(re.escape(original['subject'])+'.*Envio bloqueado'))
         expect(thread).to_be_visible()
@@ -717,6 +719,10 @@ def check_provisioned_mailbox_send(directory, backend, origin, owner, workspace,
         api(owner,origin,target,404,method='PATCH',data={'opposition':True})
         api(owner,origin,'/accounts/switch',data={'workspaceId':workspace})
         api(owner,origin,target,400,method='PATCH',data={'opposition':False})
+        # The API switch updates browser cookies without waiting for the current page to reload.
+        page.goto(origin+'/',wait_until='domcontentloaded')
+        expect(page.locator('html[data-access-ready=true]')).to_have_attribute('data-workspace-id',workspace)
+        wait_for_browser_export(page,'crmOpenLead')
         page.evaluate('(id) => window.crmOpenLead(id)',lead)
         page.locator('#lead-profile > summary').press('Enter')
         oppose = page.get_by_role('button',name='Registrar oposição',exact=True)
@@ -2254,6 +2260,8 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
             requests.append((command,accepted['id']))
             route.abort()
         page.locator('#channel-filter').select_option('demo')
+        if not page.locator('#demo-button').is_visible():
+            page.locator('#queue-options > summary').press('Enter')
         page.locator('#demo-button').press('Enter')
         form=page.locator('#demo-form')
         form.locator('[name=name]').fill('Conversa de teste')
@@ -2266,7 +2274,11 @@ def check_postgres_workflow_inbox(origin, directory, backend, owner, peer, input
         assert len(requests)==1 and requests[0][0]
         page.locator('#demo').get_by_role('button',name='Fechar').press('Enter')
         page.evaluate('id=>window.crmOpenLead(id)',keyword)
+        if not page.locator('#channel-filter').is_visible():
+            page.locator('#close-chat').press('Enter')
         page.locator('#channel-filter').select_option('demo')
+        if not page.locator('#demo-button').is_visible():
+            page.locator('#queue-options > summary').press('Enter')
         page.locator('#demo-button').press('Enter')
         form.locator('[name=address]').fill('  INBOX-FIRST-TEST ')
         with page.expect_response(lambda response:response.url==simulated_path) as retried:
@@ -2702,7 +2714,7 @@ def check_postgres_email_recovery(browser, origin, alternate, directory, backend
                 known = api(requested, origin, request_path, 202, data={'email': OWNER})
                 assert unknown == known == {'accepted': True}
                 page.goto(origin + '/login', wait_until='domcontentloaded')
-                help_summary = page.get_by_text('Esqueceu sua senha?', exact=True)
+                help_summary = page.locator('#recovery-help > summary')
                 expect(help_summary).to_be_visible()
                 help_summary.press('Enter')
                 page.get_by_label('Seu e-mail de acesso').fill(OWNER)

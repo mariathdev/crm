@@ -7,11 +7,11 @@ import { bindSchedules } from './app-schedules.js';
 import { bindFlows } from './app-flows.js';
 import { bindChatRecording, bindAttachPicker } from './app-attachments.js';
 import { bindSavedReplies, bindSaveDraft } from './app-saved.js';
-import { bindPipelineEditor } from './app-board.js';
-import { cancelContactExport, changeStage, setView, updateLabel } from './app-view.js';
+import { bindPipelineEditor, changeStage, refreshBoard, renderBoard, initPipelineContext } from './app-board.js';
+import { cancelContactExport, setView, updateLabel } from './app-view.js';
 import { postSend, buildSendBatch } from './app-send.js';
-import { renderMessages, acceptsReplyMedia, updateSend, refreshLead, showLead, closeChat, renderAiState, refreshReplyChannels, renderNativeLabels } from './app-chat.js';
-import { refreshBoard, renderBoard, initPipelineContext } from './app-board.js';
+import { renderMessages, refreshLead, retryLead, showLead, closeChat, renderAiState, refreshReplyChannels, renderNativeLabels } from './app-chat.js';
+import { acceptsReplyMedia, updateSend } from './app-composer.js';
 import { refreshTeam } from './app-lead-context.js';
 import { setAttachmentDraft } from './app-attachments.js';
 import { openChannel, connectWhatsApp, pollChannel } from './app-channel.js';
@@ -183,12 +183,9 @@ byId('channel-filter').onchange = () => {
 };
 byId('nav-inbox').onclick = () => setView('inbox');
 byId('nav-board').onclick = () => setView('board');
-byId('nav-native').onclick = () => {
-  byId('channel-filter').value = 'whatsapp';
-  byId('label-filter').value = '';
-  setView('native');
-};
+byId('nav-native').onclick = () => setView('native');
 byId('close-chat').onclick = closeChat;
+byId('retry-lead').onclick = retryLead;
 
 byId('demo-form').onsubmit = async event => {
   event.preventDefault();
@@ -338,7 +335,8 @@ function initChatContext() {
   const label=make('label','Responder usando');const select=make('select');select.id='reply-channel';select.setAttribute('aria-label','Número de WhatsApp para esta resposta');
   select.onchange=()=>{state.selectedReplyChannel=select.value;renderNativeLabels();updateSend();};label.append(select);const hint=make('span',undefined,'reply-channel-hint');hint.id='reply-channel-hint';row.append(label,hint);conversation.querySelector('.controls').before(row);
   const aiState=make('aside',undefined,'lead-ai-state');aiState.id='lead-ai-state';aiState.hidden=true;aiState.dataset.permission='inbox.view';aiState.setAttribute('role','note');aiState.setAttribute('aria-label','Estado do atendimento pela IA');byId('history').before(aiState);
-  const details=make('details',undefined,'lead-profile');details.id='lead-profile';const summary=make('summary');summary.append(icon('trend'),make('span','Dados, funil, responsável e origem'));const body=make('div',undefined,'lead-profile-body');body.id='lead-profile-body';details.append(summary,body);byId('history').before(details);
+  const details=make('details',undefined,'lead-profile');details.id='lead-profile';const summary=make('summary');summary.append(icon('trend'),make('span','Dados, funil, responsável e origem'));const body=make('div',undefined,'lead-profile-body');body.id='lead-profile-body';details.append(summary,body);conversation.querySelector('.contact-details').before(details);
+  byId('show-contact-details').onclick=()=>{details.open=true;summary.focus();};
   details.addEventListener('toggle',()=>{ if(!details.open) cancelContactExport(); });
 }
 
@@ -346,7 +344,7 @@ function initChatContext() {
 
 bindOpposition();
 
-initPipelineContext();
+initPipelineContext({ closeChat, renderNativeLabels, showLead });
 initChatContext();
 void refreshTeam();
 window.crmOpenLead=async id=>{const leadId=Number(id);if(!Number.isSafeInteger(leadId)||leadId<1)return;document.dispatchEvent(new Event('crm:exit-studios'));const nav=window.crmAccess?.can('inbox.view')?'nav-inbox':'nav-board';byId(nav)?.click();byId('channel-filter').value='all';state.inboxPipelineFilter='all';try{await refreshBoard();await showLead(leadId);}catch(error){closeChat();report(null,error);}};

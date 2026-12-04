@@ -173,12 +173,17 @@ def message_library(page, expected, writable):
             page.locator("#nav-toggle").click()
         page.locator("#nav-resources").press("Enter")
     else:
+        if not page.locator("#quick-menu").is_visible():
+            page.locator("#composer-options > summary").press("Enter")
         page.locator("#quick-menu").press("Enter")
     dialog = page.locator("#quick-dialog")
     expect(dialog.get_by_text(expected["first_title"], exact=True)).to_be_visible()
     if writable:
+        dialog.locator("#quick-create > summary").press("Enter")
         expect(dialog.locator("#quick-form")).to_be_visible()
+        dialog.locator("#quick-create > summary").press("Enter")
     else:
+        expect(dialog.locator("#quick-create")).to_be_hidden()
         expect(dialog.locator("#quick-form")).to_be_hidden()
     with page.expect_response(lambda response: "/api/quick-replies?after=" in response.url) as pending_page:
         dialog.get_by_role("button", name="Próxima página").press("Enter")
@@ -306,6 +311,8 @@ def send_library_attachment(page, context, origin, expected):
     page.locator("#reply").fill(caption)
 
     def open_library_page():
+        if not page.locator("#quick-menu").is_visible():
+            page.locator("#composer-options > summary").press("Enter")
         page.locator("#quick-menu").press("Enter")
         dialog = page.locator("#quick-dialog")
         dialog.get_by_role("button", name="Próxima página").press("Enter")

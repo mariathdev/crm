@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory(prefix='follow-funnels-http-qa-') as temporary:
     try:
         env={**os.environ,'DATA_DIR':str(data_dir),'PORT':str(args.port),'WHATSAPP_ENABLED':'0', 'CRM_LEGACY_SQLITE_CHARACTERIZATION': '1'}
         server=subprocess.Popen(['node','src/server.js'],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
-        for attempt in range(100):
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
             if server.poll() is not None:raise AssertionError('Server exited: '+scrub(log_path.read_text()))
             try:
                 if urlopen(BASE+'/api/auth/status',timeout=.5).status==200:break
@@ -136,6 +137,7 @@ with tempfile.TemporaryDirectory(prefix='follow-funnels-http-qa-') as temporary:
             check('Outcome controls use configured terminal stages and reopening returns to an open stage',loss['stage']==terminals['stages'][1][0] and api(owner,'/leads/'+str(terminal_lead))['lead']['stage']==terminals['stages'][0][0])
             if not args.api_only:
                 page=owner.new_page();page.on('pageerror',lambda error:page_errors.append(scrub(error)));page.goto(BASE);page.locator('#nav-board').click();expect(page.locator('#pipeline-switch')).to_be_visible();page.locator('#pipeline-switch').select_option(b2b['id']);expect(page.locator('#board')).to_contain_text('Diagnóstico B2B');check('The real browser switches to the selected sales pipeline and its stages')
+                page.locator('#queue-options > summary').click()
                 page.locator('#manage-pipelines').click();expect(page.locator('.pc-center')).to_be_visible();page.get_by_role('button',name='+ Criar funil',exact=True).click();dialog=page.locator('dialog.pipeline-dialog').last;dialog.get_by_label('Nome do funil *').fill('Pós-venda QA');dialog.get_by_role('button',name='Criar funil',exact=True).click();expect(page.locator('.pc-center')).to_contain_text('Pós-venda QA');check('Creating a funnel through the UI persists it through the real API')
                 if args.screenshots:args.screenshots.mkdir(parents=True,exist_ok=True);page.screenshot(path=str(args.screenshots/'funis-desktop.png'),full_page=True)
                 page.set_viewport_size({'width':390,'height':844});page.locator('.pc-center').evaluate('(element)=>element.scrollTop=0');check('Pipeline management fits a 390px mobile viewport',page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'))

@@ -3,7 +3,8 @@ import { make, report, byId, api, maxAttachments, savedReplyMediaKind, mediaLabe
 import { state } from './app-state.js';
 import { quickDialog, conversation, reply, sendCommands, demo, saveDraftDialog, channel } from './app-dom.js';
 // Continuam em app.js; usadas só em execução (ciclo seguro).
-import { acceptsReplyMedia, renderReplyChannels } from './app-chat.js';
+import { renderReplyChannels } from './app-chat.js';
+import { acceptsReplyMedia } from './app-composer.js';
 import { setAttachmentDraft, stopRecording, resetRecording } from './app-attachments.js';
 
 // Respostas salvas: biblioteca, uso na conversa, anexos e paginação.
@@ -106,7 +107,7 @@ export async function refreshQuickReplies(cursors = ['0']) {
   const savedMessages = Array.isArray(snapshot) ? snapshot : snapshot.replies;
   const list = byId('quick-list');
   const archived = snapshot.archiveOnly === true;
-  byId('quick-form').hidden = archived && !snapshot.writable;
+  byId('quick-create').hidden = archived && !snapshot.writable;
   list.replaceChildren(...savedMessages.map(saved => {
     const row = make('div', undefined, 'saved-row');
     if (archived) {
@@ -154,9 +155,10 @@ export async function refreshQuickReplies(cursors = ['0']) {
     }
     const choose = make('button', saved.title + ' · ' + (mediaLabels[saved.attachment?.kind] ?? 'Texto'), 'saved-choice');
     choose.type = 'button';
-    choose.disabled = !state.currentLead;
-    choose.title = state.currentLead ? 'Usar na conversa' : 'Selecione uma conversa para usar esta mensagem';
+    choose.disabled = !state.currentLead || !canUseSavedReply();
+    choose.title = choose.disabled ? 'Abra uma conversa respondível para usar esta mensagem' : 'Usar na conversa';
     choose.onclick = () => {
+      if (request!==state.quickReplyRequest || !quickDialog.open || !canUseSavedReply() || state.sending) return;
       if (saved.audio_id) {
         if (state.selectedAttachments.length >= maxAttachments) return report(quickDialog, new Error(`Use até ${maxAttachments} anexos.`));
         setAttachmentDraft([...state.selectedAttachments, saved]);
@@ -199,8 +201,11 @@ export async function refreshQuickReplies(cursors = ['0']) {
 
 export function openSavedReplies() {
   report(quickDialog);
-  byId('quick-form').hidden = true;
-  if (!quickDialog.open) quickDialog.showModal();
+  if (!quickDialog.open) {
+    byId('quick-create').hidden = true;
+    byId('quick-create').open = false;
+    quickDialog.showModal();
+  }
   refreshQuickReplies().catch(error => report(quickDialog, error));
 }
 
@@ -244,6 +249,9 @@ export function bindSavedReplies() {
     byId('quick-file').accept = acceptedFiles[type] ?? '';
   };
   byId('quick-file').onchange = resetRecording;
+  byId('quick-create').addEventListener('toggle', () => {
+    if (!byId('quick-create').open) stopRecording();
+  });
   quickDialog.addEventListener('close', () => {
     stopRecording();
     resetRecording();
@@ -273,7 +281,7 @@ export function bindSavedReplies() {
       byId('record-status').textContent = 'Gravação pronta para salvar.';
     };
     try {
-      state.recorder = await captureVoice(() => quickDialog.open && byId('quick-type').value === 'audio', done,
+      state.recorder = await captureVoice(() => quickDialog.open && byId('quick-create').open && byId('quick-type').value === 'audio', done,
         error => report(quickDialog, error));
       if (!state.recorder) return done();
       byId('stop-record').disabled = false;
@@ -308,6 +316,11 @@ export function bindSavedReplies() {
       resetRecording();
       byId('quick-type').onchange();
       await refreshQuickReplies();
+      if(audience===state.quickReplyAudience && quickDialog.open){
+        const create=byId('quick-create');
+        create.open=false;
+        create.querySelector('summary').focus();
+      }
     } catch (error) {
       if (audience === state.quickReplyAudience && quickDialog.open) report(quickDialog, error);
     } finally {

@@ -2,6 +2,12 @@ import { hydrateIcons } from './icons.js';
 const el=id=>document.getElementById(id);
 hydrateIcons();
 for(const item of document.querySelectorAll('.nav-item')) item.title=item.textContent.trim();
+const workspaceNav = {
+ 'agents-workspace':'nav-ai', 'dashboard-workspace':'nav-dashboard', 'team-workspace':'nav-team',
+ 'email-workspace':'nav-email', 'tasks-workspace':'nav-tasks', 'calendar-workspace':'nav-calendar',
+ 'company-workspace':'nav-company', 'ads-conversions-workspace':'nav-ads-conversions',
+ 'integration-connect-workspace':'nav-integrations', 'workflows-workspace':'open-automation'
+};
 const exitStudios = () => {
  for(const item of document.querySelectorAll('.nav-item'))item.setAttribute('aria-current','false');
  window.closeAgentStudio?.();
@@ -21,7 +27,6 @@ const navigateAutomation = (ai=false) => {
 el('nav-ai').onclick=()=>navigateAutomation(true);
 el('nav-ads-conversions').onclick=()=>{exitStudios();window.openAdsConversionsCenter?.();};
 el('open-automation').onclick=()=>navigateAutomation();
-el('explore-automation').onclick=()=>navigateAutomation();
 for(const id of ['nav-inbox','nav-board','nav-native'])el(id).addEventListener('click',exitStudios,{capture:true});
 document.addEventListener('crm:workspace-open',event=>{
  const {id,title}=event.detail||{};
@@ -34,7 +39,7 @@ document.addEventListener('crm:workspace-open',event=>{
  if(id!=='agents-workspace')document.body.classList.remove('agent-studio-open');
  el('section-name').textContent=title||'Workspace';
  for(const item of document.querySelectorAll('.nav-item'))item.setAttribute('aria-current','false');
- const activeNav={'agents-workspace':'nav-ai','dashboard-workspace':'nav-dashboard','team-workspace':'nav-team','email-workspace':'nav-email','tasks-workspace':'nav-tasks','calendar-workspace':'nav-calendar','company-workspace':'nav-company','ads-conversions-workspace':'nav-ads-conversions','integration-connect-workspace':'nav-integrations'}[id]||'open-automation';el(activeNav)?.setAttribute('aria-current','page');
+ el(workspaceNav[id] || 'open-automation')?.setAttribute('aria-current','page');
 });
 el('empty-connect').onclick=()=>el('channel-cta').click();
 function tryDemo(){
@@ -45,13 +50,31 @@ function tryDemo(){
 el('try-demo').onclick=tryDemo;
 el('help-demo').onclick=()=>{el('help-dialog').close();tryDemo();};
 el('nav-resources').onclick=()=>window.openSavedReplies?.();
-el('focus-search').onclick=()=>el('lead-search').focus();
+function focusConversationSearch() {
+ const nav = el('nav-inbox');
+ if (!window.crmAccess?.can('inbox.view') || nav.disabled || document.querySelector('dialog[open]')) return false;
+ nav.click();
+ el('queue-options').open = false;
+ el('inbox').classList.add('searching-inbox');
+ el('lead-search').focus();
+ return true;
+}
+el('focus-search').onclick=focusConversationSearch;
 document.querySelector('.search kbd').textContent=/Mac|iPhone|iPad/.test(navigator.userAgent)?'⌘ K':'Ctrl K';
 document.addEventListener('keydown',event=>{
  if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){
-  if(document.querySelector('dialog[open]'))return;
-  event.preventDefault();el('lead-search').focus();
+  if (event.defaultPrevented || event.altKey || event.shiftKey || event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  if (focusConversationSearch()) event.preventDefault();
  }
+});
+const queueOptions=el('queue-options');
+document.addEventListener('pointerdown',event=>{
+ if (queueOptions.open && !queueOptions.contains(event.target) && !document.querySelector('dialog[open]')) queueOptions.open=false;
+});
+document.addEventListener('keydown',event=>{
+ if (event.key!=='Escape' || document.querySelector('dialog[open]')) return;
+ const disclosure=event.target.closest?.('#queue-options[open], #composer-options[open]');
+ if(disclosure) { event.preventDefault(); disclosure.open=false; disclosure.querySelector('summary').focus(); }
 });
 const integrations=el('integrations-dialog'),help=el('help-dialog');
 [integrations,help].forEach(dialog=>dialog.querySelector('.close').onclick=()=>dialog.close());
@@ -65,22 +88,8 @@ help.querySelectorAll('[data-setup]').forEach(button=>button.onclick=()=>{
  if(button.dataset.setup==='channel')el('channel-button').click();
  else navigateAutomation(button.dataset.setup==='ai');
 });
-const syncConnection=()=>{
- el('integration-wa-status').textContent=el('channel-pill').textContent;
- const connected=el('channel-dot').dataset.state==='online';
- const live=document.querySelector('.live-label');
- const isSandbox=el('channel-filter').value==='demo';
- live.dataset.state=isSandbox?'demo':connected?'online':'offline';
- live.lastChild.textContent=isSandbox?' Teste':connected?' Conectado':' Offline';
- const hasLeads=Number(el('metric-total').textContent)>0;
- const sandbox=el('channel-filter').value==='demo';
- el('empty-connect').hidden=sandbox;
- el('chat-empty').querySelector('h2').innerHTML=hasLeads?'Cada conversa é<br>uma nova oportunidade.':'Seu próximo negócio<br>começa com um “olá”.';
- el('chat-empty').querySelector(':scope > p').textContent=hasLeads?'Selecione um contato ao lado para acompanhar o histórico e continuar a conversa.':sandbox?'Crie uma conversa de teste para conhecer o Inbox. Nenhuma mensagem será enviada ao WhatsApp.':connected?'Seu WhatsApp está conectado. As conversas aparecerão assim que o histórico for sincronizado.':'Conecte seu WhatsApp para reunir suas conversas, cuidar de cada lead e deixar o resto fluir.';
-};
+const syncConnection=()=>{ el('integration-wa-status').textContent=el('channel-pill').textContent; };
 new MutationObserver(syncConnection).observe(el('channel-pill'),{childList:true,subtree:true,characterData:true});
-new MutationObserver(syncConnection).observe(el('metric-total'),{childList:true});
-el('channel-filter').addEventListener('change',syncConnection);
 syncConnection();
 // Close only when the pointer falls outside the dialog surface.
 for(const dialog of document.querySelectorAll('dialog')){
@@ -110,6 +119,9 @@ document.dispatchEvent(new Event('crm:navigation-ready'));
 {
  const toggle=el('nav-toggle'),close=el('nav-close'),side=el('sidebar'),backdrop=el('nav-backdrop');
  const narrow=window.matchMedia('(max-width: 960px)');
+ const queuePages=['nav-inbox','nav-board','nav-native'];
+ const pageButtons=new Set([...queuePages,...Object.values(workspaceNav)]);
+ let destination;
  const isOpen=()=>document.body.classList.contains('nav-open');
  const focusables=()=>[...side.querySelectorAll('button:not([disabled]),a[href],input,select,[tabindex]:not([tabindex="-1"])')].filter(node=>!node.closest('[hidden]')&&node.offsetParent!==null);
  const setOpen=(open,{restore=true}={})=>{
@@ -118,13 +130,40 @@ document.dispatchEvent(new Event('crm:navigation-ready'));
   toggle.setAttribute('aria-expanded',String(open));
   toggle.setAttribute('aria-label',open?'Fechar menu de navegação':'Abrir menu de navegação');
   backdrop.hidden=!open;
-  if(open)(side.querySelector('[aria-current=page]')||focusables()[0])?.focus();
+  if(open){destination=undefined;(side.querySelector('[aria-current=page]')||focusables()[0])?.focus();}
   else if(restore)toggle.focus();
  };
  toggle?.addEventListener('click',()=>setOpen(!isOpen()));
  close?.addEventListener('click',()=>setOpen(false));
  backdrop?.addEventListener('click',()=>setOpen(false));
- side?.addEventListener('click',event=>{if(isOpen()&&event.target.closest('button:not(.nav-close)'))setOpen(false,{restore:false});});
+ const focusDestination=(button,area)=>{
+  requestAnimationFrame(()=>{
+   if(!button || destination!==button || !narrow.matches || isOpen() || button.getAttribute('aria-current')!=='page')return;
+   destination=undefined;
+   if(document.querySelector('dialog[open]') || (document.activeElement!==document.body && !side.contains(document.activeElement)))return;
+   const title=el(area?.getAttribute('aria-labelledby')) || area;
+   if(title?.getClientRects().length){title.tabIndex=-1;title.focus();}
+  });
+ };
+ side.addEventListener('click',event=>{
+  const button=event.target.closest('button:not(.nav-close)');
+  destination=isOpen() && button && pageButtons.has(button.id) ? button : undefined;
+  // Ao abrir um diálogo, o navegador memoriza o acionador visível para restaurar o foco ao fechar.
+  if(isOpen() && button && !destination)setOpen(false);
+ },true);
+ side.addEventListener('click',event=>{
+  const button=event.target.closest('button:not(.nav-close)');
+  if(!isOpen() || !button)return;
+  setOpen(false,{restore:false});
+  if(queuePages.includes(button.id)){
+   const pageTitle=el('page-title');
+   focusDestination(button,pageTitle.getClientRects().length ? pageTitle : el('lead-name'));
+  }
+ });
+ document.addEventListener('crm:workspace-open',event=>{
+  const id=event.detail?.id;
+  if(destination && destination.id===workspaceNav[id])focusDestination(destination,el(id));
+ });
  document.addEventListener('keydown',event=>{
   if(!isOpen())return;
   if(event.key==='Escape'){event.preventDefault();setOpen(false);return;}

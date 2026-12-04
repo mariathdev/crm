@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createOperations } from '../../src/operations/index.js';
 import { parseIcs,eventsToIcs } from '../../src/calendar/connectors.js';
 import { assertPrivateStorageFiles, temporaryDirectory } from '../fixtures/private-storage-fixture.js';
@@ -113,4 +114,117 @@ test('linking a read-only external meeting archives its existing transcript with
  assert.equal(op.listTranscripts({leadId:2})[0].id,archived.id);
  assert.equal(op.transcript(archived.id).text,archived.text);
  assert.equal(calls,1,'CRM archive linking never calls a missing external update endpoint');
+});
+
+test('calendar lookup reports a missing calendar when the ID is absent', t => {
+  const { operations } = fixture(t);
+  const calendar = operations.createCalendar({ name: 'Agenda de teste' }, alice);
+
+  for (const id of [undefined, null, 'missing-calendar']) {
+    assert.throws(() => operations.calendar(id), {
+      status: 404,
+      message: 'Agenda não encontrada.',
+    });
+  }
+
+  assert.equal(operations.calendar(calendar.id).id, calendar.id);
+});
+
+test('calendar releases its operation lock when saving pending fails before contacting the provider', async t => {
+  const calls = [];
+  const { operations, directory } = fixture(t, {
+    connectorTransport: async url => {
+      calls.push(url);
+      return { ok: true, status: 200, data: { success: true, event: { id: 'provider-event' } } };
+    },
+  });
+  const calendar = operations.createCalendar({
+    name: 'Connector',
+    provider: 'connector',
+    connector: {
+      listUrl: 'https://calendar.example.com/list',
+      createUrl: 'https://calendar.example.com/create',
+      updateUrl: 'https://calendar.example.com/update',
+    },
+  }, alice);
+  const meeting = await operations.createEvent(eventInput(calendar.id), alice);
+  assert.equal(meeting.syncStatus, 'synced');
+
+  const sqlite = new DatabaseSync(join(directory, 'operations.sqlite'));
+  try {
+    sqlite.exec(`
+      CREATE TRIGGER fail_pending_update BEFORE UPDATE ON op_events
+      WHEN json_extract(NEW.payload, '$.syncStatus') = 'pending'
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated pending write failure');
+      END;
+    `);
+    await assert.rejects(operations.updateEvent(meeting.id, { title: 'First edit' }, alice),
+      /simulated pending write failure/);
+    assert.deepEqual(calls, ['https://calendar.example.com/create']);
+    sqlite.exec('DROP TRIGGER fail_pending_update;');
+  } finally {
+    sqlite.close();
+  }
+
+  const retried = await operations.updateEvent(meeting.id, { title: 'Second edit' }, alice);
+  assert.equal(retried.syncStatus, 'synced');
+  assert.equal(retried.title, 'Second edit');
+  assert.deepEqual(calls, ['https://calendar.example.com/create', 'https://calendar.example.com/update']);
+});
+
+test('calendar blocks a repeat when the provider confirms but the local receipt cannot be saved', async t => {
+  const calls = [];
+  const { operations, directory } = fixture(t, {
+    connectorTransport: async (url, options) => {
+      calls.push(url);
+      const remote = {
+        id: 'provider-event',
+        title: 'Confirmed remotely',
+        start: '2030-01-11T17:00:00Z',
+        end: '2030-01-11T17:30:00Z',
+      };
+      return options.method === 'GET'
+        ? { ok: true, status: 200, data: { events: [remote] } }
+        : { ok: true, status: 200, data: { success: true, event: remote } };
+    },
+  });
+  const calendar = operations.createCalendar({
+    name: 'Connector',
+    provider: 'connector',
+    connector: {
+      listUrl: 'https://calendar.example.com/list',
+      createUrl: 'https://calendar.example.com/create',
+      updateUrl: 'https://calendar.example.com/update',
+    },
+  }, alice);
+  const input = { ...eventInput(calendar.id), requestId: 'receipt-write-failure' };
+
+  const sqlite = new DatabaseSync(join(directory, 'operations.sqlite'));
+  let created;
+  try {
+    sqlite.exec(`
+      CREATE TRIGGER fail_calendar_receipt BEFORE UPDATE ON op_events
+      WHEN json_extract(NEW.payload, '$.syncStatus') = 'synced'
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated receipt write failure');
+      END;
+    `);
+    created = await operations.createEvent(input, alice);
+    assert.equal(created.syncStatus, 'uncertain');
+    assert.equal(created.externalId, 'provider-event');
+    assert.doesNotMatch(created.syncError, /simulated receipt/);
+    assert.equal((await operations.createEvent(input, alice)).id, created.id);
+    await assert.rejects(operations.updateEvent(created.id, { title: 'Repeat' }, alice), { status: 409 });
+    assert.deepEqual(calls, ['https://calendar.example.com/create']);
+    sqlite.exec('DROP TRIGGER fail_calendar_receipt;');
+  } finally {
+    sqlite.close();
+  }
+
+  await operations.syncCalendar(calendar.id, alice);
+  assert.equal(operations.events({}, alice).length, 1);
+  assert.equal(operations.event(created.id).syncStatus, 'synced');
+  assert.equal(operations.event(created.id).title, 'Confirmed remotely');
+  assert.deepEqual(calls.map(url => new URL(url).pathname), ['/create', '/list']);
 });

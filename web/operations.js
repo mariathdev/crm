@@ -61,10 +61,10 @@ function optionsMembers(selected){const members=[...context.members];if(me&&!mem
 function leadName(id){return context.leads.find(lead=>Number(lead.id)===Number(id))?.name||'Lead vinculado';}
 function memberName(id){return context.members.find(person=>person.id===id)?.name||(id===me?.id?me.name||'Você':'Integrante da equipe');}
 function linkLead(id){return button(leadName(id),()=>window.crmOpenLead?.(Number(id)),'ops-link');}
-function createPanel(key,title,copy,eyebrow){
+function createPanel(key,title){
   if(panels.has(key))return panels.get(key);
   const root=el('section',undefined,'ops-workspace');root.id=key+'-workspace';root.hidden=true;root.setAttribute('aria-labelledby',key+'-title');
-  const header=el('header',undefined,'ops-page-header'),heading=el('div');const h1=el('h1',title);h1.id=key+'-title';heading.append(el('p',eyebrow,'ops-eyebrow'),h1,el('p',copy,'ops-subtitle'));const actions=el('div',undefined,'ops-header-actions');header.append(heading,actions);
+  const header=el('header',undefined,'ops-page-header'),heading=el('div');const h1=el('h1',title);h1.id=key+'-title';heading.append(h1);const actions=el('div',undefined,'ops-header-actions');header.append(heading,actions);
   const feedback=el('p',undefined,'ops-feedback');feedback.hidden=true;feedback.setAttribute('role','status');const content=el('div',undefined,'ops-content');root.append(header,feedback,content);(document.querySelector('.workspace')||document.body).append(root);
   const value={root,header,heading,actions,feedback,content};panels.set(key,value);return value;
 }
@@ -81,13 +81,13 @@ async function fileData(file){if(!file||!file.size||file.size>8*1024*1024)throw 
 
 // Tasks and due alerts.
 export async function openTaskCenter(){
-  await session();await loadContext();const panel=createPanel('tasks','Cada próximo passo, no lugar certo.','Organize os compromissos da operação e acompanhe o que precisa acontecer.','TAREFAS & EXECUÇÃO');
+  await session();await loadContext();const panel=createPanel('tasks','Tarefas da equipe');
   panel.actions.replaceChildren(action('Alertas','bell',openAlerts,'ops-secondary'),action('Nova tarefa','check',()=>taskEditor(),'ops-primary'));panel.actions.lastChild.dataset.permission='tasks.create';
   panel.actions.children[0].hidden=context.taskArchive&&!context.taskAlertsArchived;
   panel.actions.children[1].hidden=context.taskArchive&&!context.taskWrite;
   openSection('tasks','Tarefas da equipe');await loadTasks();clearInterval(taskTimer);taskTimer=setInterval(()=>{if(!panel.root.hidden&&!document.hidden)void loadTasks(true);},60000);
 }
-export function closeTaskCenter(){closeSection('tasks');clearInterval(taskTimer);}
+export function closeTaskCenter(){closeSection('tasks');clearInterval(taskTimer);clearTimeout(tasksState.searchTimer);}
 function archivedTaskFilter(){
   const query=new URLSearchParams({status:['open','today'].includes(tasksState.filter)?'active':tasksState.filter});
   if(tasksState.scope==='mine')query.set('mine','1');
@@ -119,7 +119,7 @@ async function loadTasks(silent=false){
     if(epoch!==tasksState.epoch)return;
     tasksState.archiveOnly=archiveOnly;tasksState.tasks=array(result,'tasks');tasksState.alerts=alerts;
     panel.actions.children[0].hidden=archiveOnly&&!context.taskAlertsArchived;
-    panel.actions.children[1].hidden=archiveOnly;
+    panel.actions.children[1].hidden=archiveOnly||!can('tasks.create');
     renderTasks();updateAlertBadge(alerts);
   }
   catch(error){if(epoch===tasksState.epoch){
@@ -143,36 +143,104 @@ function saveTask(path,method,payload,commandId){
 function updateTaskStatus(task,status){
  return saveTask('/tasks/'+encodeURIComponent(task.id),'PATCH',context.taskWrite?{status,version:task.version}:{status});
 }
-function taskMatches(task){const query=tasksState.search.trim().toLocaleLowerCase('pt-BR'),today=dayKey(new Date());return (!query||`${task.title} ${task.description||''} ${task.assigneeName||''}`.toLocaleLowerCase('pt-BR').includes(query))&&taskInScope(task)&&(tasksState.scope==='mine'||!tasksState.assignee||task.assigneeId===tasksState.assignee)&&({all:true,open:!['done','cancelled'].includes(task.status),today:!['done','cancelled'].includes(task.status)&&dayKey(task.dueAt)===today,overdue:!['done','cancelled'].includes(task.status)&&Date.parse(task.dueAt)<Date.now(),done:task.status==='done'}[tasksState.filter]??true);}
+function taskMatches(task){
+  const query=tasksState.search.trim().toLocaleLowerCase('pt-BR');
+  const active=!['done','cancelled'].includes(task.status);
+  const dueDay=task.dueAt?dayKey(task.dueAt):'';
+  const byStatus={open:active,today:active&&dueDay===dayKey(new Date()),overdue:active&&Date.parse(task.dueAt)<Date.now(),done:task.status==='done'};
+  const withinDates=tasksState.filter==='today'||((!tasksState.fromDay||dueDay>=tasksState.fromDay)&&(!tasksState.untilDay||(dueDay&&dueDay<=tasksState.untilDay)));
+  return (!query||[task.title,task.description,task.assigneeName||memberName(task.assigneeId)].join(' ').toLocaleLowerCase('pt-BR').includes(query))
+    &&taskInScope(task)&&(tasksState.scope==='mine'||!tasksState.assignee||task.assigneeId===tasksState.assignee)
+    &&(byStatus[tasksState.filter]??true)&&withinDates;
+}
 function renderTasks(){
-  const panel=panels.get('tasks');if(!panel)return;const showTeam=can('tasks.view_team')||(context.taskArchive&&can('tasks.manage'));if(!showTeam)tasksState.scope='mine';const {content}=panel;content.replaceChildren();const own=tasksState.tasks.filter(taskInScope),active=own.filter(task=>!['done','cancelled'].includes(task.status));const stats=el('div',undefined,'ops-stats');
-  if(context.taskArchive)stats.append(stat('Tarefas exibidas',own.length,'Resultados do último filtro aplicado','check'));
-  else stats.append(stat('Em aberto',active.length,'Próximos passos da operação','check'),stat('Vencem hoje',active.filter(task=>dayKey(task.dueAt)===dayKey(new Date())).length,'Priorize as entregas do dia','calendar','amber'),stat('Prazo vencido',active.filter(task=>Date.parse(task.dueAt)<Date.now()).length,'Itens que precisam de atenção','clock','red'),stat('Concluídas',own.filter(task=>task.status==='done').length,'Compromissos que já avançaram','trend','green'));
-  content.append(stats);
-  const layout=el('div',undefined,'ops-task-layout'),main=el('section',undefined,'ops-panel'),toolbar=el('div',undefined,'ops-toolbar'),tabs=el('div',undefined,'ops-segmented');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Escopo das tarefas');
-  for(const [value,label]of [['mine','Minhas tarefas'],...(showTeam?[['team','Toda a equipe']]:[])]){const tab=button(label,()=>{tasksState.scope=value;if(context.taskArchive)void loadTasks();else renderTasks();});tab.setAttribute('aria-pressed',String(tasksState.scope===value));tabs.append(tab);}toolbar.append(tabs);
-  const search=input('search',tasksState.search,'Buscar tarefa ou responsável');search.setAttribute('aria-label','Buscar tarefas');search.oninput=()=>{tasksState.search=search.value;renderTaskRows(list);};const filter=select([['open','Em aberto'],['today','Vencem hoje'],['overdue','Atrasadas'],['done','Concluídas'],['all','Todos os status']],tasksState.filter);filter.setAttribute('aria-label','Status das tarefas');filter.onchange=()=>{tasksState.filter=filter.value;renderTaskRows(list);};const filters=el('div',undefined,'ops-filter-controls');filters.append(search,filter);
-  if(tasksState.scope==='team'){const assignee=select([['','Todos os responsáveis'],...optionsMembers()],tasksState.assignee);assignee.setAttribute('aria-label','Responsável pela tarefa');assignee.onchange=()=>{tasksState.assignee=assignee.value;renderTaskRows(list);};filters.append(assignee);}
-  if(context.taskArchive){
-    const from=input('date',tasksState.fromDay),until=input('date',tasksState.untilDay);
-    from.onchange=()=>{tasksState.fromDay=from.value;};until.onchange=()=>{tasksState.untilDay=until.value;};
-    const setPeriod=()=>{from.disabled=until.disabled=tasksState.filter==='today';};
-    const updateStatus=filter.onchange;filter.onchange=()=>{updateStatus();setPeriod();};
-    setPeriod();
-    filters.append(field('Prazo a partir de',from),field('Prazo até',until),button('Aplicar filtros',()=>loadTasks(),'ops-secondary'));
+  const panel=panels.get('tasks');
+  if(!panel)return;
+  const {content}=panel,prior=document.activeElement;
+  const focusId=content.contains(prior)?prior.id:'';
+  const selection=prior?.type==='search'?[prior.selectionStart,prior.selectionEnd]:null;
+  const wasOpen=content.querySelector('#task-date-filters')?.open;
+  const summaryOpen=content.querySelector('#task-summary')?.open;
+  const oldFrom=content.querySelector('#task-from')?.value,oldUntil=content.querySelector('#task-until')?.value;
+  const showTeam=can('tasks.view_team')||(context.taskArchive&&can('tasks.manage'));
+  if(!showTeam)tasksState.scope='mine';
+  const list=el('div',undefined,'ops-task-list');
+  list.id='ops-task-list';
+  const main=el('section',undefined,'ops-panel');
+  const toolbar=el('div',undefined,'ops-toolbar');
+  const scopes=el('div',undefined,'ops-segmented');
+  scopes.setAttribute('role','group');scopes.setAttribute('aria-label','Escopo das tarefas');
+  for(const [value,label] of [['mine','Minhas tarefas'],...(showTeam?[['team','Toda a equipe']]:[])]){
+    const tab=button(label,()=>{tasksState.scope=value;if(context.taskArchive)void loadTasks();else renderTasks();});
+    tab.id='task-scope-'+value;tab.setAttribute('aria-pressed',String(tasksState.scope===value));scopes.append(tab);
   }
-  toolbar.append(filters);main.append(toolbar);const list=el('div',undefined,'ops-task-list');list.id='ops-task-list';main.append(list);renderTaskRows(list);
-  const aside=el('aside',undefined,'ops-task-aside'),card=el('section',undefined,'ops-panel ops-reminder-card');
-  if(tasksState.archiveOnly)aside.append(notice('Histórico de tarefas. Edição aguarda migração.','shield'));
-  else{card.append(glyph('bell','ops-aside-symbol'),el('h3','Um prazo não precisa virar surpresa.'),el('p','Os alertas aparecem antes do vencimento e continuam disponíveis para tarefas atrasadas.'));const unread=tasksState.alerts.filter(alert=>!alert.readAt);card.append(button(unread.length?`Ver ${unread.length} alertas pendentes`:'Consultar meus alertas',openAlerts,'ops-secondary'));if('Notification'in window)card.append(button(browserAlerts?'Alertas do navegador ativados':'Ativar alertas no navegador',enableBrowserAlerts,'ops-quiet'));aside.append(card,notice('As sugestões aparecem no histórico do lead e ajudam a criar a próxima tarefa com contexto. Você revisa o prazo e o responsável antes de confirmar.','sparkles'));}
-  layout.append(main,aside);content.append(layout);
+  const search=input('search',tasksState.search,'Buscar tarefa ou responsável');
+  search.id='task-search';search.setAttribute('aria-label','Buscar tarefas');
+  const status=select([['open','Em aberto'],['today','Vencem hoje'],['overdue','Atrasadas'],['done','Concluídas'],['all','Todos os status']],tasksState.filter);
+  status.id='task-status-filter';status.setAttribute('aria-label','Status das tarefas');
+  const filters=el('div',undefined,'ops-filter-controls');
+  filters.append(search,status);
+  function filterChanged(){
+    renderTaskRows(list);
+    if(context.taskArchive){
+      clearTimeout(tasksState.searchTimer);
+      ++tasksState.epoch;
+      tasksState.searchTimer=setTimeout(()=>{if(!panel.root.hidden)void loadTasks(true);},220);
+    }
+  }
+  search.oninput=()=>{tasksState.search=search.value;filterChanged();};
+  if(tasksState.scope==='team'){
+    const assignee=select([['','Todos os responsáveis'],...optionsMembers()],tasksState.assignee);
+    assignee.id='task-assignee-filter';assignee.setAttribute('aria-label','Responsável pela tarefa');
+    assignee.onchange=()=>{tasksState.assignee=assignee.value;filterChanged();};filters.append(assignee);
+  }
+  const dates=el('details',undefined,'ops-date-filters');dates.id='task-date-filters';dates.open=Boolean(wasOpen);
+  const summary=el('summary');summary.id='task-date-summary';
+  const range=el('form',undefined,'ops-date-range');
+  const from=input('date',wasOpen?oldFrom:tasksState.fromDay),until=input('date',wasOpen?oldUntil:tasksState.untilDay);
+  from.id='task-from';until.id='task-until';
+  const apply=button('Aplicar filtros',undefined,'ops-secondary');apply.type='submit';
+  const clear=button('Limpar prazo',()=>{from.value=until.value='';until.setCustomValidity('');range.requestSubmit();},'ops-quiet');
+  function showPeriod(){
+    from.disabled=until.disabled=apply.disabled=clear.disabled=tasksState.filter==='today';
+    const format=value=>value.split('-').reverse().join('/');
+    summary.textContent=tasksState.filter==='today'?'Prazo · hoje':tasksState.fromDay||tasksState.untilDay
+      ?['Prazo',tasksState.fromDay?'de '+format(tasksState.fromDay):'',tasksState.untilDay?'até '+format(tasksState.untilDay):''].filter(Boolean).join(' '):'Filtrar por prazo';
+  }
+  status.onchange=()=>{tasksState.filter=status.value;showPeriod();filterChanged();};
+  from.oninput=()=>until.setCustomValidity('');until.oninput=()=>until.setCustomValidity('');
+  range.onsubmit=event=>{
+    event.preventDefault();
+    if(from.value&&until.value&&from.value>until.value){until.setCustomValidity('O prazo final precisa ser igual ou posterior ao inicial.');until.reportValidity();return;}
+    tasksState.fromDay=from.value;tasksState.untilDay=until.value;dates.open=false;showPeriod();summary.focus();filterChanged();
+  };
+  range.append(field('Prazo a partir de',from),field('Prazo até',until),apply,clear);
+  dates.append(summary,range);showPeriod();
+  const count=el('span',undefined,'ops-result-count');count.id='task-result-count';count.setAttribute('role','status');
+  toolbar.append(scopes,filters,dates,count); main.append(toolbar,list);content.replaceChildren();
+  if(tasksState.archiveOnly)content.append(notice('Histórico de tarefas. Edição aguarda migração.','shield'));
+  content.append(main);renderTaskRows(list);
+  if(!context.taskArchive){
+    const own=tasksState.tasks.filter(taskInScope),active=own.filter(task=>!['done','cancelled'].includes(task.status));
+    const details=el('details',undefined,'ops-task-summary');details.id='task-summary';details.open=Boolean(summaryOpen);
+    const label=el('summary','Resumo das tarefas');label.id='task-summary-label';
+    const stats=el('div',undefined,'ops-stats');
+    stats.append(stat('Em aberto',active.length,'No escopo selecionado','check'),stat('Vencem hoje',active.filter(t=>dayKey(t.dueAt)===dayKey(new Date())).length,'No dia atual','calendar','amber'),
+      stat('Prazo vencido',active.filter(t=>Date.parse(t.dueAt)<Date.now()).length,'Tarefas ativas','clock','red'),stat('Concluídas',own.filter(t=>t.status==='done').length,'No escopo selecionado','check','green'));
+    details.append(label,stats);content.append(details);
+  }
+  const restored=focusId&&document.getElementById(focusId);
+  if(restored&&content.contains(restored)){restored.focus({preventScroll:true});if(selection)restored.setSelectionRange(...selection);}
 }
 function renderTaskRows(list){
-  list.replaceChildren();const tasks=tasksState.tasks.filter(taskMatches).sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt));
-  if(!tasks.length){list.append(tasksState.archiveOnly?empty('Nenhuma tarefa neste recorte','Ajuste os filtros para consultar o histórico.')
-    :empty('Sua próxima entrega começa por aqui.','Crie uma tarefa ou ajuste os filtros para acompanhar a operação.',can('tasks.create')?button('Criar tarefa',()=>taskEditor(),'ops-primary'):null));return;}
+  list.replaceChildren();
+  const tasks=tasksState.tasks.filter(taskMatches).sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt));
+  const count=document.getElementById('task-result-count');if(count)count.textContent=tasks.length===1?'1 tarefa':tasks.length+' tarefas';
+  if(!tasks.length){
+    list.append(empty('Nenhuma tarefa neste recorte','Consulte outro status, escopo ou prazo.'));return;
+  }
   for(const task of tasks){const row=el('article',undefined,'ops-task-row');row.dataset.overdue=String(!['done','cancelled'].includes(task.status)&&Date.parse(task.dueAt)<Date.now());const done=input('checkbox');done.checked=task.status==='done';done.disabled=!canEditTask(task)||task.status==='cancelled';done.setAttribute('aria-label',(done.checked?'Reabrir':'Concluir')+' tarefa '+task.title);done.onchange=async()=>{setBusy(done,true);try{await updateTaskStatus(task,done.checked?'done':'open');await loadTasks(true);await refreshLeadActivities();}catch(error){done.checked=!done.checked;notify('tasks',error.message,true);}finally{setBusy(done,false);}};
-    const copy=el('div',undefined,'ops-task-copy');const title=button(task.title,()=>taskEditor(task),'ops-task-title');copy.append(title);const meta=el('div',undefined,'ops-task-meta');meta.append(el('span',task.assigneeName||memberName(task.assigneeId)),el('span','Prazo: '+dateTime(task.dueAt)));if(task.leadId)meta.append(linkLead(task.leadId));copy.append(meta);if(task.description)copy.append(el('p',task.description,'ops-task-description'));const tags=el('div',undefined,'ops-task-tags');tags.append(badge(priorities[task.priority]||'Normal',['urgent','high'].includes(task.priority)?'amber':'neutral'),badge(taskStatuses[task.status]||task.status,task.status==='done'?'green':row.dataset.overdue==='true'?'red':'blue'));row.append(done,copy,tags,action('','chevrons',()=>taskEditor(task),'ops-icon-button'));row.lastChild.setAttribute('aria-label','Abrir tarefa '+task.title);list.append(row);}
+    const copy=el('div',undefined,'ops-task-copy');const title=button(task.title,()=>taskEditor(task),'ops-task-title');title.id='task-open-'+task.id;done.id='task-check-'+task.id;copy.append(title);const meta=el('div',undefined,'ops-task-meta');meta.append(el('span',task.assigneeName||memberName(task.assigneeId)),el('span','Prazo: '+dateTime(task.dueAt)));if(task.leadId)meta.append(linkLead(task.leadId));copy.append(meta);if(task.description)copy.append(el('p',task.description,'ops-task-description'));const tags=el('div',undefined,'ops-task-tags');tags.append(badge(priorities[task.priority]||'Normal',['urgent','high'].includes(task.priority)?'amber':'neutral'),badge(taskStatuses[task.status]||task.status,task.status==='done'?'green':row.dataset.overdue==='true'?'red':'blue'));row.append(done,copy,tags,action('','chevrons',()=>taskEditor(task),'ops-icon-button'));row.lastChild.setAttribute('aria-label','Abrir tarefa '+task.title);list.append(row);}
 }
 async function taskEditor(task,defaults={}){
   const permissionEpoch=tasksState.permissionEpoch;
@@ -223,12 +291,12 @@ async function enableBrowserAlerts(){if(!('Notification'in window))return;const 
 function updateAlertBadge(alerts){const unread=alerts.filter(alert=>!alert.readAt),node=document.getElementById('ops-alert-count');if(node){node.textContent=String(unread.length);node.hidden=!unread.length;}const nav=document.getElementById('nav-tasks');if(nav)nav.dataset.pending=String(unread.length);if(browserAlerts&&Notification.permission==='granted')for(const alert of unread){if(alert.archived||notified.has(alert.id))continue;notified.add(alert.id);new Notification('Follow Leadz CRM · Prazo de tarefa',{body:alert.message,tag:alert.id});}}
 async function pollAlerts(){if(!me||!can('tasks.view')||document.hidden)return;const permissionEpoch=tasksState.permissionEpoch;await loadContext();if((context.taskArchive&&!context.taskAlertsArchived)||permissionEpoch!==tasksState.permissionEpoch)return;try{const raw=await api('/task-alerts');if(permissionEpoch!==tasksState.permissionEpoch)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);}catch{}}
 function installAlertButton(){if(document.getElementById('ops-alert-button'))return;const container=document.querySelector('.topbar-actions');if(!container)return;const node=action('','bell',openAlerts,'icon-button ops-alert-button');node.id='ops-alert-button';node.hidden=context.taskArchive&&!context.taskAlertsArchived;node.dataset.permission='tasks.view';node.setAttribute('aria-label','Alertas de tarefas');const count=el('span','0','ops-alert-count');count.id='ops-alert-count';count.hidden=true;node.append(count);container.prepend(node);}
-async function openAlerts(){await loadContext();if((context.taskArchive&&!context.taskAlertsArchived)||!can('tasks.view'))return;const panel=modal('Prazos sob controle.','Avisos de vencimento e pendências dos seus compromissos.','ops-alert-dialog');const body=el('div',undefined,'ops-dialog-body');body.append(el('p','Consultando os alertas…','ops-muted'));panel.append(body);panel.showModal();try{const raw=await api('/task-alerts');if(!panel.open)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);body.replaceChildren();if(!tasksState.alerts.length){body.append(raw.archiveOnly?empty('Nenhum alerta no arquivo','Os alertas históricos aparecem aqui.'):empty('Nenhum alerta pendente.','Quando um prazo estiver próximo ou vencer, o aviso aparecerá aqui.'));return;}for(const alert of tasksState.alerts){const row=el('article',undefined,'ops-alert-row');row.dataset.read=String(Boolean(alert.readAt));row.append(glyph(alert.type==='overdue'?'clock':'bell'),el('div'));const copy=row.lastChild;copy.append(el('strong',alert.type==='overdue'?'Prazo vencido':'Prazo se aproximando'),el('p',alert.message),el('small',alert.dueAt?'Prazo: '+dateTime(alert.dueAt):'Prazo indisponível'));if(!alert.archived&&!alert.readAt)row.append(button('Marcar como lido',async event=>{event.currentTarget.disabled=true;try{await api('/task-alerts/'+encodeURIComponent(alert.id),'PATCH',{read:true});alert.readAt=new Date().toISOString();row.dataset.read='true';event.currentTarget.remove();updateAlertBadge(tasksState.alerts);}catch(error){info(copy.appendChild(el('p')),error.message,true);}},'ops-quiet'));body.append(row);}}catch(error){body.replaceChildren(notice(error.message));}}
+async function openAlerts(){await loadContext();if((context.taskArchive&&!context.taskAlertsArchived)||!can('tasks.view'))return;const panel=modal('Alertas de tarefas','Vencimentos e pendências das suas tarefas.','ops-alert-dialog');const body=el('div',undefined,'ops-dialog-body');body.append(el('p','Consultando os alertas…','ops-muted'));panel.append(body);panel.showModal();try{const raw=await api('/task-alerts');if(!panel.open)return;tasksState.alerts=array(raw,'alerts');updateAlertBadge(tasksState.alerts);body.replaceChildren();if('Notification'in window&&!raw.archiveOnly){const enable=button(browserAlerts?'Alertas do navegador ativados':'Ativar alertas no navegador',async()=>{await enableBrowserAlerts();enable.disabled=browserAlerts;if(browserAlerts)enable.textContent='Alertas do navegador ativados';},'ops-secondary');enable.disabled=browserAlerts;body.append(enable);}if(!tasksState.alerts.length){body.append(raw.archiveOnly?empty('Nenhum alerta no arquivo','Os alertas históricos aparecem aqui.'):empty('Nenhum alerta pendente.','Quando um prazo estiver próximo ou vencer, o aviso aparecerá aqui.'));return;}for(const alert of tasksState.alerts){const row=el('article',undefined,'ops-alert-row');row.dataset.read=String(Boolean(alert.readAt));row.append(glyph(alert.type==='overdue'?'clock':'bell'),el('div'));const copy=row.lastChild;copy.append(el('strong',alert.type==='overdue'?'Prazo vencido':'Prazo se aproximando'),el('p',alert.message),el('small',alert.dueAt?'Prazo: '+dateTime(alert.dueAt):'Prazo indisponível'));if(!alert.archived&&!alert.readAt)row.append(button('Marcar como lido',async event=>{event.currentTarget.disabled=true;try{await api('/task-alerts/'+encodeURIComponent(alert.id),'PATCH',{read:true});alert.readAt=new Date().toISOString();row.dataset.read='true';event.currentTarget.remove();updateAlertBadge(tasksState.alerts);}catch(error){info(copy.appendChild(el('p')),error.message,true);}},'ops-quiet'));body.append(row);}}catch(error){body.replaceChildren(notice(error.message));}}
 
 // Calendar, events and meeting history.
 const canWriteCalendar=()=>can('calendar.manage')&&(!context.calendarArchive||context.calendarEventWrite);
 const canWriteAgenda=()=>can('calendar.manage')&&(!context.calendarArchive||context.calendarWrite);
-export async function openCalendarCenter(){await session();await loadContext();const panel=createPanel('calendar','Seu tempo também faz parte do funil.','Reuniões, agendas e histórico do relacionamento em um único lugar.','AGENDA & REUNIÕES');panel.actions.replaceChildren(action('Minhas agendas','plug',calendarConnections,'ops-secondary'));panel.actions.firstChild.dataset.permission='calendar.view';if(canWriteCalendar()){const create=action('Nova reunião','calendar',()=>eventEditor(),'ops-primary');create.dataset.permission='calendar.manage';panel.actions.append(create);}openSection('calendar','Agenda e reuniões');await loadCalendar();clearInterval(calendarTimer);calendarTimer=setInterval(()=>{if(!panel.root.hidden&&!document.hidden)void loadCalendar(true);},60000);}
+export async function openCalendarCenter(){await session();await loadContext();const panel=createPanel('calendar','Agenda e reuniões');panel.actions.replaceChildren(action('Minhas agendas','plug',calendarConnections,'ops-secondary'));panel.actions.firstChild.dataset.permission='calendar.view';if(canWriteCalendar()){const create=action('Nova reunião','calendar',()=>eventEditor(),'ops-primary');create.dataset.permission='calendar.manage';panel.actions.append(create);}openSection('calendar','Agenda e reuniões');await loadCalendar();clearInterval(calendarTimer);calendarTimer=setInterval(()=>{if(!panel.root.hidden&&!document.hidden)void loadCalendar(true);},60000);}
 export function closeCalendarCenter(){closeSection('calendar');clearInterval(calendarTimer);}
 function calendarRange(){let start,end;if(calendarState.view==='month'){start=monday(new Date(calendarState.date.getFullYear(),calendarState.date.getMonth(),1));end=new Date(start);end.setDate(end.getDate()+42);}else if(calendarState.view==='week'){start=monday(calendarState.date);end=new Date(start);end.setDate(end.getDate()+7);}else{start=new Date(calendarState.date);start.setHours(0,0,0,0);end=new Date(start);end.setDate(end.getDate()+60);}return {from:start.toISOString(),to:end.toISOString()};}
 async function loadCalendar(silent=false){
@@ -258,16 +326,60 @@ async function loadCalendar(silent=false){
 function meetingDateTime(value,zone){try{return new Intl.DateTimeFormat('pt-BR',{timeZone:zone||Intl.DateTimeFormat().resolvedOptions().timeZone,day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));}catch{return dateTime(value);}}
 function eventColor(event){return calendarState.calendars.find(calendar=>calendar.id===event.calendarId)?.color||'#2463f4';}
 function eventsOn(date){const start=new Date(date);start.setHours(0,0,0,0);const end=new Date(start);end.setDate(end.getDate()+1);return calendarState.events.filter(event=>event.status!=='cancelled'&&Date.parse(event.start)<end.getTime()&&Date.parse(event.end)>start.getTime()).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));}
-function renderCalendar(){const {content}=panels.get('calendar');content.replaceChildren();const upcoming=calendarState.events.filter(event=>event.status!=='cancelled'&&Date.parse(event.end)>=Date.now()).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));const toolbar=el('div',undefined,'ops-calendar-toolbar'),period=el('div',undefined,'ops-calendar-period');period.append(action('','arrow',()=>moveCalendar(-1),'ops-icon-button ops-back'),button('Hoje',()=>{calendarState.date=new Date();void loadCalendar();},'ops-secondary'),action('','arrow',()=>moveCalendar(1),'ops-icon-button'));period.firstChild.setAttribute('aria-label','Período anterior');period.lastChild.setAttribute('aria-label','Próximo período');period.append(el('h2',calendarState.date.toLocaleDateString('pt-BR',{month:'long',year:'numeric'})));const filters=el('div',undefined,'ops-filter-controls'),calendar=select([['','Todas as agendas'],...calendarState.calendars.filter(value=>value.active!==false).map(value=>[value.id,value.name])],calendarState.selected);calendar.setAttribute('aria-label','Selecionar agenda');calendar.onchange=()=>{calendarState.selected=calendar.value;void loadCalendar();};const views=el('div',undefined,'ops-segmented');views.setAttribute('role','group');views.setAttribute('aria-label','Visualização da agenda');for(const [value,label]of [['month','Mês'],['week','Semana'],['list','Lista']]){const tab=button(label,()=>{calendarState.view=value;void loadCalendar();});tab.setAttribute('aria-pressed',String(calendarState.view===value));views.append(tab);}filters.append(calendar,views);toolbar.append(period,filters);content.append(toolbar,el('p','Visualização em '+(Intl.DateTimeFormat().resolvedOptions().timeZone||'horário local')+' · os compromissos mantêm o fuso definido em seu cadastro.','ops-calendar-zone'));
-  if(context.calendarArchive)content.append(notice('Compromissos arquivados disponíveis para consulta.','calendar'));
-  if(context.calendarArchive&&!calendarState.calendars.length){content.append(empty('Nenhuma agenda disponível.','As agendas próprias e compartilhadas aparecem aqui.',canWriteAgenda()?button('Criar agenda',()=>calendarEditor(),'ops-primary'):null));return;}
-  if(!calendarState.calendars.length){content.append(empty('Uma agenda para cada parte da operação.','Crie uma agenda do CRM ou conecte sua ferramenta por API e organize suas reuniões por aqui.',can('calendar.manage')?button('Criar primeira agenda',()=>calendarEditor(),'ops-primary'):null));return;}
-  const layout=el('div',undefined,'ops-calendar-layout'),main=el('section',undefined,'ops-panel ops-calendar-main');if(calendarState.view==='list')main.append(eventList(calendarState.events));else main.append(calendarGrid(calendarState.view==='week'));const aside=el('aside',undefined,'ops-calendar-aside'),next=el('section',undefined,'ops-panel ops-next-meetings');next.append(el('p','PRÓXIMOS ENCONTROS','ops-eyebrow'),el('h3','Conversas com horário marcado.'));if(!upcoming.length)next.append(el('p','Nenhuma reunião neste período.','ops-muted'));for(const event of upcoming.slice(0,4))next.append(eventMiniCard(event));aside.append(next,notice('Entre pelo CRM para manter a reunião ligada ao lead. A transcrição usa o áudio autorizado na captura ou o retorno de um conector configurado.','video'));layout.append(main,aside);content.append(layout);
+function calendarPeriodLabel(){
+  if(calendarState.view==='month')return calendarState.date.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
+  const {from,to}=calendarRange(),end=new Date(Date.parse(to)-1);
+  const format=date=>date.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric'});
+  return format(new Date(from))+' – '+format(end);
 }
-function moveCalendar(direction){const date=new Date(calendarState.date);if(calendarState.view==='month')date.setMonth(date.getMonth()+direction);else date.setDate(date.getDate()+direction*(calendarState.view==='week'?7:30));calendarState.date=date;void loadCalendar();}
-function calendarGrid(week){const wrapper=el('div',undefined,'ops-calendar-grid-wrap'),head=el('div',undefined,'ops-calendar-weekdays');for(const day of ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'])head.append(el('span',day));wrapper.append(head);const grid=el('div',undefined,'ops-calendar-grid');grid.dataset.week=String(week);const start=week?monday(calendarState.date):monday(new Date(calendarState.date.getFullYear(),calendarState.date.getMonth(),1));for(let index=0;index<(week?7:42);index++){const date=new Date(start);date.setDate(date.getDate()+index);const day=el('section',undefined,'ops-calendar-day');day.dataset.today=String(dayKey(date)===dayKey(new Date()));day.dataset.otherMonth=String(date.getMonth()!==calendarState.date.getMonth());const number=canWriteCalendar()?button(String(date.getDate()),()=>eventEditor(undefined,{start:date}),'ops-calendar-day-number'):el('span',String(date.getDate()),'ops-calendar-day-number');if(canWriteCalendar())number.setAttribute('aria-label','Criar reunião em '+dateOnly(date));day.append(number);const events=eventsOn(date);for(const event of events.slice(0,week?12:3)){const item=button('',()=>eventDetails(event),'ops-calendar-event');item.style.setProperty('--event-color',eventColor(event));item.append(el('span',safeDate(event.start)?.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})||''),el('strong',event.title));item.title=event.title+' · '+dateTime(event.start);day.append(item);}if(events.length>(week?12:3))day.append(button('+'+(events.length-(week?12:3))+' reuniões',()=>dayEvents(date),'ops-calendar-more'));grid.append(day);}wrapper.append(grid);return wrapper;}
-function eventMiniCard(event){const card=el('article',undefined,'ops-event-mini');card.style.setProperty('--event-color',eventColor(event));card.append(el('span',dateTime(event.start),'ops-event-date'),button(event.title,()=>eventDetails(event),'ops-task-title'));if(event.leadId)card.append(linkLead(event.leadId));const meta=el('div',undefined,'ops-event-mini-actions');meta.append(badge(event.status==='cancelled'?'Cancelada':syncLabels[event.syncStatus]||'Agenda',event.status==='cancelled'?'red':event.syncStatus==='uncertain'?'amber':'neutral'));if(event.status!=='cancelled'&&safeMeetingUrl(event.meetingUrl))meta.append(button('Entrar',()=>joinMeeting(event),'ops-link'));card.append(meta);return card;}
-function eventList(events){const list=el('div',undefined,'ops-event-list');const rows=[...events].sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));if(!rows.length){list.append(empty('Nenhum compromisso neste período.',context.calendarArchive?'Escolha outro período para consultar o arquivo.':'Agende um encontro para vincular o compromisso e o histórico ao lead.',canWriteCalendar()?button('Agendar reunião',()=>eventEditor(),'ops-primary'):null));return list;}for(const event of rows){const row=el('article',undefined,'ops-event-row');row.append(glyph('calendar'),el('div'));const copy=row.lastChild;copy.append(button(event.title,()=>eventDetails(event),'ops-task-title'),el('span',dateTime(event.start)+' → '+dateTime(event.end),'ops-event-date'));if(event.leadId)copy.append(linkLead(event.leadId));row.append(badge(event.status==='cancelled'?'Cancelada':syncLabels[event.syncStatus]||'Agendada',event.status==='cancelled'?'red':event.syncStatus==='uncertain'?'amber':'blue'));if(safeMeetingUrl(event.meetingUrl)&&event.status!=='cancelled')row.append(button('Entrar',()=>joinMeeting(event),'ops-secondary'));list.append(row);}return list;}
+function renderCalendar(){
+  const {content}=panels.get('calendar'),focused=content.contains(document.activeElement)?document.activeElement.id:'';
+  const toolbar=el('div',undefined,'ops-calendar-toolbar'),period=el('div',undefined,'ops-calendar-period');
+  const previous=action('','arrow',()=>moveCalendar(-1),'ops-icon-button ops-back'),next=action('','arrow',()=>moveCalendar(1),'ops-icon-button');
+  previous.id='calendar-previous';previous.setAttribute('aria-label','Período anterior');
+  next.id='calendar-next';next.setAttribute('aria-label','Próximo período');
+  const today=button('Hoje',()=>{calendarState.date=new Date();void loadCalendar();},'ops-secondary');today.id='calendar-today';
+  period.append(previous,today,next,el('h2',calendarPeriodLabel()));
+  const filters=el('div',undefined,'ops-filter-controls');
+  const calendar=select([['','Todas as agendas'],...calendarState.calendars.filter(item=>item.active!==false).map(item=>[item.id,item.name])],calendarState.selected);
+  calendar.id='calendar-select';calendar.setAttribute('aria-label','Selecionar agenda');
+  calendar.onchange=()=>{calendarState.selected=calendar.value;void loadCalendar();};
+  const views=el('div',undefined,'ops-segmented');views.setAttribute('role','group');views.setAttribute('aria-label','Visualização da agenda');
+  for(const [value,label] of [['month','Mês'],['week','Semana'],['list','Lista']]){
+    const tab=button(label,()=>{calendarState.view=value;void loadCalendar();});
+    tab.id='calendar-view-'+value;tab.setAttribute('aria-pressed',String(calendarState.view===value));views.append(tab);
+  }
+  filters.append(views,calendar);toolbar.append(period,filters);
+  content.replaceChildren(toolbar);
+  const restoreFocus=()=>{if(focused)document.getElementById(focused)?.focus({preventScroll:true});};
+  if(context.calendarArchive)content.append(notice('Compromissos arquivados disponíveis para consulta.','calendar'));
+  if(!calendarState.calendars.length){
+    const add=canWriteAgenda()?button(context.calendarArchive?'Criar agenda':'Criar primeira agenda',()=>calendarEditor(),'ops-primary'):null;
+    content.append(empty('Nenhuma agenda disponível',add?'Crie uma agenda para organizar os compromissos da equipe.':'As agendas compartilhadas com você aparecem aqui.',add));restoreFocus();return;
+  }
+  const main=el('section',undefined,'ops-panel ops-calendar-main');
+  main.append(calendarState.view==='list'?eventList(calendarState.events):calendarGrid(calendarState.view==='week'));
+  content.append(main,el('p','Fuso da visualização · '+(Intl.DateTimeFormat().resolvedOptions().timeZone||'horário local'),'ops-calendar-zone'));
+  restoreFocus();
+}
+function moveCalendar(direction){
+  const date=new Date(calendarState.date);
+  if(calendarState.view==='month'){date.setDate(1);date.setMonth(date.getMonth()+direction);}
+  else date.setDate(date.getDate()+direction*(calendarState.view==='week'?7:60));
+  calendarState.date=date;void loadCalendar();
+}
+function calendarGrid(week){const wrapper=el('div',undefined,'ops-calendar-grid-wrap'),head=el('div',undefined,'ops-calendar-weekdays');for(const day of ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'])head.append(el('span',day));wrapper.append(head);const grid=el('div',undefined,'ops-calendar-grid');grid.dataset.week=String(week);const start=week?monday(calendarState.date):monday(new Date(calendarState.date.getFullYear(),calendarState.date.getMonth(),1));for(let index=0;index<(week?7:42);index++){const date=new Date(start);date.setDate(date.getDate()+index);const day=el('section',undefined,'ops-calendar-day');day.dataset.today=String(dayKey(date)===dayKey(new Date()));day.dataset.otherMonth=String(date.getMonth()!==calendarState.date.getMonth());const number=canWriteCalendar()?button(String(date.getDate()),()=>eventEditor(undefined,{start:date}),'ops-calendar-day-number'):el('span',String(date.getDate()),'ops-calendar-day-number');if(canWriteCalendar())number.setAttribute('aria-label','Criar reunião em '+dateOnly(date));day.append(number);const events=eventsOn(date);for(const event of events.slice(0,week?12:3)){const item=button('',()=>eventDetails(event),'ops-calendar-event');item.id='calendar-event-'+dayKey(date)+'-'+event.id;item.style.setProperty('--event-color',eventColor(event));item.append(el('span',safeDate(event.start)?.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})||''),el('strong',event.title));item.title=event.title+' · '+dateTime(event.start);day.append(item);}if(events.length>(week?12:3))day.append(button('+'+(events.length-(week?12:3))+' reuniões',()=>dayEvents(date),'ops-calendar-more'));grid.append(day);}wrapper.append(grid);return wrapper;}
+function eventList(events){const list=el('div',undefined,'ops-event-list');const rows=[...events].sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));if(!rows.length){list.append(empty('Nenhum compromisso neste período.',context.calendarArchive?'Escolha outro período para consultar o arquivo.':'Agende um encontro para vincular o compromisso e o histórico ao lead.',null));return list;}for(const event of rows){const row=el('article',undefined,'ops-event-row');row.append(glyph('calendar'),el('div'));const copy=row.lastChild;const open=button(event.title,()=>eventDetails(event),'ops-task-title');open.dataset.eventId=event.id;copy.append(open,el('span',dateTime(event.start)+' → '+dateTime(event.end),'ops-event-date'));if(event.leadId)copy.append(linkLead(event.leadId));row.append(badge(event.status==='cancelled'?'Cancelada':syncLabels[event.syncStatus]||'Agendada',event.status==='cancelled'?'red':event.syncStatus==='uncertain'?'amber':'blue'));if(safeMeetingUrl(event.meetingUrl)&&event.status!=='cancelled')row.append(button('Entrar',()=>joinMeeting(event),'ops-secondary'));list.append(row);}return list;}
+function eventMiniCard(event){
+  const card=el('article',undefined,'ops-event-mini');
+  card.style.setProperty('--event-color',eventColor(event));
+  card.append(el('span',dateTime(event.start),'ops-event-date'),button(event.title,()=>eventDetails(event),'ops-task-title'));
+  if(event.leadId)card.append(linkLead(event.leadId));
+  const meta=el('div',undefined,'ops-event-mini-actions');
+  meta.append(badge(event.status==='cancelled'?'Cancelada':syncLabels[event.syncStatus]||'Agenda',event.status==='cancelled'?'red':event.syncStatus==='uncertain'?'amber':'neutral'));
+  if(event.status!=='cancelled'&&safeMeetingUrl(event.meetingUrl))meta.append(button('Entrar',()=>joinMeeting(event),'ops-link'));
+  card.append(meta);return card;
+}
 function dayEvents(date){const panel=modal('Reuniões de '+dateOnly(date),'Todos os encontros agendados para este dia.');const body=el('div',undefined,'ops-dialog-body');body.append(eventList(eventsOn(date)));panel.append(body);panel.showModal();}
 async function eventEditor(event,defaults={}){
   const epoch=calendarState.permissionEpoch;
@@ -649,7 +761,7 @@ async function calendarEditor(calendar,onCreated){
 async function meetingSettings(){const panel=modal('O histórico chega até o lead.','Receba eventos e transcrições da ferramenta que grava suas reuniões.');const body=el('div',undefined,'ops-dialog-body');body.append(el('p','Carregando integração…','ops-muted'));panel.append(body);panel.showModal();try{const value=await api('/meeting-settings');if(!panel.open)return;body.replaceChildren();const url=input('text',value.incomingUrl||'');url.readOnly=true;url.setAttribute('aria-label','URL para receber eventos de reuniões');body.append(field('URL de recebimento',url),notice(value.localOnly?'A URL é local. Configure um domínio público HTTPS do CRM para receber eventos do provedor.':'Configure o conector para enviar o identificador da reunião e o texto da transcrição a este endereço. Mantenha a URL privada.','plug'));const code=el('pre',JSON.stringify(value.example||{eventId:'evento-unico',meetingId:'id-da-reuniao-no-crm',type:'transcript',text:'Texto da reunião recebido pelo conector.'},null,2),'ops-code');body.append(el('h3','Exemplo de evento'),code,notice(value.transcription?.configured?'Há um provedor de transcrição disponível na instalação.':'Para transcrever o áudio capturado no navegador, configure OpenAI ou Gemini nas conexões de IA.','file'));}catch(error){body.replaceChildren(notice(error.message));}}
 
 // Campaign/company intelligence.
-export async function openCompanyCenter(){await session();const panel=createPanel('company','O contexto que dá direção às suas campanhas.','Reúna o que sua empresa oferece, para quem vende e como quer crescer.','INTELIGÊNCIA DA EMPRESA');panel.actions.replaceChildren();openSection('company','Inteligência da empresa');if(companyState.dirty)renderCompany();else await loadCompany();}
+export async function openCompanyCenter(){await session();const panel=createPanel('company','Inteligência da empresa');panel.actions.replaceChildren();openSection('company','Inteligência da empresa');if(companyState.dirty)renderCompany();else await loadCompany();}
 export function closeCompanyCenter(){const form=document.getElementById('company-intelligence-form');if(form&&companyState.dirty)readCompanyForm(form);closeSection('company');}
 async function loadCompany(){
   const panel=panels.get('company');
@@ -668,7 +780,7 @@ async function loadCompany(){
     companyState.confirmedProfile={...companyState.profile};
     if(!companyState.profile.name)companyState.profile.name=me?.workspace?.name||'';
     companyState.files=array(snapshot,'files');
-    companyState.dirty=false;
+    companyState.dirty=false;companyState.editing=false;
     renderCompany();
   }catch(error){
     if(epoch!==companyState.epoch)return;
@@ -683,28 +795,105 @@ async function loadCompany(){
 const companyFields={business:[['name','Nome da empresa','Ex.: Bluevec Hub'],['website','Site','https://suaempresa.com.br'],['description','O que sua empresa faz?','Conte a história, o posicionamento e o problema que sua empresa resolve.']],offer:[['services','Produtos e serviços','Descreva as ofertas, entregas e diferenciais de cada serviço.'],['billingModels','Formas de faturamento e cobrança','Ex.: recorrência mensal, projeto fechado, implantação + mensalidade, condições comerciais.'],['differentiators','Diferenciais e provas','Resultados, cases, credenciais e motivos para escolher sua empresa.']],prospecting:[['prospectingGoals','Objetivos de prospecção','Ex.: gerar diagnósticos B2B, captar oportunidades B2C ou reativar clientes.'],['idealCustomer','Quem é o cliente ideal?','Segmentos, porte, região, cargos, momento de compra e sinais de interesse.'],['objections','Objeções e respostas','Dúvidas frequentes, resistências e como sua equipe costuma responder.']],brand:[['tone','Tom de voz','Como a empresa quer conversar: próxima, técnica, objetiva, consultiva…'],['guidelines','Regras e limites','O que deve ser respeitado, o que não prometer e quais informações precisam de confirmação.']]};
 const nativeCompany=()=>companyState.storage==='postgres'||companyState.archiveOnly;
 const canWriteCompany=(section='profile')=>can('company.manage')&&(!nativeCompany()||companyState[section+'Writable']);
-function renderCompany(){const panel=panels.get('company');const {content}=panel;content.replaceChildren();const form=el('form',undefined,'ops-company-form');form.id='company-intelligence-form';const layout=el('div',undefined,'ops-company-layout'),rail=el('aside',undefined,'ops-company-rail'),brand=el('div',undefined,'ops-company-brand');const profile=companyState.profile,logo=el('div',undefined,'ops-company-logo');if(profile.logoId){const image=el('img');image.src='/api/company-files/'+encodeURIComponent(profile.logoId)+'/download?inline=1';image.alt='Logo da empresa';logo.append(image);}else logo.append(glyph('building'));brand.append(logo,el('strong',profile.name||me?.workspace?.name||'Sua empresa'),el('span','Seu contexto, organizado.'));rail.append(brand);const tabs=el('div',undefined,'ops-company-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Inteligência da empresa');for(const [key,label,name]of [['business','Empresa','building'],['offer','Oferta e receita','bookmark'],['prospecting','Prospecção','trend'],['brand','Marca e materiais','file']]){const tab=action(label,name,()=>{readCompanyForm(form);companyState.tab=key;renderCompany();},'ops-company-tab');tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(companyState.tab===key));tab.tabIndex=companyState.tab===key?0:-1;tab.id='company-tab-'+key;tab.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const order=['business','offer','prospecting','brand'],index=order.indexOf(companyState.tab);readCompanyForm(form);companyState.tab=event.key==='Home'?order[0]:event.key==='End'?order.at(-1):order[(index+(event.key==='ArrowRight'?1:3))%4];renderCompany();document.getElementById('company-tab-'+companyState.tab)?.focus();};tabs.append(tab);}rail.append(tabs,notice('Essa base ajuda a manter campanhas, ofertas e agentes alinhados com as informações aprovadas da empresa.','sparkles'));const main=el('section',undefined,'ops-company-main');main.id='company-intelligence-panel';main.setAttribute('role','tabpanel');main.setAttribute('aria-labelledby','company-tab-'+companyState.tab);const titles={business:['A empresa por trás das conversas.','Comece pelo posicionamento e pelas informações essenciais.'],offer:['Uma oferta clara faz a conversa avançar.','Produtos, serviços e modelos comerciais que orientam a prospecção.'],prospecting:['Quem você quer alcançar — e por quê.','Defina objetivos, público ideal e argumentos para a abordagem.'],brand:['Uma mesma voz, em cada ponto de contato.','Tom, limites e materiais que sustentam a comunicação.']};main.append(el('h2',titles[companyState.tab][0]),el('p',titles[companyState.tab][1],'ops-subtitle'));
-  for(const [key,label,placeholder]of companyFields[companyState.tab]){const control=['name','website'].includes(key)?input(key==='website'?'url':'text',profile[key]||' ',placeholder):textarea(profile[key],placeholder,key==='description'?5:6);control.value=profile[key]||((key==='name')?me?.workspace?.name||'':'');control.id='company-'+key;control.dataset.companyField=key;if(key==='name'){control.required=true;control.maxLength=160;}if(key==='website')control.maxLength=1000;if(!canWriteCompany())control.readOnly=true;main.append(field(label+(key==='name'?' *':''),control));}
-  if(companyState.tab==='brand'){main.append(companyUploads());}const share=input('checkbox');share.id='company-share-with-agents';share.checked=Boolean(profile.shareWithAgents);share.disabled=!canWriteCompany();const shareLabel=el('label',undefined,'ops-company-share');shareLabel.append(share,el('div'));shareLabel.lastChild.append(el('strong','Disponibilizar esta inteligência aos agentes de IA'),el('small',profile.publicationPaused?'A preferência será salva. A publicação está em pausa neste ambiente.':'Os agentes desta empresa recebem o contexto aprovado como referência. Revise o conteúdo antes de habilitar.'));main.append(shareLabel);layout.append(rail,main);const footer=el('div',undefined,'ops-company-footer'),state=el('span',companyState.dirty?'Alterações ainda não salvas':'Informações salvas na conta de trabalho');state.id='company-save-state';const save=button('Salvar inteligência',undefined,'ops-primary');save.id='company-save';save.type='submit';save.hidden=!canWriteCompany();footer.append(state,save);form.append(layout,footer);form.oninput=event=>{if(!canWriteCompany()||!event.target.matches('[data-company-field],#company-share-with-agents'))return;companyState.dirty=true;state.textContent='Alterações ainda não salvas';};form.onchange=form.oninput;form.onsubmit=async event=>{event.preventDefault();if(!canWriteCompany())return;readCompanyForm(form);if(!companyState.profile.name?.trim()){companyState.tab='business';renderCompany();document.getElementById('company-name')?.focus();return notify('company','Informe o nome da empresa antes de salvar.',true);}if(!form.reportValidity())return;
-    const epoch=companyState.epoch,profile=companyState.profile;
+function renderCompany(){
+  const {content}=panels.get('company');
+  const profile=companyState.profile,editable=canWriteCompany(),editing=editable&&companyState.editing;
+  const form=el('form',undefined,'ops-company-form');form.id='company-intelligence-form';
+  const layout=el('div',undefined,'ops-company-layout'),rail=el('aside',undefined,'ops-company-rail');
+  const brand=el('div',undefined,'ops-company-brand'),logo=el('div',undefined,'ops-company-logo');
+  if(profile.logoId){
+    const image=el('img');image.src='/api/company-files/'+encodeURIComponent(profile.logoId)+'/download?inline=1';
+    image.alt='Logo da empresa';logo.append(image);
+  }else logo.append(glyph('building'));
+  brand.append(logo,el('strong',profile.name||me?.workspace?.name||'Sua empresa'));rail.append(brand);
+  const sections=[['business','Empresa','building'],['offer','Oferta e receita','bookmark'],['prospecting','Prospecção','trend'],['brand','Marca e materiais','file']];
+  const tabs=el('div',undefined,'ops-company-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Inteligência da empresa');
+  function switchTab(key){
+    readCompanyForm(form);companyState.tab=key;renderCompany();document.getElementById('company-tab-'+key)?.focus({preventScroll:true});
+  }
+  for(const [index,[key,label,name]] of sections.entries()){
+    const tab=action(label,name,()=>switchTab(key),'ops-company-tab');
+    tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(companyState.tab===key));
+    tab.setAttribute('aria-controls','company-intelligence-panel');tab.tabIndex=companyState.tab===key?0:-1;
+    tab.id='company-tab-'+key;
+    tab.onkeydown=event=>{
+      const to={ArrowLeft:(index+3)%4,ArrowRight:(index+1)%4,Home:0,End:3}[event.key];
+      if(to===undefined)return;
+      event.preventDefault();switchTab(sections[to][0]);
+    };
+    tabs.append(tab);
+  }
+  rail.append(tabs);
+  const main=el('section',undefined,'ops-company-main');main.id='company-intelligence-panel';main.setAttribute('role','tabpanel');
+  main.setAttribute('aria-labelledby','company-tab-'+companyState.tab);
+  const head=el('div',undefined,'ops-company-section-header');
+  const headings={business:'Dados da empresa',offer:'Produtos e condições comerciais',prospecting:'Público e abordagem',brand:'Comunicação e materiais'};
+  head.append(el('h2',headings[companyState.tab]));
+  if(editable&&!editing){
+    const edit=button('Editar informações',()=>{
+      companyState.editing=true;renderCompany();document.querySelector('[data-company-field]')?.focus();
+    },'ops-secondary');
+    edit.id='company-edit';head.append(edit);
+  }
+  main.append(head);
+  const readFields=el('dl',undefined,'ops-company-properties');
+  for(const [key,label,placeholder] of companyFields[companyState.tab]){
+    if(!editing){
+      const item=el('div');item.append(el('dt',label),el('dd',profile[key]||'Não informado'));readFields.append(item);continue;
+    }
+    const control=['name','website'].includes(key)?input(key==='website'?'url':'text',profile[key]||'',placeholder):textarea(profile[key],placeholder,4);
+    control.id='company-'+key;control.dataset.companyField=key;
+    if(key==='name'){control.required=true;control.maxLength=160;}
+    if(key==='website')control.maxLength=1000;
+    main.append(field(label+(key==='name'?' *':''),control));
+  }
+  if(!editing)main.append(readFields);
+  if(companyState.tab==='brand')main.append(companyUploads());
+  if(editing){
+    const share=input('checkbox');share.id='company-share-with-agents';share.checked=Boolean(profile.shareWithAgents);
+    const label=el('label',undefined,'ops-company-share'),description=el('div');
+    description.append(el('strong','Disponibilizar esta inteligência aos agentes de IA'),el('small',profile.publicationPaused?'A preferência será salva. A publicação está em pausa neste ambiente.':'Os agentes desta empresa recebem o contexto aprovado como referência.'));
+    label.append(share,description);main.append(label);
+  }else{
+    const sharing=profile.shareWithAgents?'Compartilhamento com agentes habilitado.':'Compartilhamento com agentes desabilitado.';
+    main.append(el('p',sharing+(profile.publicationPaused?' Publicação em pausa neste ambiente.':''),'ops-muted'));
+  }
+  layout.append(rail,main);form.append(layout);
+  const state=el('span',companyState.dirty?'Alterações ainda não salvas':'Informações salvas na conta de trabalho');state.id='company-save-state';
+  const save=button('Salvar inteligência',undefined,'ops-primary');save.id='company-save';save.type='submit';
+  if(editing){const footer=el('div',undefined,'ops-company-footer');footer.append(state,save);form.append(footer);}
+  form.oninput=event=>{
+    if(!editing||!event.target.matches('[data-company-field],#company-share-with-agents'))return;
+    companyState.dirty=true;state.textContent='Alterações ainda não salvas';
+  };form.onchange=form.oninput;
+  form.onsubmit=async event=>{
+    event.preventDefault();if(!editing||!canWriteCompany()||form.inert)return;readCompanyForm(form);
+    const website=input('url',profile.website||'');
+    const invalid=!profile.name?.trim()?'name':!website.validity.valid?'website':null;
+    if(invalid){
+      companyState.tab='business';renderCompany();
+      const control=document.getElementById('company-'+invalid);control.focus();control.reportValidity();return;
+    }
+    if(!form.reportValidity())return;
+    const epoch=companyState.epoch;
     const fields=Object.values(companyFields).flat().map(([key])=>[key,profile[key]]);
     const native=nativeCompany();
     const payload=native?{...Object.fromEntries(fields),shareWithAgents:profile.shareWithAgents,logoId:profile.logoId,version:profile.version}:profile;
     const signature=JSON.stringify(payload);
     if(companyState.attempt?.signature!==signature)companyState.attempt={signature,key:crypto.randomUUID()};
-    setBusy(save,true);
+    setBusy(save,true);form.inert=true;
     try{
       const saved=unwrap(await api('/company-profile','PUT',payload,undefined,native?{'Idempotency-Key':companyState.attempt.key}:{}),'profile');
       if(epoch!==companyState.epoch)return;
       companyState.profile=saved;
       companyState.confirmedProfile={...saved};
-      companyState.dirty=false;
+      companyState.dirty=false;companyState.editing=false;
       companyState.attempt=undefined;
       renderCompany();
-      notify('company','Inteligência atualizada.');
+      document.getElementById('company-edit')?.focus({preventScroll:true});notify('company','Inteligência atualizada.');
     }catch(error){if(epoch===companyState.epoch)notify('company',error.message,true);}
-    finally{setBusy(save,false);}};if(companyState.archiveOnly){content.append(notice(companyState.profile.needsReview?'Perfil arquivado com campos pendentes de revisão.':'Materiais arquivados disponíveis para consulta.','file'));}content.append(form);}
-function readCompanyForm(form){for(const control of form.querySelectorAll('[data-company-field]'))companyState.profile[control.dataset.companyField]=control.value.trim();const share=form.querySelector('#company-share-with-agents');if(share)companyState.profile.shareWithAgents=share.checked;}
+    finally{form.inert=false;setBusy(save,false);}};content.replaceChildren();if(companyState.archiveOnly){content.append(notice(companyState.profile.needsReview?'Perfil arquivado com campos pendentes de revisão.':'Materiais arquivados disponíveis para consulta.','file'));}content.append(form);}
+function readCompanyForm(form){for(const control of form.querySelectorAll('[data-company-field]'))companyState.profile[control.dataset.companyField]=control.value;const share=form.querySelector('#company-share-with-agents');if(share)companyState.profile.shareWithAgents=share.checked;}
 function companyUploads(){const section=el('section',undefined,'ops-company-files');section.append(el('h3','Sua marca e os materiais de referência'));const logo=el('div',undefined,'ops-logo-upload');logo.append(el('strong','Logo da empresa'),el('p','PNG, JPEG ou WebP. O arquivo identifica a sua empresa nesta área.','ops-muted'));const logoInput=input('file');logoInput.accept='image/png,image/jpeg,image/webp';logoInput.hidden=true;const chooseLogo=action('Enviar logo','upload',()=>logoInput.click(),'ops-secondary');chooseLogo.hidden=!canWriteCompany('files');logoInput.onchange=()=>uploadCompanyFiles(logoInput.files,'logo');logo.append(chooseLogo,logoInput);const drop=el('div',undefined,'ops-file-drop');drop.tabIndex=canWriteCompany('files')?0:-1;drop.setAttribute('role','group');drop.setAttribute('aria-label','Adicionar materiais de inteligência');drop.hidden=!canWriteCompany('files');drop.append(glyph('upload'),el('strong','Arraste os materiais da empresa'),el('p','Apresentações em PDF, documentos, textos e imagens. Até 8 MB por arquivo.'));const fileInput=input('file');fileInput.multiple=true;fileInput.accept='.pdf,.docx,.txt,.md,.csv,.json,.html,.htm,.png,.jpg,.jpeg';fileInput.hidden=true;const choose=button('Escolher arquivos',()=>fileInput.click(),'ops-secondary');choose.hidden=!canWriteCompany('files');fileInput.onchange=()=>uploadCompanyFiles(fileInput.files,'document');drop.append(choose,fileInput);logo.hidden=!canWriteCompany('files');if(canWriteCompany('files')){drop.ondragover=event=>{event.preventDefault();drop.classList.add('is-dragover');};drop.ondragleave=()=>drop.classList.remove('is-dragover');drop.ondrop=event=>{event.preventDefault();drop.classList.remove('is-dragover');void uploadCompanyFiles(event.dataTransfer.files,'document');};drop.onpaste=event=>{const files=[...(event.clipboardData?.items||[])].filter(item=>item.kind==='file').map(item=>item.getAsFile()).filter(Boolean);if(files.length){event.preventDefault();void uploadCompanyFiles(files,'document');}};drop.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();fileInput.click();}};}const list=el('div',undefined,'ops-company-file-list');if(!companyState.files.length)list.append(el('p','Nenhum material enviado ainda.','ops-muted'));for(const file of companyState.files){const row=el('article',undefined,'ops-company-file');row.append(glyph(file.kind==='logo'?'building':'file'),el('div'));const text=row.lastChild;text.append(el('strong',file.name),el('small',(file.kind==='logo'?'Logo · ':'')+size(file.size)+(file.characters?' · '+file.characters.toLocaleString('pt-BR')+' caracteres extraídos':'')));const download=el('a','Baixar','ops-link');download.href='/api/company-files/'+encodeURIComponent(file.id)+'/download';download.download=file.name;row.append(download);if(canWriteCompany('files')){const remove=action('','x',()=>removeCompanyFile(file),'ops-icon-button');remove.setAttribute('aria-label','Remover '+file.name);row.append(remove);}list.append(row);}section.append(logo,drop,list);return section;}
 const materialRequests=new Map();
 function preserveCompanyDraft(){
@@ -781,7 +970,7 @@ async function uploadCompanyFiles(fileList,kind){
 function clearLeadActivities(){leadEpoch++;leadController?.abort();leadController=undefined;openedLead=undefined;document.getElementById('lead-operations-panel')?.remove();}
 async function refreshLeadActivities(forceTranscripts=false){if(!openedLead)return;return loadLeadActivities(openedLead,forceTranscripts);}
 async function loadLeadActivities(lead,forceTranscripts=false){
-  const same=openedLead?.id===lead.id,epoch=++leadEpoch;leadController?.abort();leadController=new AbortController();const signal=leadController.signal;let panel=document.getElementById('lead-operations-panel');if(!panel){panel=el('section',undefined,'ops-lead-activities');panel.id='lead-operations-panel';const history=document.getElementById('history');if(history)history.before(panel);else(document.getElementById('conversation')||document.body).append(panel);}if(!same)panel.replaceChildren();openedLead=lead;
+  const same=openedLead?.id===lead.id,epoch=++leadEpoch;leadController?.abort();leadController=new AbortController();const signal=leadController.signal;let panel=document.getElementById('lead-operations-panel');if(!panel){panel=el('section',undefined,'ops-lead-activities');panel.id='lead-operations-panel';(document.getElementById('lead-related')||document.getElementById('conversation')||document.body).append(panel);}if(!same)panel.replaceChildren();openedLead=lead;
   if(!can('tasks.view')&&!can('calendar.view')){panel.remove();return;}if(!panel.querySelector('.ops-lead-heading')){const heading=el('div',undefined,'ops-lead-heading');heading.append(glyph('calendar'),el('h3','Próximos passos e reuniões'));panel.append(heading);}let body=panel.querySelector('.ops-lead-activity-body');if(!body){body=el('div',undefined,'ops-lead-activity-body');panel.append(body);body.append(el('p','Consultando os próximos passos…','ops-muted'));}
   await loadContext();if(signal.aborted||epoch!==leadEpoch||!panel.isConnected)return;
   const requests=[];if(can('tasks.view'))requests.push(['tasks',api('/tasks?leadId='+lead.id,'GET',undefined,signal)]);if(can('tasks.create')&&!context.taskArchive)requests.push(['suggestions',api('/tasks/suggestions?leadId='+lead.id,'GET',undefined,signal)]);if(can('calendar.view')){requests.push(['events',api('/calendar-events?leadId='+lead.id,'GET',undefined,signal)]);if(!context.calendarArchive||context.meetingArchive)requests.push(['transcripts',api('/transcripts?leadId='+lead.id,'GET',undefined,signal)]);}const values=await Promise.allSettled(requests.map(([,request])=>request));if(signal.aborted||epoch!==leadEpoch||!panel.isConnected)return;const data={};let firstError,accessChanged=false;values.forEach((result,index)=>{if(result.status==='fulfilled'){const key=requests[index][0];data[key]=array(result.value,key);if(key==='tasks')data.tasksArchiveOnly=result.value.archiveOnly===true;}else if(result.reason.name!=='AbortError'){firstError??=result.reason.message;accessChanged||=archiveAccessChanged(result.reason);}});const signature=JSON.stringify([data,firstError]);if(same&&panel.dataset.signature===signature){if(forceTranscripts)refreshExpandedTranscripts(body);return;}const expanded=new Set([...body.querySelectorAll('details[open][data-transcript-id]')].map(node=>node.dataset.transcriptId));if(same&&!accessChanged&&body.contains(document.activeElement)&&document.activeElement.matches('input,textarea,select'))return;panel.dataset.signature=signature;body.replaceChildren();

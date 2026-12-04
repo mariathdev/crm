@@ -1,0 +1,10 @@
+﻿BRAINSTORM · INFRAESTRUTURA FUTURA
+Follow Leadz CRM · 03/12/2026
+
+Hipótese para avaliar no futuro, sem decisão de migração ou prazo aprovado.
+
+- VPS 1 (aplicação): acesso externo ao CRM pelo gateway HTTPS.
+- VPS 2 (PostgreSQL): sem exposição direta à internet. A porta 5432 fica acessível apenas à VPS da aplicação, de preferência pela rede privada do provedor.
+- Se só houver IPs públicos, avaliar uma regra de firewall limitada ao IP fixo da VPS da aplicação. Em ambos os cenários, usar TLS com validação do servidor e manter credenciais distintas para aplicação, migração e backup.
+
+Objetivo: reduzir a exposição direta do banco e separar os recursos dos dois serviços. Antes de decidir, medir a latência entre as VPS e ensaiar restauração e retorno. A separação por si só não fornece alta disponibilidade.

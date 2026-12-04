@@ -11,6 +11,7 @@
 !web/brand/
 !web/brand/*.svg
 !web/brand/*.png
+!web/brand/*.webp
 !web/brand/*.ico
 !web/brand/*.woff
 !web/brand/*.woff2

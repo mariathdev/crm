@@ -41,7 +41,7 @@ async function session(){user=window.crmAccess?.user?.()||window.crmSessionUser?
 async function api(path,method='GET',body,signal){const response=await fetch('/api/integration-oauth'+path,{method,cache:'no-store',credentials:'same-origin',signal,...(body!==undefined?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});const result=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(result.error||'Não foi possível concluir a conexão. Tente novamente.');error.status=response.status;throw error;}return result;}
 function ensurePanel(){
   if(root)return;root=el('section',undefined,'ic-workspace');root.id='integration-connect-workspace';root.hidden=true;root.setAttribute('aria-labelledby','ic-title');
-  const heading=el('header',undefined,'ic-page-header'),copy=el('div'),title=el('h1','Suas ferramentas, no mesmo fluxo.');title.id='ic-title';copy.append(el('p','CONEXÕES DO CRM','ic-eyebrow'),title,el('p','Escolha a conta, autorize o acesso e traga seus serviços para perto dos clientes.','ic-subtitle'));actions=el('div',undefined,'ic-header-actions');heading.append(copy,actions);
+  const heading=el('header',undefined,'ic-page-header'),copy=el('div'),title=el('h1','Conexões de aplicativos');title.id='ic-title';copy.append(title);actions=el('div',undefined,'ic-header-actions');heading.append(copy,actions);
   feedback=el('p',undefined,'ic-feedback');feedback.hidden=true;feedback.setAttribute('role','status');content=el('div',undefined,'ic-content');root.append(heading,feedback,content);(document.querySelector('.workspace')||document.body).append(root);
 }
 export async function openIntegrationConnectCenter(intent={}){
@@ -57,14 +57,62 @@ async function refresh(silent=false){
   finally{if(epoch===state.epoch)content.removeAttribute('aria-busy');}
 }
 function render(){
+  const focused = document.activeElement;
+  const focusedAccount = focused.closest('[data-account-id]')?.dataset.accountId;
+  const focusedProvider = focused.dataset.provider;
+  const focusedAction = focused.textContent;
+  const headerFocused = actions.contains(focused);
+  const previousAdvanced = content.querySelector('.ic-advanced-links');
+  const advancedFocused = previousAdvanced?.contains(focused);
   actions.replaceChildren(action('Atualizar','arrowUp',()=>refresh(),'ic-button ic-secondary'));if(state.canManageApps)actions.append(action('Administração Follow Leadz','settings',()=>appSettingsDialog(),'ic-button ic-secondary'));
+  if (headerFocused) [...actions.children].find(control=>control.textContent===focusedAction)?.focus({preventScroll:true});
+  const previousGuide = content.querySelector('.ic-guide');
+  const guideHadFocus = previousGuide?.contains(document.activeElement);
   content.replaceChildren();
   if(state.validation){renderValidationAccounts();return;}
-  const journey=el('section',undefined,'ic-journey');journey.setAttribute('aria-label','Como conectar');for(const [step,title,text]of [['1','Escolha o serviço','E-mail, agenda, anúncios ou uma ação de integração.'],['2','Autorize na sua conta','A permissão é confirmada na página do próprio provedor.'],['3','Selecione os recursos','Escolha o que o CRM pode usar nesta empresa.']]){const item=el('article'),number=el('span',step,'ic-step');item.append(number,el('div'));item.lastChild.append(el('strong',title),el('p',text));journey.append(item);}content.append(journey);
-  const section=el('section',undefined,'ic-section'),heading=el('div',undefined,'ic-section-heading');heading.append(el('h2','Conecte onde sua operação acontece.'),el('p','Cada empresa autoriza suas contas. A administração da Follow Leadz cuida do cadastro dos provedores.'));section.append(heading);const cards=el('div',undefined,'ic-provider-grid');
-  for(const provider of state.providers)cards.append(providerCard(provider));if(!state.providers.length){const empty=el('div',undefined,'ic-panel ic-empty');empty.append(el('h3','Nenhum provedor disponível'),el('p','O responsável pelo CRM precisa liberar os aplicativos da operação.'));cards.append(empty);}section.append(cards);content.append(section);
-  if(state.providers.some(provider=>!provider.configured)){const setup=el('section',undefined,'ic-setup-notice');setup.append(icon('shield'));const copy=el('div');copy.append(el('h3','Uma preparação do CRM. Depois, poucos cliques para a equipe.'),el('p','Google, Microsoft e Meta exigem o cadastro do aplicativo e das permissões pela administração da Follow Leadz. Quando essa etapa estiver pronta, você só escolhe a conta e autoriza.'));setup.append(copy);if(state.canManageApps)setup.append(button('Preparar os aplicativos',()=>appSettingsDialog(),'ic-button ic-secondary'));content.append(setup);}
-  renderAccounts();renderAdvanced();
+  const section=el('section',undefined,'ic-section'),heading=el('div',undefined,'ic-section-heading');
+  heading.append(el('h2','Provedores'));section.append(heading);
+  const cards=el('div',undefined,'ic-provider-grid');
+  for(const provider of state.providers) cards.append(providerCard(provider));
+  if(!state.providers.length){
+    const empty=el('div',undefined,'ic-panel ic-empty');
+    empty.append(el('h3','Nenhum provedor disponível'),el('p',state.canManageApps
+      ? 'Abra a administração para preparar um aplicativo.'
+      : 'A administração do CRM libera os provedores para esta empresa.'));
+    cards.append(empty);
+  }
+  section.append(cards);content.append(section);
+  const guide = el('details', undefined, 'ic-guide');
+  guide.open = Boolean(previousGuide?.open);
+  const journey = el('div', undefined, 'ic-journey');
+  for (const [step, title, text] of [
+    ['1', 'Escolha o serviço', 'E-mail, agenda, anúncios ou uma ação de integração.'],
+    ['2', 'Autorize na sua conta', 'A permissão é confirmada na página do próprio provedor.'],
+    ['3', 'Selecione os recursos', 'Escolha o que o CRM pode usar nesta empresa.'],
+  ]) {
+    const item = el('article');
+    const copy = el('div');
+    copy.append(el('strong', title), el('p', text));
+    item.append(el('span', step, 'ic-step'), copy);
+    journey.append(item);
+  }
+  const guideTitle = el('summary', 'Como conectar uma conta');
+  guide.append(guideTitle, journey);
+  if(state.accounts.length || state.providers.length) renderAccounts();
+  content.append(guide);
+  if (guideHadFocus) guideTitle.focus({ preventScroll: true });
+  renderAdvanced();
+  const advanced=content.querySelector('.ic-advanced-links');
+  advanced.open=Boolean(previousAdvanced?.open);
+  if(advancedFocused) {
+    const replacement=[...advanced.querySelectorAll('summary,button')].find(node=>node.textContent===focusedAction);
+    (replacement||advanced.querySelector('summary')).focus({preventScroll:true});
+  } else if(focusedAccount || focusedProvider){
+    const controls=[...content.querySelectorAll('button')];
+    controls.find(node=>focusedAccount
+      ? node.closest('[data-account-id]')?.dataset.accountId===focusedAccount && node.textContent===focusedAction
+      : node.dataset.provider===focusedProvider)?.focus({preventScroll:true});
+  }
 }
 function providerCard(provider){
   const card=el('article',undefined,'ic-panel ic-provider-card'),top=el('div',undefined,'ic-provider-top');top.append(providerSymbol(provider.id),badge(provider.configured?'Pronto para autorizar':'Preparação necessária',provider.configured?'green':'neutral'));card.append(top,el('h3',provider.name||providerNames[provider.id]));const services=providerServices(provider),names=services.map(service=>serviceInfo[service].name);card.append(el('p',provider.description||names.join(', ')+', com autorização da sua conta.','ic-provider-description'));
@@ -123,9 +171,57 @@ async function validationCalendars(account){
   }
 }
 function renderAccounts(){
-  const section=el('section',undefined,'ic-section'),heading=el('div',undefined,'ic-section-heading');heading.append(el('h2','Autorizações e recursos da sua empresa.'),el('p','Autorizar uma conta e ativar um recurso são etapas diferentes. Você escolhe quais caixas e agendas entram no CRM.'));section.append(heading);
-  if(!state.accounts.length){const empty=el('div',undefined,'ic-panel ic-account-empty');empty.append(icon('plug'),el('div'));empty.lastChild.append(el('h3','Sua primeira conexão começa acima.'),el('p','As contas autorizadas e os recursos escolhidos aparecerão aqui.'));section.append(empty);}else{const grid=el('div',undefined,'ic-account-grid');for(const account of state.accounts){const card=el('article',undefined,'ic-panel ic-account-card');card.dataset.accountId=account.id;const top=el('div',undefined,'ic-account-top'),copy=el('div');copy.append(el('h3',accountName(account)),el('p',account.email||providerName(account.provider)));const status=statusInfo[account.status]||[account.status==='authorized'?'Autorização conectada':'Autorização disponível',account.status==='authorized'?'green':'neutral'];top.append(providerSymbol(account.provider),copy,badge(...status));card.append(top);const authorized=accountServices(account),chips=el('div',undefined,'ic-authorized-services');for(const service of authorized)chips.append(badge(serviceInfo[service].name,'blue'));card.append(chips);const linked=linkedItems(account);if(linked.length){const listNode=el('ul',undefined,'ic-linked-resources');for(const item of linked){const row=el('li');row.append(icon(serviceInfo[item.service]?.icon||'check'),el('span',item.name),badge('Ativo no CRM','green'));listNode.append(row);}card.append(listNode);}else card.append(note('A conta já foi autorizada. Escolha um recurso para começar a usar no CRM.','plug'));
-      const controls=el('div',undefined,'ic-account-actions');if(canManage()){if(authorized.some(canService))controls.append(button('Escolher recursos',()=>resourcesDialog(account,initialIntent?.service),'ic-button ic-primary'));if(providerFor(account.provider))controls.append(button(['expired','reconnect_required','needs_reauthorization','reauthorize','revoked','error','failed'].includes(account.status)?'Renovar autorização':'Atualizar permissões',()=>connectDialog(providerFor(account.provider),authorized),'ic-button ic-secondary'));controls.append(button('Desconectar',()=>disconnectDialog(account),'ic-text-button ic-danger'));}card.append(controls);grid.append(card);}section.append(grid);}content.append(section);
+  const section=el('section',undefined,'ic-section');
+  section.append(el('h2','Contas autorizadas'));
+  if(!state.accounts.length){
+    section.append(note('Nenhuma conta autorizada nesta empresa.'));
+    content.append(section);
+    return;
+  }
+  const grid=el('div',undefined,'ic-account-grid');
+  for(const account of state.accounts){
+    const card=el('article',undefined,'ic-panel ic-account-card');
+    card.dataset.accountId=account.id;
+    const top=el('div',undefined,'ic-account-top'),copy=el('div');
+    copy.append(el('h3',accountName(account)),el('p',account.email||providerName(account.provider)));
+    const status=statusInfo[account.status] || (account.status==='authorized'
+      ? ['Autorização conectada','green'] : ['Autorização disponível','neutral']);
+    const renew=['amber','red'].includes(status[1]) || account.status==='disconnected';
+    top.append(providerSymbol(account.provider),copy,badge(...status));
+    card.append(top);
+    const authorized=accountServices(account),chips=el('div',undefined,'ic-authorized-services');
+    for(const service of authorized) chips.append(badge(serviceInfo[service].name,'blue'));
+    card.append(chips);
+    const linked=linkedItems(account);
+    if(linked.length){
+      const resources=el('ul',undefined,'ic-linked-resources');
+      resources.setAttribute('aria-label','Recursos vinculados');
+      for(const item of linked){
+        const row=el('li');
+        row.append(icon(serviceInfo[item.service]?.icon||'check'),el('span',item.name),
+          renew ? badge('Autorização pendente') : badge('Ativo no CRM','green'));
+        resources.append(row);
+      }
+      card.append(resources);
+    } else {
+      card.append(note(renew?'Renove a autorização para voltar a usar os recursos.':'Nenhum recurso ativado no CRM.','plug'));
+    }
+    if(canManage()){
+      const controls=el('div',undefined,'ic-account-actions');
+      if(providerFor(account.provider))
+        controls.append(button(renew?'Renovar autorização':'Atualizar permissões',()=>connectDialog(providerFor(account.provider),authorized),renew?'ic-button ic-primary':'ic-button ic-secondary'));
+      if(authorized.some(canService)){
+        const choose=button('Escolher recursos',()=>resourcesDialog(account,initialIntent?.service),renew?'ic-button ic-secondary':'ic-button ic-primary');
+        if(renew) controls.append(choose);
+        else controls.prepend(choose);
+      }
+      controls.append(button('Desconectar',()=>disconnectDialog(account),'ic-text-button ic-danger'));
+      card.append(controls);
+    }
+    grid.append(card);
+  }
+  section.append(grid);
+  content.append(section);
 }
 function renderAdvanced(){
   const section=el('details',undefined,'ic-panel ic-advanced-links');section.append(el('summary','Outros provedores e conexões avançadas'));const body=el('div',undefined,'ic-advanced-body');body.append(el('p','Servidores próprios e aplicativos sem autorização compatível continuam disponíveis pelas conexões avançadas.'));

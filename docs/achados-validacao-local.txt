@@ -1,0 +1,222 @@
+FOLLOW LEADZ CRM
+ACHADOS DA VALIDAÇÃO LOCAL E PROPOSTAS DE CORREÇÃO
+03/12/2026 · CRM 1.8.1 · Revisão do código consultada d7778b76b28755598304cd508d2c2ba47de3c2a3
+
+Escopo: registro de diagnóstico. Nenhuma correção foi aplicada ao código, aos testes versionados, às dependências ou à infraestrutura. A validação anterior usou snapshots do checkout em evolução, uma prévia PostgreSQL em loopback, contêineres descartáveis e um perfil SQLite local separado para o envio real. Este arquivo não representa aceite do candidato de produção.
+
+LEITURA RÁPIDA
+
+P1 — Corrigir contrato das rotas de agenda e restabelecer pareamento WhatsApp no perfil habilitado sem ajuste temporário.
+P1 — Restaurar o retorno automático do OAuth sem perder o carregamento sob demanda e corrigir a fixture que cobre essa jornada.
+P2 — Tornar FFmpeg uma capacidade verificável do ambiente que oferece áudio e retestar o formato produzido no navegador.
+P2 — Tornar determinístico o ensaio de limite SSE e atualizar os roteiros web para o menu móvel e a imagem de teste.
+Validação em aberto — Repetir as jornadas da imagem escolhida, levantar os casos ignorados e manter separados os aceites de provedores e operação.
+
+P1 indica regressão funcional ou impedimento para ofertar a capacidade correspondente. P2 indica lacuna de ambiente ou de teste a resolver antes de usar aquele resultado como evidência de aceite.
+
+1. AGENDA — CAMPO AUSENTE CHEGA AO SQLITE E VIRA HTTP 500 [P1]
+
+Comportamento
+- POST /api/calendar-events e POST /api/ai/calendar-actions, com corpo vazio no retrato HTTP autenticado, retornaram 500 com código ERR_INVALID_ARG_TYPE. O retrato registrado espera 404 com “Agenda não encontrada.”.
+- Duas reproduções anteriores em Node 24 e uma nova execução do retrato em contêiner Node 24.16.0 na revisão consultada confirmaram as mesmas duas divergências de 560 chamadas.
+- A divergência foi observada no perfil de caracterização SQLite. A leitura de agenda na prévia PostgreSQL abriu normalmente. O caminho de mutação nativo tem outro manipulador e precisa de verificação própria.
+
+Análise
+- tests/smoke/rotas.mjs envia {} na varredura genérica de POST. Portanto, neste caso, calendarId está ausente. Isso é diferente de enviar um ID válido cuja agenda não existe.
+- src/workspace/services/calendar.js, no POST legado de compromissos, chama calendar(input.calendarId, true) antes de ops.createEvent. O auxiliar src/workspace/services.js chama ops.calendar(id).
+- src/ai/routes.js, em POST /api/ai/calendar-actions, também chama runtime.operations.calendar(input.calendarId) diretamente. src/calendar/ai-actions.js tem outra entrada para vincular ações nativas e também pode encaminhar o ID ao domínio.
+- src/operations/index.js, calendarRow, executa SELECT ... WHERE id=? com esse valor. No Node 24.16.0, um ensaio isolado com node:sqlite confirmou que undefined não é aceito como parâmetro, enquanto null e uma string são aceitos. A exceção nasce antes do ramo de agenda inexistente, portanto sobe para a resposta genérica 500.
+- No caminho nativo, src/workspace/services/calendar.js delega a runtime.mutateCalendarEvent e o escritor de src/db/demo/writer/calendar.js resolve a operação em transação. Não alterar esse caminho sem medir o contrato dele.
+
+Sugestão
+1) Validar calendarId antes do acesso ao banco, reutilizando a validação de identificador ou o padrão RequestError/operations_error existente. O domínio também deve evitar que um chamador interno passe undefined ao driver.
+2) Preservar o contrato publicado do perfil legado no ajuste mínimo. Se a decisão de produto passar a exigir 400 para campo ausente ou malformado, registrar a mudança de contrato e atualizar apenas as expectativas afetadas. Manter 404 para ID válido ausente ou inacessível conforme a política atual de escopo, preservando 403 e 409 onde já são previstos.
+3) Manter as checagens de edição, o escopo da empresa, a idempotência e a condição de agenda somente leitura. Evitar capturar todo erro SQL e traduzi-lo para 404, pois isso esconderia falhas reais do banco.
+
+Critério de verificação
+- Cobrir campo ausente, valor nulo, tipo incorreto, ID inexistente, agenda de outra empresa, agenda somente leitura e criação válida com idempotência. Confirmar ausência de gravação ou efeito externo quando a entrada for recusada.
+- Rodar o retrato HTTP no Node 24 e a integração de agenda nos dois perfis relevantes. A referência do retrato fica intacta até haver decisão explícita sobre a resposta de campo ausente.
+
+2. OAUTH — AUTORIZAÇÃO CONCLUI, MAS A TELA DE INTEGRAÇÕES NÃO ABRE [P1]
+
+Comportamento
+- Com o provedor simulado funcionando, o callback concluiu a autorização e redirecionou para a aplicação com integration_oauth=connected. A tela permaneceu na Caixa de entrada. Abrir Integrações manualmente exibiu a conta autorizada e permitiu seguir.
+- A jornada original também tem um problema separado na fixture. Ela pode parar antes desse ponto. Ver item 6.
+
+Análise
+- web/oauth-complete.js gera o retorno com integration_oauth, accountId e, quando indicado, service. A leitura desses parâmetros e a limpeza da URL ficam em handleReturn de web/integration-connect.js, executado quando esse módulo é carregado.
+- web/index.html carrega web/lazy.js na inicialização. Nesse arquivo, o módulo de integrações é carregado por uma chamada a openIntegrationConnectCenter ou pela antecipação no menu. Na revisão examinada, o inicializador não reconhece integration_oauth para carregar o módulo no retorno. A leitura estática é coerente com o efeito observado. Confirmar pela regressão no candidato.
+- src/http/public-routes.js e a finalização do OAuth já têm contrato de sessão, ticket, permissões e escopo. O problema observado está no consumo da intenção de navegação no frontend.
+
+Sugestão
+1) No bootstrap de carregamento sob demanda, detectar o marcador de retorno OAuth e carregar integration-connect.js apenas nesse caso, deixando sua rotina existente consumir a intenção após a sessão ficar pronta.
+2) Evitar abrir o painel duas vezes, executar a finalização duas vezes ou carregar o módulo em todas as visitas. Tratar falha de carregamento com aviso recuperável.
+3) Manter a separação entre comunicação com o provedor, restauração da sessão e seleção de recurso. Preservar limpeza de parâmetros e comportamento para ticket inválido, erro de provedor e conta sem permissão.
+
+Critério de verificação
+- A jornada com transporte injetado finaliza a autorização, entra automaticamente em Integrações, mostra a conta correta e limpa a URL. Testar retorno válido, erro, sessão expirada, troca de empresa, recarga e abertura manual. A visita normal permanece com carregamento sob demanda.
+
+3. WHATSAPP — CONFIGURAÇÃO PADRÃO RECUSADA ANTES DO QR [P1]
+
+Comportamento
+- Em instâncias locais limpas, Docker e Windows, o CRM aceitou iniciar a conexão e o adaptador voltou offline com código 405 antes de gerar o QR. A página temporária depois expirou; o navegador mostrou conexão recusada quando ela já havia sido encerrada.
+- A biblioteca Baileys 7.0.0-rc14 instalada apresentava a versão padrão 2.3000.1043857760. A consulta diagnóstica ao recurso público do WhatsApp Web na ocasião identificou 2.3000.1057172481. Com esta versão ajustada apenas em memória, o QR apareceu, a conta foi pareada e o CRM registrou saídas no único chat autorizado. Isso confirma que o ajuste foi suficiente naquele ensaio, sem garantir que qualquer versão anunciada continuará compatível.
+- Na última rodada, a mesma sessão serviu para resposta salva com documento, agendamento, fluxo manual e campanha de um único destinatário. Texto e PNG foram confirmados em rodadas anteriores. Os recibos e registros do CRM são a evidência; confirmação de leitura no aparelho não foi medida.
+
+Análise
+- package.json e package-lock.json fixam Baileys. src/whatsapp/index.js carrega a biblioteca e chama makeSocket com Browser Web e sem opção version explícita. O socket herda o padrão do pacote. O status offline registra o código recebido, porém não diferencia com clareza a recusa pré-QR da expiração normal de um QR já emitido.
+- Há duas modalidades no projeto. O teste real foi feito no perfil legado SQLite isolado. O perfil sintético PostgreSQL e a prévia atual bloqueiam WhatsApp real em src/db/core/deployment-profile.js e ops/local-postgres-app.mjs. Liberar a modalidade real na arquitetura PostgreSQL é decisão e prova própria da fase de provedores. A alteração de uma variável por si só não atende esse requisito.
+- O pareamento solicita sincronização de histórico. Não reaproveitar credenciais do Edge nem colocar QR, tokens ou IDs de sessão em registros compartilhados.
+
+Sugestão
+1) Selecionar e homologar uma versão compatível da biblioteca e seu protocolo, ou um perfil explícito de protocolo suportado pelo adaptador. Registrar a referência testada no lockfile ou na configuração controlada. Evitar buscar e aplicar automaticamente a versão mais nova em toda reconexão sem evidência. Planejar retorno para uma versão comprovada e observar taxas de pareamento.
+2) Diferenciar conexão inicial, recusada antes do QR, QR expirado e sessão desvinculada. Expor status útil na UI e registrar apenas código, perfil e versão efetiva, sem QR, credenciais ou dados do chat.
+3) Para o PostgreSQL com efeitos reais, projetar e homologar o perfil autorizado com isolamento, fila, revogação e armazenamento da sessão, conforme PROV-30. Preservar o bloqueio do ambiente sintético.
+
+Critério de verificação
+- Parear conta de teste sem override em memória, enviar ao único destinatário autorizado, conferir recibo e histórico, reiniciar, reconectar, expirar QR, pausar e desvincular. Verificar arquivos, áudio e fila no ambiente efetivamente ofertado. Registrar versão, tipo de conta, SO, revisão e confirmação observada.
+- As instâncias descartáveis usadas na verificação foram encerradas. Nenhuma mensagem foi enviada a terceiros.
+
+Referência de diagnóstico: https://github.com/WhiskeySockets/Baileys/issues/2679 documenta sintomas semelhantes em outra release. A evidência principal deste item é a comparação local antes e depois; o relato upstream não determina a causa de todas as recusas 405.
+
+4. ÁUDIO — WAV RECUSADO SEM CONVERSOR NO WINDOWS [P2]
+
+Comportamento
+- Em sessão real já pareada, o envio de WAV sintético retornou 422, sem recibo. Texto, mídia e documento continuaram disponíveis na mesma sessão. O comando ffmpeg não existia no PATH e o pacote opcional ffmpeg-static não estava disponível no ambiente Windows examinado.
+
+Análise
+- src/http/utils.js, uploadedAttachment, aplica limite de 8 MiB para áudio e converte no caminho legado testado. O caminho durável pode adiar a conversão, portanto precisa ter validação no executor também.
+- src/audio.js escolhe FFMPEG_PATH, depois o binário opcional ffmpeg-static quando presente, depois ffmpeg no PATH. Em ENOENT só há fallback para entrada já reconhecida como Ogg Opus mono válida e dentro do limite. WAV e WebM dependem de conversor funcional. O código limita tempo, tamanho do áudio resultante e protocolos acessados pelo processo filho.
+- package.json declara ffmpeg-static como opcional. A imagem de aplicação do Dockerfile não instala de forma explícita um FFmpeg do sistema. A ausência confirmada é do Windows usado na prova. A capacidade da imagem candidata precisa ser medida separadamente.
+
+Sugestão
+1) No ambiente que oferece áudio, gerir a instalação ou o empacotamento do FFmpeg como dependência operacional versionada. Definir FFMPEG_PATH quando necessário e provar a capacidade no perfil de execução. Usar uma checagem de prontidão específica ou estado do recurso para que a UI distinga conversor indisponível de arquivo inválido.
+2) Preservar o fallback Ogg Opus mono e os limites de tempo, entrada, saída e protocolos. Evitar aceitar arquivos arbitrários rotulados como áudio.
+3) Testar tanto um WAV válido como o arquivo realmente gerado pelo navegador, além de Ogg mono válido, arquivo inválido, ausência do executável e tempo excedido.
+
+Critério de verificação
+- Enviar um áudio curto sintético ao próprio chat, conferir aceitação do provedor, registro persistido e reprodução. Validar o caminho de envio direto e o da fila PostgreSQL no perfil habilitado. A recusa por erro de formato continua controlada e não registra mensagem como enviada.
+
+5. SSE — RETRATO DE “10 ABAS” OSCILANTE [P2, EVIDÊNCIA DE TESTE]
+
+Comportamento e causa provável
+- Em execução local Node 26, o caso “dono GET events 10 abas” obteve sete 200 em vez dos seis registrados, com diferença de um 429. A implementação inspecionada fixa oito streams simultâneos por sessão. Não há evidência de mudança no teto pretendido.
+- tests/smoke/rotas.mjs abre algumas conexões SSE anteriores na mesma execução, depois abre dez sequencialmente com timeout de 6 s. Uma conexão anterior pode fechar antes de o grupo completar. src/http/events-routes.js remove o stream da lista no close e libera a vaga. Por isso, a contagem do retrato mede também a sobreposição temporal das conexões.
+
+Sugestão e aceite
+- Usar uma sessão de teste dedicada, manter exatamente oito streams ativos, observar rejeição do nono com 429, fechar um e comprovar reabertura da vaga. Encerrar todos com finally. Separar esse comportamento do retrato genérico e manter o teste de revogação do SSE. Alterar o servidor apenas se um ensaio determinístico demonstrar quebra real do teto ou vazamento de streams.
+
+6. SUÍTES E FERRAMENTAS — PROBLEMAS DISTINTOS DO PRODUTO [P2]
+
+6.1 Fixture OAuth acoplada ao importador antigo
+- tests/smoke/integration.py injeta o transporte se context.parentURL aponta para src/server.js. Depois da extração, src/workspace/hub.js é quem importa src/workspace/runtime.js. A suíte original parou após 17 verificações; a rede real foi bloqueada pelo ambiente de teste. Corrigir a fixture para alcançar a composição atual e usar transporte injetado de maneira explícita e restrita. A regressão deve falhar se tentar sair para um provedor real.
+- A validação prévia injetou a fixture e abriu Integrações manualmente em memória, o que permitiu passar 82 verificações. Isso não fecha o retorno automático do item 2.
+
+6.2 Navegação móvel de roteiros antigos
+- operations-integration.py e brand-ads-upgrade.py clicam diretamente nos itens da barra lateral depois de reduzir a largura. Aos 390 px esses itens ficam no menu recolhido; os roteiros aguardaram botão visível e falharam por timeout.
+- Atualizar os roteiros para abrir #nav-toggle quando o menu estiver recolhido, selecionar o item e checar foco e fechamento. tests/smoke/screens.py já usa esse padrão. Com essa adaptação em memória, Operações passou 35 verificações e Marca/Anúncios passou 57, sem mudar a UI.
+
+6.3 Dependências de execução do navegador e do PDF
+- Roteiros adicionais falharam ao inicializar Chromium no contêiner somente leitura. A configuração temporária de XDG_CONFIG_HOME e XDG_CACHE_HOME em /tmp deixou rodar os cenários de funil, e-mail, reunião, agenda IA e fluxo interativo. Centralizar esses diretórios no inicializador de teste ou padronizar a preparação no estágio test-browser.
+- O teste de PDF precisa de pdftotext ou pypdf. O contêiner usado não tinha o leitor selecionado; a prova passou no Edge nativo com a dependência disponível, com 12 verificações. Incluir explicitamente a dependência no perfil de teste que anuncia a prova de PDF.
+- Tratar códigos de saída separadamente de problemas de infraestrutura. Flags inválidas de CLI, falta de módulo de teste ou processo do navegador que não iniciou devem aparecer como bloqueio do executor, sem virar falso defeito da aplicação.
+
+6.4 Cobertura e conclusão da bateria
+- A suíte Node 24 retornou 677 aprovados, zero falhas e 65 ignorados, em 742. Identificar quais ignorados dependem do perfil PostgreSQL, navegadores ou outros serviços. Executar cada porta de aceite na imagem candidata; ignorado não é aprovado.
+- Na rodada ampla do PostgreSQL, os blocos observados de histórico, isolamento, restauro e efeitos sintéticos passaram e a instância de ensaio foi removida. O código de saída final da execução não foi capturado. Para uma nova prova, salvar o código de saída e o resumo sanitizado por bloco, sem recolher conteúdo de clientes.
+- A prova local não cobre aprovação comercial de Meta/Google, conta real de e-mail/agenda/IA ou liberação da imagem publicada. Esses itens seguem os planos 06-30, 08-20 e 08-17.
+
+7. ORDEM RECOMENDADA PARA FECHAR
+
+A. Agenda: corrigir validação no limite de entrada e no domínio. Repetir o retrato Node 24 e os cenários PostgreSQL relevantes.
+B. OAuth: corrigir a fixture e o retorno com carregamento condicional em mudanças separadas, para a evidência isolar cada causa.
+C. WhatsApp: versionar um perfil compatível e provar QR e reconexão sem override. Decidir e homologar o perfil que poderá operar com dados reais.
+D. Áudio: tornar o conversor verificável e repetir o teste com a entrada produzida pelo navegador na imagem escolhida.
+E. Qualidade de teste: fechar SSE determinístico, menu móvel, dependências de Chromium/PDF e rastreabilidade da execução PostgreSQL.
+F. Aceite: congelar revisão e digest e registrar retestes, limitações e responsáveis. Manter os itens de segurança e capacidade como trabalho separado, com a auditoria de referência em docs/corporativo/10-auditoria-de-seguranca.docx.
+
+8. MELHORIAS FUTURAS DE LEGIBILIDADE E MANUTENÇÃO
+
+Revisão estática em 03/12/2026, referência a6855fd. O código é legível nas partes com responsabilidade delimitada, como a composição do motor de automações (src/workflow/index.js), o controle de transações PostgreSQL (src/db/core/postgres.js) e o tratamento de envio sem confirmação (web/app-send.js). Os blocos abaixo registram oportunidades de manutenção. A revisão foi documental e não incluiu nova execução de testes.
+
+8.1 Arquitetura do frontend — dependências entre módulos e estado compartilhado
+
+- Comportamento atual: chat e anexos se importam mutuamente. O chat usa as operações de rascunho e de gravação de app-attachments.js, enquanto anexos consultam a disponibilidade de envio em app-chat.js. Funil e navegação também se importam em ambas as direções. Os módulos acessam o estado mutável de app-state.js, o que dificulta identificar quem altera o rascunho e quando os controles devem ser atualizados.
+- Sugestão: começar pelo fluxo de chat, anexo e envio. Definir quem mantém o rascunho e onde fica a regra de disponibilidade de envio. Usar a composição da interface para conectar as ações e eliminar a importação mútua. Tratar funil e navegação em uma etapa própria se o acoplamento ainda dificultar alterações.
+- Critério de verificação: confirmar por inspeção dos imports que o ciclo trabalhado desapareceu. Cobrir seleção e remoção de anexos, cancelamento de gravação, troca de conversa e comportamento diante de envio sem confirmação.
+
+8.2 Legibilidade do serviço — sincronização de eventos da agenda
+
+- Comportamento atual: synchronizeMutation, em src/operations/index.js, reúne em uma única linha a seleção do caminho externo, o bloqueio de operações concorrentes, a gravação pendente, a chamada com chave de idempotência, a classificação do resultado e a liberação do bloqueio. Isso dificulta acompanhar a ordem dos efeitos.
+- Sugestão: distribuir a rotina em etapas visíveis, com nomes que expressem as transições. Extrair apenas trechos que tenham responsabilidade própria. Manter a versão da chave de idempotência, a ordem das gravações e o tratamento dos estados pendente, sincronizado, falho e sem confirmação.
+- Critério de verificação: caracterizar os caminhos local e integrado, os retornos do provedor e a liberação do bloqueio. A correção funcional do calendarId segue no item 1 e pode ter verificação independente.
+
+8.3 Organização da persistência — responsabilidades do escritor PostgreSQL
+
+- Comportamento atual: src/db/demo/postgres-writer.js já usa fábricas em writer/, mas o módulo de composição ainda concentra ciclo de vida, autorização, rotas de escrita e coordenação de operações. Para entender uma mudança de domínio é preciso atravessar contratos de níveis diferentes.
+- Sugestão: aproveitar a próxima alteração de domínio para identificar uma fronteira com os módulos writer/ existentes e mover apenas a responsabilidade que tiver contrato claro. Manter no módulo principal a composição e revisar com atenção qualquer deslocamento de verificações de autorização ou de fronteiras transacionais.
+- Critério de verificação: rodar os testes do domínio afetado e verificar permissões por empresa, limites das transações e os contratos HTTP usados pelas rotas movidas. Submeter alterações de persistência ou permissão à revisão independente prevista no projeto.
+
+8.4 Organização das telas — manutenção incremental dos módulos maiores
+
+- Comportamento atual: web/workflows.js, web/operations.js e web/agents.js têm trechos extensos de renderização e interação, o que aumenta o esforço para localizar a lógica de uma alteração.
+- Sugestão: ao mudar uma tela, delimitar uma jornada por vez e isolar ações ou renderizações com fronteira identificável. Usar a facilidade de localizar e testar a responsabilidade como critério para extrair código.
+- Critério de verificação: exercitar a jornada afetada em desktop e celular, observando carregamento da tela, permissões, foco e estados de erro.
+
+Prioridade de manutenção: começar pelo ciclo entre chat e anexos em uma alteração futura dessa jornada. Trabalhar os demais blocos conforme a evolução de cada domínio.
+
+9. CRITÉRIOS DE QUALIDADE PARA O ACEITE DO PRODUTO
+
+9.1 Funcionalidade — validar agenda e retorno OAuth ponta a ponta. Homologar pareamento WhatsApp sem ajuste temporário, reconexão, mídia, áudio e fila no perfil ofertado.
+9.2 Engenharia — delimitar responsabilidades de chat, anexos, agenda e persistência conforme a seção 8. Proteger contratos existentes com testes de caracterização e regressão.
+9.3 Entrega — rodar a bateria na imagem candidata identificada por revisão e digest. Registrar resultados por jornada, incluindo testes ignorados e dependências. Tornar determinístico o teste de limite SSE.
+9.4 Segurança e privacidade — retestar achados prioritários, isolamento de empresa, autorização de efeitos adiados e limites de autenticação, requisições e anexos no perfil ofertado.
+9.5 Experiência — verificar jornadas em desktop e celular, teclado, foco, estado de erro e reconexão. Medir desempenho com metas acordadas e volume representativo.
+9.6 Operação — demonstrar restauração, reversão e recuperação de provedor ou fila. Comprovar que alertas orientam a investigação e que a recuperação preserva a idempotência.
+9.7 Trabalho em paralelo — separar as frentes por arquivos e área funcional. Conferir mudanças locais antes de editar, usar worktree própria quando houver sobreposição e integrar após revisão e regressão. A rodada inicial atua na validação de entrada da agenda. A entrega do candidato mantém os aceites 05-41, 06-30, 07-42, 08-17 e 08-20.
+
+10. EXECUÇÃO INICIAL DAS CORREÇÕES — 03/12/2026
+
+- Item 1, correção funcional de compatibilidade. No SQLite legado, a consulta vincula ausência de calendarId como NULL e reutiliza a resposta 404 prevista. O teste reproduziu o erro antes da mudança no Node 24. Após a correção, 42 testes focados passaram, assim como as 560 chamadas do retrato HTTP sem atualizar a referência. A validação dessa mudança é do perfil legado.
+- Itens 2 e 6.1, correção funcional de navegação e de infraestrutura de teste. O marcador do retorno carrega a tela de Integrações pelo carregador existente. A fixture injeta o transporte no importador atual. No Edge, a jornada reproduziu a falha de navegação com a fixture corrigida e passou 83 verificações após a mudança, incluindo abertura automática e limpeza da URL, sem chamadas externas.
+- Permanecem pendentes o aceite na imagem candidata, a homologação dos provedores com contas de teste, áudio e as verificações operacionais. O próximo ajuste técnico isolável é tornar determinístico o teste de conexões SSE.
+- Regressão ampla no Node 24.16 Linux com fontes atuais montados na imagem de testes: 680 aprovados, zero falhas e 65 ignorados em 745 testes.
+
+11. SEGUNDA RODADA — TESTES E LEGIBILIDADE DA AGENDA — 03/12/2026
+
+- Item 5, infraestrutura de teste. A antiga contagem de dez abas foi retirada do retrato genérico e substituída por uma prova explícita com sessão dedicada. O ensaio mantém oito conexões abertas, exige 429 na nona e exige nova abertura após fechar uma. O servidor continua com o mesmo limite. Node 24.16 em Linux e Node 26 no Windows passaram na prova e nas 559 verificações restantes do retrato.
+- Itens 6.2 e 6.3, automação de navegador. Os roteiros de Operações e Marca/Anúncios abrem o menu recolhido em 390 px. A imagem de teste usa diretórios XDG em /tmp, inclui os roteiros e instala pdftotext. Operações (35), Marca/Anúncios (57) e PDF (12) passaram no Edge e no Chromium do contêiner somente leitura, sem rede.
+- Item 8.2, legibilidade. A rotina da agenda separa a seleção do conector, bloqueio, gravação pendente, chave de idempotência, chamada externa e tratamento do resultado. A ordem das gravações e o formato da chave foram preservados. Os 42 testes focados de agenda, ações de IA e integração passaram em Linux com Node 24.
+- Item 4, evidência parcial de áudio. A imagem local de teste contém o FFmpeg empacotado e converteu WAV e WebM sintéticos em Ogg Opus mono. Também recusou entrada inválida e preservou o fallback de Ogg mono com conversor ausente. O teste foi do conversor em Linux. Ainda faltam a configuração do Windows, captação real pelo navegador e a prova do envio e da fila no perfil ofertado.
+- Próximas frentes: verificar o candidato integrado PostgreSQL, homologar WhatsApp e áudio com conta de teste, e retomar o ciclo entre chat e anexos em uma frente isolada. Seguem abertas as mudanças de organização do escritor PostgreSQL e de telas e os critérios de segurança e operação da seção 9.
+
+12. TERCEIRA RODADA — CONTROLES DE ENVIO E ANEXOS — 03/12/2026
+
+- Item 8.1, arquitetura do frontend. A disponibilidade de envio, a compatibilidade com mídia e o aviso do canal foram movidos para web/app-composer.js. app-attachments.js continua responsável pelo rascunho de anexos e sua prévia. A inspeção do grafo de imports confirmou que anexos já não dependem de chat, inclusive por caminhos transitivos.
+- O teste de caracterização passou antes e depois da extração. Ele confirma seleção e remoção de documentos, envio habilitado e bloqueio de agendamento quando há dois anexos. O Edge passou 84 verificações integradas, incluindo o reenvio idempotente. O roteiro de telas com API simulada verificou 12 telas e seis diálogos em desktop e celular sem falhas. Os nove testes de entrega de ativos passaram.
+- Continuam abertas as dependências entre funil e navegação e a reorganização do escritor PostgreSQL. A extração não mudou a lógica de gravação de voz. A validação com captura de áudio e envio por provedor segue no item 4.
+- Ensaios PostgreSQL em projetos descartáveis. Fila de agenda, autorização OAuth e corte/restauração terminaram com código zero. O corte passou pelas provas de histórico e anexos cifrados, WebAuthn, intenções de envio e reconciliação. A referência foi o checkout local, sem aceite de imagem congelada.
+
+13. QUARTA RODADA — MANUTENÇÃO DO CÓDIGO — 03/12/2026
+
+- Item 8.1, dependências do frontend. A edição e as opções de etapa passaram ao módulo do funil. O ponto de entrada fornece ao funil as ações de conversa que ele usa para abrir e fechar um contato e atualizar etiquetas. A inspeção transitiva confirmou que app-board.js não depende de app-view.js nem de app-chat.js.
+- Item 8.3, organização do escritor PostgreSQL. writer/pipeline-catalog.js concentra a projeção de etapas e destinos de distribuição. As consultas, transações e verificações de autorização ficaram nos pontos originais. Comparação com a implementação anterior preservou ordem de etapas, resultado comercial e distinção entre funis ativos e arquivados.
+- Item 8.4, organização das telas. workflow-graph.js concentra a leitura e a edição das saídas dos blocos de automação. A comparação com a implementação anterior preservou as saídas condicionais, as opções, a falha de integração e os blocos terminais.
+- Verificação de frontend. Edge com 84 verificações integradas. Roteiro de telas com 12 telas e seis diálogos sem falhas em desktop e celular. Editor de automações com 40 verificações em Chromium, incluindo arrastar, conectar, desfazer, teclado e gestos. Testes focados de ativos e funis com 29 aprovações.
+- Os demais módulos de tela e a composição restante do escritor seguem para manutenção por jornada. O ensaio sintético não congela a revisão de lançamento.
+- Verificação de backend. As 559 chamadas HTTP e a checagem SSE passaram. O corte PostgreSQL em ambiente descartável terminou com código zero, incluindo restauração, histórico, anexos, WebAuthn e reconciliação da fila.
+
+14. CONFIABILIDADE — BLOQUEIO RESIDUAL NA SINCRONIZAÇÃO DA AGENDA — 03/12/2026
+
+- Comportamento reproduzido no SQLite legado. A falha de gravação do estado pendente acontecia depois da inclusão do bloqueio em memória, mas antes da entrada no bloco que o libera. Nenhuma chamada saía ao provedor. A próxima edição ainda recebia 409 de operação em andamento.
+- Correção. Registra o bloqueio imediatamente após a gravação síncrona do estado pendente, antes da primeira espera assíncrona e da chamada ao provedor. Mantém as mesmas gravações, a chave de idempotência e a liberação no finally.
+- Evidência. Uma falha sintética de gravação reproduziu o 409 no teste antes da correção. Depois, a edição seguinte foi sincronizada e o conector simulado recebeu uma única chamada de atualização. Passaram 43 testes focados, 559 chamadas HTTP e a prova de capacidade SSE nos ambientes locais usados.
+- Próxima investigação. Caracterizar a perda do registro local após uma confirmação do provedor, distinguindo uma falha antes do envio de um efeito remoto confirmado sem recibo local. Esta rodada cobre o primeiro caso.
+
+15. CONFIABILIDADE — CONFIRMAÇÃO REMOTA SEM RECIBO LOCAL — 03/12/2026
+
+- Comportamento reproduzido no SQLite legado. Depois de uma resposta de sucesso do provedor, uma falha ao salvar o resultado local classificava o compromisso como failed. Isso permitia tentar uma nova mutação em vez de reconciliar o efeito já confirmado.
+- Correção. Se o provedor retornou sucesso e a confirmação não ficou gravada, conservar o identificador externo e marcar o compromisso como uncertain. Exibir orientação para sincronizar, sem expor o erro interno de gravação. A edição de dados remotos fica bloqueada até a conciliação. A mesma chave de criação devolve o registro existente.
+- Evidência. O teste força a falha de gravação de synced, verifica a recusa de uma nova edição e sincroniza o mesmo compromisso pela referência externa. A trajetória produz uma criação e uma consulta ao provedor simulado, sem nova mutação. Revisão independente sem achado impeditivo.
+- Limite operacional. Se o armazenamento recusar também o registro de uncertain, o estado pendente anterior ainda impede nova mutação. A recuperação de uma criação sem identificador salvo pode depender de o provedor devolver a referência original do CRM.
+- Regressão final no perfil local: 44 testes focados, 559 verificações HTTP e SSE, 681 aprovados e 65 ignorados na suíte Linux com concorrência quatro. O timeout inicial do teste de seleção PostgreSQL não se repetiu no teste isolado nem na suíte final.
