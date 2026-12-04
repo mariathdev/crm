@@ -11,7 +11,7 @@ const sessionRequired = () => new AuthError(401, 'Entre na sua conta para contin
 
 /** Demo session lifecycle. Reuse the active identity policy and reload membership on every use. */
 export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, invitations, captureInvitation, invitationRelay,
-  emailRecovery, seedWorkspace, publishWorkspace, clock = Date.now }) {
+  emailRecovery, passwordChanges, seedWorkspace, publishWorkspace, clock = Date.now }) {
   async function readSessionContext(request, tx) {
     if (mfa && !request.crmTrustedHttps) return null;
     const hash = tokenHashFor(request);
@@ -19,7 +19,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     if (!scope) return null;
     const member = await identity.browserIdentity(scope.workspaceId, scope.userId, tx);
     if (member?.accessVersion !== scope.accessVersion || (mfa && !await mfa.sessionValid(member.user, scope, tx))) return null;
-    return { user: member.user, hash, expiresAt: scope.expiresAt, proof: scope.proof, credentialEpoch: scope.credentialEpoch };
+    return { user: member.user, accessVersion: scope.accessVersion, hash, expiresAt: scope.expiresAt, proof: scope.proof, credentialEpoch: scope.credentialEpoch };
   }
 
   async function requireContext(request, tx) {
@@ -177,6 +177,20 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
     async handleRoute({ path, method, request, response, readJson, json, onOwnerRecovered }) {
       try {
         if (method === 'GET' && path === '/api/auth/status') json(response, 200, status());
+        else if (passwordChanges && method === 'POST' && ['/api/auth/password-change/request', '/api/auth/password-change/confirm'].includes(path)) {
+          response.setHeader('Cache-Control', 'no-store');
+          mfa.requireHttps(request, true);
+          const data = await readJson(request, 8192);
+          const requireActor = async tx => {
+            const session = await requireContext(request, tx);
+            assertWorkspaceIdentity(request, session.user);
+            return session;
+          };
+          if (path.endsWith('/request')) json(response, 202, await passwordChanges.request(data, request, requireActor));
+          else {
+            json(response, 200, await passwordChanges.confirm(data, request, requireActor));
+          }
+        }
         else if (method === 'POST' && path === '/api/auth/recovery/request' && emailRecovery) {
           response.setHeader('Cache-Control', 'no-store');
           mfa.requireHttps(request, true);
@@ -194,6 +208,7 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
           const mfaAvailable = Boolean(mfa && await mfa.hasProof(user.id, proof));
           await requireWorkspace(request, user.workspaceId);
           json(response, 200, { currentUserId: user.id, canConnect: false, canSwitch: false, mfaAvailable,
+            ...(passwordChanges && { passwordChangeAvailable: true }),
             accounts: [{ id: user.id, email: user.email, name: user.name, workspaceId: user.workspaceId,
               workspaceName: user.workspace.name, expiresAt, active: true }] });
         } else if (method === 'GET' && path === '/api/accounts') {

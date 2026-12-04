@@ -353,6 +353,23 @@ export function createDemoAuthIdentity({ pool, writePool, keyProvider, directory
         publishWorkspace(workspace.id, catalog);
         return { workspace: { id: workspace.id, name: workspace.name, createdAt: workspace.createdAt }, workspaces: accounts, user };
       },
+      async changePassword(tx, userId, tokenHash, password) {
+        if (typeof password !== 'string' || password.length < 12 || password.length > 256) {
+          throw new AuthError(400, 'Escolha uma senha de 12 a 256 caracteres.');
+        }
+        const profile = await readUser(tx, userId);
+        if (!profile?.active) throw new AuthError(401, 'Entre na sua conta para continuar.');
+        if (verifyInvitationPassword(profile, password)) throw new AuthError(400, 'Escolha uma senha diferente da atual.');
+        const loginDigest = await authIndex('auth-email-index', profile.email);
+        const passwordRevision = (profile.passwordRevision ?? 1) + 1;
+        const salt = randomBytes(16).toString('hex');
+        const record = await encryption.seal(identityContext(userId, loginDigest),
+          { ...profile, passwordRevision, salt, passwordHash: passwordHash(password, salt) });
+        await scope(tx, 'crm.password_change_token', tokenHash);
+        const changed = await tx.query(`UPDATE crm.auth_identity SET password_revision=$2,
+          envelope_version=$3,key_id=$4,nonce=$5,tag=$6,ciphertext=$7 WHERE id=$1`, [userId, passwordRevision, ...envelopeFields(record)]);
+        if (changed.rowCount !== 1) throw new AuthError(409, 'A autorização da troca de senha mudou.');
+      },
       async recoverOwner(tx, { tokenHash, salt, verifier }) {
         const profile = await readUser(tx, 'owner');
         const loginDigest = await authIndex('auth-email-index', profile.email);

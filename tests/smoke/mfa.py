@@ -2631,6 +2631,61 @@ def check_postgres_invitation_smtp(browser, origin, directory, backend, certific
                 invite_page.wait_for_url(origin + '/')
                 assert api(recipient, origin, '/auth/me')['user']['workspaceId'] == 'default'
                 api(recipient, origin, '/invitations/inspect', 410, data=first_payload)
+                with browser.new_context() as other_session:
+                    api(other_session, origin, '/auth/login', data={'email': accepted, 'password': new_password})
+                    api(recipient, origin, '/auth/password-change/request', 401, data={'currentPassword': 'incorreta'})
+                    invite_page.evaluate('async () => { await window.crmAccessReady; return window.openAccountCenter("users"); }')
+                    center = invite_page.locator('#account-center')
+                    expect(center.get_by_role('heading', name='Alterar senha')).to_be_visible()
+                    center.get_by_label('Senha atual').fill(new_password)
+                    center.get_by_role('button', name='Enviar código por e-mail').press('Enter')
+                    expect(center.get_by_label('Código enviado ao seu e-mail')).to_be_visible()
+                    confirmation_mail = smtp_message(sink, accepted)
+                    assert str(confirmation_mail['Subject']).startswith('[CRM] Confirme sua troca de senha')
+                    code = re.search(r'^[A-Za-z0-9_-]{24}\r?$',
+                                     confirmation_mail.get_body(preferencelist=('plain',)).get_content(), re.MULTILINE).group()
+                    changed_password = secrets.token_urlsafe(24)
+                    api(other_session, origin, '/auth/password-change/confirm', 400, data={'code': code, 'password': changed_password})
+                    api(recipient, origin, '/auth/password-change/confirm', 400, data={'code': 'z'*24, 'password': changed_password})
+                    center.get_by_label('Código enviado ao seu e-mail').fill(code)
+                    center.get_by_label('Nova senha', exact=True).fill(changed_password)
+                    center.get_by_label('Confirme a nova senha').fill(changed_password)
+                    center.get_by_role('button', name='Confirmar troca de senha').press('Enter')
+                    invite_page.wait_for_url(origin + '/login?workspace=default')
+                    api(other_session, origin, '/auth/me', 401)
+                    assert api(owner, origin, '/auth/me')['user']['id'] == 'owner'
+                    api(recipient, origin, '/auth/login', 401, data={'email': accepted, 'password': new_password})
+                    api(recipient, origin, '/auth/login', data={'email': accepted, 'password': changed_password})
+                    api(recipient, origin, '/auth/password-change/confirm', 400, data={'code': code, 'password': new_password})
+                    api(other_session, origin, '/auth/login', data={'email': accepted, 'password': changed_password})
+                    participant_cookie = '; '.join(f"{item['name']}={item['value']}" for item in other_session.cookies(origin))
+                    gate = threading.Event()
+                    sink.starttls_started.clear()
+                    sink.starttls_complete.clear()
+                    sink.starttls_gate = gate
+                    envelopes = sink.mail_from_count
+
+                    def request_during_handshake():
+                        with closing(HTTPSConnection(endpoint.hostname, endpoint.port, context=trusted, timeout=10)) as connection:
+                            connection.request('POST', '/api/auth/password-change/request',
+                                               json.dumps({'currentPassword': changed_password}),
+                                               {'Content-Type': 'application/json', 'Origin': origin, 'Cookie': participant_cookie})
+                            response = connection.getresponse()
+                            response.read()
+                            return response.status
+
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        pending = executor.submit(request_during_handshake)
+                        try:
+                            assert sink.starttls_started.wait(5)
+                            api(other_session, origin, '/auth/logout', data={})
+                        finally:
+                            sink.starttls_gate = None
+                            gate.set()
+                        assert sink.starttls_complete.wait(5)
+                        assert pending.result(timeout=12) == 502
+                    assert sink.mail_from_count == envelopes
+                    print('Identidade PostgreSQL: convite de uso único e troca confirmada por e-mail, com revogação de sessões.')
 
                 sink.reject = True
                 failed = api(owner, origin, invite_path, 201, data=invite(declined))['invitation']

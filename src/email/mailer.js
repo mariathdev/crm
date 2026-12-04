@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import SMTPConnection from 'nodemailer/lib/smtp-connection/index.js';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -143,23 +144,13 @@ function invitationMessage(settings, workspaceId, { to, name, workspaceName, inv
   return { recipient, subject: `Seu convite para ${company || 'a equipe'} · Follow Leadz CRM`, text, html };
 }
 
-function recoveryMessage(link, expiresAt) {
-  const expires = new Intl.DateTimeFormat('pt-BR', {
-    dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
-  }).format(expiresAt);
-  const title = 'Redefina sua senha';
-  const instruction = 'Defina uma nova senha e confirme a alteração com a chave de acesso já cadastrada na sua conta.';
-  const expiry = 'O link é de uso único e expira em ' + expires + ' (horário de Brasília).';
-  const notice = 'Se você não solicitou a recuperação, ignore este e-mail. Não compartilhe o link.';
-  const address = escapeHtml(link);
+function accountSecurityMessage({ title, preheader, text, content, notice }) {
   const cid = 'followleadz-crm-recovery@followleadz.com.br';
-  const text = [ 'Follow Leadz CRM', title, instruction, link, expiry, notice,
-    'Esta é uma mensagem automática.' ].join('\n\n');
   const html = `<!doctype html>
 <html lang="pt-BR">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body bgcolor="#eff3fc" style="margin:0;background-color:#eff3fc;color:#0c1738;font-family:Arial,Helvetica,sans-serif">
-  <div style="display:none;max-height:0;overflow:hidden" aria-hidden="true">Use seu link pessoal para redefinir a senha do CRM.</div>
+  <div style="display:none;max-height:0;overflow:hidden" aria-hidden="true">${escapeHtml(preheader)}</div>
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
     <tr><td align="center" style="padding:24px 12px">
       <table role="presentation" width="600" cellspacing="0" cellpadding="0" bgcolor="#ffffff" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid #d6ddea">
@@ -169,14 +160,7 @@ function recoveryMessage(link, expiresAt) {
         <tr><td bgcolor="#325ad0" height="4" style="height:4px;line-height:4px;font-size:0">&nbsp;</td></tr>
         <tr><td style="padding:28px;color:#0c1738;font-size:16px;line-height:1.55">
           <h1 style="margin:0 0 12px;font-size:27px;line-height:1.2">${title}</h1>
-          <p style="margin:0 0 20px">${instruction}</p>
-          <table role="presentation" cellspacing="0" cellpadding="0">
-            <tr><td bgcolor="#214ee0" style="border-radius:6px">
-              <a href="${address}" style="display:inline-block;border:12px solid #214ee0;padding:0 8px;color:#ffffff;font-weight:bold;text-decoration:none">Redefinir senha</a>
-            </td></tr>
-          </table>
-          <p style="margin:18px 0 0;font-size:14px">${expiry}</p>
-          <p style="margin:10px 0 0;font-size:14px">Se o botão não abrir, use o <a href="${address}" style="color:#2046ae;text-decoration:underline">link de recuperação</a>.</p>
+          ${content}
         </td></tr>
         <tr><td bgcolor="#eff3fc" style="padding:18px 28px;color:#374765;font-size:14px;line-height:1.5">
           ${notice}<br>Esta é uma mensagem automática.
@@ -192,6 +176,68 @@ function recoveryMessage(link, expiresAt) {
       contentType: 'image/png', contentDisposition: 'inline', cid,
     }],
   };
+}
+
+function recoveryMessage(link, expiresAt) {
+  const expires = new Intl.DateTimeFormat('pt-BR', {
+    dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
+  }).format(expiresAt);
+  const title = 'Redefina sua senha';
+  const instruction = 'Defina uma nova senha e confirme a alteração com a chave de acesso já cadastrada na sua conta.';
+  const expiry = 'O link é de uso único e expira em ' + expires + ' (horário de Brasília).';
+  const notice = 'Se você não solicitou a recuperação, ignore este e-mail. Não compartilhe o link.';
+  const address = escapeHtml(link);
+  const text = ['Follow Leadz CRM', title, instruction, link, expiry, notice, 'Esta é uma mensagem automática.'].join('\n\n');
+  const content = `<p style="margin:0 0 20px">${instruction}</p>
+          <table role="presentation" cellspacing="0" cellpadding="0">
+            <tr><td bgcolor="#214ee0" style="border-radius:6px">
+              <a href="${address}" style="display:inline-block;border:12px solid #214ee0;padding:0 8px;color:#ffffff;font-weight:bold;text-decoration:none">Redefinir senha</a>
+            </td></tr>
+          </table>
+          <p style="margin:18px 0 0;font-size:14px">${expiry}</p>
+          <p style="margin:10px 0 0;font-size:14px">Se o botão não abrir, use o <a href="${address}" style="color:#2046ae;text-decoration:underline">link de recuperação</a>.</p>`;
+  return accountSecurityMessage({ title, preheader: instruction, text, content, notice });
+}
+
+async function sendAuthorizedPasswordMail(settings, { recipient, text, html, attachments }, authorize) {
+  const formatter = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+  const { message } = await formatter.sendMail({
+    from: { name: settings.fromName, address: settings.fromEmail }, to: { address: recipient },
+    subject: '[CRM] Confirme sua troca de senha · Follow Leadz CRM', text, html, attachments,
+    disableFileAccess: true, disableUrlAccess: true,
+  });
+  const unconfirmed = () => new MailerError(502, 'O servidor não confirmou o e-mail da troca de senha.', 'password_change_smtp');
+  return new Promise((resolve, reject) => {
+    const connection = new SMTPConnection({
+      host: settings.host, port: settings.port, secure: false, requireTLS: true,
+      tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' },
+      connectionTimeout: 5000, greetingTimeout: 5000, socketTimeout: 10000, logger: false, debug: false,
+    });
+    let settled = false;
+    function finish(error, result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      connection.close();
+      if (error) reject(unconfirmed());
+      else resolve(result);
+    }
+    const deadline = setTimeout(() => finish(unconfirmed()), 16000);
+    connection.on('error', finish);
+    connection.once('end', () => finish(unconfirmed()));
+    connection.connect(() => {
+      void (async () => {
+        if (!connection.secure) throw unconfirmed();
+        const approved = await authorize();
+        if (settled) return;
+        if (!approved) { finish(null, { accepted: false }); return; }
+        connection.send({ from: settings.fromEmail, to: [recipient], size: message.length }, message, (error, receipt) => {
+          if (error || !receipt?.accepted?.includes(recipient) || receipt.rejected?.length) { finish(unconfirmed()); return; }
+          finish(null, { accepted: true });
+        });
+      })().catch(finish);
+    });
+  });
 }
 
 export function createSyntheticAuthRelay({ port, origin }) {
@@ -219,6 +265,20 @@ export function createSyntheticAuthRelay({ port, origin }) {
         ...invite, to: address, url: link.href, inviterName: invite.invitedByName, permissionsSummary: invite.permissionLabels
       });
       return send(settings, recipient, subject, text, html);
+    },
+    async passwordChange({ email: address, code, expiresAt, authorize }) {
+      const recipient = syntheticAddress(address);
+      if (!/^[A-Za-z0-9_-]{24}$/.test(code) || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+        fail(400, 'O código de confirmação expirou.', 'password_change_code_invalid');
+      }
+      const title = 'Confirme a troca de senha';
+      const note = 'Copie o código para o CRM. Ele vale por 15 minutos e só pode ser usado na sessão que solicitou a troca.';
+      const fallback = 'Se você não solicitou a troca, ignore esta mensagem.';
+      const text = ['Follow Leadz CRM', title, note, code, fallback].join('\n\n');
+      const content = '<p>' + note + '</p><p><strong>Código de confirmação</strong><br><code>'
+        + escapeHtml(code) + '</code></p>';
+      const { html, attachments } = accountSecurityMessage({ title, preheader: note, text, content, notice: fallback });
+      return sendAuthorizedPasswordMail(settings, { recipient, text, html, attachments }, authorize);
     },
     async recovery({ email: address, token, expiresAt }) {
       const recipient = syntheticAddress(address);

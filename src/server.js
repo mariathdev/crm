@@ -49,7 +49,7 @@ const {authRelay,outboundRelay,conversionRelay,imapValidation,provisionedOutboun
 const demoWriter=await openDemoPostgresWriter({directory,setting:postgresSetting,bindAddress,whatsappEnabled,
   publicOrigin:originPolicy.origin,mfaOrigin:demoMfaOrigin,ownerEmail:process.env.CRM_OWNER_EMAIL,
   requireTls:postgresTlsRequired==='1',captureInvitations:syntheticInvites==='1',invitationRelay:authRelay?.invitation,
-  recoveryRelay:authRelay?.recovery,outboundRelay,provisionedOutbound,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
+  recoveryRelay:authRelay?.recovery,passwordChangeRelay:authRelay?.passwordChange,outboundRelay,provisionedOutbound,conversionCurrency,conversionRelay,imapValidation,oauthValidation,
   calendarValidationDestination:calendarValidation?.select,calendarValidationRelay:calendarValidation?.send,
   workflowValidationTarget:workflowValidation?.select,workflowValidationRelay:workflowValidation?.send,workflowInputScope:workflowInput?.scope,workflowInbox,vpsValidation:vpsValidation==='1'});
 const authOptions={directory,ownerEmail:process.env.CRM_OWNER_EMAIL,port,requirePrivilegedMfa:mfaSetting==='1',publicOrigin:originPolicy.origin};
@@ -100,12 +100,12 @@ const server=createServer(async(request,response)=>{
   }
   const params=new URLSearchParams(query);
   if(await publicRoutes({request,response,path,method,params,capture}))return;
-  const audienceChange=(method==='POST'&&['/api/auth/login','/api/auth/logout','/api/auth/logout-all','/api/auth/switch-user','/api/accounts/switch','/api/auth/mfa/finish'].includes(path))||
+  const audienceChange=(method==='POST'&&['/api/auth/login','/api/auth/logout','/api/auth/logout-all','/api/auth/switch-user','/api/accounts/switch','/api/auth/mfa/finish','/api/auth/password-change/confirm'].includes(path))||
     (method==='PATCH'&&/^\/api\/team\/[^/]+$/.test(path));
   const previousBinding=audienceChange?await auth.sessionBinding(request):null;
   if(await auth.handleRoute({path,method,request,response,readJson,json,onOwnerRecovered})){
    if(!demoWriter&&path==='/api/auth/setup'&&method==='POST'&&auth.status().initialized)clearPrivateBootstrap();
-   if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response,path==='/api/auth/mfa/finish'||path==='/api/auth/logout-all');
+   if(audienceChange&&response.statusCode<400)closeStaleAccess(previousBinding,response,path==='/api/auth/mfa/finish'||path==='/api/auth/logout-all'||path==='/api/auth/password-change/confirm');
    return;
   }
   const publicAsset=path==='/login'||path==='/login.js'||path==='/auth-webauthn.js'||path==='/login.css'||path==='/invite.js'||path==='/invite.css'||path==='/brand-system.css'||path==='/oauth-complete'||path==='/oauth-complete.js'||path==='/oauth-complete.css'||path.startsWith('/brand/');

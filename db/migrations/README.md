@@ -622,3 +622,7 @@ O vínculo de `crm.email_archived_lead_links` conserva o envelope original, veri
 ### 087 · Sessões nativas de atendimento
 
 Restaure `crm.inbox_native_handling_heads` e `crm.inbox_native_handling_sessions` com a apresentação dos contatos. A cadeia exige predecessor e marcador na última sessão. Início, fim, atendente e funil são cifrados. Os dias UTC autenticados limitam a consulta do período. A prévia abre e fecha sessões junto aos efeitos de atendimento já verificados, preservando o mesmo horário das operações relacionadas. Para retornar a uma versão anterior, concilie as sessões dessas tabelas antes de voltar a usar a medição antiga.
+
+### 138 · Confirmação de troca de senha
+
+A migração adiciona um desafio de uso único por identidade com prazo, hash do código e vínculo à sessão e à versão de acesso. O preparo do destino apaga os desafios restaurados. A manutenção remove desafios expirados. Em um retorno da aplicação ao código anterior, mantenha o esquema 138 e os envelopes de senha confirmados. O código anterior ignora a tabela nova. O descarte do estado transitório pertence à preparação do destino.

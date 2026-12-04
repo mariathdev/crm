@@ -3579,6 +3579,20 @@
       "priority": 277,
       "passes": false,
       "notes": "Plano 08-22. O ambiente atual só autoriza identidades sintéticas e a recuperação existente é exclusiva do titular com WebAuthn."
+    },
+    {
+      "id": "REL-24",
+      "title": "Trocar senha com confirmação por e-mail",
+      "description": "Manter convite por link e permitir a troca de senha de uma conta autenticada na Central de Contas.",
+      "acceptanceCriteria": [
+        "O convite leva à definição da senha pessoal e continua de uso único.",
+        "A confirmação exige sessão e código válido enviado ao e-mail da própria conta.",
+        "O código é consumido na troca e as sessões anteriores da identidade são invalidadas.",
+        "Verificar entrega incerta, logout durante STARTTLS, uso fora da sessão e preparo do restauro."
+      ],
+      "priority": 278,
+      "passes": true,
+      "notes": "Plano 08-23. Compose PostgreSQL 138, Chromium, SMTP controlado e revisão independente. Ativação externa depende do transporte de conta no 08-22."
     }
   ]
 }

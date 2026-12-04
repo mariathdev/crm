@@ -97,12 +97,105 @@ function renderUsers() {
   if (!list.children.length) list.append(make('p', 'Nenhuma outra identidade conectada.', 'ac-muted'));
   body.append(list);
   if (canConnect) renderConnectForm();
+  if (connected.passwordChangeAvailable) renderPasswordChange();
   if (state.mfa) renderMfaCredentials();
   const footer = make('div', undefined, 'ac-signout');
   footer.append(button('Sair deste usuário', () => signOut(false), 'ac-danger'));
   if (canConnect) footer.append(button('Sair de todos os usuários', () => signOut(true), 'ac-text'));
   body.append(footer);
 }
+function renderPasswordChange() {
+  const form = make('form', undefined, 'ac-create-form');
+  const title = make('h3', 'Alterar senha');
+  const current = input('password');
+  current.required = true;
+  current.maxLength = 256;
+  current.autocomplete = 'current-password';
+  const submit = make('button', 'Enviar código por e-mail', 'primary');
+  submit.type = 'submit';
+  form.append(title, field('Senha atual', current, 'Enviaremos um código ao e-mail desta conta.'), submit);
+  const { id, workspaceId, role } = state.me;
+  const headers = { 'X-User-Id': id, 'X-Workspace-Id': workspaceId };
+  const openedAt = epoch;
+  const active = () => openedAt === epoch && dialog.open && form.isConnected
+    && state.me?.id === id && state.me?.workspaceId === workspaceId;
+  form.addEventListener('submit', requestCode);
+  body.append(form);
+
+  async function requestCode(event) {
+    event.preventDefault();
+    const currentPassword = current.value;
+    current.value = '';
+    submit.disabled = true;
+    report();
+    try {
+      await api('/auth/password-change/request', 'POST', { currentPassword }, headers);
+      if (!active()) return;
+      form.removeEventListener('submit', requestCode);
+      showConfirmation();
+    } catch (error) {
+      if (active()) { report(error.message, true); current.focus(); }
+    } finally {
+      if (active()) submit.disabled = false;
+    }
+  }
+
+  function showConfirmation() {
+    const code = input('text');
+    code.required = true;
+    code.pattern = '[A-Za-z0-9_\\-]{24}';
+    code.maxLength = 24;
+    code.autocomplete = 'one-time-code';
+    code.spellcheck = false;
+    const password = input('password');
+    const confirmation = input('password');
+    for (const control of [password, confirmation]) {
+      control.required = true;
+      control.autocomplete = 'new-password';
+      control.minLength = 12;
+      control.maxLength = 256;
+    }
+    submit.textContent = 'Confirmar troca de senha';
+    const change = async event => {
+      event.preventDefault();
+      if (password.value !== confirmation.value) {
+        report('As senhas não coincidem. Confira os dois campos.', true);
+        confirmation.focus();
+        return;
+      }
+      const payload = { code: code.value, password: password.value };
+      password.value = '';
+      confirmation.value = '';
+      submit.disabled = true;
+      resend.disabled = true;
+      report();
+      try {
+        await api('/auth/password-change/confirm', 'POST', payload, headers);
+        if (active()) reauthenticate(workspaceId);
+      } catch (error) {
+        if (active()) { report(error.message, true); code.focus(); }
+      } finally {
+        if (active()) { submit.disabled = false; resend.disabled = false; }
+      }
+    };
+    form.addEventListener('submit', change);
+    const resend = button('Solicitar outro código', () => {
+      form.removeEventListener('submit', change);
+      form.replaceChildren(title, field('Senha atual', current), submit);
+      submit.textContent = 'Enviar código por e-mail';
+      form.addEventListener('submit', requestCode);
+      report('Informe sua senha atual para enviar outro código. O anterior será substituído.');
+      current.focus();
+    }, 'ac-secondary');
+    form.replaceChildren(title, field('Código enviado ao seu e-mail', code), field('Nova senha', password),
+      field('Confirme a nova senha', confirmation, role === 'owner'
+        ? 'A troca da senha do titular encerra as sessões da instalação.'
+        : 'Após confirmar, entre de novo com sua nova senha.'), submit, resend);
+    report('Código de confirmação enviado. Use-o nesta mesma sessão.');
+    code.focus();
+  }
+}
+
 function renderConnectForm() {
   const form = make('form', undefined, 'ac-create-form');
   const email = input('email', 'nome@empresa.com');
@@ -317,6 +410,9 @@ export async function openAccountCenter(nextTab='workspaces'){
  },5000);
 }
 window.openAccountCenter=openAccountCenter;
+document.addEventListener('crm:audience-changing', () => {
+  if (dialog?.open && tab === 'users') epoch++;
+});
 document.addEventListener('crm:permissions-changed',()=>{
  renameDialog?.close();
  if(tab!=='channels')return;

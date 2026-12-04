@@ -99,6 +99,7 @@ import { createAuthSessionRepository } from '../auth/sessions.js';
 import { createDemoPostgresAuth } from './postgres-auth.js';
 import { createDemoAuthIdentity } from './auth-identity.js';
 import { createPostgresInvitations } from '../auth/invitations.js';
+import { createPasswordChanges } from '../auth/password-changes.js';
 import { createEmailRecoveryRequests } from '../auth/recovery-requests.js';
 import { createPrivateBootstrapDelivery } from '../../auth/bootstrap.js';
 import { applyDemoLegacyIdentityReturn, readDemoLegacyIdentity } from './legacy-identity.js';
@@ -112,7 +113,7 @@ const unavailable = () => new RequestError(409, 'Operação fora do ensaio de es
 const leadEmail = contact => canonicalEmail(contact?.email || (contact?.channel==='email' ? contact.address : ''));
 
 export async function openDemoPostgresWriter({ directory, setting, bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
+  requireTls = false, captureInvitations = false, invitationRelay, recoveryRelay, passwordChangeRelay, outboundRelay, provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, calendarValidationRelay, workflowValidationTarget, workflowValidationRelay, workflowInputScope, workflowInbox,
   vpsValidation = false }) {
   if (![undefined, '0', '1'].includes(setting)) throw new Error('CRM_DEMO_POSTGRES deve ser 0 ou 1.');
   const filename = join(directory, 'postgres-demo-writer.json');
@@ -123,7 +124,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
   }
   if (process.platform !== 'linux') throw new Error('O escritor PostgreSQL exige Linux.');
   assertSyntheticWriterProfile({ bindAddress, whatsappEnabled, publicOrigin, mfaOrigin, ownerEmail,
-    requireTls, captureInvitations, invitationRelay, recoveryRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled:Boolean(workflowInputScope), workflowInbox, vpsValidation });
+    requireTls, captureInvitations, invitationRelay, recoveryRelay, passwordChangeRelay, outboundRelay:outboundRelay||provisionedOutbound, conversionCurrency, conversionRelay, imapValidation, oauthValidation, whatsappValidationAdapter, calendarValidationDestination, workflowValidationTarget, workflowInputEnabled:Boolean(workflowInputScope), workflowInbox, vpsValidation });
   if (whatsappValidationAdapter !== undefined && typeof whatsappValidationAdapter !== 'function') {
     throw new TypeError('Informe o registro de sockets de validação.');
   }
@@ -223,6 +224,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     await holder.query('SELECT 1 FROM crm.auth_workspace_catalog LIMIT 0');
     await holder.query('SELECT delivery_attempt_id FROM crm.auth_invitations LIMIT 0');
     await holder.query('SELECT 1 FROM crm.auth_recovery_requests LIMIT 0');
+    await holder.query('SELECT 1 FROM crm.auth_password_changes LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_drafts LIMIT 0');
     await holder.query('SELECT 1 FROM crm.operation_campaign_dispatches LIMIT 0');
     await holder.query('SELECT 1 FROM crm.campaign_archives LIMIT 0');
@@ -398,6 +400,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
       const sessions = createAuthSessionRepository({ pool: authPool, keyProvider });
       const emailRecovery = recoveryRelay && createEmailRecoveryRequests({ writePool: writerPool, identity, keyProvider,
         relay: recoveryRelay, canRecover: tx => mfa.canRecoverOwner(tx) });
+      const passwordChanges = passwordChangeRelay && createPasswordChanges({ writePool: writerPool, identity, relay: passwordChangeRelay });
       const mfa = mfaOrigin && createDemoWebAuthn({ originUrl: mfaOrigin, keyProvider, pool: authPool, writePool: writerPool,
         identity, sessions, emailRecovery, syntheticEnrollment: webAuthnEnrollment === 'synthetic' });
       if (emailRecovery) await emailRecovery.reclaimOnStartup();
@@ -413,7 +416,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
           catch { console.error('Não foi possível limpar a captura privada de um convite sintético.'); }
         }
       };
-      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay, emailRecovery,
+      return createDemoPostgresAuth({ identity, sessions, mfa, writePool: writerPool, invitations, captureInvitation, invitationRelay, emailRecovery, passwordChanges,
         seedWorkspace: catalogs.seedWorkspaceInTransaction,
         publishWorkspace(workspaceId, catalog) { operationalCatalogs.set(workspaceId, catalog); } });
     },
@@ -538,7 +541,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
     },
     applyReturnIdentity: plan => applyDemoLegacyIdentityReturn(directory, ownerEmail, plan),
     async purgeExpiredAuthState(workspaces = []) {
-      const result = await authPool.query('SELECT crm.purge_expired_auth_state(), crm.purge_expired_webauthn_challenges()');
+      const result = await authPool.query('SELECT crm.purge_expired_auth_state(), crm.purge_expired_webauthn_challenges(), crm.purge_password_changes(false)');
       let failure;
       for (const { id } of workspaces) {
         const outcomes = await Promise.allSettled([
@@ -614,6 +617,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
               WHERE resumed.workspace_id=held.workspace_id AND resumed.command_id=held.command_id AND resumed.generation=held.generation)`, [id]);
         }
         const { rows: [{ cancelled }] } = await tx.query('SELECT crm.reset_restored_auth_state() AS cancelled');
+        await tx.query('SELECT crm.purge_password_changes(true)');
         return { suppressionApplied, cancelled, revoked, outboundHeld, imap, whatsappCatalogs, whatsappSessions, whatsappReceipts, oauthCancelled, exchangesPaused, grantsPaused, calendarPublicationsPaused, calendarAttemptsPaused, workflowEffectsPaused, workflowAttemptsUncertain };
       });
       for (const id of revoked) createPrivateBootstrapDelivery(directory, { folder: 'synthetic-invitations', name: id + '.txt' }).clear();
@@ -730,6 +734,7 @@ export async function openDemoPostgresWriter({ directory, setting, bindAddress, 
         || method === 'POST' && (path === '/api/campaigns' || /^\/api\/campaigns\/[a-f0-9-]{36}\/activate$/.test(path))
         || method === 'DELETE' && /^\/api\/campaigns\/[a-f0-9-]{36}$/.test(path)) return;
       if (recoveryRelay && method === 'POST' && path === '/api/auth/recovery/request') return;
+      if (passwordChangeRelay && method === 'POST' && ['/api/auth/password-change/request', '/api/auth/password-change/confirm'].includes(path)) return;
       if (captureInvitations) {
         if (method === 'GET' && (/^\/invite\/(default|[a-f0-9-]{36})$/.test(path) || path === '/api/team/invitations')) return;
         if (method === 'POST' && (['/api/invitations/inspect', '/api/invitations/accept', '/api/team/invitations'].includes(path)
