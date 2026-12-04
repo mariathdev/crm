@@ -19,9 +19,9 @@ progress:
 
 Phase: 8 of 8 (Avaliação independente e lançamento)
 Plan: 08-20 · seleção e verificação do candidato
-Last activity: 2026-12-04 · interface interna implementada e verificada em prévia local sobre `88b6b57`.
+Last activity: 2026-12-04 · c48680d publicado em homologação na VPS. A Cloudflare confirmou a limpeza de cache exclusiva do subdomínio do CRM.
 
-O pacote continua em **1.8.1**. A homologação sintética documentada usa a imagem `273418c`, o gateway `f2ce038` e PostgreSQL 18.7 no esquema 137. O checkout contém refactors posteriores e um teste de telas com API simulada. O último verificador PostgreSQL registrado corresponde à rodada de `d71252c`. Há 262 de 267 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
+O pacote continua em **1.8.1**. A homologação sintética documentada usa a revisão `c48680d` e PostgreSQL 18.7 no esquema 137. O CI exato 47343117994, as revisões independentes, o restauro privado e o Chromium sustentam a publicação sintética. [Evidências da VPS](phases/08-lancamento/08-20-HOMOLOGACAO.md) Há 262 de 267 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
 
 | Plano | Resultado pendente |
 |---|---|

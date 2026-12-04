@@ -1985,3 +1985,9 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Verificações: mecânica de fase/teto/etapa conferida isoladamente no Node 26 e no 24.16 (sucesso não registra; estouro registra a etapa e pula a seguinte). postgres-context.py em worktree no HEAD 8076f45 + este arquivo: EXIT=0, 315/315, fases em 1,1 s, 2,2 s, 2,7 s e 200 s.
 - Limitações: o tempo total não diminuiu; reduzir exige agrupar etapas no mesmo servidor, o que muda a prova. O caminho de estouro do teste real não foi forçado no Compose (só no teste isolado).
 - Próxima ação: se o escritor voltar a passar de 300 s com a máquina livre, usar o marco registrado para atacar a etapa; considerar reaproveitar servidores entre etapas que não exigem partida nova.
+
+## 2026-12-04 — REL-21 — publicação da revisão remota e limpeza de cache
+- Atualizei main por fast-forward para c48680d. O CI 47343117994 passou. Duas revisões independentes conferiram autorização, cache, persistência e filas. Os 141 SQLs mantiveram o esquema 137.
+- Publiquei a imagem amd64 na VPS e preservei o banco e o volume do aplicativo. A primeira verificação do restauro encontrou a inicialização temporária do PostgreSQL e acionou o retorno, verificado com login direto. O reteste corrigiu a espera, restaurou o backup isolado em 1,226 s e passou. O Chromium verificou a interface nova em 390 e 1440 px e cinco arquivos coincidiram com o Git.
+- A Cloudflare aceitou o purge apenas do hostname crm.followleadz.com.br. O HTML retornou DYNAMIC e os ativos inspecionados BYPASS. O reteste público abriu o login atualizado e o site principal continuou com HTTP 200.
+- Arquivos: 08-20-HOMOLOGACAO.md, 08-VERIFICATION.md, STATE.md, prd.json, progress.txt e ops/vps.md. Próxima ação: registrar seleção formal e aceites do piloto no 08-20 e 08-17.
