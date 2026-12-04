@@ -1793,3 +1793,9 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - Arquivos: tests/db/legacy-email.test.js.
 - Verificações: legacy-email 11/11 no Node 26 (SQLite 3.54.1). NÃO concluí a conferência de tests/db inteiro em 24.16 (SQLite 3.53) e 24.23 (SQLite 3.54): a execução foi interrompida pelo usuário.
 - Próxima ação: rodar tests/db nos contêineres 24.16 e 24.23 para confirmar; revisão independente de audio_id e /api/auth/connected.
+
+## 2026-12-04 — Conferência do fixture do legacy-email em Node 24.16 e 24.23
+- Contexto: Docker Desktop estava parado após reinício; foi reiniciado. Cópia gravável do repositório em cada contêiner; `node --test "tests/db/**/*.test.js"`.
+- Resultados: Node 24.16 / SQLite 3.53: 255 testes, 190 passam, 0 falham, 65 pulados (PostgreSQL, cobertos pelo Compose em 2026-12-03). Node 24.23 / SQLite 3.54: 255 testes, 190 passam, 0 falham, 65 pulados. A falha de legacy-email em SQLite 3.54 está resolvida; postgres-runtime-selection só falhava com repositório montado somente leitura.
+- Limitações: nenhuma nova. Sem mudança de código nesta entrada.
+- Próxima ação: revisão independente da correção de audio_id (src/crm/automation.js) e do contrato /api/auth/connected.
