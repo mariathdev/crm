@@ -312,9 +312,12 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
 } else {
   test('o CRM autentica o acesso e serve histórico e anexos cifrados pelo PostgreSQL', {
     // A prova encadeia importação, corte, dump, restauro e novas consultas no mesmo banco descartável.
-    // Medições de 2026-12-03: 186 a 198 s em condições normais e até 215 s com o Docker sob carga; o limite precisa de folga.
+    // Medições de 2026-12-04: as três primeiras fases somam ~6 s; o escritor configurado leva 187-245 s, dos quais
+    // ~125 s em 51 partidas de servidor e ~31 s em 44 comandos de importação. Com a CPU ocupada por outro trabalho o
+    // total passou de 340 s sem travar. Cada fase tem limite próprio (60 s e 420 s) e informa a etapa ao estourar;
+    // o limite do teste é a soma deles.
     skip: !pgPassword && 'Requer o PostgreSQL interno do verificador Compose.',
-    timeout: process.env.CRM_TEST_RUNTIME_RESTORE === '1' ? 340_000 : 330_000
+    timeout: 600_000
   }, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'crm-pg-http-'));
     const pool = fixturePool();
@@ -324,15 +327,20 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
     const configuration = { secret: randomBytes(32).toString('base64url'), directory, workspaces: {} };
     const dataDirectory = join(directory, 'data');
     const { repository, attachments } = await stores(pool, configuration);
-    // As fases compartilham o mesmo banco e dependem do estado da anterior. Como subtestes, cada uma informa a própria
-    // duração e, se falhar, as seguintes são puladas em vez de rodar sobre um estado quebrado até o limite do teste.
+    // As fases compartilham o mesmo banco e dependem do estado da anterior. Como subtestes, cada uma tem limite e
+    // duração próprios; se falhar ou estourar, informa a última etapa registrada e as seguintes são puladas em vez de
+    // rodar sobre um estado quebrado.
     let broken = false;
-    const phase = (name, run) => t.test(name, { skip: broken && 'Uma fase anterior falhou.' }, async () => {
-      try { await run(); } catch (error) { broken = true; throw error; }
+    const phase = (name, budget, run) => t.test(name, { timeout: budget, skip: broken && 'Uma fase anterior falhou.' }, async context => {
+      let current = 'início', since = Date.now(), done = false;
+      const step = label => { current = label; since = Date.now(); };
+      const report = reason => console.log(`Fase interrompida (${reason}): ${name} › ${current}, há ${Math.round((Date.now() - since) / 1000)} s.`);
+      context.signal.addEventListener('abort', () => { if (done) return; broken = true; report(`limite de ${budget / 1000} s`); }, { once: true });
+      try { await run(step); } catch (error) { broken = true; report('falha'); throw error; } finally { done = true; }
     });
     let workspaces;
     try {
-      await phase('importa o histórico legado das duas empresas', async () => {
+      await phase('importa o histórico legado das duas empresas', 60_000, async () => {
         const auth = createAuth({ directory: dataDirectory, ownerEmail });
         const request = { headers: {}, socket: { remoteAddress: '127.0.0.1' } };
         try {
@@ -425,7 +433,7 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
         }
       });
 
-      await phase('serve o mesmo histórico pelo legado e pelo PostgreSQL, com escopo e identidade', async () => {
+      await phase('serve o mesmo histórico pelo legado e pelo PostgreSQL, com escopo e identidade', 60_000, async () => {
         const legacy = await withServer(dataDirectory, null, async api => collect(api, password, workspaces));
         await withServer(dataDirectory, configuration, async api => {
           assert.equal((await api('/health/postgres')).status,503);
@@ -489,10 +497,10 @@ if (process.env.CRM_TEST_REJECT_SQLITE === '1') {
           });
         }
       });
-      await phase('faz o corte durável para o PostgreSQL',
+      await phase('faz o corte durável para o PostgreSQL', 60_000,
         () => exerciseDurableCutover({ dataDirectory, configuration, pool, repository, password, workspaces }));
-      await phase('opera o escritor configurado, restaura a cópia e volta a consultar',
-        () => exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces }));
+      await phase('opera o escritor configurado, restaura a cópia e volta a consultar', 420_000,
+        step => exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces, step }));
     } finally {
       await closePool();
       rmSync(directory, { recursive: true, force: true });
@@ -856,7 +864,7 @@ async function exerciseWebAuthnRecovery({ dataDirectory, pool, origin, password,
   }, options);
 }
 
-async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces }) {
+async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, closePool, repository, password, workspaces, step = () => {} }) {
   const marker = join(dataDirectory, 'postgres-demo-writer.json');
   const disabled = () => assert.fail('Um segundo escritor não pode aceitar requisições.');
   const bootFailure = /CRM encerrou durante a inicialização/;
@@ -919,6 +927,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   let scheduled, blocked, ownerCookie, schedulerCookie, scheduleInput, cancelledScheduleId, peerNativeId;
   const sourceDigests = () => workspaces.map(({ directory }) =>
     createHash('sha256').update(readFileSync(join(directory, 'inbox.sqlite'))).digest('hex'));
+  step('escritor sem configuração não aceita partida');
   await withServer(dataDirectory, null, async api => {
     writeFileSync(marker, JSON.stringify({ host: 'postgres-fixture', port: 5432, database: 'crm_http_fixture', password: pgPassword,
       secret: configuration.secret, keyId: 'http-fixture-v1', objectDirectory: join(configuration.directory, 'objects'),
@@ -928,6 +937,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   });
   const legacyAuthFile = join(dataDirectory, 'auth.sqlite');
   const originalAuth = createHash('sha256').update(readFileSync(legacyAuthFile)).digest('hex');
+  step('importa identidades de acesso');
   for (const replayed of [false, true]) {
     const report = await runConfiguredRollback(dataDirectory, '--import-demo-auth-identity');
     assert.equal(report.code, 0, report.stderr);
@@ -971,6 +981,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     pastScheduleId = Number(past.lastInsertRowid);
   });
   const authoritySource = sourceDigests();
+  step('importa a autoridade do inbox e indexa mídias');
   for (const [imported, replayed] of [[8, 0], [0, 8]]) {
     const report = await runConfiguredRollback(dataDirectory, '--import-demo-inbox-authority');
     assert.equal(report.code, 0, report.stderr);
@@ -1020,6 +1031,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     });
   } finally { accounts.close(); }
   const sourceAddress = editDefault(db => db.prepare('SELECT address FROM leads WHERE id=2').get().address);
+  step('importa campanhas e agendamentos');
   await captureCampaignManifest();
   editDefault(db => db.prepare('UPDATE leads SET address=? WHERE id=2').run('contato-de-uma-copia-divergente'));
   try {
@@ -1096,6 +1108,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   };
   const catalogPlanSha256 = legacyPipelinePlanSha256(frozen[0]);
   const planSha256 = legacyInboxPlanSha256(frozen[0], 100);
+  step('importa catálogo de funis, regras e vínculos');
   await catalog.applyCatalogImport('default', catalogPlanSha256, syntheticCatalog);
   const routing = [
     { id: 'campanha-prioritaria', name: 'Campanha sintética prioritária', enabled: true, priority: 1,
@@ -1197,6 +1210,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     finally { database.close(); }
   };
   const legacySessionCount = sqliteSessionCount();
+  step('agenda, revoga e envia pelo escritor');
   await withServer(dataDirectory, null, async api => {
     await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
     assert.equal((await api('/api/auth/me', undefined, legacyOwnerCookie)).status, 401);
@@ -1358,6 +1372,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     await until(() => api('/api/auth/status').then(() => false, () => true));
   }, { demoWriter: true });
   assert.deepEqual(sourceDigests(), frozen);
+  step('reversão com pendências e sessões revogadas');
   const failedWithPending = await runConfiguredRollback(dataDirectory);
   assert.equal(failedWithPending.code, 1);
   assert.ok(failedWithPending.stderr.includes('DEMO_ROLLBACK_PENDING'));
@@ -1526,6 +1541,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
       assert.equal(existsSync(legacyAuthFile), false);
     }, { demoWriter: true }));
   } finally { renameSync(defaultInbox + '.hold', defaultInbox); }
+  step('reversão por empresa e arquivos ausentes');
   for (const [index, workspace] of workspaces.entries()) {
     const page = await repository.page(workspace.id, 2);
     const rows = page.messages.filter(message => message.externalId === receipts[index] && message.direction === 'out');
@@ -1623,6 +1639,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     assert.ok(existsSync(marker));
   }
   let passwordOnlyCookie;
+  step('servidores restaurados e confirmação de rascunho');
   await withServer(dataDirectory, null, async api => {
     assert.equal((await api('/api/auth/me', undefined, schedulerCookie)).status, 401);
     assert.equal(await sessionRow(schedulerCookie), undefined);
@@ -1812,6 +1829,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     const [owner, reader, leadsOnly] = await Promise.all([ownerEmail, readerEmail, leadsOnlyEmail].map(login));
     await exercisePostgresContactExport(api, { owner, reader, leadsOnly, password });
   }, { demoWriter: true }));
+  step('inbox nativo, captura, exportação e e-mail');
   const inboundProof = await withoutLegacyAuth(() => exerciseNativeDemoInbox({ dataDirectory, pool, password, peer: provisioned.id }));
   const captureProof = await withoutLegacyAuth(() => exercisePostgresContactCapture({ dataDirectory, pool, password, peer: provisioned.id }));
   await withoutLegacyAuth(() => exerciseLargeContactExport({ dataDirectory, pool, password, repository, keyProvider, workspaceId: provisioned.id }));
@@ -1899,6 +1917,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   assert.match(blockedCompanyReturn.stderr,/DEMO_COMPANY_RETURN_UNAVAILABLE/);
   const materialWrites=await withoutLegacyAuth(()=>withServer(dataDirectory,null,api=>
     exerciseNativeCompanyMaterials(api,password,emailArchive.company,companyWrite,provisioned.id),{demoWriter:true}));
+  step('agenda, tarefas, respostas salvas e fluxos');
   const calendarWrites = await withoutLegacyAuth(() => withServer(dataDirectory, null, async api =>
     exerciseNativeCalendarWrites(api, pool, password, emailArchive.calendar, provisioned.id), { demoWriter: true }));
   const blockedCalendarReturn = await runConfiguredRollback(dataDirectory);
@@ -1961,6 +1980,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   assert.deepEqual(readFileSync(workflowSource), archiveBeforeReturn);
   const routingPeer = workspaces[1].id;
   const peerPipelineIds = new Set(['default', 'postgres-followup']);
+  step('roteamento, primeiras vendas e campanhas');
   await catalog.applyCatalogImport(routingPeer, legacyPipelinePlanSha256(frozen[1]), {
     pipelines: syntheticCatalog.pipelines.filter(pipeline => peerPipelineIds.has(pipeline.id))
       .map(pipeline => ({ ...pipeline, isDefault: pipeline.active })),
@@ -2008,6 +2028,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   assert.equal(blockedCampaignReturn.code, 1);
   assert.match(blockedCampaignReturn.stderr, /DEMO_CAMPAIGN_RETURN_UNAVAILABLE/);
   const origin = 'https://crm.example.test';
+  step('WebAuthn e reversão final');
   const activeFactor = await withoutLegacyAuth(() =>
     exercisePostgresWebAuthn({ dataDirectory, pool, password, origin, passwordOnlyCookie, peer: workspaces[1].id }));
   await assert.rejects(withServer(dataDirectory, null, disabled, { demoWriter: true }), bootFailure);
@@ -2015,6 +2036,7 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
   const blockedReturn = await runConfiguredRollback(dataDirectory, '--revert-demo-postgres', origin);
   assert.equal(blockedReturn.code, 1);
   assert.ok(blockedReturn.stderr.includes('DEMO_WEBAUTHN_RETURN_UNAVAILABLE'));
+  step('restauro integral do escritor');
   if (process.env.CRM_TEST_RUNTIME_RESTORE === '1') {
     const intents = createSendIntentRepository({ pool, keyProvider, recordConfirmation() {
       throw new Error('A origem do ensaio está parada.');
