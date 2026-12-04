@@ -71,7 +71,7 @@ export function createAutomation({ readConfig, readSession, updateSchedule, stop
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     steps.forEach((step, index) => add.run(leadId, now, step.body, step.audio_id ?? null, account,
-      index ? 'waiting' : 'pending', runId, index + 1, step.delay, campaignId, channelId, userId));
+      index ? 'waiting' : 'pending', runId, index + 1, step.delay ?? 0, campaignId, channelId, userId));
     return runId;
   }
 

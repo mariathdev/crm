@@ -1331,6 +1331,16 @@ async function exerciseConfiguredWriter({ dataDirectory, configuration, pool, cl
     assert.equal(logout.status, 200, logout.body);
     assert.equal(await sessionRow(cookie), undefined);
     assert.equal((await api('/api/auth/me', undefined, cookie)).status, 401);
+    // Contrato de /api/auth/connected: sessão encerrada continua 401; sem cookie válido em formato (ausente ou
+    // malformado) a resposta é 200 vazia, sem cache e sem cookie, igual ao modo legado.
+    assert.equal((await api('/api/auth/connected', undefined, cookie)).status, 401);
+    for (const anonymous of [undefined, 'follow_leadz_session=abc', 'follow_leadz_session=' + 'a'.repeat(44), 'outro=valor']) {
+      const response = await api('/api/auth/connected', undefined, anonymous);
+      assert.equal(response.status, 200, response.body);
+      assert.deepEqual(JSON.parse(response.body), { currentUserId: null, accounts: [] });
+      assert.match(response.headers.get('cache-control'), /no-store/);
+      assert.deepEqual(response.headers.getSetCookie(), []);
+    }
     const terminated = await pool.query("SELECT pg_catalog.pg_terminate_backend(pid) AS stopped FROM pg_catalog.pg_stat_activity WHERE application_name='follow-leadz-demo-writer' AND datname=pg_catalog.current_database()");
     assert.deepEqual(terminated.rows, [{ stopped: true }]);
     await until(() => api('/api/auth/status').then(() => false, () => true));

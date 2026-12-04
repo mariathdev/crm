@@ -186,6 +186,8 @@ export function createDemoPostgresAuth({ identity, sessions, mfa, writePool, inv
         else if (method === 'GET' && path === '/api/auth/me') json(response, 200, { user: (await requireContext(request)).user });
         else if (method === 'GET' && path === '/api/auth/connected' && !tokenHashFor(request)) {
           // Sem cookie de sessão a tela de entrada recebe a lista vazia, igual ao modo legado. Sessão revogada continua 401.
+          // Desvio deliberado: o modo legado responde 403 a quem acessa fora do HTTPS confiável com MFA; aqui a resposta
+          // anônima não depende da origem, porque não lê banco, não define cookie e não revela nada (revisão de 2026-12-04).
           json(response, 200, { currentUserId: null, accounts: [] });
         } else if (method === 'GET' && path === '/api/auth/connected') {
           const { user, expiresAt, proof } = await requireContext(request);
