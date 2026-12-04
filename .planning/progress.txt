@@ -2011,3 +2011,32 @@ Próxima ação. Decidir (1) e (2); capturas por tela em celular e desktop com n
 - A revisão 710fa1c está no CI 47385634682. Conferi o TAR e construí a imagem amd64 na VPS. O mesmo contêiner autenticou no noreply por STARTTLS com certificado verificado. A cópia isolada do banco restaurou o esquema 137 em 1,801 s e aplicou as migrações até o 139.
 - Arquivos principais: db/migrations/139-auth-member-recovery.sql, src/db/auth/recovery-requests.js, src/db/demo/webauthn.js, src/email/mailer.js, ops/vps.account-mail.compose.yaml, web/login.js, testes SMTP e MFA. Próxima ação. Após CI verde, verificar o manifesto e publicar 710fa1c com backup privado; depois conferir 390 e 1440 px no domínio. A ativação individual por convite e a entrega na caixa real continuam no 08-22.
 - Concluí o 08-24 com o CI 47385634682 verde, incluindo interface, e os ensaios locais da revisão exata. Publiquei 710fa1c na VPS após restaurar o backup anterior em 1,330 s. As migrações 138 e 139 foram aplicadas na mesma transação. A imagem ficou saudável e o SMTP ficou montado somente para leitura. O Chromium público passou em 390 e 1440 px, a resposta anônima foi 202 e o JavaScript coincidiu com a revisão. Confirmei zero identidades de membro e registrei o limite de entrega no estado, na fila, em 08-24-SUMMARY e nos guias operacionais. Próxima ação. O administrador autorizado emite os convites e cada titular define a senha. A seguir, testar a recuperação com a caixa de uma conta ativada e atualizar o 08-22.
+
+## 2026-12-04 · REL-23 · Conferência de pendências
+
+- Conferi STATE.md, prd.json, o plano 08-22 e os testes de autenticação. A fila registra seis histórias abertas. No ciclo de acesso, falta definir empresa e papéis, ativar as duas contas e conferir a entrega de convite, recuperação e confirmação de troca nas caixas reais. Falta evidência específica de alteração de papel durante uma recuperação em andamento.
+- Atualizei apenas este diário. A próxima ação é o administrador autorizado emitir os convites para a empresa e os papéis definidos.
+
+## 2026-12-04 · REL-23 · Tentativa de emitir os convites
+
+- Confirmei a recuperação por e-mail anunciada pela VPS e abri o login administrativo em uma janela isolada do Edge. Aguardei a confirmação da chave de acesso do titular. A sessão administrativa não foi estabelecida no prazo da tentativa e nenhum convite foi emitido.
+- A próxima ação é o titular autenticar com sua chave no domínio do CRM. Na empresa principal, conferir convites já existentes e emitir os dois convites com o perfil Atendente e permissões operacionais vazias para a validação de acesso. Conferir o aceite SMTP de cada envio e aguardar os titulares definirem suas senhas.
+
+## 2026-12-04 · REL-23 · Cadastro da chave do titular
+
+- Reabri o login administrativo e iniciei o cadastro de WebAuthn no Edge para o titular aprovar. A janela nativa ofereceu uma chave USB. O titular informou que não possui esse dispositivo e que a janela não apresentou outra opção.
+- Abri as opções de entrada do Windows. O perfil não tinha Windows Hello configurado e a checagem de capacidades nessa instância do Edge retornou ausência de autenticador de plataforma e transporte híbrido. O contrato do CRM permite autenticadores de plataforma e externos com verificação do usuário.
+- A próxima ação é cadastrar a chave diretamente no navegador de um celular ou em um computador com autenticador disponível. A sessão autenticada do titular poderá então emitir os convites. Nenhum link, código ou credencial foi registrado neste diário.
+
+## 2026-12-04 · REL-23 · Autenticação sem dispositivo USB
+
+- Confirmei que o cadastro WebAuthn do CRM aceita autenticadores de software. Há um perfil Chrome conectado nesta máquina. O Gerenciador de Senhas do Google pode usar uma chave de acesso protegida com PIN. A abertura do Chrome normal pelo terminal foi rejeitada pela política de execução.
+- A próxima ação é abrir o login no Chrome conectado e confirmar se a opção do Gerenciador de Senhas aparece. A autenticação administrativa e o envio dos convites permanecem pendentes.
+
+## 2026-12-04 · REL-26 · Aplicativo autenticador para o titular
+
+- O Chrome voltou a oferecer somente USB. Implementei TOTP para o titular técnico sem chave WebAuthn ativa, com segredo em arquivo privado, desafio vinculado, contador monotônico PostgreSQL 140 e recuperação administrativa. A sessão aceita a prova por código. Gestão de dispositivos e criação de empresa continuam exigindo prova WebAuthn.
+- Os 13 testes focados passaram. Corrigi os achados da revisão independente no foco, guarda de migração, monotonicidade SQL e cobertura do restauro. O Chromium confirmou login, recusa de outra origem, repetição após reinício, recuperação administrativa, invalidação da senha e sessão antigas e retirada da configuração. O ensaio vizinho confirmou o cadastro WebAuthn. O reteste integrado amplo em Windows está sendo recolhido com UTF-8 porque a saída do primeiro ensaio foi interrompida pela codificação do terminal após o teste TOTP.
+- A revisão a772448 está no CI 47425470768. Construí a imagem amd64 na VPS, restaurei uma cópia do esquema 139 em 1,752 s e ensaiei a migração 140 em destino isolado. Protegi o segredo local com DPAPI e o arquivo privado da VPS será montado somente para leitura. A janela de configuração mostra o QR apenas no computador do operador.
+- Arquivos principais: src/db/auth/owner-totp.js, src/db/demo/webauthn.js, db/migrations/140-auth-owner-totp.sql, web/auth-webauthn.js, Compose privado, testes Node e Chromium. Próxima ação. Após o CI, promover a revisão, validar autenticação na VPS e emitir os convites autorizados. A ativação dos destinatários depende do aceite individual.
+- O reteste completo em UTF-8 e o CI 47425470768 passaram. Publiquei a772448 após restaurar o backup 139 em 1,373 s. A VPS migrou para 140 e o Chromium autenticou o titular por senha e código no domínio. Emissão autorizada de dois convites Atendente sem permissões operacionais, ambas com HTTP 201 e aceite SMTP. A janela do código local foi aberta no Windows. Próxima ação. Depois do aceite individual, validar a entrega de recuperação e de troca de senha nas caixas reais.

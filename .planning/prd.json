@@ -3578,7 +3578,7 @@
       ],
       "priority": 277,
       "passes": false,
-      "notes": "Plano 08-22. A VPS tem transporte restrito nas caixas autorizadas e recuperação habilitada em 710fa1c. A empresa e os papéis dos convites, a ativação e a entrega nas caixas reais permanecem pendentes."
+      "notes": "Plano 08-22. Dois convites Atendente sem permissões operacionais foram emitidos na empresa principal da VPS em a772448 e aceitos pelo SMTP. Confirmação de chegada, aceite individual, recuperação e troca nas caixas reais continuam pendentes."
     },
     {
       "id": "REL-24",
@@ -3617,8 +3617,8 @@
         "Publicar a revisão verificada com plano de retorno e entregar a configuração ao titular em canal privado."
       ],
       "priority": 280,
-      "passes": false,
-      "notes": "Plano 08-25. O aceite dos convites permanece no 08-22."
+      "passes": true,
+      "notes": "Plano 08-25. CI 47425470768 aprovado, PostgreSQL 140 publicado, backup restaurado e autenticação TOTP confirmada no domínio. O aceite dos convites permanece no 08-22."
     }
   ]
 }

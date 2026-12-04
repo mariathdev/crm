@@ -28,3 +28,5 @@ Em 04/12/2026, a homologação avançou para c48680d. O ensaio preservou Postgre
 A revisão 308dda1 atualizou o modelo de recuperação em 04/12/2026. O CI passou e a VPS verificou prontidão e autenticação. A entrega de recuperação a membros reais depende do 08-22. [Evidências](08-21-SUMMARY.md)
 
 A revisão 710fa1c publicou a recuperação sem sessão com PostgreSQL no esquema 139. O CI, o restauro privado e o reteste público em Chromium passaram. O SMTP de contas opera para os destinatários autorizados. A ativação individual e a verificação de entrega nas caixas reais continuam no 08-22. [Evidências](08-24-SUMMARY.md)
+
+A revisão a772448 publicou o aplicativo autenticador do titular com PostgreSQL no esquema 140. O Chromium confirmou a autenticação no domínio e o CRM emitiu dois convites com aceitação SMTP. [Evidências](08-25-SUMMARY.md)

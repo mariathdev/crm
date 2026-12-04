@@ -1,16 +1,16 @@
 # Homologação do CRM na VPS
 
-A imagem do aplicativo na homologação usa a revisão `710fa1c720f8416ebf33e8b5869fe62ea3304909`, PostgreSQL 18.7 e esquema 139. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa rede interna com TLS 1.3 verificado. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-24](../.planning/phases/08-lancamento/08-24-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
+A imagem do aplicativo na homologação usa a revisão `a772448c1774fa901d454d4c924e31166c8493f8`, PostgreSQL 18.7 e esquema 140. O aplicativo usa o projeto Docker Compose `followleadz-crm-vps` e o banco usa `followleadz-crm-postgres`. O Caddy escuta pelo alias da rede de borda e encaminha para o Node no loopback. O banco usa rede interna com TLS 1.3 verificado. O volume de objetos do escritor é `followleadz-crm-postgres-validation-app-data`. [Publicação 08-25](../.planning/phases/08-lancamento/08-25-SUMMARY.md) · [Compose da VPS](vps.compose.yaml) · [Perfil PostgreSQL](vps.postgres-app.compose.yaml) · [Caddyfile](vps.Caddyfile)
 
 O acesso pela internet termina em HTTPS no Cloudflare. O Caddy redireciona HTTP para HTTPS, aplica HSTS e evita cache de respostas da homologação. A rota HTTPS abre diretamente no formulário do CRM. O gateway preserva a origem canônica e mantém os cabeçalhos de segurança. A configuração do aplicativo exige WebAuthn para responsáveis privilegiados e desativa a conexão WhatsApp. Use dados sintéticos nesta instalação. A ativação de dados reais depende dos aceites registrados no planejamento, incluindo as condições de privacidade, restauração e segurança independente.
 
-A imagem executada é `sha256:419c51492491f3135c8f8b47c4d1890be7ae4c2a053379396cf5e79226d464fe`. As sondas confirmaram HTTP 200 e HSTS no formulário, HTTP 401 nas APIs privadas e prontidão interna 204. A atualização preservou as identidades e os volumes. O backup do esquema 137 foi restaurado em contêiner isolado antes da aplicação das migrações 138 e 139. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/47385634682) · [Atualização](../.planning/phases/08-lancamento/08-24-SUMMARY.md)
+A imagem executada é `sha256:8e0dfc34a5bd1f5073af0ac2107d77f03e99282278d144b0feceac488632d762`. As sondas confirmaram HTTP 200 e HSTS no formulário, HTTP 401 nas APIs privadas e prontidão interna 204. A atualização preservou as identidades e os volumes. O backup do esquema 139 foi restaurado em contêiner isolado antes da migração 140. [CI do lançamento](https://github.com/mariathdev/crm/actions/runs/47425470768) · [Atualização](../.planning/phases/08-lancamento/08-25-SUMMARY.md)
 
-A configuração ativa usa os arquivos de `710fa1c` e o complemento `vps.account-mail.compose.yaml`. Para recriar só o gateway, mantenha o conjunto de arquivos e o ambiente da revisão ativa e execute `up -d --no-deps --force-recreate --no-build --pull never gateway`. O retorno do aplicativo usa a imagem, o ambiente e os dois arquivos Compose de `308dda1`. Preserve o banco no esquema 139 e o mesmo volume. O SMTP de conta fica desativado durante esse retorno.
+A configuração ativa usa os arquivos de `a772448` com os complementos de SMTP e TOTP. Para recriar só o gateway, mantenha o conjunto de arquivos e o ambiente da revisão ativa e execute `up -d --no-deps --force-recreate --no-build --pull never gateway`. O retorno usa a imagem, o ambiente e os três arquivos Compose de `710fa1c`. Preserve o banco no esquema 140 e o mesmo volume. Retire a montagem de TOTP no retorno.
 
 ## Primeiro acesso
 
-Abra a página de login e entre com o usuário do CRM. A senha inicial de `proprietario@example.test` está em `CRM PostgreSQL VPS primeiro acesso.dpapi.txt` no perfil Windows do operador. Conclua o desafio WebAuthn no próprio navegador. [Login do CRM](https://crm.followleadz.com.br/login)
+Abra a página de login e entre com o usuário do CRM. A senha inicial de `proprietario@example.test` está em `CRM PostgreSQL VPS primeiro acesso.dpapi.txt` no perfil Windows do operador. Complete o segundo fator indicado na tela. [Login do CRM](https://crm.followleadz.com.br/login)
 
 Para ler a credencial inicial do titular no perfil que a recebeu, use o mesmo PowerShell:
 
@@ -24,18 +24,26 @@ O ensaio confirmou o desafio da primeira inscrição. O operador cadastra a chav
 
 Para membros, o administrador autenticado abre **Equipe e permissões → Convidar pessoa**, seleciona a empresa e o papel e usa um dos destinatários autorizados. A pessoa aceita o link e define a senha. Depois da ativação, pode solicitar um link em **Esqueci minha senha** na tela de login. O aplicativo preserva as chaves cadastradas e exige WebAuthn conforme os privilégios. [Transporte de contas](dominio-email.md) · [Aceite das contas](../.planning/phases/08-lancamento/08-22-PLAN.md)
 
+### Aplicativo autenticador do titular técnico
+
+No perfil autorizado da VPS, o complemento `vps.owner-totp.compose.yaml` oferece um código TOTP de seis dígitos ao titular técnico quando o arquivo privado foi montado e nenhuma chave WebAuthn está ativa. O titular informa a senha e, em seguida, digita o código atual do autenticador no navegador. O dispositivo que gera o código pode ser o computador do operador. Gerenciamento de chaves e criação de empresa exigem prova WebAuthn.
+
+Use um segredo aleatório de 160 bits representado por 32 caracteres Base32 no campo `secret`. Provisione o arquivo fora da distribuição, com modo `0600`, UID do aplicativo e montagem somente para leitura por `CRM_OWNER_TOTP_FILE`. Entregue o segredo de configuração apenas ao titular em canal privado. O navegador recebe somente o identificador do desafio e o tipo de segundo fator. O PostgreSQL registra o último passo utilizado para recusar repetição.
+
+Para revogar a configuração, retire o complemento e recrie o aplicativo. Para girar o segredo, pare o escritor, substitua o arquivo privado por um segredo novo, reinicie e entregue a nova configuração ao titular. Em uma cópia restaurada, use um segredo novo antes de habilitar o aplicativo autenticador. Mantenha os contadores no banco e use o procedimento abaixo para recuperação administrativa. [Plano e critérios](../.planning/phases/08-lancamento/08-25-PLAN.md) · [Compose do autenticador](vps.owner-totp.compose.yaml)
+
 ## Recuperação do titular
 
 Na pasta da revisão publicada, selecione o arquivo de ambiente ativo. Confira se ele aponta para a imagem que está em execução antes de parar o gateway e o aplicativo. Preserve o banco e o volume de dados.
 
 ```bash
-crm_release_env=/opt/followleadz-crm/pg-validation/release-710fa1c.env
+crm_release_env=/opt/followleadz-crm/pg-validation/release-a772448.env
 crm_image_id=$(docker inspect --format '{{.Image}}' followleadz-crm-vps-app-1) || exit 1
 grep -Fxq "CRM_APPROVED_IMAGE=$crm_image_id" "$crm_release_env" || exit 1
 crm_vps() {
   CRM_APPROVED_IMAGE="$crm_image_id" docker compose --env-file "$crm_release_env" \
     -f ops/vps.compose.yaml -f ops/vps.postgres-app.compose.yaml \
-    -f ops/vps.account-mail.compose.yaml "$@"
+    -f ops/vps.account-mail.compose.yaml -f ops/vps.owner-totp.compose.yaml "$@"
 }
 crm_vps stop gateway app
 crm_vps run --rm --no-deps --pull never app node src/server.js --prepare-demo-auth-recovery
