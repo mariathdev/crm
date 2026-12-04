@@ -26,6 +26,8 @@ As duas caixas têm cota inicial de 1024 MiB. O SMTP é `mail.followleadz.com.br
 
 A recuperação administrativa continua disponível pelo procedimento do README. O titular PostgreSQL também recupera a senha por e-mail no ensaio com relay STARTTLS, prazo de 30 minutos e confirmação da chave WebAuthn cadastrada. A troca consome o link, encerra as autorizações anteriores e preserva as credenciais WebAuthn. O envio para endereços reais depende do provisionamento da credencial `noreply` na VPS.
 
+O modelo de recuperação usa o logotipo Follow Leadz CRM embutido no MIME, assunto com [CRM], alternativa em texto e validade em horário de Brasília. O ensaio controlado verifica a confirmação por WebAuthn, uso único e revogação das sessões. O SMTP de noreply aceitou STARTTLS, autenticação e o remetente. A VPS sintética mantém o envio de credenciais por e-mail desativado. O convite e a recuperação de membros com endereços reais seguem o [plano 08-22](../.planning/phases/08-lancamento/08-22-PLAN.md).
+
 As duas identidades responderam SMTP AUTH 235 com TLS 1.3 e certificado válido no reteste de 29/11. A autenticação foi conferida diretamente no servidor SMTP em 587. A aplicação da VPS opera com os emissores desativados.
 
 ## Homologação local de convites PostgreSQL

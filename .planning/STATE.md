@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 267
-  completed_plans: 262
+  total_plans: 269
+  completed_plans: 263
   percent: 98
 ---
 
@@ -19,12 +19,13 @@ progress:
 
 Phase: 8 of 8 (Avaliação independente e lançamento)
 Plan: 08-20 · seleção e verificação do candidato
-Last activity: 2026-12-04 · c48680d publicado em homologação na VPS. A Cloudflare confirmou a limpeza de cache exclusiva do subdomínio do CRM.
+Last activity: 2026-12-04 · 308dda1 publicado na VPS com o modelo de recuperação. O PostgreSQL permanece no esquema 137 e o cadastro real depende do plano 08-22.
 
-O pacote continua em **1.8.1**. A homologação sintética documentada usa a revisão `c48680d` e PostgreSQL 18.7 no esquema 137. O CI exato 47343117994, as revisões independentes, o restauro privado e o Chromium sustentam a publicação sintética. [Evidências da VPS](phases/08-lancamento/08-20-HOMOLOGACAO.md) Há 262 de 267 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
+O pacote continua em **1.8.1**. A homologação sintética documentada usa a revisão `308dda1` e PostgreSQL 18.7 no esquema 137. O CI exato 47369116808, o restauro privado e o Chromium sustentam a publicação sintética. [Evidências da VPS](phases/08-lancamento/08-21-SUMMARY.md) Há 263 de 269 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
 
 | Plano | Resultado pendente |
 |---|---|
+| [08-22](phases/08-lancamento/08-22-PLAN.md) · REL-23 | Convites e recuperação para membros reais. A recuperação existente é exclusiva do titular sintético com WebAuthn. |
 | [08-20](phases/08-lancamento/08-20-PLAN.md) · REL-21 | Definir a revisão do piloto. Se incluir os refactors, revisar as áreas sensíveis e verificar a revisão exata. |
 | [05-41](phases/05-qualidade/05-41-PLAN.md) · QUAL-41 | Obter o aceite de Produto e Design nas jornadas e na marca. |
 | [06-30](phases/06-provedores/06-30-PLAN.md) · PROV-30 | Validar contas, escopos, atribuição Meta CTWA e Google e decidir a modalidade de WhatsApp. |

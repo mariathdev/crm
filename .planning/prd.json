@@ -3554,6 +3554,31 @@
       "priority": 274,
       "passes": false,
       "notes": "Plano 08-20. Revisão c48680d publicada em homologação sintética, com CI, revisões independentes, restauro e Chromium registrados em 08-20-HOMOLOGACAO. Seleção formal do piloto e aceites permanecem pendentes."
+    },
+    {
+      "id": "REL-22",
+      "title": "Aplicar a marca ao e-mail de recuperação",
+      "description": "Validar a composição HTML, alternativa em texto, logotipo inline e proteção do fluxo atual de recuperação.",
+      "acceptanceCriteria": [
+        "Conferir MIME, assunto, link único e aparência em desktop e celular.",
+        "Validar noreply com STARTTLS e confirmar a imagem no fluxo de publicação."
+      ],
+      "priority": 276,
+      "passes": true,
+      "notes": "Plano 08-21. CI 47369116808, QA de recuperação e imagem 308dda1 publicados. Ativação real e cadastro pertencem ao 08-22."
+    },
+    {
+      "id": "REL-23",
+      "title": "Homologar convite e recuperação de membros com noreply",
+      "description": "Preparar acesso individual em empresa e papel autorizados, com senha criada pelo titular e recuperação de membros.",
+      "acceptanceCriteria": [
+        "Autorizar os papéis e a autoridade responsável pelos convites.",
+        "Validar convite e recuperação de membro no PostgreSQL, preservando controles de sessão e chaves.",
+        "Publicar o transporte restrito de conta e conferir a entrega autorizada."
+      ],
+      "priority": 277,
+      "passes": false,
+      "notes": "Plano 08-22. O ambiente atual só autoriza identidades sintéticas e a recuperação existente é exclusiva do titular com WebAuthn."
     }
   ]
 }
