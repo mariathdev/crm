@@ -172,6 +172,33 @@ try:
             check(plain.locator('#pipeline-context').count() == 1, f'{label}: a barra do funil existe no HTML sem JS')
             check(abs(top_with_js - top_without_js) <= 1, f'{label}: o resumo não muda de lugar quando o JS chega ({top_without_js} -> {top_with_js})')
             plain.close()
+            check(page.get_by_text('Ambiente local', exact=True).count() == 0,
+                  f'{label}: cabeçalho sem rótulo de ambiente')
+            if label == 'desktop':
+                toggle = page.locator('#nav-toggle')
+                initial_width = page.locator('#main-content').bounding_box()['width']
+                check(toggle.get_attribute('aria-expanded') == 'true', 'desktop: menu começa aberto')
+                toggle.press('Enter')
+                check(not page.locator('#sidebar').is_visible() and toggle.get_attribute('aria-expanded') == 'false'
+                      and page.locator('#main-content').bounding_box()['width'] > initial_width,
+                      'desktop: teclado recolhe a lateral e amplia o conteúdo')
+                page.reload(wait_until='networkidle')
+                check(not page.locator('#sidebar').is_visible(), 'desktop: preferência continua após recarregar')
+                page.set_viewport_size({'width': 390, 'height': 844})
+                toggle.press('Enter')
+                check(page.locator('#sidebar').is_visible() and toggle.get_attribute('aria-expanded') == 'true',
+                      'desktop → celular: gaveta abre mesmo com lateral desktop recolhida')
+                page.keyboard.press('Escape')
+                check(toggle.evaluate('element => document.activeElement === element'),
+                      'celular: Escape devolve foco ao acionador')
+                page.set_viewport_size(viewport)
+                toggle.press('Space')
+                check(page.locator('#sidebar').is_visible() and toggle.get_attribute('aria-expanded') == 'true',
+                      'celular → desktop: teclado reabre a lateral')
+                check(page.locator('#workspace-menu').evaluate("""button => {
+                    const chevron = button.lastElementChild.getBoundingClientRect();
+                    return chevron.width >= 14 && chevron.right < button.getBoundingClientRect().right;
+                }"""), 'desktop: seletor de empresa conserva o ícone completo')
             for item, area, title in SCREENS:
                 if label == 'celular':
                     page.click('#nav-toggle')
@@ -217,6 +244,16 @@ try:
                 if item == 'nav-dashboard':
                     kpi = page.locator('.dash-kpi').first
                     check(kpi.bounding_box()['y'] <= 360, f'{where}: primeiro KPI na primeira janela')
+                    definitions = page.get_by_role('button', name='Como calculamos', exact=True)
+                    check(definitions.count() == 1 and not page.locator('.dash-methodology').count(),
+                          f'{where}: uma única entrada para a metodologia')
+                    definitions.press('Enter')
+                    dialog = page.get_by_role('dialog', name='Como calculamos os indicadores')
+                    check(dialog.is_visible() and dialog.get_by_role('heading', name='Cobertura dos dados').is_visible(),
+                          f'{where}: contexto da cobertura disponível no diálogo')
+                    page.keyboard.press('Escape')
+                    check(definitions.evaluate('element => document.activeElement === element'),
+                          f'{where}: diálogo devolve foco ao botão')
                 if item in ('nav-inbox','nav-board','nav-dashboard'):
                     selector = {'nav-inbox':'#chat-list .card','nav-board':'#board .card','nav-dashboard':'.dash-kpi'}[item]
                     if item != 'nav-dashboard':

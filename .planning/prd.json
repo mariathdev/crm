@@ -3632,6 +3632,19 @@
       "priority": 281,
       "passes": true,
       "notes": "Plano 08-26. e35c0f6 publicada com CI 47431150638, Chromium público, backup restaurado e convite pendente substituído com aceite SMTP. O aceite individual permanece no 08-22."
+    },
+    {
+      "id": "QUAL-42",
+      "title": "Ajustar a navegação lateral e a metodologia do Dashboard",
+      "description": "Corrigir o seletor de empresa, permitir recolher a lateral, retirar o rótulo de ambiente e reunir a metodologia do Dashboard.",
+      "acceptanceCriteria": [
+        "Verificar seletor com nome longo e seta visível.",
+        "Recolher e reabrir com teclado no desktop, preservar preferência e verificar a gaveta móvel.",
+        "Conferir uma única ação Como calculamos com a cobertura do período na prévia PostgreSQL e passar a suíte Chromium."
+      ],
+      "priority": 282,
+      "passes": true,
+      "notes": "Plano 05-42. QA independente, Chromium com 12 telas e 6 diálogos e prévia PostgreSQL na porta 4213."
     }
   ]
 }

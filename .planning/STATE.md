@@ -4,8 +4,8 @@ status: executing
 progress:
   total_phases: 8
   completed_phases: 4
-  total_plans: 273
-  completed_plans: 267
+  total_plans: 274
+  completed_plans: 268
   percent: 98
 ---
 
@@ -19,9 +19,9 @@ progress:
 
 Phase: 8 of 8 (Avaliação independente e lançamento)
 Plan: 08-22 · aceite individual e conferência de entrega
-Last activity: 2026-12-04 · Convite e aceite corrigidos na VPS em e35c0f6. Uma conta ativa e um novo convite com aceite SMTP.
+Last activity: 2026-12-04 · Lateral recolhível e metodologia do Dashboard aprovadas em QA e disponíveis na prévia PostgreSQL 4213.
 
-O pacote continua em **1.8.1**. A homologação documentada usa a revisão `e35c0f6` e PostgreSQL 18.7 no esquema 140. O CI 47431150638, o restauro privado e o Chromium sustentam a publicação. [Evidências da VPS](phases/08-lancamento/08-26-SUMMARY.md) Há 267 de 273 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
+O pacote continua em **1.8.1**. A homologação documentada usa a revisão `e35c0f6` e PostgreSQL 18.7 no esquema 140. O CI 47431150638, o restauro privado e o Chromium sustentam a publicação. [Evidências da VPS](phases/08-lancamento/08-26-SUMMARY.md) Há 268 de 274 planos com resumo. Quatro fases têm aceite formal. A Fase 5 é a primeira fase aberta no GSD. A execução técnica avançou para a Fase 8 com autorização registrada. [Arquitetura](ARCHITECTURE.md) · [Matriz de lançamento](phases/08-lancamento/08-VERIFICATION.md)
 
 | Plano | Resultado pendente |
 |---|---|

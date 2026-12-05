@@ -121,19 +121,36 @@ document.dispatchEvent(new Event('crm:navigation-ready'));
  const narrow=window.matchMedia('(max-width: 960px)');
  const queuePages=['nav-inbox','nav-board','nav-native'];
  const pageButtons=new Set([...queuePages,...Object.values(workspaceNav)]);
+ const sidebarPreference='crm:desktop-sidebar-collapsed';
+ let collapsed=false;
+ try { collapsed=localStorage.getItem(sidebarPreference)==='1'; } catch {}
  let destination;
  const isOpen=()=>document.body.classList.contains('nav-open');
  const focusables=()=>[...side.querySelectorAll('button:not([disabled]),a[href],input,select,[tabindex]:not([tabindex="-1"])')].filter(node=>!node.closest('[hidden]')&&node.offsetParent!==null);
+ const syncToggle=()=>{
+  const open=narrow.matches?isOpen():!collapsed;
+  toggle.setAttribute('aria-expanded',String(open));
+  const label=narrow.matches?(open?'Fechar menu de navegação':'Abrir menu de navegação')
+   :(open?'Recolher menu lateral':'Expandir menu lateral');
+  toggle.setAttribute('aria-label',label);
+  toggle.title=label;
+  side.inert=!open;
+  backdrop.hidden=!narrow.matches||!open;
+  document.body.classList.toggle('nav-collapsed',!narrow.matches&&collapsed);
+ };
  const setOpen=(open,{restore=true}={})=>{
   if(open===isOpen())return;
   document.body.classList.toggle('nav-open',open);
-  toggle.setAttribute('aria-expanded',String(open));
-  toggle.setAttribute('aria-label',open?'Fechar menu de navegação':'Abrir menu de navegação');
-  backdrop.hidden=!open;
+  syncToggle();
   if(open){destination=undefined;(side.querySelector('[aria-current=page]')||focusables()[0])?.focus();}
   else if(restore)toggle.focus();
  };
- toggle?.addEventListener('click',()=>setOpen(!isOpen()));
+ toggle.addEventListener('click',()=>{
+  if(narrow.matches){setOpen(!isOpen());return;}
+  collapsed=!collapsed;
+  try { localStorage.setItem(sidebarPreference,collapsed?'1':'0'); } catch {}
+  syncToggle();
+ });
  close?.addEventListener('click',()=>setOpen(false));
  backdrop?.addEventListener('click',()=>setOpen(false));
  const focusDestination=(button,area)=>{
@@ -174,5 +191,11 @@ document.dispatchEvent(new Event('crm:navigation-ready'));
    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
   }
  });
- narrow.addEventListener('change',()=>{if(!narrow.matches)setOpen(false,{restore:false});});
+ narrow.addEventListener('change',()=>{
+  const restoreFocus=side.contains(document.activeElement);
+  document.body.classList.remove('nav-open');
+  syncToggle();
+  if(restoreFocus&&side.inert)toggle.focus();
+ });
+ syncToggle();
 }

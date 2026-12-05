@@ -14,6 +14,7 @@ const paths = {
  help:'M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4 M12 17h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
  shield:'m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z m-3 9 2 2 4-4',
  chevrons:'m9 8 3-3 3 3 m-6 8 3 3 3-3',
+ chevronDown:'m6 9 6 6 6-6',
  layout:'M3 4h18v16H3z M8 4v16 M8 9h13',
  menu:'M4 6h16 M4 12h16 M4 18h16',
  x:'M6 6l12 12 M18 6 6 18',

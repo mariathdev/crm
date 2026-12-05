@@ -204,7 +204,7 @@ function render() {
  }
  const charts = el('div', undefined, 'dash-top-charts'); charts.append(seriesCard());
  const distributions=el('div',undefined,'dash-distribution-grid'),acquisition = sourceCard(); acquisition.dataset.permission = 'tracking.view'; distributions.append(stageDistributionCard(),acquisition);
- content.append(charts,distributions,funnelCard(),attendantsCard(),sourcesTable(),leadsCard(),qualityNotes());
+ content.append(charts,distributions,funnelCard(),attendantsCard(),sourcesTable(),leadsCard());
 }
 function cardHeader(title, description, symbol) { const header = el('div', undefined, 'dash-card-header'); const copy = el('div'); copy.append(el('h2', title), el('p', description)); header.append(copy); if (symbol) header.append(pictogram(symbol, 'dash-card-symbol')); return header; }
 function empty(description, symbol = 'chart') { const box = el('div', undefined, 'dash-chart-empty'); box.append(pictogram(symbol), el('strong', 'Sem dados para este recorte'), el('p', description)); return box; }
@@ -310,18 +310,21 @@ function leadsCard() {
  card.append(table(['Lead', 'Responsável', 'Etapa / resultado', '1ª resposta', 'Resposta média', 'Amostras', ''],rows,'Nenhum lead encontrado para este período ou busca.'));
  const pager = el('div',undefined,'dash-pagination'); pager.append(el('span',`${count(matching.length)} leads nesta lista${data.leads.length >= 200 ? ' · até 200 registros por consulta' : ''}`)); const actions=el('div'); const previous=button('Anterior',()=>{leadPage--;replaceCard(card,leadsCard());});previous.disabled=leadPage===0;const next=button('Próxima',()=>{leadPage++;replaceCard(card,leadsCard());});next.disabled=leadPage>=pages-1;actions.append(previous,el('span',`${leadPage+1} de ${pages}`),next);pager.append(actions);card.append(pager);return card;
 }
-function qualityNotes() {
- const box = el('div',undefined,'dash-methodology');const copy=el('div');copy.append(el('strong','Dados que contam a história certa'),el('p','Resultados são calculados a partir dos eventos registrados. Não preencheremos lacunas históricas com conversões, atendentes ou tempos presumidos.'));
- const notes=Array.isArray(data.quality.notes)?data.quality.notes:[];
- for(const note of notes)copy.append(el('p',note,'dash-quality-note'));
- if(data.quality.trackingStartedAt)copy.append(el('small','Histórico detalhado disponível a partir de '+dateLabel(data.quality.trackingStartedAt,true)+'.'));
- box.append(pictogram('shield'),copy,button('Ver definições',definitionsDialog,'dash-text-button'));return box;
-}
 function modal(title, cls = '') {
  const dialog=el('dialog',undefined,'dash-dialog '+cls);const heading=el('div',undefined,'dash-dialog-heading');const name=el('h2',title);name.id='dash-modal-'+Math.random().toString(36).slice(2);dialog.setAttribute('aria-labelledby',name.id);const close=button('',()=>dialog.close(),'dash-close');close.append(pictogram('close'));close.setAttribute('aria-label','Fechar');heading.append(name,close);dialog.append(heading);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('click',event=>{if(event.target!==dialog)return;const rect=dialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)dialog.close();});return dialog;
 }
 function definitionsDialog(focusKey) {
- const dialog=modal('Como transformamos conversas em indicadores','dash-definitions-dialog');dialog.append(el('p','Use os números com o contexto e as amostras que os acompanham.','dash-dialog-intro'));
+ const dialog=modal('Como calculamos os indicadores','dash-definitions-dialog');
+ dialog.append(el('p','Os indicadores usam os eventos registrados no período.','dash-dialog-intro'));
+ const quality = data?.quality;
+ const notes = Array.isArray(quality?.notes) ? quality.notes : [];
+ if (notes.length || quality?.trackingStartedAt) {
+  const coverage = el('section');
+  coverage.append(el('h3','Cobertura dos dados'));
+  for (const note of notes) coverage.append(el('p',note));
+  if (quality.trackingStartedAt) coverage.append(el('p','Histórico detalhado disponível a partir de '+dateLabel(quality.trackingStartedAt,true)+'.'));
+  dialog.append(coverage);
+ }
  const ordered=typeof focusKey==='string'?[...definitions.filter(([id])=>id===focusKey),...definitions.filter(([id])=>id!==focusKey)]:definitions;
  for(const [id,title,description] of ordered){const section=el('section');section.dataset.definition=id;section.append(el('h3',title),el('p',description));dialog.append(section);}dialog.showModal();
 }
