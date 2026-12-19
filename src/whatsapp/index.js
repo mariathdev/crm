@@ -8,9 +8,24 @@ import { Browsers, normalizeMessageContent, generateMessageIDV2, generateWAMessa
 
 const historyTypes = proto.HistorySync.HistorySyncType;
 
+let webVersion;
+// The protocol version WhatsApp Web accepts moves; the package default goes stale (405 before the QR).
+// WHATSAPP_WEB_VERSION=x.y.z pins one; otherwise the current published one is fetched once, with the package default as fallback.
+async function resolveWebVersion(fetchLatestWaWebVersion) {
+  const pinned = process.env.WHATSAPP_WEB_VERSION;
+  if (/^\d+\.\d+\.\d+$/.test(pinned || '')) return pinned.split('.').map(Number);
+  if (webVersion) return webVersion;
+  try {
+    const latest = await Promise.race([fetchLatestWaWebVersion({}), new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000).unref())]);
+    if (Array.isArray(latest?.version) && latest.version.length === 3 && latest.version.every(Number.isInteger)) webVersion = latest.version;
+  } catch { /* keep the package default */ }
+  return webVersion;
+}
+
 async function loadBaileys() {
   const [baileys, { default: qrCode }] = await Promise.all([import('baileys'), import('qrcode')]);
-  return { ...baileys, makeSocket: baileys.default, renderQr: value => qrCode.toDataURL(value, { width: 320, margin: 4 }) };
+  const version = await resolveWebVersion(baileys.fetchLatestWaWebVersion);
+  return { ...baileys, version, makeSocket: baileys.default, renderQr: value => qrCode.toDataURL(value, { width: 320, margin: 4 }) };
 }
 
 export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wantsMedia, onState, load = loadBaileys, retryDelay = 1500 }) {
@@ -130,7 +145,7 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
     }
   }
 
-  function attachSocket({ makeSocket, DisconnectReason, DEFAULT_CONNECTION_CONFIG, renderQr }, { state, saveCreds },
+  function attachSocket({ makeSocket, DisconnectReason, DEFAULT_CONNECTION_CONFIG, renderQr, version: webVersion_ }, { state, saveCreds },
     managedSession, version, labelMarker, rebuildLabels) {
     // The library receives the same store contract, including fail-closed key operations.
     let connection;
@@ -145,6 +160,7 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
       keys: { get: keyOperation(state.keys.get), set: keyOperation(state.keys.set) } } : state;
     connection = makeSocket({
       auth,
+      ...(webVersion_ && { version: webVersion_ }),
       connectTimeoutMs: 12000,
       // The Web profile avoids the 428 seen with Desktop during QR registration.
       browser: Browsers.macOS('Chrome'),
@@ -226,6 +242,8 @@ export function createWhatsApp({ authDir, sessionStore, sync, onNativeLabel, wan
           detail = 'A sessão salva foi rejeitada. Use Novo pareamento para gerar outro QR.';
         } else if (code === DisconnectReason.connectionReplaced) {
           detail = 'A sessão foi aberta em outro processo. Mantenha uma única instância do Inbox.';
+        } else if (code === 405 && !hasSavedSession()) {
+          detail = 'O WhatsApp recusou a versão do protocolo antes do QR. Atualize o conector ou fixe WHATSAPP_WEB_VERSION.';
         } else if (code === DisconnectReason.forbidden) {
           detail = 'O WhatsApp recusou a conexão. Confira o status do número antes de tentar novamente.';
         } else if (network) {

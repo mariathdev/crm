@@ -22,3 +22,11 @@ Criados em 2026-12-19. Fluxo de validação: `e2e/flows/repro-p1.mjs` e `smoke.m
 ## C5 — WhatsApp: configuração padrão aceita antes do QR (a reproduzir)
 ## C6 — FFmpeg verificável no PATH + gravação de áudio no navegador (a reproduzir)
 ## C7 — SSE: teste de limite determinístico com 8 streams (a reproduzir)
+
+## Status (2026-12-19)
+- C1, C2: feitos. Estado "indisponível neste perfil" em vez de erro. Validado com `run smoke` no PostgreSQL (prints 12-ai e 17-integrations).
+- C3: feito. calendarId ausente dá 400 no SQLite. `run repro-p1` passa nos dois perfis. Em `/api/ai/calendar-actions` o PostgreSQL ainda devolve 409 (rota fora do ensaio), por desenho.
+- C4: feito. `run agenda-seeded` cria uma agenda pela API e a tela mostra o calendário.
+- C5: feito. Baileys usa a versão atual do WhatsApp Web (fixável com WHATSAPP_WEB_VERSION). `CRM_E2E_WHATSAPP=1 run wa-qr` falha sem a correção (offline, 405) e passa com ela (QR). Não pareia conta nem envia nada. Envio real e perfil PostgreSQL continuam fora (PROV-30).
+- C6: feito. FFmpeg instalado na imagem (Dockerfile), `ffmpegAvailable()`, testes com WAV, WebM/Opus do navegador, arquivo inválido e executável ausente. Não testado: envio real de áudio com sessão pareada, nem o build da imagem.
+- C7: feito. `run sse-limit`: 8 streams por sessão (contando o da aba), o seguinte recebe 429, fechar um libera a vaga. 4 execuções seguidas passaram. O servidor não precisou mudar.

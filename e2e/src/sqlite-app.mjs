@@ -29,7 +29,7 @@ for (const [i, name] of ['Empresa Aurora', 'Estúdio Maré', 'Oficina do Horizon
   crm.captureLead({ channel: 'whatsapp', address: '55119000000' + i + '@s.whatsapp.net', name, email: 'lead' + i + '@example.test', traffic: { utm_source: 'Google' } });
 console.log('seeded');
 `;
-const env = { ...process.env, DATA_DIR: data, PORT: String(port), WHATSAPP_ENABLED: '0', CRM_LEGACY_SQLITE_CHARACTERIZATION: '1',
+const env = { ...process.env, DATA_DIR: data, PORT: String(port), WHATSAPP_ENABLED: process.env.CRM_E2E_WHATSAPP === '1' ? '1' : '0', CRM_LEGACY_SQLITE_CHARACTERIZATION: '1',
   CRM_OWNER_EMAIL: owner };
 const seeded = spawnSync(process.execPath, ['--input-type=module', '-e', seed], { cwd: repo, env, input: JSON.stringify({ directory: data, owner, password }), encoding: 'utf8' });
 if (seeded.status !== 0) {
