@@ -120,7 +120,13 @@ test('calendar lookup reports a missing calendar when the ID is absent', t => {
   const { operations } = fixture(t);
   const calendar = operations.createCalendar({ name: 'Agenda de teste' }, alice);
 
-  for (const id of [undefined, null, 'missing-calendar']) {
+  for (const id of [undefined, null]) {
+    assert.throws(() => operations.calendar(id), {
+      status: 400,
+      message: 'Informe a agenda desta operação.',
+    });
+  }
+  for (const id of ['missing-calendar']) {
     assert.throws(() => operations.calendar(id), {
       status: 404,
       message: 'Agenda não encontrada.',

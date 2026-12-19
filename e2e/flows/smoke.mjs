@@ -27,14 +27,14 @@ export default async function flow(t) {
       // some items (Central de leads, Mensagens salvas) open a dialog over the current screen: shoot it, then close it
       const dialog = page.locator('dialog[open]');
       if (await dialog.count()) {
-        await t.shot(id.replace(/^(nav|open)-/, ''), { tester: true, label });
+        await t.shot(id.replace(/^(nav|open)-/, ''), { tester: true, label, expected: `${label} opens as a dialog and closes without errors` });
         await page.keyboard.press('Escape');
         if (await dialog.count()) await dialog.last().locator('button.close, button[aria-label="Fechar"]').first().click();
         await dialog.first().waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
         if (await page.locator('dialog[open]').count()) throw new Error(`the dialog opened by ${label} does not close`);
       } else {
         await page.locator('#section-name').waitFor({ state: 'visible' });
-        await t.shot(id.replace(/^(nav|open)-/, ''), { tester: true, viewport: true, label });
+        await t.shot(id.replace(/^(nav|open)-/, ''), { tester: true, viewport: true, label, expected: `${label} loads with its content and no errors` });
       }
       t.expectNoErrors();
     });

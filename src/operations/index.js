@@ -94,7 +94,8 @@ export function createOperations({directory,workspaceId='default',crm,team=()=>[
   function acknowledgeNotification(id,actor){const userId=actorId(actor),result=db.prepare('UPDATE op_alerts SET read_at=? WHERE id=? AND user_id=?').run(timestamp(),id,userId);if(!result.changes)fail(404,'Alerta não encontrado.');onUpdate();return{acknowledged:true};}
 
   function calendarRow(id) {
-    const row = db.prepare('SELECT * FROM op_calendars WHERE id=?').get(id ?? null);
+    if (typeof id !== 'string' || !id) fail(400, 'Informe a agenda desta operação.');
+    const row = db.prepare('SELECT * FROM op_calendars WHERE id=?').get(id);
     if (!row) fail(404, 'Agenda não encontrada.');
     return row;
   }
