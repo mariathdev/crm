@@ -9,6 +9,7 @@ set -a
 # shellcheck disable=SC1091
 source "$SRC/crm-e2e.env"
 set +a
+BASE_BRANCH="${CRM_E2E_BASE_BRANCH:-$BASE_BRANCH}"
 
 die() { echo "crm-e2e: $*" >&2; exit 1; }
 info() { echo "• $*"; }
@@ -137,7 +138,7 @@ wt_new() {
   mkdir -p "$WT_ROOT" "$st"
   local port; port="$(next_port)"
   if git -C "$MAIN" rev-parse --verify -q "wt/$task" >/dev/null; then git -C "$MAIN" worktree add "$dir" "wt/$task" >&2
-  else git -C "$MAIN" worktree add -b "wt/$task" "$dir" "$BASE_BRANCH" >&2; fi
+  else git -C "$MAIN" worktree add -b "wt/$task" "$dir" "$BASE_BRANCH" >&2 || { git -C "$MAIN" branch -D "wt/$task" >/dev/null 2>&1; rm -rf "$st"; die "git worktree add failed (is .git writable here?)"; }; fi
   printf 'CARD_PORT=%s\nCARD_BRANCH=wt/%s\nCARD_DIR=%s\n' "$port" "$task" "$dir" >"$st/card.env"
   echo "$task" >"$st/task"
   [ -d "$MAIN/e2e/src/node_modules" ] && ln -sfn "$MAIN/e2e/src/node_modules" "$dir/e2e/src/node_modules"
