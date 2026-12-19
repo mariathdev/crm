@@ -53,7 +53,7 @@ export function closeIntegrationConnectCenter(){if(root)root.hidden=true;clearIn
 async function refresh(silent=false){
   if(!root||!canView())return;const epoch=++state.epoch;if(!silent){content.setAttribute('aria-busy','true');report();}
   try{const data=await api('');if(epoch!==state.epoch)return;state.providers=list(data,'providers');state.accounts=list(data,'accounts');state.validation=data.validation===true;state.calendarCatalog=data.calendarCatalog===true;state.canManageApps=data.canManageApps===true;render();}
-  catch(error){if(epoch===state.epoch){if(error.status===401||error.status===403){state.accounts=[];state.providers=[];state.canManageApps=false;render();}report(error.message,true);if(!content.childElementCount){const empty=el('section',undefined,'ic-panel ic-empty');empty.append(icon('plug'),el('h2','As conexões ainda não carregaram.'),el('p','Tente novamente para consultar suas contas autorizadas.'),button('Tentar novamente',()=>refresh()));content.append(empty);}}}
+  catch(error){if(epoch===state.epoch){if(error.status===401||error.status===403){state.accounts=[];state.providers=[];state.canManageApps=false;render();}report(error.message,true);if(!content.childElementCount){const empty=el('section',undefined,'ic-panel ic-empty');if(error.status===409)empty.append(icon('plug'),el('h2','Conexões indisponíveis neste perfil.'),el('p','Este ambiente de demonstração não permite conectar aplicativos.'));else empty.append(icon('plug'),el('h2','As conexões ainda não carregaram.'),el('p','Tente novamente para consultar suas contas autorizadas.'),button('Tentar novamente',()=>refresh()));content.append(empty);}}}
   finally{if(epoch===state.epoch)content.removeAttribute('aria-busy');}
 }
 function render(){

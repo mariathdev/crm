@@ -154,13 +154,13 @@ function renderEmpty(){
   }
   content.append(box);
 }
-function renderLoadError(retry){
+function renderLoadError(retry,error){
   draft=undefined;
   form=undefined;
   state=undefined;
   dirty=false;
   const box=make('div',undefined,'agent-empty-studio');
-  box.append(make('h2','Falha ao carregar o atendimento'),action('Tentar novamente',retry,'agents-secondary'));
+  if(error?.status===409)box.append(make('h2','Agentes de IA indisponíveis neste perfil'),make('p','Este ambiente de demonstração não permite configurar agentes nem provedores.'));else box.append(make('h2','Falha ao carregar o atendimento'),action('Tentar novamente',retry,'agents-secondary'));
   content.replaceChildren(box);
 }
 async function createAgent(){
@@ -182,7 +182,7 @@ async function loadAgent(id){
   try{
     const [agent,files]=await Promise.all([api('/ai/agents/'+encodeURIComponent(id)),api('/ai/agents/'+encodeURIComponent(id)+'/knowledge')]);
     if(epoch!==editorEpoch)return;draft=normalAgent(agent);knowledge=files;renderEditor();await restoreAgentTest(id);
-  }catch(error){if(epoch===editorEpoch){showMessage(error.message,true);renderLoadError(()=>loadAgent(id));}}
+  }catch(error){if(epoch===editorEpoch){showMessage(error.message,true);renderLoadError(()=>loadAgent(id),error);}}
   finally{if(epoch===editorEpoch)content.removeAttribute('aria-busy');}
 }
 function makeTab(name,id){
@@ -591,7 +591,7 @@ export async function openAgentStudio(){
     agents=freshAgents;providers=freshProviders;quickReplies=Array.isArray(saved)?saved:saved.replies;renderOverview();renderRail();
     if(dirty&&draft){renderRail();return;}
     currentId=agents.some(item=>item.id===currentId)?currentId:agents[0]?.id||'';renderRail();if(currentId)await loadAgent(currentId);else renderEmpty();
-  }catch(error){if(request===opening){showMessage(error.message,true);if(!draft)renderLoadError(()=>openAgentStudio());}}
+  }catch(error){if(request===opening){showMessage(error.message,true);if(!draft)renderLoadError(()=>openAgentStudio(),error);}}
   finally{if(request===opening)root.removeAttribute('aria-busy');}
 }
 export function closeAgentStudio(){
