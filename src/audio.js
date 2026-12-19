@@ -2,6 +2,21 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 const bundled = import('ffmpeg-static').then(module => module.default).catch(() => null);
 
+async function executablePath() {
+  const packaged = await bundled;
+  return process.env.FFMPEG_PATH || (packaged && existsSync(packaged) ? packaged : 'ffmpeg');
+}
+
+// Reports whether the audio converter can run here (used by the environment check and the tests).
+export async function ffmpegAvailable() {
+  const executable = await executablePath();
+  return new Promise(resolve => {
+    const probe = spawn(executable, ['-hide_banner', '-version'], { stdio: 'ignore', windowsHide: true });
+    probe.on('error', () => resolve(false));
+    probe.on('close', code => resolve(code === 0));
+  });
+}
+
 export async function convertVoiceNote(input) {
   const packaged = await bundled;
   const executable = process.env.FFMPEG_PATH || (packaged && existsSync(packaged) ? packaged : 'ffmpeg');
