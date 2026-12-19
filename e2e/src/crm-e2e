@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# crm-e2e: start the Follow Leadz CRM on its own port, sign in as the synthetic owner, run Playwright flows and keep
+# the evidence per card. See e2e/README.md.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+E2E="$(dirname "$SRC")"
+set -a
+# shellcheck disable=SC1091
+source "$SRC/crm-e2e.env"
+set +a
+
+die() { echo "crm-e2e: $*" >&2; exit 1; }
+info() { echo "• $*"; }
+
+# The main checkout (the one holding .git), even when this copy of the harness is inside a card worktree.
+COMMON="$(git -C "$E2E" rev-parse --path-format=absolute --git-common-dir)"
+# CRM_E2E_MAIN: run against another checkout as the main one (a Waguri job worktree)
+MAIN="${CRM_E2E_MAIN:-$(dirname "$COMMON")}"
+SHARED_STATE="$MAIN/e2e/state"
+WT_ROOT="$(dirname "$MAIN")/$(basename "$MAIN")-wt"
+EVIDENCE="$MAIN/e2e/evidence"
+mkdir -p "$SHARED_STATE/cards" "$EVIDENCE"
+
+valid_task() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "task id '$1': letters, digits, . _ - only"; }
+
+# Which card this command works for: CRM_E2E_CARD, else the card worktree we are in, else none (the main checkout).
+CARD="${CRM_E2E_CARD:-}"
+if [ -z "$CARD" ]; then
+  case "$PWD/" in "$WT_ROOT"/*/*) p=${PWD#"$WT_ROOT"/}; CARD=${p%%/*} ;; esac
+fi
+[ "$CARD" = none ] && CARD=""
+if [ -n "$CARD" ]; then
+  valid_task "$CARD"
+  STATE="$SHARED_STATE/cards/$CARD"
+  [ -f "$STATE/card.env" ] || [ "${1:-}" = wt ] || die "card $CARD has no sandbox: crm-e2e wt new $CARD"
+  # shellcheck disable=SC1091
+  [ -f "$STATE/card.env" ] && source "$STATE/card.env"
+  REPO="$WT_ROOT/$CARD"
+  PORT="${CARD_PORT:-0}"
+else
+  STATE="$SHARED_STATE"
+  REPO="$MAIN"
+  PORT="${CRM_E2E_PORT:-$MAIN_PORT}"
+fi
+[ "$PORT" = "$PREVIEW_PORT" ] && die "port $PREVIEW_PORT is the preview Ryu keeps open; the harness never uses it"
+mkdir -p "$STATE"
+BASE_URL="http://127.0.0.1:$PORT"
+
+backend() {
+  local b="${CRM_E2E_BACKEND:-$BACKEND}"
+  if [ "$b" = auto ]; then
+    if docker info >/dev/null 2>&1; then b=docker; else b=sqlite; fi
+  fi
+  echo "$b"
+}
+BACKEND_NOW="$(backend)"
+if [ "$BACKEND_NOW" = docker ]; then
+  LOGIN_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/FollowLeadz/ComposePostgreSQLPreview/$PORT/login.txt"
+else
+  LOGIN_FILE="$STATE/sqlite/login.txt"
+fi
+
+browser() {
+  [ -n "$CHROMIUM" ] && { echo "$CHROMIUM"; return; }
+  local own
+  own="$(cd "$SRC" && node -e "import('playwright-core').then(m=>{const p=m.chromium.executablePath();console.log(require('fs').existsSync(p)?p:'')}).catch(()=>console.log(''))" 2>/dev/null || true)"
+  [ -n "$own" ] && { echo ""; return; }
+  local shell
+  shell="$(ls -d "$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | sort -V | tail -1 || true)"
+  [ -n "$shell" ] && { echo "$shell"; return; }
+  command -v chromium || command -v chromium-browser || true
+}
+
+deps() {
+  if [ ! -d "$SRC/node_modules/playwright-core" ]; then
+    if [ -d "$MAIN/e2e/src/node_modules/playwright-core" ] && [ "$SRC" != "$MAIN/e2e/src" ]; then
+      ln -sfn "$MAIN/e2e/src/node_modules" "$SRC/node_modules"
+    else
+      info "installing Playwright for e2e/ (npm, dev dependency of e2e/src only)"
+      (cd "$SRC" && npm install --no-audit --no-fund >&2) || die "npm install in e2e/src failed (no registry access?)"
+    fi
+  fi
+  if [ "$BACKEND_NOW" = sqlite ] && [ ! -e "$REPO/node_modules" ]; then
+    if [ -d "$MAIN/node_modules" ] && [ "$REPO" != "$MAIN" ]; then ln -sfn "$MAIN/node_modules" "$REPO/node_modules"
+    else (cd "$REPO" && npm ci --no-audit --no-fund >&2) || die "npm ci in $REPO failed"; fi
+  fi
+}
+
+up() {
+  if [ "$BACKEND_NOW" = docker ]; then
+    curl -fsS -o /dev/null --max-time 3 "$BASE_URL/health/postgres" 2>/dev/null && [ -s "$LOGIN_FILE" ] && return 0
+    info "starting the CRM (PostgreSQL in Docker Compose) from $REPO on $BASE_URL"
+    (cd "$REPO" && CRM_PREVIEW_PORT="$PORT" node ops/local-postgres.mjs up >&2) || die "the app did not start (node ops/local-postgres.mjs up on port $PORT)"
+  else
+    curl -fsS -o /dev/null --max-time 2 "$BASE_URL/login" 2>/dev/null && [ -s "$LOGIN_FILE" ] && return 0
+    info "starting the CRM (SQLite mode, no Docker here) from $REPO on $BASE_URL for this command"
+    rm -rf "$STATE/sqlite" "$STATE/auth.json"
+    node "$SRC/sqlite-app.mjs" "$REPO" "$PORT" "$STATE/sqlite/data" "$LOGIN_FILE" >"$STATE/app.log" 2>&1 &
+    APP_PID=$!
+    trap 'kill $APP_PID 2>/dev/null || true; wait $APP_PID 2>/dev/null || true' EXIT
+    for _ in $(seq 60); do
+      curl -fsS -o /dev/null --max-time 1 "$BASE_URL/login" 2>/dev/null && [ -s "$LOGIN_FILE" ] && return 0
+      kill -0 $APP_PID 2>/dev/null || { tail -20 "$STATE/app.log" >&2; die "the app exited on start (log: $STATE/app.log)"; }
+      sleep 0.5
+    done
+    die "the app did not answer on $BASE_URL in 30 s (log: $STATE/app.log)"
+  fi
+}
+
+node_cli() {
+  STATE="$STATE" E2E="$E2E" REPO="$REPO" BASE_URL="$BASE_URL" LOGIN_FILE="$LOGIN_FILE" CHROMIUM="$(browser)" \
+    node "$SRC/cli.mjs" "$@"
+}
+
+compose_down() { # <repo> <port>: the card's containers, volumes and image, never the preview's
+  local repo=$1 port=$2
+  [ "$port" = "$PREVIEW_PORT" ] && die "refusing to remove the preview on $PREVIEW_PORT"
+  docker info >/dev/null 2>&1 || return 0
+  CRM_PREVIEW_POSTGRES_PASSWORD=x CRM_PREVIEW_APP_PASSWORD=x CRM_PREVIEW_PORT="$port" \
+    docker compose --project-name "follow-leadz-local-postgres-$port" --file "$repo/ops/local-postgres.compose.yaml" down -v --rmi local >&2 || true
+  rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/FollowLeadz/ComposePostgreSQLPreview/$port"
+}
+
+next_port() {
+  local p=$CARD_PORT_FIRST used
+  used="$(cat "$SHARED_STATE"/cards/*/card.env 2>/dev/null | sed -n 's/^CARD_PORT=//p')"
+  while grep -qx "$p" <<<"$used" || [ "$p" = "$PREVIEW_PORT" ] || [ "$p" = "$MAIN_PORT" ] || (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; do p=$((p + 1)); done
+  echo "$p"
+}
+
+wt_new() {
+  local task=${1:-}; [ -n "$task" ] || die "usage: crm-e2e wt new <task>"; valid_task "$task"
+  local dir="$WT_ROOT/$task" st="$SHARED_STATE/cards/$task"
+  [ -e "$dir" ] && die "$dir already exists (crm-e2e wt land $task, or work in it)"
+  git -C "$MAIN" rev-parse --verify -q "$BASE_BRANCH" >/dev/null || die "base branch $BASE_BRANCH not found"
+  mkdir -p "$WT_ROOT" "$st"
+  local port; port="$(next_port)"
+  if git -C "$MAIN" rev-parse --verify -q "wt/$task" >/dev/null; then git -C "$MAIN" worktree add "$dir" "wt/$task" >&2
+  else git -C "$MAIN" worktree add -b "wt/$task" "$dir" "$BASE_BRANCH" >&2; fi
+  printf 'CARD_PORT=%s\nCARD_BRANCH=wt/%s\nCARD_DIR=%s\n' "$port" "$task" "$dir" >"$st/card.env"
+  echo "$task" >"$st/task"
+  [ -d "$MAIN/e2e/src/node_modules" ] && ln -sfn "$MAIN/e2e/src/node_modules" "$dir/e2e/src/node_modules"
+  [ -d "$MAIN/node_modules" ] && ln -sfn "$MAIN/node_modules" "$dir/node_modules"
+  mkdir -p "$EVIDENCE/$task"
+  rm -rf "$dir/e2e/evidence"; ln -sfn "$EVIDENCE" "$dir/e2e/evidence"
+  info "card $task: worktree $dir on branch wt/$task (from $BASE_BRANCH), app on http://127.0.0.1:$port"
+  info "work in $dir; crm-e2e run <flow> there starts its own app and database copy on the first run"
+}
+
+wt_land() {
+  local task=${1:-}; [ -n "$task" ] || die "usage: crm-e2e wt land <task>"; valid_task "$task"
+  local st="$SHARED_STATE/cards/$task" dir="$WT_ROOT/$task"
+  [ -f "$st/card.env" ] || die "no sandbox for $task"
+  # shellcheck disable=SC1091
+  source "$st/card.env"
+  [ -z "$(git -C "$dir" status --porcelain --untracked-files=normal -- . ':!node_modules' ':!e2e/src/node_modules')" ] || die "$dir has uncommitted changes: commit or drop them first"
+  [ "$(git -C "$MAIN" branch --show-current)" = "$BASE_BRANCH" ] || die "the main checkout is not on $BASE_BRANCH"
+  [ -z "$(git -C "$MAIN" status --porcelain --untracked-files=no)" ] || die "the main checkout has uncommitted changes"
+  local ahead; ahead="$(git -C "$MAIN" rev-list --count "$BASE_BRANCH..wt/$task")"
+  if [ "$ahead" -gt 0 ]; then
+    if ! git -C "$MAIN" merge-base --is-ancestor "$BASE_BRANCH" "wt/$task"; then
+      info "rebasing wt/$task onto $BASE_BRANCH"
+      git -C "$dir" rebase "$BASE_BRANCH" >&2 || { git -C "$dir" rebase --abort || true; die "rebase onto $BASE_BRANCH conflicts: resolve in $dir and land again"; }
+    fi
+    git -C "$MAIN" merge --ff-only "wt/$task" >&2
+    info "landed $ahead commit(s) from wt/$task on $BASE_BRANCH"
+  else
+    info "wt/$task has no commits beyond $BASE_BRANCH: nothing to land"
+  fi
+  compose_down "$dir" "$CARD_PORT"
+  rm -f "$dir/node_modules" "$dir/e2e/src/node_modules"
+  git -C "$MAIN" worktree remove "$dir" >&2
+  git -C "$MAIN" branch -d "wt/$task" >&2 || true
+  rm -rf "$st"
+  info "sandbox of $task removed (evidence kept in $EVIDENCE/$task)"
+}
+
+usage() {
+  cat <<EOF
+crm-e2e — end-to-end runs of the Follow Leadz CRM (card: ${CARD:-none}, app: $BASE_URL, backend: $BACKEND_NOW)
+  run <flow> [--before] [--red] [--only <regex>] [--headed]   run e2e/flows/<flow>.mjs, evidence in e2e/evidence/<task>/
+  login                    sign in as the synthetic owner from login.txt, save the cookies for the next runs
+  aria [#nav-id]           print a side-menu screen's roles and names (to write locators)
+  start | stop | status    the app copy of this card (or the main checkout) on its own port
+  wt new <task>            git worktree + branch wt/<task> from $BASE_BRANCH, its own port and app/database copy
+  wt land <task>           bring wt/<task>'s commits onto $BASE_BRANCH, remove the worktree and its app copy
+  wt list                  card sandboxes
+  task <id>                the task evidence goes under when no card is set (default: scratch)
+  evidence sheet <task>    e2e/evidence/<task>/evidence-sheet.png from the newest runs' tester shots
+EOF
+}
+
+cmd=${1:-help}; shift || true
+case "$cmd" in
+  run|login|aria)
+    deps; up
+    [ -n "$CARD" ] && echo "$CARD" >"$STATE/task"
+    node_cli "$cmd" "$@" ;;
+  start)
+    deps
+    if [ "$BACKEND_NOW" = sqlite ]; then
+      up; info "SQLite mode: the app lives only as long as this command; Ctrl+C stops it"; wait "$APP_PID"
+    else up; info "app on $BASE_URL (login file $LOGIN_FILE)"; fi ;;
+  stop)
+    if [ "$BACKEND_NOW" = docker ]; then (cd "$REPO" && CRM_PREVIEW_PORT="$PORT" node ops/local-postgres.mjs down >&2); else info "SQLite mode: nothing keeps running"; fi ;;
+  status)
+    echo "card: ${CARD:-none}  repo: $REPO  app: $BASE_URL  backend: $BACKEND_NOW  login file: $LOGIN_FILE"
+    if curl -fsS -o /dev/null --max-time 2 "$BASE_URL/login" 2>/dev/null; then echo "app: answering"; else echo "app: not running"; fi ;;
+  task)
+    [ -n "${1:-}" ] || { cat "$STATE/task" 2>/dev/null || echo scratch; exit 0; }
+    valid_task "$1"; echo "$1" >"$STATE/task"; mkdir -p "$EVIDENCE/$1"; info "evidence now goes to $EVIDENCE/$1" ;;
+  wt)
+    sub=${1:-}; shift || true
+    case "$sub" in
+      new) wt_new "$@" ;;
+      land) wt_land "$@" ;;
+      list) for f in "$SHARED_STATE"/cards/*/card.env; do [ -f "$f" ] || continue; t=$(basename "$(dirname "$f")"); echo "$t  $(sed -n 's/^CARD_PORT=//p' "$f")  $WT_ROOT/$t"; done ;;
+      *) die "usage: crm-e2e wt new|land|list <task>" ;;
+    esac ;;
+  evidence)
+    [ "${1:-}" = sheet ] && [ -n "${2:-}" ] || die "usage: crm-e2e evidence sheet <task> [--title T]"
+    shift; task=$1; shift; valid_task "$task"
+    py=python3
+    [ -x "$E2E/.venv/bin/python" ] && py="$E2E/.venv/bin/python"
+    "$py" -c 'import PIL' 2>/dev/null || die "the evidence sheet needs Pillow: python3 -m venv $E2E/.venv && $E2E/.venv/bin/pip install Pillow"
+    "$py" "$SRC/evidence-sheet.py" "$MAIN" "$task" "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 2 ;;
+esac

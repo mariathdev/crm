@@ -18,3 +18,5 @@ __pycache__/
 .cloudflared/
 *.status
 validation-bcc-until
+# a card worktree links node_modules from the main checkout
+/node_modules
