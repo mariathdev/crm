@@ -25,7 +25,7 @@ export const assets = {
   '/oauth-complete':['oauth-complete.html','text/html; charset=utf-8'],
   '/oauth-complete.js':['oauth-complete.js','text/javascript; charset=utf-8'],
   '/oauth-complete.css':['oauth-complete.css','text/css; charset=utf-8'],
-  '/brand-system.css':['brand-system.css','text/css; charset=utf-8'],
+  '/brand-system.css':['bundle:brand-system.css','text/css; charset=utf-8'],
   '/meeting-capture.js':['meeting-capture.js','text/javascript; charset=utf-8'],
   '/meeting-capture.css':['meeting-capture.css','text/css; charset=utf-8'],
   '/session.js': ['session.js', 'text/javascript; charset=utf-8'],
@@ -97,6 +97,8 @@ export const assets = {
 export const bundles = {
   // Só o que a primeira tela precisa. As folhas das telas grandes (dashboard, e-mail, agentes, workflows, anúncios e
   // integrações) ficam fora e chegam com o módulo de cada tela (web/lazy.js), antes de brand-system.css.
+  // Os valores do padrão Follow Leadz (tokens.css) viajam dentro de brand-system.css: uma requisição só, sem mudar o HTML.
+  'brand-system.css': ['tokens.css', 'brand-system.css'],
   'app.css': ['style.css', 'automations.css', 'accounts.css', 'team.css', 'access.css', 'pipelines.css', 'operations.css', 'meeting-capture.css', 'calendar-ai-actions.css']
 };
 

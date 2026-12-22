@@ -59,11 +59,11 @@ function init() {
   if (event.key === 'Escape' && exports.open) { exports.open = false; exports.querySelector('summary').focus(); }
  });
  exports.addEventListener('focusout', event => { if (!exports.contains(event.relatedTarget)) exports.open = false; });
- actions.append(refreshButton, exports); heading.append(copy, actions); root.append(heading);
+ actions.append(definitions, refreshButton, exports); heading.append(copy, actions); root.append(heading);
  buildFilters();
  const meta = el('div', undefined, 'dash-update-row'); updated = el('span', 'Aguardando os dados do workspace.', 'dash-updated'); qualityBox = el('span', '', 'dash-quality'); qualityBox.hidden = true; meta.append(updated, qualityBox); root.append(meta);
  feedback = el('p', undefined, 'dash-feedback'); feedback.hidden = true; feedback.setAttribute('role', 'status'); root.append(feedback);
- content = el('div', undefined, 'dash-content'); root.append(content, definitions);
+ content = el('div', undefined, 'dash-content'); root.append(content);
  root.addEventListener('click', event => { const target = event.target.closest('[data-metric-help]'); if (target) definitionsDialog(target.dataset.metricHelp); });
  document.addEventListener('crm:data-updated', () => { if (!root.hidden) load(); });
 }
@@ -204,7 +204,7 @@ function render() {
  }
  const charts = el('div', undefined, 'dash-top-charts'); charts.append(seriesCard());
  const distributions=el('div',undefined,'dash-distribution-grid'),acquisition = sourceCard(); acquisition.dataset.permission = 'tracking.view'; distributions.append(stageDistributionCard(),acquisition);
- content.append(charts,distributions,funnelCard(),attendantsCard(),sourcesTable(),leadsCard());
+ content.append(charts,funnelCard(),distributions,attendantsCard(),sourcesTable(),leadsCard());
 }
 function cardHeader(title, description, symbol) { const header = el('div', undefined, 'dash-card-header'); const copy = el('div'); copy.append(el('h2', title), el('p', description)); header.append(copy); if (symbol) header.append(pictogram(symbol, 'dash-card-symbol')); return header; }
 function empty(description, symbol = 'chart') { const box = el('div', undefined, 'dash-chart-empty'); box.append(pictogram(symbol), el('strong', 'Sem dados para este recorte'), el('p', description)); return box; }

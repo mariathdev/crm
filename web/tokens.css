@@ -1,0 +1,95 @@
+/* Follow Leadz · padrão visual compartilhado (CRM e Studio).
+   Fonte única de verdade: cores, tipografia, espaço, raio, sombra e controles.
+   Os nomes --fl-* já existem no CRM (web/brand-system.css). Cada produto importa este
+   arquivo e muda apenas o logotipo. Não crie cor, tamanho ou raio fora desta lista. */
+
+:root {
+  /* Marca (manual de novembro de 2026) */
+  --fl-navy: #0c1738;
+  --fl-primary: #2463f4;
+  --fl-primary-hover: #193cc5;
+  --fl-sky: #a6d8ff;
+  --fl-pale: #d7e9ff;
+
+  /* Superfícies e linhas */
+  --fl-canvas: #f5f8fe;
+  --fl-surface: #ffffff;
+  --fl-surface-subtle: #f8faff;
+  --fl-border: #dce5f2;
+  --fl-border-strong: #bccde4;
+
+  /* Texto (contraste mínimo 4,5:1 sobre branco e sobre o canvas) */
+  --fl-text: #0c1738;
+  --fl-text-secondary: #405574;
+  --fl-text-muted: #596b85;
+  --fl-text-on-dark: #ffffff;
+  --fl-text-on-dark-muted: #b9c8e6;
+
+  /* Estados: sempre cor + texto ou ícone, nunca só a cor */
+  --fl-success: #146b4c;  --fl-success-bg: #eaf8f1;
+  --fl-warning: #865507;  --fl-warning-bg: #fff6e5;
+  --fl-danger:  #b32e47;  --fl-danger-bg:  #fff0f3;
+  --fl-info:    #193cc5;  --fl-info-bg:    #eef4ff;
+  --fl-focus: #2463f4;
+
+  /* Gráficos: use nesta ordem */
+  --fl-chart-1: #2463f4;
+  --fl-chart-2: #0f9d84;
+  --fl-chart-3: #c98a1b;
+  --fl-chart-4: #7a5cc2;
+  --fl-chart-5: #4c96ff;
+
+  /* Tipografia: Noto Sans em tudo, só 400, 600 e 700 */
+  --fl-font: "Noto Sans", "Noto Sans Fallback", "Segoe UI", system-ui, sans-serif;
+  --fl-fs-caption: 12px;   --fl-lh-caption: 16px;   /* menor tamanho permitido */
+  --fl-fs-small: 13px;     --fl-lh-small: 20px;
+  --fl-fs-body: 14px;      --fl-lh-body: 22px;      /* texto padrão da interface */
+  --fl-fs-large: 16px;     --fl-lh-large: 24px;
+  --fl-fs-h3: 18px;        --fl-lh-h3: 26px;
+  --fl-fs-h2: 22px;        --fl-lh-h2: 30px;
+  --fl-fs-h1: 28px;        --fl-lh-h1: 36px;
+  --fl-fs-display: 36px;   --fl-lh-display: 44px;   /* só telas de entrada e vazias */
+  --fl-fw-regular: 400;
+  --fl-fw-semibold: 600;
+  --fl-fw-bold: 700;
+  --fl-measure: 68ch;      /* largura máxima de texto corrido */
+
+  /* Espaço: escala de 4 px */
+  --fl-space-1: 4px;  --fl-space-2: 8px;   --fl-space-3: 12px;
+  --fl-space-4: 16px; --fl-space-5: 24px;  --fl-space-6: 32px;
+  --fl-space-7: 48px; --fl-space-8: 64px;
+
+  /* Raio: três tamanhos, escolhidos pelo papel */
+  --fl-radius-sm: 8px;     /* botão, campo, chip, item de menu */
+  --fl-radius: 12px;       /* cartão, painel, tabela */
+  --fl-radius-lg: 16px;    /* janela de diálogo e gaveta */
+  --fl-radius-pill: 999px; /* avatar e etiqueta de status */
+
+  /* Sombra: só duas */
+  --fl-shadow-sm: 0 1px 2px #0c173810, 0 2px 8px #0c173808; /* cartão elevado, menu */
+  --fl-shadow-dialog: 0 24px 80px #0c173830;                /* diálogo e gaveta */
+
+  /* Controles */
+  --fl-control-h-sm: 32px;
+  --fl-control-h: 40px;
+  --fl-control-h-lg: 48px;  /* celular e ação principal de tela de entrada */
+  --fl-focus-ring: 0 0 0 2px var(--fl-surface), 0 0 0 4px var(--fl-focus);
+
+  /* Estrutura */
+  --fl-sidebar-w: 248px;
+  --fl-topbar-h: 64px;
+  --fl-content-max: 1440px;
+  --fl-page-pad: 32px;      /* 16px abaixo de 768px */
+
+  /* Movimento: só resposta a uma ação */
+  --fl-ease: cubic-bezier(.2, 0, 0, 1);
+  --fl-dur: 150ms;
+}
+
+@media (max-width: 767px) { :root { --fl-page-pad: 16px; } }
+@media (prefers-reduced-motion: reduce) { :root { --fl-dur: 0ms; } }
+
+/* Base compartilhada */
+html { font-family: var(--fl-font); font-size: var(--fl-fs-body); line-height: var(--fl-lh-body);
+  color: var(--fl-text); background: var(--fl-canvas); -webkit-font-smoothing: antialiased; font-synthesis: none; }
+:focus-visible { outline: none; box-shadow: var(--fl-focus-ring); border-radius: var(--fl-radius-sm); }

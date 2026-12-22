@@ -17,6 +17,7 @@ const paths = {
  chevronDown:'m6 9 6 6 6-6',
  layout:'M3 4h18v16H3z M8 4v16 M8 9h13',
  menu:'M4 6h16 M4 12h16 M4 18h16',
+ panelLeft:'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z M9 4v16',
  x:'M6 6l12 12 M18 6 6 18',
  search:'M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
  messages:'M21 11a7 7 0 0 1-7 7H9l-5 3 1-5a7 7 0 0 1-2-5 7 7 0 0 1 7-7h4a7 7 0 0 1 7 7 M8 10h8 M8 13h5',
